@@ -57,4 +57,4 @@ kb --dir <folder> sync          # writes the new links into the "Blocked" entrie
 ```
 
 A click on the link in Google Calendar then opens the local page and Kaboome from there.
-The built app (`cargo tauri build`) must have been started once, only then does macOS know `kaboome://`.
+The built app (`npm run tauri build` in `apps/desktop`) must have been started once, only then does macOS know `kaboome://`.

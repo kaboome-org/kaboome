@@ -53,6 +53,13 @@ Working: core, scheduler, sync (tested against a mock and a real Google account)
 local assistant, CLI. In progress: Android app, OS keychain instead of development key files, encrypted
 APFS volume for the folder. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design and milestone list.
 
+## Downloads
+
+Every push to `main` builds Kaboome for macOS, Windows (x64, ARM64), Linux (x64, ARM64), Android and iOS
+and publishes the files as the [nightly pre-release](../../releases/tag/nightly). These builds are not
+signed and not necessarily tested; the release notes say how to install each one. The Android and iOS
+builds are meant for sideloading, not for the app stores.
+
 ## Building
 
 Requirements: Rust (stable), Node.js 22+, and for the app the [Tauri prerequisites](https://tauri.app/start/prerequisites/).
@@ -63,8 +70,7 @@ cargo build --release -p kaboome-cli   # the `kb` command line
 
 cd apps/desktop
 npm ci
-cargo install tauri-cli --version "^2" --locked
-cargo tauri dev                        # or: cargo tauri build
+npm run tauri dev                      # or: npm run tauri build
 ```
 
 To talk to Google you need your own OAuth client (Desktop app) from a Google Cloud project; see

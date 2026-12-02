@@ -5,3 +5,4 @@ node_modules
 /apps/desktop/src-tauri/gen/schemas
 outlook_client*.json
 /site
+/apps/desktop/src-tauri/gen/apple

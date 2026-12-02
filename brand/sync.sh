@@ -27,7 +27,7 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width=
 printf '{"default":"logo.svg","bg_color":"%s","android_fg":"fg.svg","android_bg":"bg.svg","android_fg_scale":100}\n' "$tile" > "$tmp/icon.json"
 
 cd "$root/apps/desktop"
-cargo tauri icon "$tmp/icon.json"
+npm run tauri -- icon "$tmp/icon.json"
 # Keep only what the builds use: the files listed in tauri.conf.json, icon.ico
 # for Windows builds, and the Android launcher icons, which `tauri icon` writes
 # straight into gen/android. iOS and Windows Store variants and the copy of the
