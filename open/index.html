@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; script-src 'sha256-EoLz3B/fZSbObsA1zj3OJz1gkNYgirnmsBrlYqHSPqg='; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; script-src 'sha256-42Gzd7+OUjQPeJJ1WVXPRmWYq0R4E/QZL6wcaI3wSDI='; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Open Kaboome</title>
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
@@ -39,6 +39,7 @@
   </div>
 </main>
 <script>(function () {
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("../sw.js");
   var de = (navigator.languages || [navigator.language || ""]).some(function (l) { return /^de\b/i.test(l); });
   var lang = de ? "de" : "en";
   document.documentElement.lang = lang;

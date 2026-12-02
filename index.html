@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; script-src 'sha256-cpB2/kKrlPIYFDc69ndxFqEe1eE73DHKDUqAsCoerso='; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Kaboome – a calendar that plans along and keeps quiet</title>
 <meta name="description" content="Kaboome schedules your tasks into free time automatically – encrypted, on top of Google Calendar, without Google learning what you work on.">
 <link rel="canonical" href="https://kaboome-org.github.io/kaboome/">
@@ -20,6 +20,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");</script>
 </head>
 <body>
 <div class="wrap">
