@@ -1,0 +1,18 @@
+[package]
+name = "kaboome-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "kb"
+path = "src/main.rs"
+
+[dependencies]
+data-encoding = "2.11.1"
+jiff = "0.2.38"
+kaboome-core = { version = "0.1.0", path = "../kaboome-core" }
+kaboome-google = { version = "0.1.0", path = "../kaboome-google" }
+lexopt = "0.3.2"
+zeroize = "1.9.1"

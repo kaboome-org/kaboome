@@ -1,0 +1,168 @@
+// Recurrence choices like Google Calendar: suggestions derived from the start
+// date, plus a custom rule. Produces the RRULE subset the core expands
+// (crates/kaboome-core/src/recur.rs).
+import { i18n, t } from "./i18n/index.svelte";
+
+export type Freq = "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY";
+
+/** The custom-rule form. Weekdays: 0 = Monday … 6 = Sunday. */
+export interface RuleForm {
+  freq: Freq;
+  interval: number;
+  /** WEEKLY: on these weekdays. */
+  byDay: number[];
+  /** MONTHLY: on the start's day of month, on its n-th weekday, or on its last one. */
+  monthly: "day" | "nth" | "last";
+  end: "never" | "until" | "count";
+  /** yyyy-mm-dd, last day included */
+  until: string;
+  count: number;
+}
+
+export interface Suggestion {
+  id: string;
+  label: string;
+  rrule: string;
+}
+
+const CODES = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+
+/** 0 = Monday … 6 = Sunday */
+export const weekdayIndex = (d: Date) => (d.getDay() + 6) % 7;
+
+/** Which occurrence of its weekday in the month `d` is (1–5), and whether it is the last one. */
+export function weekOfMonth(d: Date): { nth: number; last: boolean } {
+  const nth = Math.ceil(d.getDate() / 7);
+  const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7);
+  return { nth, last: next.getMonth() !== d.getMonth() };
+}
+
+export function weekdayName(i: number, style: "long" | "narrow" | "short" = "long"): string {
+  // 2024-01-01 was a Monday.
+  return new Intl.DateTimeFormat(i18n.intl, { weekday: style }).format(new Date(2024, 0, 1 + i));
+}
+
+function ordinal(n: number, last: boolean): string {
+  return t(last ? "rrule.last" : (["rrule.first", "rrule.second", "rrule.third", "rrule.fourth", "rrule.fifth"] as const)[n - 1]);
+}
+
+/** Canonical RRULE for a form, relative to the event's start. */
+export function build(f: RuleForm, start: Date): string {
+  const parts = [`FREQ=${f.freq}`];
+  if (f.interval > 1) parts.push(`INTERVAL=${Math.floor(f.interval)}`);
+  if (f.freq === "WEEKLY") {
+    const days = f.byDay.length ? [...new Set(f.byDay)].sort() : [weekdayIndex(start)];
+    parts.push(`BYDAY=${days.map((d) => CODES[d]).join(",")}`);
+  }
+  if (f.freq === "MONTHLY" && f.monthly !== "day") {
+    const { nth } = weekOfMonth(start);
+    parts.push(`BYDAY=${f.monthly === "last" ? -1 : nth}${CODES[weekdayIndex(start)]}`);
+  }
+  if (f.end === "count" && f.count >= 1) parts.push(`COUNT=${Math.floor(f.count)}`);
+  if (f.end === "until" && f.until) parts.push(`UNTIL=${f.until.replaceAll("-", "")}`);
+  return parts.join(";");
+}
+
+/** A form for an RRULE, or null for rules this editor cannot show. */
+export function parse(rrule: string, start: Date): RuleForm | null {
+  const f = defaultForm(start);
+  for (const part of rrule.replace(/^RRULE:/, "").split(";").filter(Boolean)) {
+    const [k, v] = part.split("=");
+    if (!v) return null;
+    switch (k.toUpperCase()) {
+      case "FREQ":
+        if (!["DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(v)) return null;
+        f.freq = v as Freq;
+        break;
+      case "INTERVAL":
+        f.interval = Number(v) || 1;
+        break;
+      case "COUNT":
+        f.end = "count";
+        f.count = Number(v) || 1;
+        break;
+      case "UNTIL":
+        f.end = "until";
+        f.until = `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`;
+        break;
+      case "BYDAY": {
+        const m = v.match(/^([+-]?\d)?(MO|TU|WE|TH|FR|SA|SU)$/);
+        if (m && m[1]) {
+          f.monthly = m[1] === "-1" ? "last" : "nth";
+        } else {
+          f.byDay = v.split(",").map((c) => CODES.indexOf(c));
+          if (f.byDay.includes(-1)) return null;
+        }
+        break;
+      }
+      case "BYMONTHDAY":
+        if (Number(v) !== start.getDate()) return null;
+        f.monthly = "day";
+        break;
+      case "WKST":
+        break;
+      default:
+        return null;
+    }
+  }
+  return f;
+}
+
+export function defaultForm(start: Date): RuleForm {
+  const until = new Date(start.getFullYear(), start.getMonth() + 3, start.getDate());
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    freq: "WEEKLY",
+    interval: 1,
+    byDay: [weekdayIndex(start)],
+    monthly: "day",
+    end: "never",
+    until: `${until.getFullYear()}-${pad(until.getMonth() + 1)}-${pad(until.getDate())}`,
+    count: 13,
+  };
+}
+
+/** Google Calendar's suggestions for an event starting at `start`. */
+export function suggestions(start: Date): Suggestion[] {
+  const day = weekdayIndex(start);
+  const { nth, last } = weekOfMonth(start);
+  const dateText = new Intl.DateTimeFormat(i18n.intl, { month: "long", day: "numeric" }).format(start);
+  const out: Suggestion[] = [
+    { id: "daily", label: t("rrule.daily"), rrule: "FREQ=DAILY" },
+    { id: "weekly", label: t("rrule.weeklyOn", { day: weekdayName(day) }), rrule: `FREQ=WEEKLY;BYDAY=${CODES[day]}` },
+  ];
+  if (nth <= 4) {
+    out.push({
+      id: "monthlyNth",
+      label: t("rrule.monthlyOnNth", { nth: ordinal(nth, false), day: weekdayName(day) }),
+      rrule: `FREQ=MONTHLY;BYDAY=${nth}${CODES[day]}`,
+    });
+  }
+  if (last) {
+    out.push({
+      id: "monthlyLast",
+      label: t("rrule.monthlyOnNth", { nth: ordinal(nth, true), day: weekdayName(day) }),
+      rrule: `FREQ=MONTHLY;BYDAY=-1${CODES[day]}`,
+    });
+  }
+  out.push(
+    { id: "yearly", label: t("rrule.yearlyOn", { date: dateText }), rrule: "FREQ=YEARLY" },
+    { id: "weekdays", label: t("rrule.weekdays"), rrule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR" },
+  );
+  return out;
+}
+
+/** The suggestion an RRULE is, if any (compared in canonical form). */
+export function matchSuggestion(rrule: string, start: Date): string | null {
+  const f = parse(rrule, start);
+  if (!f) return null;
+  const canonical = build(f, start);
+  return suggestions(start).find((s) => s.rrule === canonical)?.id ?? null;
+}
+
+/** "Monthly on the first Tuesday" etc. for the custom form's monthly choices. */
+export function monthlyLabel(kind: RuleForm["monthly"], start: Date): string {
+  if (kind === "day") return t("rrule.monthlyOnDay", { day: start.getDate() });
+  const { nth } = weekOfMonth(start);
+  return t("rrule.monthlyOnNth", { nth: ordinal(nth, kind === "last"), day: weekdayName(weekdayIndex(start)) });
+}

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <!-- Link preview (og:image) of the website. site-src/build.py puts the logo in place of LOGO. -->
+  <rect width="1200" height="630" fill="#15131F"/>
+  <circle cx="1060" cy="90" r="260" fill="#4F3BE8" opacity="0.35"/>
+  <circle cx="1130" cy="560" r="180" fill="#FF6A3D" opacity="0.18"/>
+  <g transform="translate(90 120) scale(3.4)"><!--LOGO--></g>
+  <text x="90" y="420" font-family="-apple-system, Helvetica Neue, Arial, sans-serif" font-size="92" font-weight="700" fill="#FFFFFF">Kaboome</text>
+  <text x="92" y="490" font-family="-apple-system, Helvetica Neue, Arial, sans-serif" font-size="40" fill="#D9D5F5">Your calendar plans along. <tspan fill="#FF6A3D" font-weight="700">And keeps quiet.</tspan></text>
+  <text x="92" y="548" font-family="-apple-system, Helvetica Neue, Arial, sans-serif" font-size="26" fill="#A9A4C9">Automatic time blocking · encrypted on top of Google Calendar · local-first</text>
+</svg>

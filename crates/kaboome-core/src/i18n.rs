@@ -1,0 +1,353 @@
+//! Messages for people (errors, review labels) in English (default) or German.
+//!
+//! One table holds every message in both languages, so they cannot drift apart.
+//! Code uses `t!("key", name = value)`; `{name}` in the text is filled in. The
+//! language is process-wide: the app sets it from its UI setting, the CLI from
+//! the environment (`KABOOME_LANG`, else `LANG`).
+//!
+//! Not translated on purpose: what Kaboome writes into calendars ("Blocked",
+//! the link text). Devices with different languages would otherwise keep
+//! rewriting each other's entries.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    En,
+    De,
+}
+
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_lang(lang: Lang) {
+    LANG.store(lang as u8, Ordering::Relaxed);
+}
+
+pub fn lang() -> Lang {
+    if LANG.load(Ordering::Relaxed) == Lang::De as u8 { Lang::De } else { Lang::En }
+}
+
+impl Lang {
+    /// "de", "de_DE.UTF-8", "de-AT" … → German; anything else → English.
+    pub fn parse(s: &str) -> Lang {
+        if s.trim().to_ascii_lowercase().starts_with("de") { Lang::De } else { Lang::En }
+    }
+
+    /// `KABOOME_LANG`, else `LC_ALL`, else `LANG`; English if none is set.
+    pub fn from_env() -> Lang {
+        ["KABOOME_LANG", "LC_ALL", "LANG"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+            .map_or(Lang::En, |v| Lang::parse(&v))
+    }
+}
+
+/// The message for `key` in the current language, `{name}` placeholders filled in.
+/// Unknown keys come back as they are (and fail the test below).
+pub fn tr(key: &str, args: &[(&str, String)]) -> String {
+    let text = MESSAGES
+        .iter()
+        .find(|(k, ..)| *k == key)
+        .map_or(key, |(_, en, de)| if lang() == Lang::De { de } else { en });
+    let mut out = text.to_owned();
+    for (name, value) in args {
+        out = out.replace(&format!("{{{name}}}"), value);
+    }
+    out
+}
+
+/// Name of a Kaboome calendar for people when no name is known: "Personal" /
+/// "Privat" for the private one, else its id. Prefer `Vault::account_label`.
+pub fn account_name(a: crate::model::Account) -> String {
+    if a.is_private() { tr("account.private", &[]) } else { a.as_str().to_owned() }
+}
+
+/// `t!("vault.exists", path = p.display())`
+#[macro_export]
+macro_rules! t {
+    ($key:literal $(, $name:ident = $val:expr)* $(,)?) => {
+        $crate::i18n::tr($key, &[$((stringify!($name), ($val).to_string())),*])
+    };
+}
+
+/// (key, English, German)
+const MESSAGES: &[(&str, &str, &str)] = &[
+    ("account.private", "Personal", "Privat"),
+    // Vault
+    ("vault.exists", "{path} already exists", "{path} existiert bereits"),
+    ("vault.accounts", "calendar list unreadable: {error}", "Kalenderliste nicht lesbar: {error}"),
+    ("vault.accountName", "A calendar needs a name (at most 80 characters)", "Ein Kalender braucht einen Namen (höchstens 80 Zeichen)"),
+    ("vault.privateRequired", "The personal calendar is required and cannot be removed", "Der private Kalender ist Pflicht und kann nicht entfernt werden"),
+    ("vault.accountStillSignedIn", "Sign this calendar out first", "Diesen Kalender zuerst abmelden"),
+    ("vault.missing", "not a Kaboome folder: {path} is missing (run `kb init` first)", "kein Kaboome-Ordner: {path} fehlt (erst `kb init`)"),
+    ("vault.settings", "Settings: {error}", "Einstellungen: {error}"),
+    ("vault.snapshotBroken", "Snapshot {path} is damaged: {error}", "Snapshot {path} beschädigt: {error}"),
+    ("vault.pendingData", "{what} has unreviewed changes in data/", "{what} hat ungeprüfte Änderungen in data/"),
+    ("vault.pendingFolder", "“{what}” has unreviewed changes in the folder", "„{what}“ hat ungeprüfte Änderungen im Ordner"),
+    ("vault.uidElsewhere", "UID {uid} already exists in {other}", "UID {uid} gibt es schon in {other}"),
+    ("vault.uidTaken", "UID {uid} is already taken", "UID {uid} ist bereits vergeben"),
+    ("vault.invalidOnlyReject", "{key} is invalid and can only be discarded", "{key} ist ungültig und kann nur abgelehnt werden"),
+    ("vault.plaintextNeedsConfirm", "{key} would go to Google in plain text; that needs an explicit confirmation", "{key} würde im Klartext zu Google gehen; dafür ist eine ausdrückliche Bestätigung nötig"),
+    ("vault.moveBetweenFolders", "Moving between folders only works in the folder itself", "Verschieben zwischen Ordnern geht nur über den Ordner selbst"),
+    ("vault.notFound", "{uid} does not exist", "{uid} gibt es nicht"),
+    ("vault.noPendingChange", "no pending change {key}", "keine offene Änderung {key}"),
+    ("vault.notRegularFile", "not a regular file (symlinks are not allowed)", "keine normale Datei (Symlinks sind nicht erlaubt)"),
+    ("vault.tooLarge", "larger than {kib} KiB", "größer als {kib} KiB"),
+    ("vault.notUtf8", "not valid UTF-8", "kein gültiges UTF-8"),
+    ("vault.taskNotFound", "This task does not exist (anymore)", "Diesen Task gibt es nicht (mehr)"),
+    ("vault.taskDone", "This task is already done", "Dieser Task ist schon erledigt"),
+    ("vault.notOwnEvent", "Only Kaboome's own events can be checked off", "Nur Kaboomes eigene Termine lassen sich abhaken"),
+    ("vault.blockNotMissed", "Only a planned block that is over can be confirmed", "Nur ein vergangener geplanter Block lässt sich nachträglich bestätigen"),
+    ("vault.timezone", "Time zone {tz}: {error}", "Zeitzone {tz}: {error}"),
+    // Items (files in data/)
+    ("item.noEntry", "contains neither VEVENT nor VTODO", "weder VEVENT noch VTODO enthalten"),
+    ("item.multiple", "more than one entry per file", "mehr als ein Eintrag pro Datei"),
+    ("item.wrongPlace", "belongs in {want}, but is in {have}", "gehört nach {want}, liegt aber in {have}"),
+    ("item.uidMissing", "UID is missing", "UID fehlt"),
+    ("item.uidInvalid", "UID {uid} is empty or contains characters that are not allowed", "UID {uid} ist leer oder enthält unerlaubte Zeichen"),
+    ("item.chunks", "MIN-CHUNK must be positive and ≤ MAX-CHUNK", "MIN-CHUNK muss positiv und ≤ MAX-CHUNK sein"),
+    ("item.priority", "PRIORITY must be 0–9", "PRIORITY muss 0–9 sein"),
+    ("item.startBeforeDue", "DTSTART must be before DUE", "DTSTART muss vor DUE liegen"),
+    ("item.endMissing", "DTEND is missing", "DTEND fehlt"),
+    ("item.endAfterStart", "DTEND must not be before DTSTART", "DTEND darf nicht vor DTSTART liegen"),
+    ("item.transp", "unknown TRANSP {value}", "unbekanntes TRANSP {value}"),
+    ("item.blockTask", "block without RELATED-TO", "Block ohne RELATED-TO"),
+    ("item.blockStatus", "unknown X-KABOOME-STATUS {value}", "unbekannter X-KABOOME-STATUS {value}"),
+    ("item.eventFolder", "Events belong in calendars/privat/ or calendars/beruflich/", "Events gehören nach calendars/privat/ oder calendars/beruflich/"),
+    ("item.origin", "unknown origin {value}", "unbekannter Ursprung {value}"),
+    ("item.rrule", "RRULE: {error}", "RRULE: {error}"),
+    ("item.component", "component {name} is not supported", "Komponente {name} wird nicht unterstützt"),
+    ("item.bool", "{name} must be TRUE or FALSE, not {value}", "{name} muss TRUE oder FALSE sein, nicht {value}"),
+    ("item.account", "unknown account {value}", "unbekannter Account {value}"),
+    ("item.duration", "{name}: invalid duration {value}", "{name}: ungültige Dauer {value}"),
+    ("item.time", "{name}: invalid time {value}", "{name}: ungültiger Zeitpunkt {value}"),
+    // iCalendar text
+    ("ics.line", "Line {line}: {message}", "Zeile {line}: {message}"),
+    ("ics.twoRoots", "more than one root component", "mehr als eine Wurzelkomponente"),
+    ("ics.endWithoutBegin", "END without BEGIN", "END ohne BEGIN"),
+    ("ics.endMismatch", "END:{end} closes BEGIN:{begin}", "END:{end} schließt BEGIN:{begin}"),
+    ("ics.propOutside", "property outside a component", "Property außerhalb einer Komponente"),
+    ("ics.neverClosed", "BEGIN:{name} is never closed", "BEGIN:{name} wird nie geschlossen"),
+    ("ics.empty", "empty document", "leeres Dokument"),
+    ("ics.colon", "colon is missing", "Doppelpunkt fehlt"),
+    ("ics.propName", "invalid property name {name}", "ungültiger Property-Name {name}"),
+    ("ics.param", "invalid parameter {param}", "ungültiger Parameter {param}"),
+    // Recurrence rules
+    ("rrule.partNoEq", "RRULE part without '=': {part}", "RRULE-Teil ohne '=': {part}"),
+    ("rrule.freq", "FREQ={value} is not supported", "FREQ={value} wird nicht unterstützt"),
+    ("rrule.interval", "INTERVAL must be ≥ 1", "INTERVAL muss ≥ 1 sein"),
+    ("rrule.count", "COUNT must be ≥ 1", "COUNT muss ≥ 1 sein"),
+    ("rrule.until", "UNTIL={value} is not a valid time", "UNTIL={value} ist kein gültiger Zeitpunkt"),
+    ("rrule.byday", "BYDAY={value} is not supported", "BYDAY={value} wird nicht unterstützt"),
+    ("rrule.part", "RRULE part {part} is not supported", "RRULE-Teil {part} wird nicht unterstützt"),
+    ("rrule.freqMissing", "FREQ is missing", "FREQ fehlt"),
+    ("rrule.bydayWeekly", "BYDAY is only supported with FREQ=WEEKLY", "BYDAY wird nur mit FREQ=WEEKLY unterstützt"),
+    ("rrule.monthDay", "BYMONTHDAY={value} is not a day of the month", "BYMONTHDAY={value} ist kein Monatstag"),
+    ("rrule.monthlyOnly", "BYMONTHDAY and BYDAY with a number only work alone with FREQ=MONTHLY", "BYMONTHDAY und BYDAY mit Zahl gehen nur einzeln mit FREQ=MONTHLY"),
+    ("rrule.daily", "Daily", "Täglich"),
+    ("rrule.everyDays", "Every {n} days", "Alle {n} Tage"),
+    ("rrule.weekdays", "Every weekday (Monday to Friday)", "Jeden Werktag (Montag bis Freitag)"),
+    ("rrule.weeklyOn", "Weekly on {days}", "Wöchentlich am {days}"),
+    ("rrule.everyWeeksOn", "Every {n} weeks on {days}", "Alle {n} Wochen am {days}"),
+    ("rrule.monthlyOn", "Monthly {on}", "Monatlich {on}"),
+    ("rrule.everyMonthsOn", "Every {n} months {on}", "Alle {n} Monate {on}"),
+    ("rrule.onDay", "on day {day}", "am {day}."),
+    ("rrule.onNth", "on the {nth} {day}", "am {nth} {day}"),
+    ("rrule.ordinals", "first,second,third,fourth,fifth,last", "ersten,zweiten,dritten,vierten,fünften,letzten"),
+    ("rrule.yearlyOn", "Annually on {date}", "Jährlich am {date}"),
+    ("rrule.everyYearsOn", "Every {n} years on {date}", "Alle {n} Jahre am {date}"),
+    ("rrule.times", ", {n} times", ", {n}-mal"),
+    ("rrule.until.text", ", until {date}", ", bis {date}"),
+    ("date.months", "January,February,March,April,May,June,July,August,September,October,November,December", "Januar,Februar,März,April,Mai,Juni,Juli,August,September,Oktober,November,Dezember"),
+    ("date.monthDay", "{month} {day}", "{day}. {month}"),
+    // Review fields
+    ("field.type", "Type", "Typ"),
+    ("field.title", "Title", "Titel"),
+    ("field.account", "Account", "Account"),
+    ("field.time", "Time", "Zeit"),
+    ("field.location", "Location", "Ort"),
+    ("field.description", "Description", "Beschreibung"),
+    ("field.repeat", "Repeat", "Wiederholung"),
+    ("field.transp", "Availability", "Belegung"),
+    ("field.attendees", "Attendees", "Teilnehmer"),
+    ("field.atGoogle", "At Google", "Bei Google"),
+    ("field.priority", "Priority", "Priorität"),
+    ("field.effort", "Effort", "Aufwand"),
+    ("field.chunk", "Block size", "Blockgröße"),
+    ("field.earliest", "Not before", "Frühestens"),
+    ("field.deadline", "Deadline", "Deadline"),
+    ("field.status", "Status", "Status"),
+    ("field.task", "Task", "Task"),
+    ("field.pinned", "Pinned", "Fixiert"),
+    ("field.worked", "Worked", "Gearbeitet"),
+    ("field.checked", "Checked off", "Abgehakt"),
+    ("value.event", "Event", "Termin"),
+    ("value.task", "Task", "Task"),
+    ("value.block", "Block", "Block"),
+    ("value.nativeGoogle", "native Google event", "nativer Google-Termin"),
+    ("value.encrypted", "encrypted", "verschlüsselt"),
+    ("value.plaintext", "PLAIN TEXT", "KLARTEXT"),
+    ("value.none", "none", "keine"),
+    ("value.done", "done", "erledigt"),
+    ("value.open", "open", "offen"),
+    ("value.planned", "planned", "geplant"),
+    ("value.running", "running", "läuft"),
+    ("value.worked", "worked", "gearbeitet"),
+    ("value.yes", "yes", "ja"),
+    ("value.busy", "busy", "belegt"),
+    ("value.free", "free", "frei"),
+    ("date.weekdays", "Monday,Tuesday,Wednesday,Thursday,Friday,Saturday,Sunday", "Montag,Dienstag,Mittwoch,Donnerstag,Freitag,Samstag,Sonntag"),
+    ("date.format", "%Y-%m-%d", "%d.%m.%Y"),
+    // Sync
+    ("sync.mirrorNotEvent", "copy {id} is not a calendar event", "Kopie {id} ist kein Kalendertermin"),
+    ("sync.mirrorReadOnly", "{uid}: events of this calendar can only be changed on a device with access", "{uid}: Termine dieses Kalenders lassen sich nur auf einem Gerät mit Zugang ändern"),
+    ("sync.tooManyEdits", "{uid}: too many concurrent changes, the next sync tries again", "{uid}: zu viele gleichzeitige Änderungen, der nächste Sync versucht es erneut"),
+    ("sync.googleCreateOnly", "Google events can only be created in Google", "Google-Termine können nur in Google angelegt werden"),
+    ("sync.googleKind", "a Google event cannot become something else", "ein Google-Termin kann nicht zu etwas anderem werden"),
+    ("sync.googleReadOnly", "{uid}: you may not change this Google event (only the organizer can)", "{uid}: Diesen Google-Termin darfst du nicht ändern (nur der Organisator)"),
+    ("field.conference", "Video call", "Videokonferenz"),
+    ("sync.googleAccount", "Google events cannot be moved between accounts", "Google-Termine können nicht zwischen Accounts verschoben werden"),
+    ("sync.record", "Record {id}: {error}", "Datensatz {id}: {error}"),
+    ("sync.recordId", "Record {id} does not match its ID", "Datensatz {id} passt nicht zu seiner ID"),
+    ("sync.unknownCalendar", "unknown calendar {cal}", "unbekannter Kalender {cal}"),
+    // Crypto and keys
+    ("crypto.decrypt", "Decryption failed (wrong key or tampered data)", "Entschlüsselung fehlgeschlagen (falscher Schlüssel oder manipulierte Daten)"),
+    ("crypto.unknownKey", "unknown key ID {id}", "unbekannte Schlüssel-ID {id}"),
+    ("crypto.malformed", "invalid format: {what}", "ungültiges Format: {what}"),
+    ("crypto.provider", "Crypto module error: {what}", "Kryptomodul-Fehler: {what}"),
+    ("crypto.codeLength", "Recovery code has the wrong length", "Recovery-Code hat die falsche Länge"),
+    ("crypto.codeChecksum", "Recovery code: checksum does not match (typo?)", "Recovery-Code: Prüfsumme stimmt nicht (Tippfehler?)"),
+    ("crypto.payloadTooLarge", "payload too large", "Payload zu groß"),
+    ("crypto.notEnvelope", "not a Kaboome envelope", "kein Kaboome-Envelope"),
+    ("crypto.recoveryCode", "recovery code", "Recovery-Code"),
+    ("crypto.keyIdMissing", "key ID missing", "Schlüssel-ID fehlt"),
+    ("crypto.base64", "Base64", "Base64"),
+    ("crypto.tooShort", "too short", "zu kurz"),
+    ("crypto.padding", "padding", "Padding"),
+    ("keys.notFound", "Key not found ({path}): {error}", "Schlüssel nicht gefunden ({path}): {error}"),
+    // Calendar API
+    ("api.notFound", "404 not found", "404 nicht gefunden"),
+    ("api.conflict", "409 ID already exists", "409 ID existiert bereits"),
+    ("api.stale", "412 outdated etag", "412 veraltetes etag"),
+    ("api.gone", "410 sync token expired", "410 Sync-Token abgelaufen"),
+    ("api.badEventId", "400 invalid event ID {id}", "400 ungültige Event-ID {id}"),
+    ("api.declineUnsupported", "this calendar cannot decline invitations", "Dieser Kalender kann keine Einladungen ablehnen"),
+    ("api.notInvited", "you are not a guest of this event", "Du bist kein Gast dieses Termins"),
+    // Google connection (kaboome-google)
+    ("google.badResponse", "unreadable answer from the calendar provider", "unlesbare Antwort vom Kalenderanbieter"),
+    ("google.notSignedIn", "{account} is not signed in", "{account} ist nicht angemeldet"),
+    ("google.noCalendarId", "no calendar ID", "keine Kalender-ID"),
+    ("google.calendarWithoutId", "calendar without ID", "Kalender ohne ID"),
+    ("google.eventWithoutId", "event without ID", "Event ohne ID"),
+    ("google.noSyncToken", "no nextSyncToken", "kein nextSyncToken"),
+    ("google.network", "Network: {error}", "Netzwerk: {error}"),
+    ("google.error", "Google {status} {reason}: {message}", "Google {status} {reason}: {message}"),
+    ("google.noMessage", "no message", "ohne Meldung"),
+    ("google.keepsFailing", "Google keeps answering with errors, try again later", "Google antwortet dauerhaft mit Fehlern, später erneut versuchen"),
+    ("oauth.clientFile", "Client file {path}: {error}", "Client-Datei {path}: {error}"),
+    ("oauth.clientJson", "Client file is not valid Google client JSON", "Client-Datei ist kein gültiges Google-Client-JSON"),
+    ("oauth.clientType", "Client file: no client of type “Desktop app”", "Client-Datei: kein Client vom Typ „Desktop-App“"),
+    ("oauth.clientUri", "Client file: unexpected auth address", "Client-Datei: unerwartete Auth-Adresse"),
+    ("oauth.loopback", "Loopback port: {error}", "Loopback-Port: {error}"),
+    ("oauth.openBrowser", "Please open this address in the browser:", "Bitte diese Adresse im Browser öffnen:"),
+    ("oauth.missingScopes", "not all permissions were granted, missing: {scopes}. Please sign in again and tick all boxes.", "nicht alle Berechtigungen erteilt, es fehlt: {scopes}. Bitte erneut anmelden und alle Häkchen setzen."),
+    ("oauth.noRefreshToken", "Google did not return a refresh token", "Google hat keinen Refresh-Token geliefert"),
+    ("oauth.request", "Token request: {error}", "Token-Anfrage: {error}"),
+    ("oauth.expired", "Sign-in expired or revoked: please sign in again", "Anmeldung abgelaufen oder widerrufen: bitte erneut anmelden"),
+    ("oauth.rejected", "Token request rejected ({status} {code})", "Token-Anfrage abgelehnt ({status} {code})"),
+    ("oauth.unexpected", "unexpected token response", "unerwartete Token-Antwort"),
+    ("oauth.timeout", "no sign-in within 5 minutes", "keine Anmeldung innerhalb von 5 Minuten"),
+    ("oauth.wrongState", "sign-in with a wrong state value rejected", "Anmeldung mit falschem state-Wert verworfen"),
+    ("oauth.cancelled", "Sign-in cancelled: {error}", "Anmeldung abgebrochen: {error}"),
+    ("oauth.pageDone", "Kaboome: signed in. You can close this window.", "Kaboome: Anmeldung abgeschlossen. Du kannst dieses Fenster schließen."),
+    ("oauth.pageFailed", "Kaboome: sign-in failed. Details in the app.", "Kaboome: Anmeldung fehlgeschlagen. Details in der App."),
+    ("device.noGoogle", "no Google configured", "kein Google konfiguriert"),
+    ("device.noMock", "no mock configured ({cfg})", "kein Mock konfiguriert ({cfg})"),
+    ("device.mockNoLogin", "The mock Google needs no sign-in", "Mock-Google braucht keine Anmeldung"),
+    ("device.unknownConfig", "unknown Google configuration {cfg}", "unbekannte Google-Konfiguration {cfg}"),
+    ("device.noClient", "run kb google setup <client-file> first (or KABOOME_GOOGLE_CLIENT=<file>)", "erst kb google setup <client-datei> (oder KABOOME_GOOGLE_CLIENT=<datei>)"),
+    ("device.privatNotSignedIn", "The personal calendar is not signed in (it holds Kaboome's data): kb account login private", "Der private Kalender ist nicht angemeldet (er hält Kaboomes Daten): kb account login private"),
+    ("device.noDataCalendar", "data calendar missing: kb account login private", "Datenkalender fehlt: kb account login private"),
+    ("device.noOutlookClient", "This build has no Microsoft app registration (KABOOME_OUTLOOK_CLIENT=<client id or file>)", "Dieser Build hat keine Microsoft-App-Registrierung (KABOOME_OUTLOOK_CLIENT=<Client-ID oder Datei>)"),
+    ("device.pendingReview", "There are unreviewed changes in the folder. Approve or discard them first.", "Es gibt ungeprüfte Änderungen im Ordner. Erst freigeben oder verwerfen."),
+    ("device.calendarTaken", "This calendar is already connected as {account}", "Dieser Kalender ist schon als {account} verbunden"),
+    // App commands
+    ("app.busySync", "Sync is running", "Sync läuft gerade"),
+    ("app.syncAlreadyRunning", "Sync is already running", "Sync läuft bereits"),
+    ("app.internal", "internal error, please restart the app", "interner Fehler, bitte App neu starten"),
+    ("app.noFolder", "No Kaboome folder open", "Kein Kaboome-Ordner geöffnet"),
+    ("app.alreadySetUp", "Kaboome is already set up", "Kaboome ist schon eingerichtet"),
+    ("app.unknownAccount", "unknown calendar", "unbekannter Kalender"),
+    ("app.unknownProvider", "unknown provider (google or outlook)", "unbekannter Anbieter (google oder outlook)"),
+    ("app.titleMissing", "Title is missing", "Titel fehlt"),
+    ("app.checkChunks", "Check effort and block sizes (minimum ≤ maximum)", "Aufwand und Blockgrößen prüfen (Minimum ≤ Maximum)"),
+    ("app.earliestBeforeDue", "“Not before” must be before the deadline", "„Frühestens“ muss vor der Deadline liegen"),
+    ("app.eventNotFound", "Event not found", "Termin nicht gefunden"),
+    ("app.endAfterStart", "The end must be after the start", "Das Ende muss nach dem Beginn liegen"),
+    ("app.editInGoogle", "Only the organizer can change this event (in Google)", "Diesen Termin kann nur der Organisator ändern (in Google)"),
+    ("app.badLink", "Only https links can be opened", "Nur https-Links lassen sich öffnen"),
+    ("app.moveInGoogle", "Only the organizer can move this event (in Google)", "Diesen Termin kann nur der Organisator verschieben (in Google)"),
+    ("app.deleteOnOtherDevice", "This calendar is not signed in on this device; remove the event on a device that is", "Dieser Kalender ist auf diesem Gerät nicht angemeldet; entferne den Termin auf einem Gerät mit Zugang"),
+    ("app.notEvent", "not an event", "kein Termin"),
+    ("app.unknownRepeat", "unknown repetition", "unbekannte Wiederholung"),
+    ("app.unknownCalendar", "unknown calendar", "unbekannter Kalender"),
+    ("app.recurringInDialog", "Please change recurring events in the dialog", "Wiederkehrende Termine bitte im Dialog ändern"),
+    ("app.entryNotFound", "Entry not found", "Eintrag nicht gefunden"),
+    ("app.desktopOnly", "Only available on the desktop", "Nur auf dem Desktop verfügbar"),
+    ("app.noVsCode", "VS Code not found", "VS Code nicht gefunden"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placeholders(s: &str) -> Vec<&str> {
+        let mut v: Vec<&str> = s.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(n, _)| n)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn every_message_has_both_languages_with_the_same_placeholders() {
+        let mut keys = std::collections::BTreeSet::new();
+        for (key, en, de) in MESSAGES {
+            assert!(keys.insert(key), "duplicate key {key}");
+            assert!(!en.is_empty() && !de.is_empty(), "{key}");
+            assert_eq!(placeholders(en), placeholders(de), "{key}");
+        }
+    }
+
+    /// Every `t!("…")` in this workspace names a message that exists.
+    #[test]
+    fn every_used_key_exists() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let mut missing = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(root).join("crates"), std::path::PathBuf::from(root).join("apps/desktop/src-tauri/src")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = entry.path();
+                if p.is_dir() && !p.ends_with("target") {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|e| e == "rs") && !p.ends_with("kaboome-core/src/i18n.rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    // `t!("` not preceded by a letter (that would be `format!(` etc.).
+                    for (i, _) in text.match_indices("t!(\"") {
+                        if text[..i].chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                            continue;
+                        }
+                        let key = text[i + 4..].split('"').next().unwrap();
+                        if !MESSAGES.iter().any(|(k, ..)| *k == key) {
+                            missing.push(format!("{}: {key}", p.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "missing messages: {missing:#?}");
+    }
+
+    #[test]
+    fn placeholders_are_filled_in() {
+        assert_eq!(tr("vault.exists", &[("path", "/x".into())]), "/x already exists");
+    }
+}

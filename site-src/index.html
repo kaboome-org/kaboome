@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; script-src {{script_src_html}}; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<link rel="canonical" href="{{canonical}}">
+{{alternates_html}}
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{canonical}}">
+<meta property="og:locale" content="{{og_locale}}">
+<meta property="og:image" content="{{base}}/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="{{root}}favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{{root}}style.css">
+<script>{{register_html}}</script>
+</head>
+<body>
+<div class="wrap">
+  <header class="nav">
+    <img class="logo" src="{{root}}favicon.svg" alt="">
+    <strong>Kaboome</strong>
+    <nav aria-label="{{nav_label}}">
+      <a href="#features">{{nav_features}}</a>
+      <a href="#how">{{nav_how}}</a>
+      <a href="#privacy">{{nav_privacy}}</a>
+      <a class="lang" href="{{other_href}}" hreflang="{{other_lang}}" lang="{{other_lang}}">{{other_label}}</a>
+    </nav>
+  </header>
+
+  <main>
+  <div class="hero">
+    <div>
+      <span class="eyebrow">{{eyebrow}}</span>
+      <h1>{{h1_a}} <span class="pop">{{h1_b}}</span></h1>
+      <p class="lead">{{lead_html}}</p>
+      <div class="cta">
+        <a class="btn primary" href="#how">{{cta_how}}</a>
+        <a class="btn ghost" href="https://github.com/kaboome-org/kaboome">{{cta_source}}</a>
+      </div>
+    </div>
+
+    <div class="compare" role="img" aria-label="{{compare_label}}">
+      <div class="pane">
+        <h3>🔓 {{you}}</h3>
+        <div class="day">
+          <div class="hour h0"><span>09</span></div>
+          <div class="hour h1"><span>10</span></div>
+          <div class="hour h2"><span>11</span></div>
+          <div class="hour h3"><span>12</span></div>
+          <div class="hour h4"><span>13</span></div>
+          <div class="ev beruflich s1"><b>{{ex_meeting}}</b>09:00 – 10:00</div>
+          <div class="ev task s2"><b>{{ex_offer}}</b>{{ex_offer_meta}}</div>
+          <div class="ev task-free s3"><b>{{ex_tax}}</b>P3</div>
+          <div class="ev privat s4"><b>🔒 {{ex_dentist}}</b>12:30</div>
+        </div>
+      </div>
+      <div class="pane">
+        <h3>👁 {{google_sees}}</h3>
+        <div class="day">
+          <div class="hour h0"><span>09</span></div>
+          <div class="hour h1"><span>10</span></div>
+          <div class="hour h2"><span>11</span></div>
+          <div class="hour h3"><span>12</span></div>
+          <div class="hour h4"><span>13</span></div>
+          <div class="ev beruflich s1"><b>{{ex_meeting}}</b>09:00 – 10:00</div>
+          <div class="ev blocked s2"><b>Blocked</b>10:00 – 11:30</div>
+          <div class="ev blocked-free s3"><b>Blocked</b>{{free}}</div>
+          <div class="ev blocked s4"><b>Blocked</b>12:30</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  </main>
+</div>
+
+<section class="soft" id="features">
+  <div class="wrap">
+    <h2>{{features_h2}}</h2>
+    <p class="sub">{{features_sub}}</p>
+    <div class="grid">
+      <article class="card"><div class="ico" aria-hidden="true">⏱</div><h3>{{f1_h}}</h3><p>{{f1_p}}</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">🔒</div><h3>{{f2_h}}</h3><p>{{f2_p}}</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">⇄</div><h3>{{f3_h}}</h3><p>{{f3_p}}</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">📂</div><h3>{{f4_h}}</h3><p>{{f4_p}}</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">✦</div><h3>{{f5_h}}</h3><p>{{f5_p}}</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">⟳</div><h3>{{f6_h}}</h3><p>{{f6_p}}</p></article>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <h2>{{how_h2}}</h2>
+    <p class="sub">{{how_sub}}</p>
+    <ol class="steps">
+      <li class="step"><h3>{{s1_h}}</h3><p>{{s1_p}}</p></li>
+      <li class="step"><h3>{{s2_h}}</h3><p>{{s2_p}}</p></li>
+      <li class="step"><h3>{{s3_h}}</h3><p>{{s3_p}}</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="soft" id="privacy">
+  <div class="wrap">
+    <h2>{{privacy_h2}}</h2>
+    <p class="sub">{{privacy_sub}}</p>
+    <ul class="facts">
+      <li><span><b>{{p1_b}}</b> {{p1}}</span></li>
+      <li><span><b>{{p2_b}}</b> {{p2}}</span></li>
+      <li><span><b>{{p3_b}}</b> {{p3}}</span></li>
+      <li><span><b>{{p4_b}}</b> {{p4}}</span></li>
+      <li><span><b>{{p5_b}}</b> {{p5}}</span></li>
+      <li><span><b>{{p6_b}}</b> {{p6}}</span></li>
+    </ul>
+    <p class="note">{{note}}</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Kaboome · <a href="https://github.com/kaboome-org/kaboome">GitHub</a> · GPL-3.0</span>
+    <span>{{footer_privacy}}</span>
+  </div>
+</footer>
+</body>
+</html>

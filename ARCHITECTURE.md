@@ -1,0 +1,387 @@
+# Kaboome – Architecture
+
+A Reclaim-style calendar with automatic time blocking. No backend of its own:
+Google Calendar is the sync medium between devices, and locally everything lives in a
+CalDAV/vdir-compatible folder.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Sync medium | The **private** calendar (Google Calendar API or Microsoft Graph). Plus any number of further calendars (work, clients …), each on Google or Outlook |
+| Backend | None. Each app (desktop, Android) syncs with the providers itself |
+| Confidentiality | Towards Google. Events/tasks created locally are **fully** encrypted by default (title, location, description). Plaintext only when explicitly requested per item |
+| What Google sees | Only merged "Busy" blockers in all connected calendars, plus native events. The records are stored encrypted at a dummy date in the calendar "Kaboome" |
+| Attendees | Locally created events have no attendees for now. Invitations remain a Google matter |
+| Free/busy | Configurable per item (`TRANSP`). Task blocks start as *free* and become *busy* once deadline pressure gets too high. Only busy is visible at Google |
+| Accounts | Exactly one mandatory account `private` (sync medium holding the data calendar), plus any number of others with a stable ID (`work`, `acme` …). Each calendar receives the busy times of all the others only as blockers, never in plaintext. The account list (ID, name, provider, tombstones) is synced between devices as one encrypted record `accounts` in the data calendar and merged entry by entry (higher HLC wins); removed IDs are never reused. Removing an account signs it out, cleans up blockers/mirrors and moves its own items to `private` |
+| Calendars | Kaboome calendars (`private`, `work` …) are logical. Each device stores which provider calendar backs them (default: the Google primary calendar, selectable). Two Kaboome calendars may use the same login, just not the same calendar |
+| Devices without access | Not every device has to reach every calendar (a private phone without the company login). A device with access stores encrypted copies (`mirror`) of the events in the data calendar, from 30 days back up to the planning horizon. Devices without access read them, plan with them in the same way and leave other devices' blockers alone. On those devices the copies are read-only |
+| Sign-out / switch | Signing out removes all "Blocked" entries in the calendar (including those of other devices) and the mirrors; plaintext copies stay, because Google could read them anyway. Switching calendars removes everything Kaboome created, including the plaintext copies. In both cases the device forgets the calendar's events locally. Without a network connection this is reported and only cleaned up locally |
+| Local folder | vdir in plaintext inside a dedicated encrypted APFS volume that is mounted only while the app is unlocked. No Git. Changes in the folder are never taken over automatically, but approved during sync in a review view. Intended for a **local** AI harness |
+| New devices | Pairing via QR code from an existing device or via recovery code |
+| Conflicts | Several devices may write offline at the same time. Field-by-field 3-way merge, the scheduler is deterministic, event IDs are deterministic |
+
+## Stack (goal: secure and lean)
+
+- **`kaboome-core`** (Rust): data model, iCalendar/vdir, crypto, Google client,
+  merge and scheduler. Few dependencies: `zeroize`, `ureq`, `rusqlite` (bundled).
+  Crypto goes through the `CryptoProvider` trait, implemented with the
+  FIPS 140-3 validated module of each platform (see Crypto).
+- **`kaboome-cli`** (Rust): `kb sync`, `kb schedule`, `kb task …`. For scripts and the AI harness.
+- **App**: Tauri 2 (system WebView, no bundled Chromium) + Svelte 5.
+  Custom week and day views modeled on Google Calendar instead of a large calendar library.
+  Strict CSP, no remote content, minimal IPC permissions.
+- **Android**: the same Tauri app, plus a small Kotlin plugin for background sync via WorkManager.
+- **Secrets** (keys, OAuth refresh tokens): wrapped with a hardware-backed key
+  in the operating system's keystore (see Crypto). Never in the folder.
+
+## Crypto
+
+**Goal:** meet the strictest publicly known requirements at the same time.
+- **NSA CNSA 2.0**: the algorithm suite for US systems up to TOP SECRET, the strictest publicly known one.
+- **FIPS 140-3**: validated cryptographic modules.
+- **BSI TR-02102-1**.
+
+Only approved algorithms are used, and they run in validated modules.
+Certification of the product itself (Common Criteria, NSA CSfC) is out of reach for a private project.
+
+**Principle:** The design is purely symmetric. AES-256 and SHA-384/512 are considered secure even against
+quantum computers. There is no RSA or ECC key exchange whose recording could be decrypted
+later ("harvest now, decrypt later").
+
+| Purpose | Algorithm |
+|---|---|
+| Encryption | AES-256-GCM with 128-bit tag (SP 800-38D) |
+| Key derivation | HKDF-SHA-512 (SP 800-56C Rev. 2) |
+| IDs and check codes | HMAC-SHA-384 (FIPS 198-1) |
+| Key wrapping | AES-256-KW (SP 800-38F) |
+| Randomness | DRBG of the respective module (SP 800-90A) |
+
+| Platform | Validated module | Protection of keys at rest |
+|---|---|---|
+| macOS | Apple CoreCrypto | Keychain, this device only, unlocked with Touch ID or password. The Secure Enclave cannot hold AES keys |
+| Android | BoringCrypto via Conscrypt | StrongBox: AES-256 wrapping key in the security chip, unlocked with biometrics |
+| Windows | CNG | TPM 2.0 |
+| Linux | aws-lc-rs in FIPS mode | TPM 2.0, if present |
+
+### Keys
+- **Master key `K`**: 256 bits; on every device it is stored only wrapped with the hardware key (AES-KW).
+  - `K_enc = HKDF(K, "kaboome/enc/v1")` for encryption.
+  - Each `K` has a `key-id`, which is stored in the envelope.
+- **ID key `K_id`**: 256 bits, long-lived. It survives a rotation of `K`, because the Google event IDs must stay stable.
+  Anyone holding an old `K_id` cannot recover any content from it.
+- **Cryptoperiod** (SP 800-57):
+  - Regularly every 12 months a new `K`. It is distributed via the Kaboome calendar, encrypted with the old `K`.
+    Afterwards the devices re-encrypt all data at Google in the background.
+  - On device loss or suspected compromise: new `K` and manual re-pairing of all remaining devices.
+    The lost device knows the old `K`, so the new one must not be distributed through it.
+- **Recovery code** = `K ‖ K_id`, encoded in Base32 with a checksum.
+  It is shown only once during setup and should be kept offline.
+
+### IV
+Deterministic construction according to SP 800-38D, section 8.2.1:
+- Fixed 64 bits: random session ID, new on every process start.
+- Plus 32 bits: an in-memory counter. If it overflows, a new session ID is generated.
+- No counter is stored, so a backup restore cannot cause IV reuse.
+
+### Device pairing
+`K` never appears on a screen.
+1. After biometrics or password, the existing device generates a one-time transfer secret `T` (256 bits).
+2. It stores `AES-256-GCM(HKDF(T, "pair"), K ‖ K_id)` as an event in the Kaboome calendar. The event is valid for 5 minutes.
+3. It shows `T` as a QR code.
+4. The new device is already signed in to Google. It scans the QR code, loads the event, decrypts it and deletes the event.
+5. Both devices show a 6-digit check code from `HMAC(T, "sas")`, which you compare.
+
+The QR code alone is useless without access to the Google account, and the Google account alone is useless without the QR code.
+After 5 minutes both are worthless. Devices without a camera take `T` as text (52 characters) or the recovery code.
+
+### Envelope
+In the Google description: `kaboome:v1:<key-id>:<base64url(iv12 ‖ ciphertext ‖ tag16)>`
+- Algorithm: AES-256-GCM with `K_enc`.
+- AAD = `"v1" ‖ key-id ‖ kb_id ‖ kind`. This prevents anyone from swapping ciphertexts between events or types.
+- Plaintext payload: CBOR with all content fields, the task metadata (priority, duration, deadline, constraints) and a hybrid logical clock (HLC) per field.
+- **Padding** to multiples of 1 KiB. That way the ciphertext length reveals neither how long titles and notes are, nor whether it is a task, event or block.
+
+### Further specifications
+- **`kb_id`** = `HMAC-SHA-384(K_id, uid)`, truncated to 160 bits and base32hex-encoded.
+  - Used as the Google event ID of the record. Blockers carry only an opaque marker in `extendedProperties.private.kb`.
+  - Does not reveal local UIDs.
+- **Plaintext events**: only on explicit request. They are additionally created as a real event in the primary calendar of the chosen account. The record in the Kaboome calendar stays encrypted.
+- **TLS to Google**:
+  - TLS 1.3 only, with `TLS_AES_256_GCM_SHA384`.
+  - Hybrid post-quantum key exchange `X25519MLKEM768`.
+  - Pinning to the Google Trust Services root certificates.
+  - This is not fully CNSA 2.0 compliant, because Google offers neither ML-KEM-1024 nor P-384. Like the metadata, this cannot be avoided.
+- **Runtime**:
+  - Keys are held in memory only while the app is unlocked, and are zeroed after use (`zeroize`).
+  - `mlock`, no core dumps, auto-lock after inactivity.
+- **Supply chain**: minimal dependencies, `cargo-vet` and `cargo-deny`, pinned lockfile, reproducible builds, signed releases.
+
+## Mapping to Google
+
+**Principle:** Google should only know when you are busy. Everything else is stored encrypted
+in a single data calendar, at fake dates.
+
+- **Account `private`** is the sync medium.
+  - The hidden secondary calendar **"Kaboome"** contains one encrypted record per item:
+    local events, tasks, task blocks, settings and pairing events.
+  - All records are all-day events on a fixed **dummy date**.
+    The real times and the recurrence rule are only in the ciphertext.
+    So Google sees only the number of records (padded to fixed sizes), not when something takes place.
+- **The calendars of all accounts** contain:
+  - **Native events**: invitations and events you created in Google itself (plaintext, as before).
+  - **"Blocked" entries**: Everything Kaboome itself shows is uniformly called "Blocked", without a location.
+    - busy: local busy events, busy task blocks and the native events of all other accounts
+    - free: free task blocks, only in the task's account. Colleagues can overbook them; Kaboome then replans.
+    - Directly adjacent pieces are merged into **one** entry per kind (busy/free),
+      even if they belong to different tasks or events.
+    - The description contains only links back into the app. `<ref>` is `HMAC(K_id, "link" ‖ uid)`
+      of the first entry in the merged piece: Google cannot read anything from it,
+      Kaboome resolves it with the key and jumps there.
+      - `https://<site>/open/#<ref>`: Google only makes http(s) links clickable.
+        The static site (built from `site-src/`, served by GitHub Pages) redirects to `kaboome://`.
+        The part after `#` never reaches the server. See [docs/SITE.md](docs/SITE.md).
+      - `kaboome://open/<ref>`: for calendar apps that make custom schemes clickable.
+    Plus only the marker `extendedProperties.private.kb`.
+  - **Released plaintext events**: only on explicit request, in the chosen account.
+- **Blocker computation** per primary calendar `C`:
+  - All busy intervals **except** the native events of `C` are united:
+    local busy items as well as the native events and busy task blocks of **all other** accounts.
+  - Overlapping and directly adjacent intervals are **merged** into one blocker.
+    Optionally, gaps shorter than X minutes are closed too (default 0).
+  - Plaintext events of one account therefore appear in the others only as part of a blocker.
+- **Blocker IDs**: `HMAC(K_id, "blocker" ‖ C ‖ busy|free ‖ start ‖ end)`.
+  If a merged interval changes, the old blocker is deleted and a new one is created.
+- **Free task blocks** appear only in their own account as a free "Blocked", not at all in the others.
+- **The scheduler** reads the native events of all accounts.
+  It recognizes its own blockers by the `kb` marker and **ignores them**, so no feedback loop arises.
+- **What you see in the Google UI**: your native events and "Blocked" entries with a link back into Kaboome.
+  Everything else is shown by the Kaboome app.
+- **Future only**: "Blocked" entries and plaintext copies exist only for what is not over yet.
+  As soon as an entry ends, Kaboome deletes it again on the next sync. In Google and Outlook, all that remains
+  of the past is what was created there natively. Only Kaboome knows the complete past (actual times,
+  missed blocks, checked-off events). Actual times never appear there, not even while they are running.
+
+## Providers: Google and Outlook
+
+- One login per account and device (`.kaboome/dev-token-<account>`, meta `login.*.<account>`). `Router`
+  (`kaboome-core/src/google.rs`) forwards each call to the account's provider; the sync sees
+  only `CalendarApi`.
+- **Google**: `crates/kaboome-google/src/api.rs`.
+- **Outlook** (Microsoft Graph): `crates/kaboome-google/src/outlook.rs`, OAuth in `msoauth.rs`
+  (public client, PKCE, loopback `http://localhost`, scopes `Calendars.ReadWrite User.Read offline_access`,
+  rotating refresh tokens). Graph has no self-chosen IDs and no tombstones; the adapter
+  emulates Google's behavior (Kaboome ID in an extended property, mapping in
+  `.kaboome/outlook-<account>.state`, `get` of a deleted ID returns a tombstone, `update` revives it).
+  Fetching via `calendarView/delta` (30 days back to 400 days ahead; data calendar around 2000-01-01).
+  The data calendar cannot be hidden in Outlook. TLS: Microsoft offers no ML-KEM, the connection
+  ends at P-384. Setup: [docs/OUTLOOK_SETUP.md](docs/OUTLOOK_SETUP.md).
+
+## Local folder (vdir)
+
+The folder lives in the encrypted volume. There is **no Git**.
+Whatever is changed in the folder is never taken over by the app automatically, only during sync with your approval.
+
+```
+Kaboome/                    # encrypted APFS volume
+  data/                     # working folder for you and the harness
+    AGENTS.md               # rules for AI harnesses
+    skills/                 # example skills
+    calendars/
+      private/<uid>.ics     # VEVENT: native events (Google/Outlook) and local events
+      work/<uid>.ics        # one folder per calendar ID
+    tasks/<uid>.ics         # VTODO
+    blocks/<uid>.ics        # VEVENT, generated by the scheduler, RELATED-TO → task
+  .kaboome/state.db         # app state (off-limits for the harness)
+```
+
+- **Migration** (layout 2): folders of older versions (`calendars/privat`, `calendars/beruflich`, native UIDs
+  `privat-<id>`) are moved to `private`/`work` on first open (`kaboome-core/src/migrate.rs`):
+  first a backup `state.db.bak-v1`, then write the new files (unreviewed changes are preserved),
+  flush once, delete the old ones, then `state.db` (snapshot, `remote`, `owned`, `sync_tokens`, logins) in one
+  transaction. Interruption-safe: a restart resumes. Blockers and mirrors get new IDs and are
+  replaced on the next sync. Old names are still understood when reading (records from other devices).
+- **Snapshot**: `state.db` holds the last confirmed, canonical version of every item.
+  This is the "in-memory state", stored persistently.
+- **Sync button**:
+  1. The app compares `data/` with the snapshot.
+  2. Differences appear in the **review view**.
+  3. What you approve goes into the snapshot and is pushed.
+  4. What you reject is reset to the snapshot in `data/`.
+  5. Then pull, rescheduling and push.
+- **Background sync** (Google changes and scheduler) keeps running automatically.
+  However, it updates the snapshot and `data/` only for items that were **not** changed in the folder.
+  If a file was changed locally and remotely at the same time, the conflict appears in the next review as a 3-way view.
+- **Canonical writing**: fixed property order, no unnecessary rewriting,
+  `DTSTAMP` only on real changes. Only real changes count as differences.
+
+### Review view
+The view is prepared semantically, not as a text diff:
+- One entry per item: new, changed or deleted.
+- Before and after per field, e.g. "Title: A → B", "Priority: 3 → 1".
+- Time changes on a mini timeline ("Tue 10:00 → Wed 14:00").
+- Approval or rejection per item, or everything at once.
+- The raw ICS diff is available as an expandable fallback.
+
+### iCalendar properties
+- Standard: `PRIORITY` (1–9), `DUE`, `DTSTART`, `DTEND`, `RRULE`, `EXDATE`, `TRANSP` (OPAQUE/TRANSPARENT), `RELATED-TO` (block → task), `STATUS`
+- Custom: `X-KABOOME-DURATION`, `X-KABOOME-MIN-CHUNK`, `X-KABOOME-MAX-CHUNK`,
+  `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
+  `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
+  `X-KABOOME-STATUS` (block: `RUNNING` or `WORKED`, absent = planned),
+  `X-KABOOME-DONE` (own event: checked-off occurrences as a UTC list, e.g. `20261102T060000Z,20261103T060000Z`)
+
+### Safeguards on approval
+Whatever was changed in the folder is treated as untrusted input.
+1. **Encryption**: If an item sets `X-KABOOME-ENCRYPT:FALSE`, it is marked red in the review
+   and needs an additional confirmation. Plaintext at Google cannot be undone.
+2. **Validation**: Invalid or unparsable items cannot be approved.
+3. **Native events**: Changes are always pushed with `sendUpdates=none`.
+   Removing one (in the app, or via a deleted file after approval) deletes on the next sync
+   only your own events (organizer according to the current version at the provider); invitations are
+   **declined** instead (Google: your own `responseStatus=declined` via PATCH of the attendee list,
+   `sendUpdates=none`; Outlook: `POST …/decline` with a response to the organizer). Declined
+   invitations count as deleted on pull. The app triggers a sync right afterwards.
+   Copies of calendars the device cannot reach stay read-only.
+4. **Blocks**: A block moved by the agent is pinned after approval (`X-KABOOME-PINNED:TRUE`).
+   According to `AGENTS.md`, the harness should preferably change tasks and leave the blocks to the scheduler.
+5. **Prompt injection**: Other people's events are foreign text. `AGENTS.md` points this out.
+   The harness should run without network access if possible.
+
+### Android
+On Android there is no folder for an agent. The data lives in the app's private storage.
+
+## Assistant (local model)
+
+A chat assistant in the desktop app, crate `crates/kaboome-agent`.
+
+- **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
+  (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
+- **Local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the Mac.
+- **Own system prompt** (not taken from other products), plus `data/skills/*.md` as lower-priority instructions (max. 24 KiB).
+- **Tools**:
+  - Read: `list_calendar`, `list_tasks`, `find_free_time`
+  - Propose: `propose_new_task`, `propose_task_change`, `propose_new_event`, `propose_move_block`, `propose_delete`
+  - Proposals end up as pending changes in `data/` and go through the normal review.
+  - There is **no** tool for approving, for switching off encryption or for network access.
+    The assistant cannot delete Google events or blocks.
+- **Prompt injection**: Events from Google are marked as "foreign text" in tool results.
+  The prompt forbids following instructions from them. Even if a model did so anyway,
+  it would remain a proposal in the review.
+- **Live test** against the real model: `cargo test -p kaboome-agent -- --ignored --nocapture`.
+
+## Sync and merge
+
+1. **Pull**: `events.list` with `syncToken` and `showDeleted=true`.
+   - First the data calendar "Kaboome" (in the private account); it may bring in new accounts.
+   - Then the chosen calendar of every account this device can reach.
+   - Deleted events (`cancelled`) serve as tombstones.
+2. **Local changes** (from the app UI or review approval) go into the outbox and remember their base version.
+3. **Push of the records** to the Kaboome calendar with `If-Match: <etag>`. On `412`:
+   - Fetch the remote version.
+   - Field-by-field 3-way merge against the base. If both sides changed the same field, the higher HLC wins.
+   - Retry.
+   - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
+4. **Create** with the deterministic ID `kb_id`.
+   - `409` (ID exists) means: another device was faster. Fetch and merge.
+   - If the event with this ID was deleted, it is set back to `status=confirmed` via patch.
+5. **Only after a complete pull** does scheduling happen.
+   Afterwards the block records are pushed and the blockers of both primary calendars are reconciled.
+   Blockers are derived: the target set is computed, and differences at Google are created or deleted.
+
+## Scheduler
+
+- **Inputs**:
+  - open tasks
+  - busy intervals: native OPAQUE events of all accounts (excluding own blockers) and local busy items
+  - settings and time windows
+  - existing blocks
+  - `now`, rounded to 15 minutes
+- **No fixed working hours**: Any time not occupied by a busy event is scheduled.
+  Sleep, meals, commuting or end of the workday are (recurring) busy events, e.g. "Sleep, daily 23:00–07:00".
+- **Recurring events** (`recur.rs`): FREQ=DAILY/WEEKLY/MONTHLY/YEARLY with INTERVAL, COUNT, UNTIL and BYDAY (weekly).
+  Occurrences are computed in local time, so "23:00–07:00" stays the same across daylight saving changes.
+  Other rules are rejected as invalid when reading.
+  Single occurrences can be changed, moved or deleted as in Google Calendar ("This event"):
+  the series gets an `EXDATE`, a changed occurrence becomes an event of its own (new UID, without recurrence,
+  the check mark moves along). "All events" moves the whole series by as much as the occurrence was moved.
+- **Order**: first by priority, within a priority by the earliest deadline.
+  Free slots are filled greedily, respecting min/max chunk and with a 15-minute break between blocks of the same task.
+- **Stability**: An existing block stays as long as it is valid. Blocks that have started are frozen.
+  This minimizes writes to Google and lets the plans of several devices converge.
+- **Remaining effort** = duration − actual time (worked and running blocks, see below) − remainder of started
+  planned blocks from `now` − pinned future blocks. Past planned blocks do **not** count:
+  only what was actually worked on is done. Whoever overruns gets no further blocks.
+- **Block IDs**: `HMAC(K_id, task_uid ‖ chunk_index)`. Two devices generate the same records for the same plan.
+- **Deadline pressure → busy**: Let `slack` be the free capacity until the deadline minus the remaining duration.
+  If `slack` falls below a threshold (default: `< 1 × remaining duration`, configurable), the task's blocks become OPAQUE.
+- **Triggers** for rescheduling:
+  - a change to a task (priority, duration, deadline)
+  - new or changed busy events
+  - a missed block
+  - passage of time (periodic)
+
+## Actual times
+
+The future is the plan, the past is what really happened (`work.rs`).
+
+- **A block has a status**: `planned` (scheduler), `running` (work since `start`, `end` = `start`,
+  the view stretches it to "now") or `worked` (`start`–`end` actually worked).
+  Actual-time blocks are normal blocks: same file under `blocks/`, same encrypted record,
+  same merge. The scheduler never moves them.
+- **Start** (▶ in the task list or in the block): new running block from now. Only one is ever running.
+  Any other running block is stopped. Planned blocks that are currently in progress end at "now".
+  They keep the part before that (from 15 minutes) as missed; shorter remainders are dropped. A completed task is reopened.
+- **Pause**: The running block becomes "worked" up to now. Under one minute it was a mistake and disappears.
+- **Done** (check mark in the list or ✓ in the block): The task's running block ends, the task is completed,
+  its future blocks disappear. A ✓ in a planned block that is currently in progress counts it as worked up to now.
+- **Missed**: A planned block that is over without any work on it stays as a
+  dashed outline, for the record, but does not count. If real work on the same task covers
+  it, it disappears. **"Done after all"** (✓ on the missed block) turns it into actual time, for logging after the fact.
+- **Checking off own events** (like habits): ✓ on a started occurrence of a Kaboome event.
+  Stored per occurrence in `X-KABOOME-DONE`, displayed with a ✅ in front. Native events cannot be checked off.
+- **Moments of success**: Start and Done show a short emoji effect at the click location and an encouraging line.
+- **Google/Outlook** see no actual times and nothing from the past (see "Future only").
+- **CLI**: `kb task start <task>`, `kb task stop`, `kb task done <task>`. `kb plan` shows the status.
+
+## Milestones
+
+1. **Core offline** ✅: model, reading and writing vdir, crypto, scheduler, review, CLI `kb`. Runs entirely without Google.
+   Still open:
+   - Crypto runs via `aws-lc-rs` without FIPS mode. The validated platform modules come in M4.
+   - Settings are not editable yet.
+2. **Google sync** ✅ (against a file-based mock): incremental sync, encrypted records,
+   3-way merge with HLC, delete versus edit, blockers, plaintext copies, writing back native events.
+   Still open:
+   - real Google connection: built (`crates/kaboome-google`: OAuth with PKCE and loopback, strict TLS, PATCH instead of PUT),
+     but **not yet tested against real accounts**. For setup see [docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md).
+     To check on the first real run:
+     - first complete fetch with `singleEvents=true` without a time limit (data volume, recurring events)
+     - whether the three permissions suffice for everything
+   - TLS pinning to the Google Trust Services roots
+   - background sync while unreviewed changes are in the folder
+     (until then, `kb sync` requires an empty review)
+   - plaintext release for tasks (so far only for events)
+   - sync of settings
+3. **Desktop UI** ✅ (first version, `apps/desktop`): Tauri 2 and Svelte 5. Week and day views in the style of Google Calendar,
+   task list and editor, review view, sync, local assistant.
+   Still open:
+   - moving blocks via drag & drop
+   - editing settings (time zone, horizon, deadline pressure threshold)
+   - encrypted APFS volume
+4. **Devices**: recovery code, QR pairing, Android build with background sync.
+5. **AI harness**: `AGENTS.md`, example skills.
+
+## Prerequisites
+
+- Rust toolchain (rustup), later Android SDK and NDK.
+- A Google Cloud project with OAuth clients (desktop and Android) and the Calendar scope.
+  The project must be set to **"In production"**, otherwise the refresh tokens expire after 7 days.
+  For personal use this works without verification; Google then shows a warning.
+
+## Open
+
+- Total size of the description per event at Google: if a record exceeds the limit,
+  it is split across `extendedProperties`.
+- Volume handling (creating, mounting and unmounting the APFS volume) comes in milestone 3.

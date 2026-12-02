@@ -1,0 +1,12 @@
+//! Real Google Calendar backend: strict TLS, OAuth (PKCE, loopback) and the
+//! `CalendarApi` implementation. The core only sees the trait.
+
+pub mod api;
+pub mod device;
+pub mod http;
+pub mod msoauth;
+pub mod oauth;
+pub mod outlook;
+
+pub use api::{GoogleCalendar, Session};
+pub use oauth::Client;

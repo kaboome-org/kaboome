@@ -1,0 +1,48 @@
+# Builds the website from site-src/ and brand/ and publishes it on the gh-pages
+# branch, which GitHub Pages serves (Settings → Pages → Deploy from a branch →
+# gh-pages, root). The built site/ is never committed to main.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site-src/**"
+      - "brand/logo.svg"
+      - "brand/social-template.svg"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the SVG renderer for the link preview
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends librsvg2-bin fonts-dejavu-core
+      - name: Build
+        run: python3 site-src/build.py
+      - name: Publish to gh-pages
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          git fetch origin gh-pages
+          git worktree add pages origin/gh-pages
+          cd pages
+          git rm -rq --ignore-unmatch .
+          cp -R ../site/. .
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing changed."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Publish website from ${SHA}"
+          git push origin HEAD:gh-pages

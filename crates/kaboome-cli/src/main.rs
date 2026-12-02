@@ -1,0 +1,762 @@
+//! `kb` — Kaboome command line.
+
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use jiff::civil::DateTime;
+use jiff::{SignedDuration, Timestamp};
+use kaboome_core::accounts::Provider;
+use kaboome_core::crypto::{AwsLc, MasterKeys};
+use kaboome_core::diff;
+use kaboome_core::google::{Cal, CalendarApi, RemoteEvent};
+use kaboome_core::keystore::Keystore;
+use kaboome_core::model::{Account, BlockStatus, Item, Task};
+use kaboome_core::schedule::BusySources;
+use kaboome_core::vault::{Change, Vault};
+use lexopt::prelude::*;
+
+const HELP: &str = "\
+kb – Kaboome
+
+Usage: kb [--dir <folder>] <command> …
+
+Commands:
+  init [--mock-google <file>] [--join]
+                               Create a new Kaboome folder. Without --join a new key is
+                               generated; with --join the recovery code of an existing
+                               device is read from stdin (second device)
+  sync [--now <time>]          Check the review, sync with Google, schedule, upload
+  status                       Show pending changes in data/ (review)
+  approve <id>… | --all        Approve changes (interactive only)
+          [--allow-plaintext]  also allow approvals that send plain text
+  reject <id>… | --all         Discard changes, data/ is reset
+  task add <title> --duration <duration> [--prio 1-9] [--due <time>] [--earliest <time>]
+           [--account <account>]
+           [--min-chunk <duration>] [--max-chunk <duration>] [--plaintext]
+                               Create a task as a pending change in data/tasks/
+  task start <task>            Start working on a task now (stops whatever else is running)
+  task stop                    Pause work: the time until now counts as worked
+  task done <task>             Check off a task (stops its running work)
+                               <task>: UID or unique start of the title
+  schedule [--now <time>]      Schedule tasks (based on the approved state)
+  plan                         Show scheduled blocks
+  blockers [--now <time>]      Compute the busy blockers Google would see
+
+Accounts (calendars): `private` is required and holds the data calendar, plus any
+number of others, each Google or Outlook. <account> is the ID from `kb account list`.
+  account list                 Show accounts with provider and sign-in status
+  account add <name> [--provider google|outlook]
+                               Create an account (default: google); prints its ID
+  account rename <account> <name>
+  account provider <account> google|outlook
+                               Change the provider (signed out only)
+  account remove <account>     Sign out, remove Kaboome's entries there; the account's
+                               own events/tasks move to `private`
+  account login <account>      Sign in in the browser (once per account and device)
+  account logout <account>     Sign out; Kaboome's “Blocked” entries in that calendar are removed
+  account calendars <account>  Show the calendars of the sign-in (● = in use)
+  account use <account> <calendar-id>|primary
+                               Use another calendar of the sign-in
+  account show                 Show what Kaboome itself has created in the calendars
+
+Google / Outlook:
+  google setup <client-file>   Use your own Google client (client JSON of the desktop app)
+  $KABOOME_OUTLOOK_CLIENT      Microsoft app registration for the CLI: client ID or
+                               JSON file with client_id and tenant
+  google login|logout|calendars|use|show|status …
+                               same as `account …` (older spelling)
+  links [<https-address>]      Address of the redirect page for links in “Blocked” entries
+
+Mock Google (to try things out without real accounts):
+  mock show                    Show what Google has stored
+  mock invite --account <a> --title <t> --start <time> --end <time> [--location <place>]
+                               Simulate an invitation as if it came from someone else
+  mock cancel --account <a> <id>
+                               Cancel an invitation
+
+Folder: --dir, else $KABOOME_DIR, else the current directory.
+Duration: 90m, 2h, 1h30m.  Time: 2026-11-05T17:00 (local) or 2026-11-05T16:00:00Z.
+";
+
+fn main() -> ExitCode {
+    kaboome_core::i18n::set_lang(kaboome_core::i18n::Lang::from_env());
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+fn run() -> Res<()> {
+    let mut parser = lexopt::Parser::from_env();
+    let mut dir: Option<PathBuf> = std::env::var_os("KABOOME_DIR").map(PathBuf::from);
+    let cmd = loop {
+        match parser.next()? {
+            Some(Long("dir")) => dir = Some(parser.value()?.into()),
+            Some(Short('h') | Long("help")) | None => {
+                print!("{HELP}");
+                return Ok(());
+            }
+            Some(Value(v)) => break v.string()?,
+            Some(other) => return Err(other.unexpected().into()),
+        }
+    };
+    let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+
+    match cmd.as_str() {
+        "init" => init(&mut parser, &dir),
+        "sync" => {
+            let mut v = Vault::open(&dir)?;
+            let now = now_arg(&mut parser, &v)?;
+            sync(&mut v, now)
+        }
+        "mock" => mock(&mut parser, &Vault::open(&dir)?),
+        "google" | "account" => google(&mut parser, &mut Vault::open(&dir)?),
+        "links" => {
+            let mut v = Vault::open(&dir)?;
+            if let Some(arg) = parser.next()? {
+                let Value(url) = arg else { return Err(arg.unexpected().into()) };
+                let url = url.string()?.trim().trim_end_matches('/').to_owned();
+                // http only for a local test server, everything else must be https.
+                let local = url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:");
+                if !(url.starts_with("https://") || local) || url.contains(['#', '?', ' ']) {
+                    return Err("Address: https://… (or http://127.0.0.1:<port> for testing), without # or ?".into());
+                }
+                v.update_settings(|s| s.link_base = url)?;
+            }
+            println!("Links in “Blocked” entries: {}/open/#…", v.settings().link_base);
+            if v.settings().link_base == kaboome_core::schedule::DEFAULT_LINK_BASE {
+                println!("(Default: the project page. Set your own page with: kb links https://…)");
+            }
+            Ok(())
+        }
+        "status" => status(&Vault::open(&dir)?),
+        "approve" => {
+            let (keys, all, allow_plaintext) = keys_args(&mut parser, true)?;
+            approve(&mut Vault::open(&dir)?, keys, all, allow_plaintext)
+        }
+        "reject" => {
+            let (keys, all, _) = keys_args(&mut parser, false)?;
+            let mut v = Vault::open(&dir)?;
+            let keys = resolve_keys(&v, keys, all)?;
+            v.reject(&keys)?;
+            println!("{} change(s) discarded.", keys.len());
+            Ok(())
+        }
+        "task" => match parser.value()?.string()?.as_str() {
+            "add" => task_add(&mut parser, &Vault::open(&dir)?),
+            "start" => {
+                let mut v = Vault::open(&dir)?;
+                let task = find_task(&v, &parser.value()?.string()?)?;
+                let b = v.start_work(&task.uid, Timestamp::now())?;
+                println!("▶ {} running since {}", task.summary, b.start.to_zoned(v.tz().clone()).strftime("%H:%M"));
+                Ok(())
+            }
+            "stop" => {
+                let mut v = Vault::open(&dir)?;
+                match v.stop_work(Timestamp::now())? {
+                    Some(b) => println!("⏸ {}: {} worked", b.summary, diff::dur(b.end.duration_since(b.start))),
+                    None => println!("Nothing was running (or for less than a minute)."),
+                }
+                Ok(())
+            }
+            "done" => {
+                let mut v = Vault::open(&dir)?;
+                let task = find_task(&v, &parser.value()?.string()?)?;
+                let worked = v.finish_task(&task.uid, None, Timestamp::now())?;
+                println!("✅ {} done, {} worked", task.summary, diff::dur(worked));
+                Ok(())
+            }
+            other => Err(format!("unknown command: task {other}").into()),
+        },
+        "schedule" => {
+            let now = now_arg(&mut parser, &Vault::open(&dir)?)?;
+            run_schedule(&mut Vault::open(&dir)?, now)
+        }
+        "plan" => plan(&Vault::open(&dir)?),
+        "blockers" => {
+            let v = Vault::open(&dir)?;
+            let now = now_arg(&mut parser, &v)?;
+            blockers(&v, now)
+        }
+        other => Err(format!("unknown command {other:?} (kb --help)").into()),
+    }
+}
+
+fn init(p: &mut lexopt::Parser, dir: &std::path::Path) -> Res<()> {
+    let (mut google, mut join) = (None, false);
+    while let Some(arg) = p.next()? {
+        match arg {
+            Long("mock-google") => google = Some(PathBuf::from(p.value()?)),
+            Long("join") => join = true,
+            other => return Err(other.unexpected().into()),
+        }
+    }
+    let google = google.map(std::path::absolute).transpose()?;
+
+    // Read or create the key first, so a typo does not leave a half-initialized folder.
+    let keys = if join {
+        eprint!("Recovery code of the existing device: ");
+        let mut code = zeroize::Zeroizing::new(String::new());
+        std::io::stdin().lock().read_line(&mut code)?;
+        MasterKeys::from_recovery_code(&AwsLc, &code)?
+    } else {
+        MasterKeys::generate(&AwsLc)?
+    };
+    let v = Vault::init(dir)?;
+    if let Some(g) = &google {
+        v.set_meta("google", format!("mock:{}", g.display()).as_bytes())?;
+    }
+    keystore(&v).store(&AwsLc, &keys)?;
+
+    println!("Kaboome folder created: {}", dir.display());
+    println!("Working folder for you and the harness: {}", dir.join("data").display());
+    match &google {
+        Some(g) => println!("Google: Mock in {}", g.display()),
+        None => println!("Set up Google: kb google setup <client-file>, then kb account login private"),
+    }
+    if !join {
+        println!();
+        println!("RECOVERY CODE – shown only once, keep it offline (printout, safe):");
+        println!();
+        println!("  {}", *keys.recovery_code(&AwsLc));
+        println!();
+        println!("Without this code the data at Google cannot be read anymore once all devices are lost.");
+    }
+    println!();
+    println!("⚠ Development mode: the key is stored in .kaboome/dev-keys instead of the keychain.");
+    Ok(())
+}
+
+use kaboome_google::device::{backend, keystore};
+
+fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
+    match p.value()?.string()?.as_str() {
+        "setup" => {
+            let path = std::path::absolute(PathBuf::from(p.value()?))?;
+            // Validates the file without printing anything from it.
+            kaboome_google::Client::load(&path)?;
+            let was_mock = v.meta("google")?.is_some_and(|c| c.starts_with(b"mock:"));
+            v.set_meta("google", format!("oauth:{}", path.display()).as_bytes())?;
+            if was_mock {
+                v.reset_sync_state()?;
+                println!("Switched from the mock to Google. The next sync reconciles everything from scratch.");
+            }
+            println!("Client file checked. Now sign in: kb account login private (and other accounts)");
+            Ok(())
+        }
+        "list" | "status" => {
+            let cfg = v.meta("google")?.map(|c| String::from_utf8_lossy(&c).into_owned()).unwrap_or_default();
+            if cfg.starts_with("mock:") {
+                println!("Backend: Mock");
+            }
+            for info in v.accounts()? {
+                let a = info.id;
+                let login = kaboome_google::device::email(v, a)?;
+                let cal = kaboome_google::device::calendar_name(v, a)?.filter(|n| !n.is_empty());
+                println!(
+                    "  {:<16} {:<20} {:<8} {}{}",
+                    a.as_str(),
+                    v.account_label(a),
+                    info.provider.as_str(),
+                    login.unwrap_or_else(|| "not signed in".into()),
+                    cal.map(|c| format!(" – “{c}”")).unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        "add" => {
+            let name = p.value()?.string()?;
+            let mut provider = Provider::Google;
+            while let Some(arg) = p.next()? {
+                match arg {
+                    Long("provider") => {
+                        provider = Provider::parse(&p.value()?.string()?).ok_or("--provider google|outlook")?
+                    }
+                    other => return Err(other.unexpected().into()),
+                }
+            }
+            let id = kaboome_google::device::add_account(v, &name, provider)?;
+            println!("Account {id} ({}) created. Sign in: kb account login {id}", provider.as_str());
+            Ok(())
+        }
+        "rename" => {
+            let account = account_arg(p)?;
+            let name = p.value()?.string()?;
+            v.update_account(account, Some(&name), None)?;
+            println!("{account} is now called “{name}”.");
+            Ok(())
+        }
+        "provider" => {
+            let account = account_arg(p)?;
+            let provider = Provider::parse(&p.value()?.string()?).ok_or("Provider: google or outlook")?;
+            kaboome_google::device::set_provider(v, account, provider)?;
+            println!("{account} now uses {}.", provider.as_str());
+            Ok(())
+        }
+        "remove" => {
+            let account = account_arg(p)?;
+            if let Some(w) = kaboome_google::device::remove_account(v, account)? {
+                println!("Kaboome's entries in the calendar could not be removed: {w}");
+            }
+            println!("{account} removed.");
+            Ok(())
+        }
+        "login" => {
+            let account = account_arg(p)?;
+            let client = kaboome_google::device::login_client(v, account)?;
+            println!(
+                "The browser opens. Please sign in with the account for “{}” and allow all permissions.",
+                v.account_label(account)
+            );
+            let open = |url: &str| std::process::Command::new("open").arg(url).status().is_ok_and(|s| s.success());
+            let token = kaboome_google::device::browser_login(&client, None, &open)?;
+            let email = kaboome_google::device::finish_login(v, client, account, token)?;
+            println!("Signed in as {email} ({account}).");
+            Ok(())
+        }
+        "logout" => {
+            let account = account_arg(p)?;
+            if let Some(w) = kaboome_google::device::logout(v, account)? {
+                println!("Kaboome's entries in the calendar could not be removed: {w}");
+            }
+            println!("{account} signed out.");
+            Ok(())
+        }
+        "calendars" => {
+            let account = account_arg(p)?;
+            let current = kaboome_google::device::calendar(v, account)?;
+            for c in kaboome_google::device::calendars(v, account)? {
+                let used = match &current {
+                    None => c.primary,
+                    Some(id) => *id == c.id,
+                };
+                println!(
+                    "{} {:<40} {}{}",
+                    if used { "●" } else { " " },
+                    c.id,
+                    c.name,
+                    if c.primary { " (primary)" } else { "" }
+                );
+            }
+            Ok(())
+        }
+        "use" => {
+            let account = account_arg(p)?;
+            let id = p.value()?.string()?;
+            let choice = kaboome_google::device::calendars(v, account)?
+                .into_iter()
+                .find(|c| c.id == id || (id == "primary" && c.primary))
+                .ok_or_else(|| format!("Calendar {id:?} not found: kb account calendars {account}"))?;
+            kaboome_google::device::set_calendar(v, account, &choice)?;
+            println!(
+                "{} now uses “{}”. Its events arrive with the next kb sync.",
+                account.as_str(),
+                choice.name
+            );
+            Ok(())
+        }
+        "show" => {
+            // Only Kaboome's own events; native events are not printed.
+            let mut api = backend(v)?;
+            let cals = std::iter::once(Cal::Data).chain(v.accounts()?.into_iter().map(|i| Cal::Primary(i.id)));
+            for cal in cals {
+                if !api.connected(cal.account()) {
+                    continue;
+                }
+                let events: Vec<_> = api.list(cal, None)?.events.into_iter().filter(|e| !e.cancelled).collect();
+                let own: Vec<_> = events.iter().filter(|e| e.marker().is_some()).collect();
+                println!("── {} ── {} events, {} of them from Kaboome", cal.key(), events.len(), own.len());
+                for e in own {
+                    let desc = if e.description.len() > 40 {
+                        format!("{}…", &e.description[..40])
+                    } else {
+                        e.description.clone()
+                    };
+                    println!(
+                        "  {:<8} {} → {}  {:<5} {:?} {}",
+                        e.marker().unwrap_or_default(),
+                        diff::local(e.start, v.tz()),
+                        diff::local(e.end, v.tz()),
+                        if e.busy { "busy" } else { "free" },
+                        e.summary,
+                        desc
+                    );
+                }
+            }
+            Ok(())
+        }
+        other => Err(format!("unknown command: account {other}").into()),
+    }
+}
+
+fn account_arg(p: &mut lexopt::Parser) -> Res<Account> {
+    let a = p.value()?.string()?;
+    Ok(Account::parse(&a).ok_or_else(|| format!("unknown account {a:?} (see kb account list)"))?)
+}
+
+fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
+    if !v.review()?.is_empty() {
+        status(v)?;
+        return Err("approve or discard the pending changes first, then run kb sync again".into());
+    }
+    let (report, plan) = kaboome_google::device::sync(v, now)?;
+    println!(
+        "Received {} · merged {} · deleted {} · uploaded {} · deleted at Google {} · conflicts resolved {}",
+        report.received, report.merged, report.removed, report.pushed, report.deleted_remote, report.retries
+    );
+    println!(
+        "In the calendar (tasks, blockers, plain text): {} written, {} removed",
+        report.owned_written, report.owned_deleted
+    );
+    for s in &report.skipped {
+        println!("⚠ not sent: {s}");
+    }
+    let names: std::collections::HashMap<String, String> =
+        v.snapshot()?.into_values().map(|i| (i.uid().to_owned(), i.summary().to_owned())).collect();
+    for r in &plan.at_risk {
+        println!(
+            "⚠ {}: {} do not fit before the deadline",
+            names.get(&r.task_uid).map_or("?", |s| s),
+            diff::dur(r.missing)
+        );
+    }
+    Ok(())
+}
+
+fn mock(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
+    let mut google = kaboome_google::device::mock(v)?;
+    match p.value()?.string()?.as_str() {
+        "show" => {
+            let cals: Vec<Cal> =
+                std::iter::once(Cal::Data).chain(v.accounts()?.into_iter().map(|i| Cal::Primary(i.id))).collect();
+            for cal in cals {
+                println!("── {} ──", cal.key());
+                let mut events: Vec<RemoteEvent> = google.events(cal).into_iter().filter(|e| !e.cancelled).collect();
+                events.sort_by_key(|e| (e.start, e.id.clone()));
+                if events.is_empty() {
+                    println!("  (empty)");
+                }
+                for e in events {
+                    let mut desc = e.description.clone();
+                    if desc.len() > 60 {
+                        desc = format!("{}… ({} characters)", &desc[..60], e.description.len());
+                    }
+                    println!(
+                        "  {} → {}  {:<5} {:?}  {}{}",
+                        diff::local(e.start, v.tz()),
+                        diff::local(e.end, v.tz()),
+                        if e.busy { "busy" } else { "free" },
+                        e.summary,
+                        if e.location.is_empty() { String::new() } else { format!("@{} ", e.location) },
+                        desc
+                    );
+                }
+            }
+            Ok(())
+        }
+        "invite" => {
+            let (mut account, mut title, mut start, mut end, mut location) = (None, None, None, None, String::new());
+            while let Some(arg) = p.next()? {
+                match arg {
+                    Long("account") => account = Account::parse(&p.value()?.string()?),
+                    Long("title") => title = Some(p.value()?.string()?),
+                    Long("start") => start = Some(parse_time(&p.value()?.string()?, v.tz())?),
+                    Long("end") => end = Some(parse_time(&p.value()?.string()?, v.tz())?),
+                    Long("location") => location = p.value()?.string()?,
+                    other => return Err(other.unexpected().into()),
+                }
+            }
+            let account = account.ok_or("--account <account> is missing")?;
+            let mut raw = [0u8; 10];
+            kaboome_core::crypto::CryptoProvider::random(&AwsLc, &mut raw)?;
+            let id = data_encoding::BASE32HEX_NOPAD.encode(&raw).to_lowercase();
+            let mut ev = RemoteEvent::new(id.clone(), start.ok_or("--start is missing")?, end.ok_or("--end is missing")?);
+            ev.summary = title.ok_or("--title is missing")?;
+            ev.location = location;
+            ev.organizer = Some("mailto:colleague@company.example".into());
+            google.insert(Cal::Primary(account), &ev)?;
+            println!("Invitation {id} created in {}. It arrives with the next kb sync.", account.as_str());
+            Ok(())
+        }
+        "cancel" => {
+            let (mut account, mut id) = (None, None);
+            while let Some(arg) = p.next()? {
+                match arg {
+                    Long("account") => account = Account::parse(&p.value()?.string()?),
+                    Value(v) => id = Some(v.string()?),
+                    other => return Err(other.unexpected().into()),
+                }
+            }
+            let cal = Cal::Primary(account.ok_or("--account is missing")?);
+            let id = id.ok_or("Event ID is missing")?;
+            let cur = google.get(cal, &id)?;
+            google.delete(cal, &id, &cur.etag)?;
+            println!("Cancelled.");
+            Ok(())
+        }
+        other => Err(format!("unknown command: mock {other}").into()),
+    }
+}
+
+fn status(v: &Vault) -> Res<()> {
+    let changes = v.review()?;
+    if changes.is_empty() {
+        println!("No pending changes.");
+        return Ok(());
+    }
+    let tz = v.tz();
+    for c in &changes {
+        match c {
+            Change::Added(item) => {
+                println!("+ NEW      {}  {}", c.key(), item.summary());
+                for f in diff::fields(item, tz) {
+                    println!("      {:<13} {}", f.label, f.value);
+                }
+            }
+            Change::Modified { before, after } => {
+                println!("~ CHANGED  {}  {}", c.key(), after.summary());
+                for f in diff::changes(before, after, tz) {
+                    println!("      {:<13} {}  →  {}", f.label, f.before, f.after);
+                }
+            }
+            Change::Deleted(item) => println!("- DELETED  {}  {}", c.key(), item.summary()),
+            Change::Invalid { path, error, .. } => println!("! INVALID  {path}: {error}"),
+        }
+        if c.exposes_plaintext() {
+            println!("      ⚠ Approving sends the content to Google in PLAIN TEXT (--allow-plaintext required)");
+        }
+        println!();
+    }
+    println!("{} pending change(s). Approve: kb approve <id>  ·  Discard: kb reject <id>", changes.len());
+    Ok(())
+}
+
+fn approve(v: &mut Vault, keys: Vec<String>, all: bool, allow_plaintext: bool) -> Res<()> {
+    let keys = resolve_keys(v, keys, all)?;
+    // Approval is a human decision. A harness calling `kb` has no terminal.
+    // TODO(M4): replace with OS authentication (Touch ID / password).
+    if !std::io::stdin().is_terminal() {
+        return Err("Approvals only work interactively in a terminal (or later in the app)".into());
+    }
+    let plaintext = if allow_plaintext { " – including PLAIN TEXT to Google" } else { "" };
+    print!("Approve {} change(s){plaintext}? [y/N] ", keys.len());
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    if !matches!(answer.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes") {
+        println!("Cancelled.");
+        return Ok(());
+    }
+    v.approve(&keys, allow_plaintext)?;
+    println!("{} change(s) approved.", keys.len());
+    Ok(())
+}
+
+fn resolve_keys(v: &Vault, keys: Vec<String>, all: bool) -> Res<Vec<String>> {
+    if all {
+        return Ok(v.review()?.iter().map(|c| c.key().to_owned()).collect());
+    }
+    if keys.is_empty() {
+        return Err("which change? Give IDs or --all (see kb status)".into());
+    }
+    Ok(keys)
+}
+
+fn keys_args(p: &mut lexopt::Parser, plaintext_flag: bool) -> Res<(Vec<String>, bool, bool)> {
+    let (mut keys, mut all, mut plain) = (Vec::new(), false, false);
+    while let Some(arg) = p.next()? {
+        match arg {
+            Long("all") => all = true,
+            Long("allow-plaintext") if plaintext_flag => plain = true,
+            Value(v) => keys.push(v.string()?),
+            other => return Err(other.unexpected().into()),
+        }
+    }
+    Ok((keys, all, plain))
+}
+
+fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
+    let tz = v.tz();
+    let mut title: Option<String> = None;
+    let mut t = Task {
+        uid: Vault::new_uid(&AwsLc)?,
+        account: Account::PRIVATE,
+        summary: String::new(),
+        description: String::new(),
+        priority: 0,
+        duration: SignedDuration::ZERO,
+        min_chunk: SignedDuration::from_mins(30),
+        max_chunk: SignedDuration::from_hours(2),
+        earliest: None,
+        due: None,
+        done: false,
+        encrypt: true,
+    };
+    while let Some(arg) = p.next()? {
+        match arg {
+            Long("duration") => t.duration = parse_dur(&p.value()?.string()?)?,
+            Long("prio") => {
+                t.priority = p.value()?.parse().ok().filter(|n| (1..=9).contains(n)).ok_or("--prio must be 1–9")?
+            }
+            Long("due") => t.due = Some(parse_time(&p.value()?.string()?, tz)?),
+            Long("earliest") => t.earliest = Some(parse_time(&p.value()?.string()?, tz)?),
+            Long("account") => {
+                let a = p.value()?.string()?;
+                t.account = Account::parse(&a).ok_or_else(|| format!("unknown account {a:?}"))?
+            }
+            Long("min-chunk") => t.min_chunk = parse_dur(&p.value()?.string()?)?,
+            Long("max-chunk") => t.max_chunk = parse_dur(&p.value()?.string()?)?,
+            Long("plaintext") => t.encrypt = false,
+            Value(val) if title.is_none() => title = Some(val.string()?),
+            other => return Err(other.unexpected().into()),
+        }
+    }
+    t.summary = title.ok_or("Title is missing")?;
+    if t.duration <= SignedDuration::ZERO {
+        return Err("--duration is missing".into());
+    }
+    if t.min_chunk > t.max_chunk {
+        return Err("--min-chunk must not be larger than --max-chunk".into());
+    }
+    let item = Item::Task(t);
+    v.propose(&item)?;
+    println!("Created: data/{}  (pending until you approve it)", item.rel_path());
+    Ok(())
+}
+
+fn run_schedule(v: &mut Vault, now: Timestamp) -> Res<()> {
+    let (plan, skipped) = v.replan(now)?;
+    let tasks: Vec<Task> =
+        v.snapshot()?.into_values().filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None }).collect();
+
+    print_blocks(v, plan.blocks.iter().filter(|b| b.end > now));
+    for r in &plan.at_risk {
+        let name = tasks.iter().find(|t| t.uid == r.task_uid).map_or("?", |t| t.summary.as_str());
+        println!("⚠ {name}: {} do not fit before the deadline", diff::dur(r.missing));
+    }
+    if !skipped.is_empty() {
+        println!("Not touched because data/ still has unreviewed changes: {}", skipped.join(", "));
+    }
+    Ok(())
+}
+
+fn plan(v: &Vault) -> Res<()> {
+    let snapshot = v.snapshot()?;
+    let mut blocks: Vec<_> =
+        snapshot.values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).collect();
+    blocks.sort_by_key(|b| b.start);
+    print_blocks(v, blocks.into_iter());
+    Ok(())
+}
+
+/// A task by UID, or by the start of its title if exactly one open task has it.
+fn find_task(v: &Vault, query: &str) -> Res<Task> {
+    let tasks: Vec<Task> =
+        v.snapshot()?.into_values().filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None }).collect();
+    if let Some(t) = tasks.iter().find(|t| t.uid == query) {
+        return Ok(t.clone());
+    }
+    let q = query.to_lowercase();
+    let hits: Vec<&Task> = tasks.iter().filter(|t| !t.done && t.summary.to_lowercase().starts_with(&q)).collect();
+    match hits.as_slice() {
+        [t] => Ok((*t).clone()),
+        [] => Err(format!("no open task {query:?}").into()),
+        _ => Err(format!("{query:?} is ambiguous: {}", hits.iter().map(|t| t.summary.as_str()).collect::<Vec<_>>().join(", ")).into()),
+    }
+}
+
+fn print_blocks<'a>(v: &Vault, blocks: impl Iterator<Item = &'a kaboome_core::model::Block>) {
+    let tz = v.tz();
+    let mut day = None;
+    let mut any = false;
+    for b in blocks {
+        any = true;
+        let z = b.start.to_zoned(tz.clone());
+        if day != Some(z.date()) {
+            day = Some(z.date());
+            println!("{}", diff::day_heading(b.start, tz));
+        }
+        let now = Timestamp::now();
+        let state = match b.status {
+            BlockStatus::Running => "running",
+            BlockStatus::Worked => "✅",
+            BlockStatus::Planned if b.is_missed(now) => "missed",
+            BlockStatus::Planned if b.transp == kaboome_core::model::Transp::Busy => "busy",
+            BlockStatus::Planned => "free",
+        };
+        let pin = if b.pinned { " 📌" } else { "" };
+        println!(
+            "  {}–{}  {:<8}  {}{pin}",
+            z.strftime("%H:%M"),
+            b.span(now).1.to_zoned(tz.clone()).strftime("%H:%M"),
+            state,
+            b.summary
+        );
+    }
+    if !any {
+        println!("No blocks scheduled.");
+    }
+}
+
+fn blockers(v: &Vault, now: Timestamp) -> Res<()> {
+    let snapshot = v.snapshot()?;
+    let horizon = SignedDuration::from_hours(24 * v.settings().horizon_days as i64);
+    let sources = BusySources::collect(snapshot.values(), v.tz(), now - SignedDuration::from_hours(24), now + horizon);
+    let gap = SignedDuration::from_mins(v.settings().blocker_merge_gap_mins as i64);
+    for account in v.accounts()?.into_iter().map(|i| i.id) {
+        println!("{account} – the calendar only sees these busy blocks (in addition to its own events):");
+        let list: Vec<_> = sources.blockers(account, gap).into_iter().filter(|(_, e)| *e > now).collect();
+        if list.is_empty() {
+            println!("  none");
+        }
+        for (s, e) in list {
+            println!("  {}  →  {}", diff::local(s, v.tz()), diff::local(e, v.tz()));
+        }
+    }
+    Ok(())
+}
+
+fn now_arg(p: &mut lexopt::Parser, v: &Vault) -> Res<Timestamp> {
+    let mut now = Timestamp::now();
+    while let Some(arg) = p.next()? {
+        match arg {
+            Long("now") => now = parse_time(&p.value()?.string()?, v.tz())?,
+            other => return Err(other.unexpected().into()),
+        }
+    }
+    Ok(now)
+}
+
+fn parse_time(s: &str, tz: &jiff::tz::TimeZone) -> Res<Timestamp> {
+    if let Ok(t) = s.parse::<Timestamp>() {
+        return Ok(t);
+    }
+    let dt: DateTime = s.parse().map_err(|_| format!("invalid time {s:?} (e.g. 2026-11-05T17:00)"))?;
+    Ok(dt.to_zoned(tz.clone())?.timestamp())
+}
+
+fn parse_dur(s: &str) -> Res<SignedDuration> {
+    let mut mins: i64 = 0;
+    let mut num = String::new();
+    for ch in s.trim().chars() {
+        match ch {
+            '0'..='9' => num.push(ch),
+            'h' | 'm' if !num.is_empty() => {
+                let n: i64 = num.parse()?;
+                mins += if ch == 'h' { n * 60 } else { n };
+                num.clear();
+            }
+            _ => return Err(format!("invalid duration {s:?} (e.g. 90m, 2h, 1h30m)").into()),
+        }
+    }
+    if !num.is_empty() || mins <= 0 {
+        return Err(format!("invalid duration {s:?} (e.g. 90m, 2h, 1h30m)").into());
+    }
+    Ok(SignedDuration::from_mins(mins))
+}

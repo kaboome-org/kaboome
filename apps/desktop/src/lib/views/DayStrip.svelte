@@ -1,0 +1,981 @@
+<script lang="ts">
+  // Columns of days with a time grid, like Google Calendar's day/3-day/week views.
+  // Scrolls sideways through days (buffer on both sides), snaps to whole days.
+  // Entries can be moved and resized: mouse drag (bottom edge resizes), or on
+  // touch a long press first (then a handle appears for resizing).
+  import { onMount } from "svelte";
+  import type { CalItem } from "../api";
+  import { t, tn } from "../i18n/index.svelte";
+  import { accountLabel, accountStyle } from "../accounts.svelte";
+  import { addDays, fmtDayMonth, fmtRange, fmtTime, fmtWeekday, sameDay, startOfDay } from "../dates";
+  import { STRIP_BUFFER } from "./strip";
+  import type { ViewProps } from "./types";
+
+  let {
+    start,
+    days: count,
+    items,
+    lateTasks,
+    highlight = null,
+    onSelect,
+    onCreate,
+    onStart,
+    onReschedule,
+    onPlay,
+    onCheck,
+  }: ViewProps = $props();
+
+  const HOUR = 48;
+  const GUTTER = 64;
+  /** Narrower than this, fewer days fit and the strip shows what fits. */
+  const MIN_COL = 112;
+  /** Drag steps. */
+  const SNAP_MIN = 15;
+  const LONG_PRESS_MS = 450;
+  /** Below this height an entry shows title and start time in one line. */
+  const SHORT_PX = 31;
+  const hours = Array.from({ length: 24 }, (_, i) => i);
+
+  const days = $derived(Array.from({ length: count + 2 * STRIP_BUFFER }, (_, i) => addDays(start, i - STRIP_BUFFER)));
+
+  /** Scrolls both ways; the day header and the time labels stay in place. */
+  let scroller: HTMLDivElement;
+  let width = $state(0);
+  let now = $state(new Date());
+
+  const colW = $derived(Math.max(count > 1 ? MIN_COL : 0, (width - GUTTER) / count) || MIN_COL);
+  const visibleCount = $derived(Math.max(1, Math.min(count, Math.round((width - GUTTER) / colW))));
+  const lastVisible = $derived(addDays(start, visibleCount - 1));
+
+  onMount(() => {
+    scroller.scrollTop = HOUR * 7 - 8;
+    const t = setInterval(() => (now = new Date()), 30_000);
+    const ro = new ResizeObserver(() => (width = scroller.clientWidth));
+    ro.observe(scroller);
+    // While dragging with a finger, the page must not scroll (needs a non-passive listener).
+    const noScroll = (e: TouchEvent) => {
+      if (drag) e.preventDefault();
+    };
+    scroller.addEventListener("touchmove", noScroll, { passive: false });
+    return () => {
+      clearInterval(t);
+      ro.disconnect();
+      scroller.removeEventListener("touchmove", noScroll);
+    };
+  });
+
+  // ---- Sideways scrolling ------------------------------------------------
+  // The first visible day sits at the left edge; the buffer days are off screen.
+  // Runs right after the DOM update, before paint, so re-centering does not flicker.
+  $effect(() => {
+    const left = STRIP_BUFFER * colW;
+    void start;
+    if (scroller && Math.abs(scroller.scrollLeft - left) > 1) {
+      programmatic = true;
+      scroller.scrollLeft = left;
+    }
+  });
+
+  let programmatic = false;
+  let settleTimer = 0;
+  // Touch screens snap with CSS (smooth on phones). Trackpads and wheels keep
+  // sending momentum events, so there the strip waits until scrolling has
+  // really ended, then glides to the nearest day and only then re-centers.
+  const coarse = window.matchMedia("(pointer: coarse)").matches;
+  function onScroll() {
+    if (programmatic) {
+      programmatic = false;
+      return;
+    }
+    clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(settle, coarse ? 120 : 220);
+  }
+
+  function settle() {
+    if (drag) return;
+    const idx = Math.round(scroller.scrollLeft / colW);
+    const target = idx * colW;
+    if (!coarse && Math.abs(scroller.scrollLeft - target) > 1) {
+      scroller.scrollTo({ left: target, behavior: "smooth" });
+      return; // the smooth scroll ends in another settle()
+    }
+    if (idx !== STRIP_BUFFER && days[idx]) onStart(days[idx]);
+  }
+
+  // ---- Layout --------------------------------------------------------------
+  interface Placed {
+    item: CalItem;
+    top: number;
+    height: number;
+    left: number;
+    width: number;
+    start: Date;
+    end: Date;
+  }
+
+  /** Shortest height an entry is drawn with: a quarter hour, like Google Calendar. */
+  const MIN_MS = SNAP_MIN * 60_000;
+
+  /** End as drawn: work going on reaches up to now and grows with it. */
+  function endOf(i: CalItem): number {
+    const e = Date.parse(i.end);
+    return i.status === "running" ? Math.max(e, now.getTime()) : e;
+  }
+
+  /** Timed items with parsed times, sorted; parsed once per data change (and
+   *  per clock tick, for the growing block of the work going on). */
+  const timedItems = $derived(
+    items
+      .filter((i) => !i.all_day)
+      .map((item) => ({ item, s: Date.parse(item.start), e: endOf(item) }))
+      .sort((a, b) => a.s - b.s || b.e - a.e),
+  );
+
+  /** Timed items of one day, laid out side by side where they overlap. Entries
+   *  shorter than a quarter hour still take a quarter hour of space, so their
+   *  neighbours move aside instead of being covered. */
+  function layout(day: Date): Placed[] {
+    const d0 = startOfDay(day).getTime();
+    const d1 = addDays(startOfDay(day), 1).getTime();
+    const timed = timedItems
+      .filter((x) => x.e > d0 && x.s < d1)
+      .map((x) => ({ ...x, v: Math.max(x.e, x.s + MIN_MS) }));
+
+    const out: Placed[] = [];
+    let cluster: { x: (typeof timed)[number]; col: number }[] = [];
+    let clusterEnd = 0;
+    const flush = () => {
+      const cols = Math.max(0, ...cluster.map((c) => c.col)) + 1;
+      for (const { x, col } of cluster) {
+        const s = Math.max(x.s, d0);
+        const e = Math.min(x.v, d1);
+        out.push({
+          item: x.item,
+          top: ((s - d0) / 3_600_000) * HOUR,
+          height: Math.max(((e - s) / 3_600_000) * HOUR - 1, 6),
+          left: col / cols,
+          width: 1 / cols,
+          start: new Date(x.s),
+          end: new Date(x.e),
+        });
+      }
+      cluster = [];
+    };
+    for (const x of timed) {
+      if (cluster.length && x.s >= clusterEnd) flush();
+      const used = new Set(cluster.filter((c) => c.x.v > x.s).map((c) => c.col));
+      let col = 0;
+      while (used.has(col)) col++;
+      cluster.push({ x, col });
+      clusterEnd = Math.max(clusterEnd, x.v);
+    }
+    if (cluster.length) flush();
+    return out;
+  }
+
+  function allDay(day: Date): CalItem[] {
+    const d0 = startOfDay(day).getTime();
+    const d1 = addDays(startOfDay(day), 1).getTime();
+    return items.filter((i) => i.all_day && Date.parse(i.end) > d0 && Date.parse(i.start) < d1);
+  }
+
+  /** Per column, computed once per change of days or data (not per render). */
+  const layouts = $derived(days.map(layout));
+  const allDays = $derived(days.map(allDay));
+
+  const nowTop = $derived(((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR);
+
+  const keyOf = (i: CalItem) => `${i.uid}@${i.start}`;
+  /** Task blocks (not the one growing right now), local events (of a series,
+   *  the occurrence moves alone), and Google events the user may change. */
+  const editable = (i: CalItem) =>
+    (i.kind === "block" && i.status !== "running") || (i.kind === "event" && i.editable && (!i.recurring || i.origin === "local"));
+
+  function classes(i: CalItem): string {
+    const c = ["ev", i.kind, i.busy ? "busy" : "free"];
+    if (i.status) c.push(i.status);
+    if (i.done) c.push("checked");
+    if (i.task_uid && lateTasks.has(i.task_uid) && (i.status === "planned" || i.status === "running")) c.push("late");
+    if (endOf(i) < now.getTime() && i.status !== "worked" && !i.done) c.push("past");
+    if (highlight && (i.uid === highlight || i.task_uid === highlight)) c.push("highlight");
+    if (editable(i)) c.push("editable");
+    if (drag?.moved && drag.key === keyOf(i)) c.push("dragging");
+    if (armed === i.uid) c.push("armed");
+    return c.join(" ");
+  }
+
+  /** What a screen reader (and UI automation) gets for an entry. */
+  function describe(i: CalItem, s: Date, e: Date): string {
+    const parts = [
+      i.title || t("common.untitledPlain"),
+      i.all_day ? t("strip.allDay", { day: fmtDayMonth(s) }) : fmtRange(s, e),
+      t(i.kind === "block" ? "strip.block" : i.origin === "google" ? "strip.googleEvent" : "strip.event"),
+      accountLabel(i.account),
+      t(i.busy ? "common.busy" : "common.free"),
+    ];
+    if (i.location) parts.push(t("pop.location", { location: i.location }));
+    if (i.recurring) parts.push(t("strip.recurring"));
+    if (i.pinned) parts.push(t("strip.pinned"));
+    if (i.status === "missed" || i.status === "running" || i.status === "worked") parts.push(t(`strip.${i.status}`));
+    if (i.done && i.kind === "event") parts.push(t("strip.checked"));
+    if (i.task_uid && lateTasks.has(i.task_uid)) parts.push(t("strip.late"));
+    return parts.join(", ");
+  }
+
+  // ---- Doing the work ----------------------------------------------------------
+  /** The buttons an entry carries: ▶/⏸ for task blocks still ahead or running,
+   *  ✓ to finish, confirm a missed block, or check off an own event that began. */
+  function actions(i: CalItem, s: Date): { play: "start" | "pause" | null; check: "finish" | "confirm" | "check" | "uncheck" | null } {
+    if (i.kind === "block") {
+      if (i.status === "running") return { play: "pause", check: "finish" };
+      if (i.status === "planned") return { play: "start", check: "finish" };
+      if (i.status === "missed") return { play: null, check: "confirm" };
+      return { play: null, check: null };
+    }
+    if (i.origin === "local" && s <= now) return { play: null, check: i.done ? "uncheck" : "check" };
+    return { play: null, check: null };
+  }
+
+  function act(e: MouseEvent, f: (anchor: DOMRect) => void) {
+    e.stopPropagation();
+    const box = (e.currentTarget as HTMLElement).closest(".acts")?.previousElementSibling ?? e.currentTarget;
+    f((box as HTMLElement).getBoundingClientRect());
+  }
+
+  const checkLabel = { finish: "work.finishLabel", confirm: "work.confirmLabel", check: "work.checkLabel", uncheck: "work.uncheckLabel" } as const;
+
+  // ---- Drag and drop -------------------------------------------------------
+  interface Drag {
+    item: CalItem;
+    key: string;
+    mode: "move" | "resize";
+    x0: number;
+    y0: number;
+    s0: Date;
+    e0: Date;
+    dMin: number;
+    dDay: number;
+    moved: boolean;
+  }
+  let drag = $state<Drag | null>(null);
+  const hasAllDay = $derived(allDays.some((d) => d.length > 0) || (drag?.item.all_day ?? false));
+  /** Touch: waiting for the long press. */
+  let pressing: Drag | null = null;
+  let pressTimer = 0;
+  /** Touch: UID of the entry that shows its handle after a long press (stays
+   *  with it when it moves). */
+  let armed = $state<string | null>(null);
+  let disarmedAt = 0;
+  /** The click that ends a drag or long press is not a click. */
+  let swallowClick = false;
+
+  function pointerDown(e: PointerEvent, item: CalItem) {
+    if (!editable(item) || e.button !== 0) return;
+    const d: Drag = {
+      item,
+      key: keyOf(item),
+      mode: (e.target as HTMLElement).closest(".handle") ? "resize" : "move",
+      x0: e.clientX,
+      y0: e.clientY,
+      s0: new Date(item.start),
+      e0: new Date(item.end),
+      dMin: 0,
+      dDay: 0,
+      moved: false,
+    };
+    if (e.pointerType === "mouse" || armed === item.uid) {
+      drag = d;
+      return;
+    }
+    // Touch: the finger scrolls unless it rests on the entry for a moment.
+    clearTimeout(pressTimer);
+    pressing = d;
+    pressTimer = window.setTimeout(() => {
+      if (!pressing) return;
+      armed = pressing.item.uid;
+      drag = pressing;
+      pressing = null;
+      swallowClick = true;
+      navigator.vibrate?.(15);
+    }, LONG_PRESS_MS);
+  }
+
+  function pointerMove(e: PointerEvent) {
+    if (mark) return markMove(e);
+    if (pressing) {
+      if (Math.hypot(e.clientX - pressing.x0, e.clientY - pressing.y0) > 8) {
+        clearTimeout(pressTimer);
+        pressing = null;
+      }
+      return;
+    }
+    if (!drag) return;
+    const dx = e.clientX - drag.x0;
+    const dy = e.clientY - drag.y0;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag.moved = true;
+    drag.dMin = drag.item.all_day ? 0 : Math.round(((dy / HOUR) * 60) / SNAP_MIN) * SNAP_MIN;
+    drag.dDay = drag.mode === "move" ? Math.round(dx / colW) : 0;
+  }
+
+  async function pointerUp() {
+    if (mark) return markEnd();
+    clearTimeout(pressTimer);
+    pressing = null;
+    const d = drag;
+    drag = null;
+    if (!d) return;
+    if (d.moved) swallowClick = true;
+    // Only the click belonging to this gesture is swallowed.
+    setTimeout(() => (swallowClick = false), 0);
+    if (!d.moved) return;
+    const [s, e] = preview(d);
+    if (s.getTime() !== d.s0.getTime() || e.getTime() !== d.e0.getTime()) await onReschedule(d.item, s, e);
+  }
+
+  function pointerCancel() {
+    mark = null;
+    clearTimeout(pressTimer);
+    pressing = null;
+    drag = null;
+  }
+
+  /** Touching anything but the armed entry puts its handle away. */
+  function anyPointerDown(e: PointerEvent) {
+    if (armed && !(e.target as HTMLElement).closest(`[data-uid="${CSS.escape(armed)}"]`)) {
+      armed = null;
+      disarmedAt = Date.now();
+    }
+  }
+
+  function preview(d: Drag): [Date, Date] {
+    if (d.mode === "resize") {
+      const end = new Date(d.e0.getTime() + d.dMin * 60_000);
+      const min = new Date(d.s0.getTime() + SNAP_MIN * 60_000);
+      return [d.s0, end < min ? min : end];
+    }
+    const s = addDays(d.s0, d.dDay);
+    s.setMinutes(s.getMinutes() + d.dMin);
+    const e = addDays(d.e0, d.dDay);
+    e.setMinutes(e.getMinutes() + d.dMin);
+    return [s, e];
+  }
+
+  /** Where the dragged entry would land, drawn as a ghost. */
+  const ghost = $derived.by(() => {
+    if (!drag?.moved) return null;
+    const [s, e] = preview(drag);
+    const d0 = startOfDay(s);
+    const top = ((s.getTime() - d0.getTime()) / 3_600_000) * HOUR;
+    const bottom = Math.min(((e.getTime() - d0.getTime()) / 3_600_000) * HOUR, HOUR * 24);
+    return { item: drag.item, day: d0, s, e, top, height: Math.max(bottom - top - 1, HOUR / 4 - 1) };
+  });
+
+  function click(e: MouseEvent, item: CalItem) {
+    e.stopPropagation();
+    if (swallowClick) {
+      swallowClick = false;
+      return;
+    }
+    onSelect(item, (e.currentTarget as HTMLElement).getBoundingClientRect());
+  }
+
+  /** Click on empty space: new event at that half hour. */
+  // ---- Marking a new event (mouse) -------------------------------------------
+  // Like Google Calendar: press in free time, drag over the span, release, and
+  // the editor opens for it. Touch keeps scrolling; a tap still creates one.
+  interface Mark {
+    day: Date;
+    col: HTMLElement;
+    y0: number;
+    m0: number;
+    m1: number;
+    moved: boolean;
+  }
+  let mark = $state<Mark | null>(null);
+
+  function minuteAt(col: HTMLElement, clientY: number, round: (x: number) => number): number {
+    const y = clientY - col.getBoundingClientRect().top;
+    return Math.max(0, Math.min(24 * 60, round(((y / HOUR) * 60) / SNAP_MIN) * SNAP_MIN));
+  }
+
+  function markStart(e: PointerEvent, day: Date) {
+    if (e.pointerType !== "mouse" || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest(".ev, .acts")) return;
+    const col = e.currentTarget as HTMLElement;
+    const m = minuteAt(col, e.clientY, Math.floor);
+    mark = { day, col, y0: e.clientY, m0: m, m1: m, moved: false };
+  }
+
+  /** The marked span in minutes of its day: at least one step long. */
+  function markSpan(m: Mark): [number, number] {
+    const a = Math.min(m.m0, m.m1);
+    const b = Math.max(m.m0, m.m1);
+    return [a, Math.max(b, a + SNAP_MIN)];
+  }
+
+  function markMove(e: PointerEvent) {
+    if (!mark) return;
+    if (!mark.moved && Math.abs(e.clientY - mark.y0) < 4) return;
+    mark.moved = true;
+    // The end follows the pointer, rounded to the next step below the start too.
+    mark.m1 = minuteAt(mark.col, e.clientY, e.clientY >= mark.y0 ? Math.ceil : Math.floor);
+  }
+
+  function markEnd() {
+    const m = mark;
+    mark = null;
+    if (!m?.moved) return;
+    swallowClick = true;
+    setTimeout(() => (swallowClick = false), 0);
+    const [a, b] = markSpan(m);
+    const s = startOfDay(m.day);
+    s.setMinutes(a);
+    const end = startOfDay(m.day);
+    end.setMinutes(b);
+    onCreate(s, false, end);
+  }
+
+  function create(e: MouseEvent, day: Date) {
+    // Not after a drag (the release may land on empty space) or after putting a handle away.
+    if ((e.target as HTMLElement).closest(".ev") || swallowClick || Date.now() - disarmedAt < 600) return;
+    const y = e.clientY - (e.currentTarget as HTMLElement).getBoundingClientRect().top;
+    const minutes = Math.floor(((y / HOUR) * 60) / 30) * 30;
+    const s = startOfDay(day);
+    s.setMinutes(minutes);
+    onCreate(s, false);
+  }
+</script>
+
+<svelte:window onpointermove={pointerMove} onpointerup={pointerUp} onpointercancel={pointerCancel} onpointerdowncapture={anyPointerDown} />
+
+<div
+  class="grid"
+  class:dragging={drag?.moved}
+  class:marking={mark?.moved}
+  role="region"
+  aria-label={visibleCount > 1
+    ? t("strip.rangeTo", { from: fmtDayMonth(start), to: fmtDayMonth(lastVisible) })
+    : t("strip.range", { from: fmtDayMonth(start) })}
+  style="--cols: {days.length}; --col: {colW}px; --hour: {HOUR}px"
+>
+  <div class="scroll" class:snap={coarse} bind:this={scroller} onscroll={onScroll}>
+    <div class="canvas">
+      <div class="top">
+        <div class="head">
+          <div class="gutter tz" aria-hidden="true">GMT{now.getTimezoneOffset() <= 0 ? "+" : "−"}{Math.abs(now.getTimezoneOffset() / 60)}</div>
+          <!-- Columns are keyed by position: navigating only updates their content.
+               Re-ordering 21 columns under the sticky header left WebKit with
+               half-painted frames (empty day heads, a cut-off grid). -->
+          {#each days as day, col (col)}
+            <button
+              class="dayhead"
+              class:today={sameDay(day, now)}
+              onclick={() => onCreate(startOfDay(day), true)}
+              aria-label={t("strip.dayHead", { day: fmtDayMonth(day), today: sameDay(day, now) ? t("strip.today") : "" })}
+              title={t("strip.newAllDay")}
+            >
+              <span class="wd" aria-hidden="true">{fmtWeekday(day)}</span>
+              <span class="num" aria-hidden="true">{day.getDate()}</span>
+            </button>
+          {/each}
+        </div>
+
+        {#if hasAllDay}
+          <div class="allday">
+            <div class="gutter"></div>
+            {#each days as day, col (col)}
+              <div class="adcell" role="group" aria-label={t("strip.allDayCell", { day: fmtDayMonth(day) })}>
+                {#each allDays[col] as item (keyOf(item))}
+                  <button
+                    class={classes(item)}
+                    style={accountStyle(item.account)}
+                    data-uid={item.uid}
+                    onclick={(e) => click(e, item)}
+                    onpointerdown={(e) => pointerDown(e, item)}
+                    aria-label={describe(item, new Date(item.start), new Date(item.end))}
+                  >{item.title || t("common.untitled")}</button>
+                {/each}
+                {#if ghost && ghost.item.all_day && sameDay(ghost.day, day)}
+                  <div class="ev ghost {ghost.item.kind}" style={accountStyle(ghost.item.account)} aria-hidden="true">{ghost.item.title}</div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <div class="body">
+        <div class="inner" style="height: {HOUR * 24}px">
+          <div class="gutter labels" aria-hidden="true">
+            {#each hours as h (h)}
+              {#if h > 0}<span style="top: {h * HOUR}px">{String(h).padStart(2, "0")}:00</span>{/if}
+            {/each}
+          </div>
+          {#each days as day, col (col)}
+            <!-- Mouse shortcut; keyboard users create events with "e". -->
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+            <div
+              class="col"
+              class:weekend={day.getDay() === 0 || day.getDay() === 6}
+              onclick={(e) => create(e, day)}
+              onpointerdown={(e) => markStart(e, day)}
+              role="group"
+              aria-label={tn("strip.column", layouts[col].length, { day: fmtDayMonth(day) })}
+            >
+              {#each layouts[col] as p (keyOf(p.item) + day.getTime())}
+                <!-- Short entries (under ~40 min) get one line: "Title, 10:00", like Google Calendar. -->
+                <button
+                  class={classes(p.item)}
+                  class:short={p.height < SHORT_PX}
+                  data-uid={p.item.uid}
+                  style="{accountStyle(p.item.account)}; top: {p.top}px; height: {p.height}px; left: calc({p.left * 100}% + 1px); width: calc({p.width * 100}% - 4px){p.height < SHORT_PX ? `; --h: ${p.height}px` : ''}"
+                  onclick={(e) => click(e, p.item)}
+                  onpointerdown={(e) => pointerDown(e, p.item)}
+                  title={p.item.title}
+                  aria-label={describe(p.item, p.start, p.end)}
+                >
+                  <span class="t" aria-hidden="true">
+                    {#if p.item.done}✅ {:else if p.item.status === "running"}▶ {/if}{#if p.item.kind === "block" && p.item.status === "planned"}{p.item.pinned ? "📌 " : ""}{/if}{#if p.item.encrypted && p.item.kind === "event" && p.item.origin === "local"}🔒 {/if}{#if p.item.recurring}↻ {/if}{p.item.title || t("common.untitled")}{#if p.height < SHORT_PX}<span class="at">, {fmtTime(p.start)}</span>{/if}
+                  </span>
+                  {#if p.height >= SHORT_PX}
+                    <span class="when" aria-hidden="true">{fmtTime(p.start)} – {fmtTime(p.end)}{p.item.location ? ` · ${p.item.location}` : ""}</span>
+                  {/if}
+                  {#if editable(p.item) && p.end <= addDays(startOfDay(day), 1)}
+                    <span class="handle" aria-hidden="true"></span>
+                  {/if}
+                </button>
+                {@const a = actions(p.item, p.start)}
+                {#if (a.play || a.check) && !(drag?.moved && drag.key === keyOf(p.item))}
+                  <!-- Next to the entry, not inside it: buttons cannot nest. -->
+                  <div
+                    class="acts"
+                    class:tiny={p.height < SHORT_PX}
+                    style="top: {p.top + (p.height < SHORT_PX ? 0 : 2)}px; left: calc({(p.left + p.width) * 100}% - 5px); --h: {Math.min(p.height, 22)}px"
+                  >
+                    {#if a.play}
+                      <button
+                        class="act play"
+                        class:pause={a.play === "pause"}
+                        onclick={(e) => act(e, (r) => onPlay(p.item, r))}
+                        title={a.play === "start" ? t("work.start") : t("work.pauseLabel", { title: p.item.title })}
+                        aria-label={t(a.play === "start" ? "work.startLabel" : "work.pauseLabel", { title: p.item.title })}
+                      >{a.play === "start" ? "▶" : "⏸"}</button>
+                    {/if}
+                    {#if a.check}
+                      <button
+                        class="act check"
+                        class:on={a.check === "uncheck"}
+                        onclick={(e) => act(e, (r) => onCheck(p.item, p.start, r))}
+                        aria-pressed={a.check === "uncheck" ? true : undefined}
+                        title={t(checkLabel[a.check], { title: p.item.title })}
+                        aria-label={t(checkLabel[a.check], { title: p.item.title })}
+                      >✓</button>
+                    {/if}
+                  </div>
+                {/if}
+              {/each}
+              {#if ghost && !ghost.item.all_day && sameDay(ghost.day, day)}
+                <div
+                  class="ev ghost {ghost.item.kind} {ghost.item.busy ? 'busy' : 'free'}"
+                  style="{accountStyle(ghost.item.account)}; top: {ghost.top}px; height: {ghost.height}px; left: 1px; width: calc(100% - 4px)"
+                  aria-hidden="true"
+                >
+                  <span class="t">{ghost.item.title}</span>
+                  <span class="when">{fmtTime(ghost.s)} – {fmtTime(ghost.e)}</span>
+                </div>
+              {/if}
+              {#if mark?.moved && sameDay(mark.day, day)}
+                {@const [a, b] = markSpan(mark)}
+                {@const ms = new Date(startOfDay(day).getTime() + a * 60_000)}
+                {@const me = new Date(startOfDay(day).getTime() + b * 60_000)}
+                <div class="ev ghost marked" style="top: {(a / 60) * HOUR}px; height: {((b - a) / 60) * HOUR - 1}px; left: 1px; width: calc(100% - 4px)" aria-hidden="true">
+                  <span class="t">{t("common.untitled")}</span>
+                  <span class="when">{fmtTime(ms)} – {fmtTime(me)}</span>
+                </div>
+              {/if}
+              {#if sameDay(day, now)}
+                <div class="now" style="top: {nowTop}px" aria-hidden="true"></div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .grid {
+    --gutter: 64px;
+    height: 100%;
+    min-width: 0;
+  }
+  .grid.dragging {
+    cursor: grabbing;
+  }
+  /* One scroll area for both directions; the day header stays on top, the time
+     labels on the left. */
+  .scroll {
+    height: 100%;
+    overflow: auto;
+    overscroll-behavior-x: contain;
+    scroll-padding-left: var(--gutter);
+  }
+  .scroll.snap {
+    scroll-snap-type: x mandatory;
+  }
+  .canvas {
+    width: calc(var(--gutter) + var(--cols) * var(--col));
+  }
+  .top {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    background: var(--bg);
+  }
+  .gutter {
+    position: sticky;
+    left: 0;
+    z-index: 5;
+    background: var(--bg);
+  }
+  .head,
+  .allday {
+    display: grid;
+    grid-template-columns: var(--gutter) repeat(var(--cols), var(--col));
+    border-bottom: 1px solid var(--line);
+  }
+  .tz {
+    font-size: 10px;
+    color: var(--text-soft);
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 0 8px 6px 0;
+  }
+  .dayhead {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 8px 0 6px;
+    gap: 2px;
+    border: 0;
+    background: none;
+    border-radius: 8px;
+  }
+  .dayhead:hover {
+    background: var(--bg-hover);
+  }
+  .wd {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-soft);
+    letter-spacing: 0.04em;
+  }
+  .num {
+    font-size: 24px;
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+  }
+  .today .wd {
+    color: var(--accent);
+  }
+  .today .num {
+    background: var(--accent);
+    color: var(--bg);
+  }
+  .adcell {
+    border-left: 1px solid var(--line);
+    padding: 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .adcell .ev {
+    position: static;
+    height: 22px;
+  }
+  .body {
+    position: relative;
+  }
+  .inner {
+    display: grid;
+    grid-template-columns: var(--gutter) repeat(var(--cols), var(--col));
+    position: relative;
+  }
+  .labels span {
+    position: absolute;
+    right: 8px;
+    transform: translateY(-50%);
+    font-size: 10px;
+    color: var(--text-soft);
+  }
+  /* Hour lines as a background instead of 24 elements per column (fewer
+     nodes to lay out and paint while scrolling sideways). */
+  .col {
+    position: relative;
+    cursor: cell;
+    border-left: 1px solid var(--line);
+    min-width: 0;
+    scroll-snap-align: start;
+    background-image: repeating-linear-gradient(to bottom, var(--line-soft) 0 1px, transparent 1px var(--hour));
+  }
+  .col.weekend {
+    background-color: var(--bg-soft);
+  }
+  .ev {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
+    overflow: hidden;
+    border: 0;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 12px;
+    line-height: 1.25;
+    color: #fff;
+    background: var(--acc, var(--cal-0));
+    box-shadow: 0 0 0 1px var(--bg);
+  }
+  .ev.editable {
+    cursor: grab;
+  }
+  .ev:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    z-index: 4;
+  }
+  .ev:hover {
+    filter: brightness(1.06);
+    z-index: 2;
+  }
+  .ev .t {
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  /* One line that fills the box; font shrinks with very short entries. */
+  .ev.short {
+    justify-content: center;
+    padding: 0 6px;
+    font-size: min(12px, calc(var(--h) - 1px));
+    line-height: 1.1;
+  }
+  .ev.short .at {
+    font-weight: 400;
+    opacity: 0.9;
+  }
+  .ev.short .handle {
+    height: 4px;
+  }
+  .ev .when {
+    opacity: 0.9;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .ev.event.free {
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--line);
+  }
+  .ev.block.busy {
+    background: var(--task);
+  }
+  .ev.block.free {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--task-free-bg),
+      var(--task-free-bg) 6px,
+      color-mix(in srgb, var(--task-free-bg) 85%, var(--task)) 6px,
+      color-mix(in srgb, var(--task-free-bg) 85%, var(--task)) 12px
+    );
+    color: var(--task-free-text);
+    border-left: 4px solid var(--task);
+  }
+  .ev.late {
+    outline: 2px solid var(--danger);
+    outline-offset: -2px;
+  }
+  /* Reality: worked time is solid, the work going on grows and breathes, a
+     missed plan is only an outline. */
+  .ev.block.worked {
+    background: var(--task);
+    color: #fff;
+    border-left: 4px solid color-mix(in srgb, var(--task) 70%, #000);
+  }
+  .ev.block.running {
+    background: var(--task);
+    color: #fff;
+    box-shadow:
+      0 0 0 1px var(--bg),
+      0 3px 0 -1px var(--accent);
+    animation: breathe 2.4s ease-in-out infinite;
+  }
+  .ev.block.missed {
+    background: transparent;
+    color: var(--text-soft);
+    border: 1px dashed color-mix(in srgb, var(--task) 60%, transparent);
+    box-shadow: none;
+  }
+  .ev.block.missed .t {
+    text-decoration: line-through;
+    font-weight: 400;
+  }
+  .ev.event.checked {
+    filter: saturate(0.7);
+  }
+  @keyframes breathe {
+    50% {
+      filter: brightness(1.12);
+    }
+  }
+  /* ▶ / ⏸ / ✓ at the top right of an entry. */
+  .acts {
+    position: absolute;
+    z-index: 5;
+    display: flex;
+    gap: 2px;
+    transform: translateX(-100%);
+    pointer-events: none;
+  }
+  .act {
+    pointer-events: auto;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    color: var(--text);
+    box-shadow: 0 0 0 1px var(--line);
+    transition:
+      transform 0.12s ease,
+      background 0.12s ease;
+  }
+  .acts.tiny .act {
+    width: var(--h);
+    height: var(--h);
+    font-size: calc(var(--h) * 0.55);
+  }
+  .act:hover {
+    transform: scale(1.15);
+  }
+  .act:active {
+    transform: scale(0.9);
+  }
+  .act.check:hover,
+  .act.check.on {
+    background: var(--ok);
+    color: var(--bg);
+  }
+  .act.play:hover {
+    background: var(--accent);
+    color: var(--bg);
+  }
+  /* Touch screens: a bigger target, without growing the drawing. */
+  @media (pointer: coarse) {
+    .act {
+      position: relative;
+    }
+    .act::after {
+      content: "";
+      position: absolute;
+      inset: -8px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ev.block.running {
+      animation: none;
+    }
+  }
+  .ev.past {
+    opacity: 0.55;
+  }
+  .ev.highlight {
+    z-index: 4;
+    animation: pulse 1.2s ease-in-out 3;
+  }
+  .ev.dragging {
+    opacity: 0.35;
+  }
+  .grid.marking {
+    cursor: ns-resize;
+    user-select: none;
+  }
+  .ev.ghost.marked {
+    background: var(--accent);
+    color: var(--bg);
+  }
+  .ev.ghost {
+    z-index: 7;
+    pointer-events: none;
+    box-shadow: var(--shadow);
+    opacity: 0.95;
+  }
+  .ev.armed {
+    z-index: 4;
+    box-shadow:
+      0 0 0 2px var(--bg),
+      0 0 0 4px var(--accent);
+    overflow: visible;
+  }
+  /* Bottom edge: drag to change the end. Thin for the mouse; after a long
+     press on touch it becomes a round handle like in Google Calendar. */
+  .handle {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 7px;
+    cursor: ns-resize;
+  }
+  .ev.armed .handle {
+    left: 50%;
+    bottom: -12px;
+    width: 24px;
+    height: 24px;
+    margin-left: -12px;
+    border-radius: 50%;
+    background: var(--surface);
+    border: 3px solid var(--accent);
+  }
+  @keyframes pulse {
+    50% {
+      box-shadow: 0 0 0 4px var(--accent);
+    }
+  }
+  .now {
+    position: absolute;
+    left: -1px;
+    right: 0;
+    border-top: 2px solid var(--now);
+    z-index: 3;
+    pointer-events: none;
+  }
+  .now::before {
+    content: "";
+    position: absolute;
+    left: -6px;
+    top: -7px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--now);
+  }
+</style>

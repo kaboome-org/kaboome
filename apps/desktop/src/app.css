@@ -1,0 +1,196 @@
+:root {
+  --bg: #ffffff;
+  --bg-soft: #f8fafd;
+  --bg-hover: #f1f3f4;
+  --surface: #ffffff;
+  --line: #dadce0;
+  --line-soft: #eceff1;
+  --text: #1f1f1f;
+  --text-soft: #5f6368;
+  --accent: #0b57d0;
+  --accent-soft: #d3e3fd;
+  --danger: #b3261e;
+  --danger-soft: #fce8e6;
+  --ok: #146c2e;
+  --ok-soft: #e6f4ea;
+  --warn: #8a5300;
+  --warn-soft: #fef7e0;
+  /* Calendar colours (lib/accounts.svelte.ts): 0 = private, 1 = work, then hashed. */
+  --cal-0: #039be5;
+  --cal-1: #0b8043;
+  --cal-2: #f4511e;
+  --cal-3: #7986cb;
+  --cal-4: #e67c73;
+  --cal-5: #616161;
+  --cal-6: #c0ca33;
+  --cal-7: #3f51b5;
+  --task: #8e24aa;
+  --task-free-bg: #f6ecf8;
+  --task-free-text: #5c1a70;
+  --now: #ea4335;
+  --shadow: 0 1px 2px rgb(60 64 67 / 30%), 0 2px 6px 2px rgb(60 64 67 / 15%);
+  --radius: 8px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131314;
+    --bg-soft: #1b1b1c;
+    --bg-hover: #28292a;
+    --surface: #1e1f20;
+    --line: #3c4043;
+    --line-soft: #2a2b2d;
+    --text: #e3e3e3;
+    --text-soft: #a8abaf;
+    --accent: #a8c7fa;
+    --accent-soft: #0842a0;
+    --danger: #f2b8b5;
+    --danger-soft: #601410;
+    --ok: #6dd58c;
+    --ok-soft: #0f5223;
+    --warn: #fdd663;
+    --warn-soft: #4a3800;
+    --cal-0: #4fc3f7;
+    --cal-1: #33b679;
+    --cal-2: #ff8a65;
+    --cal-3: #9fa8da;
+    --cal-4: #f28b82;
+    --cal-5: #9e9e9e;
+    --cal-6: #d4e157;
+    --cal-7: #7986cb;
+    --task: #ce93d8;
+    --task-free-bg: #3a2140;
+    --task-free-text: #f3d9f8;
+    --shadow: 0 1px 3px rgb(0 0 0 / 50%), 0 4px 8px 3px rgb(0 0 0 / 30%);
+    color-scheme: dark;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 9px;
+  user-select: text;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: transparent;
+}
+
+.btn {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 7px 16px;
+  font-weight: 500;
+}
+
+.btn:hover {
+  background: var(--bg-hover);
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+.btn.primary:hover {
+  filter: brightness(1.08);
+}
+
+.btn.danger {
+  color: var(--danger);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.icon-btn {
+  border: 0;
+  background: transparent;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 18px;
+  color: var(--text-soft);
+}
+
+.icon-btn:hover {
+  background: var(--bg-hover);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+button:focus-visible,
+a:focus-visible,
+[role="radio"]:focus-visible,
+input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#app {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

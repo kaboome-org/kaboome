@@ -1,0 +1,517 @@
+//! What a device needs to talk to its calendar providers (Google, Outlook):
+//! stored keys and logins, the configured backend (mock or real), and the full
+//! sync run. Shared by the CLI and the app.
+//!
+//! Per device and account (meta keys `login.*.<account>`): the login's e-mail
+//! address, which of its calendars stands for the account (`login.calendar`,
+//! `"primary"` = the default one, empty = none chosen yet) and its name. The
+//! refresh token sits in `.kaboome/dev-token-<account>`.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use jiff::Timestamp;
+use kaboome_core::accounts::Provider;
+use kaboome_core::crypto::{AwsLc, IvSequence, MasterKeys};
+use kaboome_core::google::{ApiError, Cal, CalendarApi, CalendarChoice, MockGoogle, Page, RemoteEvent, Router};
+use kaboome_core::keystore::{DevFileKeystore, Keystore};
+use kaboome_core::model::Account;
+use kaboome_core::schedule::Plan;
+use kaboome_core::sync::{Report, Syncer};
+use kaboome_core::vault::Vault;
+use zeroize::Zeroizing;
+
+use crate::msoauth::MsClient;
+use crate::outlook::OutlookCalendar;
+use crate::{Client, GoogleCalendar, Session};
+use kaboome_core::t;
+
+pub type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+// TODO(M4): OS keystore (Keychain with user presence, StrongBox) instead of files.
+pub fn keystore(v: &Vault) -> DevFileKeystore {
+    DevFileKeystore(v.state_dir().join("dev-keys"))
+}
+
+pub fn token_path(v: &Vault, a: Account) -> PathBuf {
+    v.state_dir().join(format!("dev-token-{a}"))
+}
+
+/// The Outlook adapter's own bookkeeping (id map, see `outlook.rs`).
+fn outlook_state_path(v: &Vault, a: Account) -> PathBuf {
+    v.state_dir().join(format!("outlook-{a}.state"))
+}
+
+pub fn read_secret(path: &Path) -> Res<Zeroizing<String>> {
+    Ok(Zeroizing::new(std::fs::read_to_string(path)?.trim().to_owned()))
+}
+
+pub fn write_secret(path: &Path, secret: &str) -> Res<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(path)?;
+    f.write_all(secret.as_bytes())?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// The Google client built into an app (`client_secret_….json` content), used when
+/// the folder names no client file of its own.
+static BUILTIN_CLIENT: OnceLock<&'static str> = OnceLock::new();
+/// The Microsoft app registration built into an app (`{"client_id": …}`).
+static BUILTIN_OUTLOOK: OnceLock<&'static str> = OnceLock::new();
+
+pub fn set_builtin_client(json: &'static str) {
+    let _ = BUILTIN_CLIENT.set(json);
+}
+
+pub fn set_builtin_outlook_client(json: &'static str) {
+    if !json.trim().is_empty() {
+        let _ = BUILTIN_OUTLOOK.set(json);
+    }
+}
+
+/// Marks a folder that uses the built-in client.
+pub const BUILTIN: &str = "oauth:builtin";
+
+/// The Google OAuth client: the file from `kb google setup`, else the built-in one.
+pub fn client(v: &Vault) -> Res<Client> {
+    let cfg = v.meta("google")?.map(String::from_utf8).transpose()?;
+    match cfg.as_deref() {
+        Some(c) if c.starts_with("mock:") => Err(t!("device.mockNoLogin").into()),
+        Some(c) if c != BUILTIN => {
+            let path = c.strip_prefix("oauth:").ok_or_else(|| t!("device.unknownConfig", cfg = format!("{c:?}")))?;
+            Ok(Client::load(Path::new(path))?)
+        }
+        _ => match (BUILTIN_CLIENT.get(), std::env::var_os("KABOOME_GOOGLE_CLIENT")) {
+            (Some(json), _) if !json.trim().is_empty() => Ok(Client::from_json(json)?),
+            // The CLI has no client built in; it can be pointed at the same file.
+            (_, Some(path)) => Ok(Client::load(Path::new(&path))?),
+            _ => Err(t!("device.noClient").into()),
+        },
+    }
+}
+
+/// The Microsoft app registration: built in, else `$KABOOME_OUTLOOK_CLIENT` (a
+/// JSON file `{"client_id": …, "tenant": …}` or just the client ID).
+pub fn outlook_client(v: &Vault) -> Res<MsClient> {
+    if v.meta("google")?.is_some_and(|c| c.starts_with(b"mock:")) {
+        return Err(t!("device.mockNoLogin").into());
+    }
+    if let Some(json) = BUILTIN_OUTLOOK.get() {
+        return Ok(MsClient::from_json(json)?);
+    }
+    let Some(cfg) = std::env::var_os("KABOOME_OUTLOOK_CLIENT") else {
+        return Err(t!("device.noOutlookClient").into());
+    };
+    let cfg = cfg.to_string_lossy().into_owned();
+    let path = Path::new(&cfg);
+    if path.is_file() {
+        return Ok(MsClient::from_json(&std::fs::read_to_string(path)?)?);
+    }
+    Ok(MsClient::from_json(&serde_json::json!({ "client_id": cfg.trim() }).to_string())?)
+}
+
+/// A new folder with a new key. Returns the recovery code, to be shown once.
+pub fn create(dir: &Path) -> Res<(Vault, Zeroizing<String>)> {
+    let keys = MasterKeys::generate(&AwsLc)?;
+    let v = Vault::init(dir)?;
+    v.set_meta("google", BUILTIN.as_bytes())?;
+    keystore(&v).store(&AwsLc, &keys)?;
+    let code = keys.recovery_code(&AwsLc);
+    Ok((v, code))
+}
+
+/// A new folder for another device, with the key from an existing one.
+pub fn join(dir: &Path, recovery_code: &str) -> Res<Vault> {
+    // Check the code first, so a typo does not leave a half-initialized folder.
+    let keys = MasterKeys::from_recovery_code(&AwsLc, recovery_code)?;
+    let v = Vault::init(dir)?;
+    v.set_meta("google", BUILTIN.as_bytes())?;
+    keystore(&v).store(&AwsLc, &keys)?;
+    Ok(v)
+}
+
+/// The recovery code of this device's key, e.g. to set up another device.
+pub fn recovery_code(v: &Vault) -> Res<Zeroizing<String>> {
+    Ok(keystore(v).load(&AwsLc)?.recovery_code(&AwsLc))
+}
+
+fn meta_str(v: &Vault, key: &str) -> Res<Option<String>> {
+    Ok(v.meta(key)?.map(String::from_utf8).transpose()?)
+}
+
+fn key(what: &str, a: Account) -> String {
+    format!("login.{what}.{a}")
+}
+
+/// Which provider backs the account (from the synced account list).
+pub fn provider(v: &Vault, a: Account) -> Res<Provider> {
+    Ok(v.account_list()?.get(a).map(|i| i.provider).unwrap_or_default())
+}
+
+/// The e-mail address of the account's login on this device, if signed in.
+pub fn email(v: &Vault, a: Account) -> Res<Option<String>> {
+    if !token_path(v, a).exists() {
+        return Ok(None);
+    }
+    meta_str(v, &key("email", a))
+}
+
+/// The provider's calendar behind a Kaboome calendar: `None` = the default one,
+/// `Some("")` = none chosen yet.
+pub fn calendar(v: &Vault, account: Account) -> Res<Option<String>> {
+    Ok(meta_str(v, &key("calendar", account))?.filter(|c| c != "primary"))
+}
+
+/// Display name of that calendar.
+pub fn calendar_name(v: &Vault, account: Account) -> Res<Option<String>> {
+    meta_str(v, &key("calendar_name", account))
+}
+
+/// (provider, login, calendar) — what must differ between two Kaboome calendars.
+fn binding(v: &Vault, account: Account) -> Res<Option<(Provider, String, String)>> {
+    let Some(email) = email(v, account)? else { return Ok(None) };
+    let cal = calendar(v, account)?.unwrap_or_else(|| email.clone());
+    Ok(Some((provider(v, account)?, email, cal)))
+}
+
+/// Another account of this device already bound to the same calendar.
+fn taken_by(v: &Vault, account: Account, wanted: &(Provider, String, String)) -> Res<Option<Account>> {
+    for other in v.accounts()?.into_iter().map(|i| i.id).filter(|o| *o != account) {
+        if binding(v, other)?.as_ref() == Some(wanted) {
+            return Ok(Some(other));
+        }
+    }
+    Ok(None)
+}
+
+fn set_binding(v: &Vault, account: Account, calendar: &str, name: &str) -> Res<()> {
+    v.set_meta(&key("calendar", account), calendar.as_bytes())?;
+    v.set_meta(&key("calendar_name", account), name.as_bytes())?;
+    Ok(())
+}
+
+/// The client to sign an account in with, for its provider.
+pub enum LoginClient {
+    Google(Client),
+    Outlook(MsClient),
+}
+
+pub fn login_client(v: &Vault, account: Account) -> Res<LoginClient> {
+    if v.account_list()?.get(account).is_none() {
+        return Err(t!("app.unknownAccount").into());
+    }
+    Ok(match provider(v, account)? {
+        Provider::Google => LoginClient::Google(client(v)?),
+        Provider::Outlook => LoginClient::Outlook(outlook_client(v)?),
+    })
+}
+
+/// The consent page in the browser; returns the refresh token. Needs no folder,
+/// so the app can keep it unlocked meanwhile.
+pub fn browser_login(c: &LoginClient, hint: Option<&str>, open: &dyn Fn(&str) -> bool) -> Res<Zeroizing<String>> {
+    let agent = crate::http::agent();
+    Ok(match c {
+        LoginClient::Google(c) => crate::oauth::login(&agent, c, &AwsLc, hint, open)?,
+        LoginClient::Outlook(c) => crate::msoauth::login(&crate::http::agent_microsoft(), c, &AwsLc, hint, open)?,
+    })
+}
+
+/// After the browser login: checks the account, stores the login and, for the
+/// private account, finds or creates the data calendar. Returns the e-mail address.
+///
+/// Two Kaboome calendars may use the same login (e.g. two calendars of one
+/// account); they are still separate calendars. If another one already uses this
+/// login's default calendar, this one starts without a calendar and the user picks one.
+pub fn finish_login(v: &Vault, client: LoginClient, account: Account, token: Zeroizing<String>) -> Res<String> {
+    let path = token_path(v, account);
+    let (email, data) = match client {
+        LoginClient::Google(c) => {
+            let mut g = GoogleCalendar::new(c, account, Some(Session::new(token.clone())), v.tz().clone());
+            let email = g.whoami()?;
+            let data = if account.is_private() { Some(g.ensure_data_calendar()?) } else { None };
+            (email, data)
+        }
+        LoginClient::Outlook(c) => {
+            // A fresh adapter state: ids from an earlier login may belong to another mailbox.
+            let _ = std::fs::remove_file(outlook_state_path(v, account));
+            // Stored first: Microsoft rotates refresh tokens, the adapter writes the new one there.
+            write_secret(&path, &token)?;
+            let mut o = OutlookCalendar::new(
+                c,
+                account,
+                token.clone(),
+                path.clone(),
+                None,
+                None,
+                outlook_state_path(v, account),
+                v.tz().clone(),
+            );
+            let checked = o.whoami().and_then(|e| {
+                let data = if account.is_private() { Some(o.ensure_data_calendar()?) } else { None };
+                Ok((e, data))
+            });
+            if checked.is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
+            checked?
+        }
+    };
+    if let Some(id) = data {
+        v.set_meta("login.data_calendar", id.as_bytes())?;
+    }
+    let previous = meta_str(v, &key("email", account))?;
+    if matches!(provider(v, account)?, Provider::Google) {
+        write_secret(&path, &token)?;
+    }
+    v.set_meta(&key("email", account), email.as_bytes())?;
+    let _ = std::fs::remove_file(crate::oauth::expired_marker(&path));
+    if previous.as_deref() != Some(email.as_str()) {
+        set_binding(v, account, "primary", "")?;
+    }
+    if let Some(mine) = binding(v, account)?
+        && taken_by(v, account, &mine)?.is_some()
+    {
+        set_binding(v, account, "", "")?;
+    }
+    Ok(email)
+}
+
+/// The provider for one account on this device, if signed in.
+fn account_api(v: &Vault, account: Account) -> Res<Option<Box<dyn CalendarApi>>> {
+    let Ok(token) = read_secret(&token_path(v, account)) else { return Ok(None) };
+    let chosen = calendar(v, account)?;
+    let data = if account.is_private() { meta_str(v, "login.data_calendar")? } else { None };
+    Ok(Some(match provider(v, account)? {
+        Provider::Google => {
+            let mut g = GoogleCalendar::new(client(v)?, account, Some(Session::new(token)), v.tz().clone());
+            g.set_token_path(token_path(v, account));
+            if let Some(c) = chosen {
+                g.bind(c);
+            }
+            if let Some(d) = data {
+                g.set_data_calendar(d);
+            }
+            Box::new(g)
+        }
+        Provider::Outlook => Box::new(OutlookCalendar::new(
+            outlook_client(v)?,
+            account,
+            token,
+            token_path(v, account),
+            chosen,
+            data,
+            outlook_state_path(v, account),
+            v.tz().clone(),
+        )),
+    }))
+}
+
+/// Signed in, but the provider rejected the stored login (expired or revoked):
+/// a new sign-in is due. Signing in again keeps the calendar and its entries.
+pub fn login_expired(v: &Vault, account: Account) -> bool {
+    crate::oauth::expired_marker(&token_path(v, account)).exists()
+}
+
+/// Calendars of the account to choose from.
+pub fn calendars(v: &Vault, account: Account) -> Res<Vec<CalendarChoice>> {
+    if v.meta("google")?.is_some_and(|c| c.starts_with(b"mock:")) {
+        return Ok(Vec::new());
+    }
+    let mut api = account_api(v, account)?
+        .ok_or_else(|| t!("google.notSignedIn", account = v.account_label(account)))?;
+    Ok(api.calendars(account)?)
+}
+
+/// Uses another calendar for `account`. Kaboome's entries in the previous one are
+/// removed first; its events disappear here and those of the new one come in on
+/// the next sync.
+pub fn set_calendar(v: &mut Vault, account: Account, choice: &CalendarChoice) -> Res<()> {
+    let id = if choice.primary { "primary" } else { choice.id.as_str() };
+    let email = meta_str(v, &key("email", account))?.unwrap_or_default();
+    let resolved = if choice.primary { email.clone() } else { choice.id.clone() };
+    if let Some(other) = taken_by(v, account, &(provider(v, account)?, email, resolved))? {
+        return Err(t!("device.calendarTaken", account = v.account_label(other)).into());
+    }
+    if calendar(v, account)?.as_deref() != Some("") {
+        forget(v, account, true, false)?;
+    }
+    set_binding(v, account, id, &choice.name)
+}
+
+/// Signs `account` out on this device. Kaboome's "Blocked" entries in its calendar
+/// are removed if the provider is reachable (plaintext copies and native events
+/// stay); if not, that is reported and the login is forgotten anyway. The provider
+/// keeps the grant itself until the user revokes it in the account settings.
+pub fn logout(v: &mut Vault, account: Account) -> Res<Option<String>> {
+    let warning = forget(v, account, true, true).err().map(|e| e.to_string());
+    if warning.is_some() {
+        forget(v, account, false, true)?;
+    }
+    match std::fs::remove_file(token_path(v, account)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let _ = std::fs::remove_file(outlook_state_path(v, account));
+    let _ = std::fs::remove_file(crate::oauth::expired_marker(&token_path(v, account)));
+    Ok(warning)
+}
+
+/// Adds a Kaboome calendar (not signed in yet). Returns its id.
+pub fn add_account(v: &Vault, name: &str, provider: Provider) -> Res<Account> {
+    Ok(v.add_account(name, provider)?)
+}
+
+/// Changes the provider of an account. Only while it is not signed in here.
+pub fn set_provider(v: &Vault, account: Account, provider: Provider) -> Res<()> {
+    if token_path(v, account).exists() {
+        return Err(t!("vault.accountStillSignedIn").into());
+    }
+    Ok(v.update_account(account, None, Some(provider))?)
+}
+
+/// Removes a Kaboome calendar: signs it out (removing Kaboome's entries there and
+/// the mirrors of its events), forgets its events here, and moves Kaboome's own
+/// items in it to the private calendar. Returns a warning like `logout`.
+pub fn remove_account(v: &mut Vault, account: Account) -> Res<Option<String>> {
+    if account.is_private() {
+        return Err(t!("vault.privateRequired").into());
+    }
+    if !v.review()?.is_empty() {
+        return Err(t!("device.pendingReview").into());
+    }
+    // Remove the blockers too, not just as on sign-out: nothing will replace them.
+    let warning = if token_path(v, account).exists() {
+        let w = forget(v, account, true, false).err().map(|e| e.to_string());
+        logout(v, account)?;
+        w
+    } else {
+        forget(v, account, false, true)?;
+        None
+    };
+    for what in ["email", "calendar", "calendar_name"] {
+        v.set_meta(&key(what, account), b"")?;
+    }
+    v.remove_account(account)?;
+    Ok(warning)
+}
+
+fn forget(v: &mut Vault, account: Account, remote: bool, keep_plain: bool) -> Res<()> {
+    let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    let mut api: Box<dyn CalendarApi> = match backend_with(v, Some(account)) {
+        Ok(api) => api,
+        Err(_) if !remote => Box::new(Offline),
+        Err(e) => return Err(e),
+    };
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.forget_account(account, remote, keep_plain)?;
+    Ok(())
+}
+
+/// For cleaning up local state only: reaches nothing.
+struct Offline;
+
+impl CalendarApi for Offline {
+    fn connected(&self, _: Account) -> bool {
+        false
+    }
+    fn list(&mut self, _: Cal, _: Option<&str>) -> Result<Page, ApiError> {
+        Err(offline())
+    }
+    fn get(&mut self, _: Cal, _: &str) -> Result<RemoteEvent, ApiError> {
+        Err(offline())
+    }
+    fn insert(&mut self, _: Cal, _: &RemoteEvent) -> Result<RemoteEvent, ApiError> {
+        Err(offline())
+    }
+    fn update(&mut self, _: Cal, _: &RemoteEvent, _: &str) -> Result<RemoteEvent, ApiError> {
+        Err(offline())
+    }
+    fn delete(&mut self, _: Cal, _: &str, _: &str) -> Result<(), ApiError> {
+        Err(offline())
+    }
+}
+
+fn offline() -> ApiError {
+    ApiError::Other("offline".into())
+}
+
+pub fn mock(v: &Vault) -> Res<MockGoogle> {
+    let cfg = String::from_utf8(v.meta("google")?.ok_or_else(|| t!("device.noGoogle"))?)?;
+    let path = cfg.strip_prefix("mock:").ok_or_else(|| t!("device.noMock", cfg = format!("{cfg:?}")))?;
+    Ok(MockGoogle::open(Path::new(path))?)
+}
+
+/// The configured providers: the mock, or one real provider per signed-in
+/// account. Accounts without a login are skipped (`connected` returns false).
+/// The private account must be signed in: it holds the data calendar.
+pub fn backend(v: &Vault) -> Res<Box<dyn CalendarApi>> {
+    backend_with(v, None)
+}
+
+/// Like `backend`, also reaching `extra` (an account being removed, which is no
+/// longer in the list but still has entries to clean up).
+fn backend_with(v: &Vault, extra: Option<Account>) -> Res<Box<dyn CalendarApi>> {
+    if v.meta("google")?.is_some_and(|c| c.starts_with(b"mock:")) {
+        return Ok(Box::new(mock(v)?));
+    }
+    if !token_path(v, Account::PRIVATE).exists() {
+        return Err(t!("device.privatNotSignedIn").into());
+    }
+    if v.meta("login.data_calendar")?.is_none() {
+        return Err(t!("device.noDataCalendar").into());
+    }
+    let mut router = Router::default();
+    for id in v.accounts()?.into_iter().map(|i| i.id).chain(extra) {
+        if let Some(api) = account_api(v, id)? {
+            router.accounts.insert(id, api);
+        }
+    }
+    Ok(Box::new(router))
+}
+
+/// Pull, plan, push. Refuses while `data/` has unreviewed changes.
+pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
+    if !v.review()?.is_empty() {
+        return Err(t!("device.pendingReview").into());
+    }
+    v.reload_settings()?;
+    // Event details (attendees, video link …) came with schema 2, invitations
+    // (declined ones left out) with schema 3: list everything once more.
+    if v.meta("sync.schema")?.as_deref() != Some(b"3") {
+        v.reset_sync_tokens()?;
+        v.set_meta("sync.schema", b"3")?;
+    }
+    let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    let mut api = backend(v)?;
+    let mut report = Report::default();
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.pull(&mut report)?;
+    let (plan, _) = v.replan(now)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.push(now, &mut report)?;
+    report.skipped.extend(clean_up_removed(v)?);
+    Ok((report, plan))
+}
+
+/// Accounts removed on another device: signed out here too, their events
+/// forgotten, Kaboome's own items moved to the private calendar. Returns warnings.
+fn clean_up_removed(v: &mut Vault) -> Res<Vec<String>> {
+    let removed: Vec<Account> = v.account_list()?.0.values().filter(|i| i.removed).map(|i| i.id).collect();
+    let mut warnings = Vec::new();
+    for id in removed {
+        let in_use = token_path(v, id).exists()
+            || v.snapshot_shared()?.values().any(|i| match i {
+                kaboome_core::model::Item::Event(e) => e.account == id,
+                kaboome_core::model::Item::Task(t) => t.account == id,
+                kaboome_core::model::Item::Block(b) => b.account == id,
+            });
+        if in_use && let Some(w) = remove_account(v, id)? {
+            warnings.push(w);
+        }
+    }
+    Ok(warnings)
+}

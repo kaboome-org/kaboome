@@ -1,0 +1,89 @@
+# Setting up Google
+
+You need these steps once, before Kaboome talks to the real Google Calendar.
+Until then everything runs against the mock (`kb init --mock-google <file>`).
+
+Time: about 20 minutes. The Google Cloud Console renames menus from time to time.
+If an item is named differently, search for the term in bold.
+
+## Before you start: are you allowed to do this with your work account?
+
+Kaboome reads your work calendar and creates "Busy" blocks there. Clarify two things first:
+
+- **Workspace admin**: Many organizations block unverified third-party apps.
+  Sign-in then fails with "Access blocked". IT can mark the client ID as trusted under
+  *Security → API controls → App access control*.
+- **Policies**: Work events end up in plaintext in your local Kaboome folder.
+  The contents do not go to the private Google account; only "Busy" times appear there.
+  Still, check whether this is compatible with your employer's policies.
+
+## 1. Create a project
+
+1. Open <https://console.cloud.google.com> and sign in with your **private** account.
+2. Click the project picker at the top → **New Project** → name `Kaboome` → **Create**.
+3. Make sure `Kaboome` is now selected at the top.
+
+## 2. Enable the Calendar API
+
+1. Menu → **APIs & Services** → **Library**.
+2. Search for **Google Calendar API** → **Enable**.
+
+## 3. Consent screen (Google Auth Platform)
+
+1. Menu → **Google Auth Platform** (formerly "OAuth consent screen") → **Get started**.
+2. **App Information**: name `Kaboome`, support email = your private address.
+3. **Audience**: **External**. "Internal" does not work, because a private Gmail account is involved.
+4. **Contact Information**: your address → accept the policy → **Create**.
+5. **Data Access** → **Add or remove scopes**:
+   - `https://www.googleapis.com/auth/calendar.events`: read and write events (both accounts)
+   - `https://www.googleapis.com/auth/calendar.app.created`: create its own calendar "Kaboome" (private)
+   - `https://www.googleapis.com/auth/calendar.calendarlist`: find the Kaboome calendar again on a second
+     device and hide it in the Google UI
+
+   After sign-in, Kaboome checks whether all three were granted. Google lets you uncheck individual boxes.
+6. **Audience** → **Test users**: add all Google accounts you want to connect.
+
+## 4. Switch to "In production" (important)
+
+As long as the app is in **Testing** status, the refresh tokens expire after **7 days**.
+After that you would have to sign in again every week.
+
+1. **Audience** → Publishing status → **Publish app** → confirm.
+2. Verification by Google is not needed for personal use. During sign-in you will then see
+   "Google hasn't verified this app" → **Advanced** → **Go to Kaboome (unsafe)**.
+   This is normal for self-registered apps. A limit of 100 users applies.
+
+## 5. OAuth client for the desktop
+
+1. **Google Auth Platform** → **Clients** → **Create client**.
+2. Application type **Desktop app**, name `Kaboome Desktop` → **Create**.
+3. **Download JSON**. The file is named something like `client_secret_….json`.
+4. Do **not** put the file in the repository. Keep it e.g. in `~/.config/kaboome/` with permissions `600`.
+   For desktop apps the "secret" is technically not secret. It still does not belong in public.
+
+## 6. Later: Android client (milestone 4)
+
+The Android app needs a second client of type **Android**. For that you need
+the package name and the SHA-1 fingerprint of the signing key. Both are fixed
+once the app exists. So skip this step for now.
+
+## 7. Connect Kaboome
+
+```
+kb --dir <folder> google setup <path/to/client_secret.json>
+kb --dir <folder> account login private     # browser: sign in with the private account
+kb --dir <folder> account add "Work"        # further calendars, ID e.g. work
+kb --dir <folder> account login work        # browser: sign in with the work account
+kb --dir <folder> account list
+kb --dir <folder> sync
+```
+
+- Kaboome stores only the **path** to the client file, not its contents.
+- Signing in creates the hidden calendar "Kaboome" in the private account.
+  On further devices it is found again.
+- Each device signs in by itself. Logins are not copied between devices.
+- ⚠ In the current development state, the refresh tokens are stored in `.kaboome/dev-token-*` (permissions 600),
+  not yet in the keychain.
+
+If something goes wrong, the error message from the terminal is what's needed to help.
+Please check beforehand that it contains no tokens. Kaboome does not print any, but better safe than sorry.

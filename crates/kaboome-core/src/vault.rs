@@ -1,0 +1,1231 @@
+//! The local folder: `data/` (vdir, editable by you and a harness) and the app's
+//! snapshot of the last approved state in `.kaboome/state.db`.
+//!
+//! Nothing that changes in `data/` is taken over automatically. `review()` lists
+//! the differences, `approve()` / `reject()` resolve them. App-originated changes
+//! (scheduler, later Google) go through `apply_app_items()`, which never touches
+//! a file that has unreviewed edits.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use jiff::SignedDuration;
+use jiff::tz::TimeZone;
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::accounts::{AccountInfo, AccountList, Provider};
+use crate::crypto::{AwsLc, CryptoProvider};
+use crate::model::{Account, Block, Item, Kind, Origin, Task};
+use crate::schedule::{self, BusySources, Input, Plan, Settings};
+
+const MAX_FILE_BYTES: u64 = 1 << 20;
+const AGENTS_MD: &str = include_str!("../assets/AGENTS.md");
+/// Item folders besides `calendars/<account>/` (one per account, found on disk).
+const ITEM_DIRS: [&str; 2] = ["tasks", "blocks"];
+/// Folder layout version (meta `layout`): 2 = English names (`calendars/private`).
+const LAYOUT: &[u8] = b"2";
+
+#[derive(Debug)]
+pub enum VaultError {
+    Io(PathBuf, std::io::Error),
+    Db(rusqlite::Error),
+    Invalid(String),
+}
+
+impl std::fmt::Display for VaultError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VaultError::Io(p, e) => write!(f, "{}: {e}", p.display()),
+            VaultError::Db(e) => write!(f, "state.db: {e}"),
+            VaultError::Invalid(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for VaultError {}
+
+impl From<rusqlite::Error> for VaultError {
+    fn from(e: rusqlite::Error) -> Self {
+        VaultError::Db(e)
+    }
+}
+
+pub(crate) type Result<T> = std::result::Result<T, VaultError>;
+
+fn io<T>(path: &Path, r: std::io::Result<T>) -> Result<T> {
+    r.map_err(|e| VaultError::Io(path.to_owned(), e))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // short-lived review entries
+pub enum Change {
+    Added(Item),
+    Modified {
+        before: Item,
+        after: Item,
+    },
+    Deleted(Item),
+    /// A file that cannot be read as a valid item. It can only be rejected.
+    Invalid {
+        path: String,
+        error: String,
+        before: Option<Item>,
+    },
+}
+
+impl Change {
+    /// What `approve` / `reject` are addressed with: the UID, or the path for invalid files.
+    pub fn key(&self) -> &str {
+        match self {
+            Change::Added(i) | Change::Deleted(i) | Change::Modified { after: i, .. } => i.uid(),
+            Change::Invalid { path, .. } => path,
+        }
+    }
+
+    /// Approving this would put plaintext at Google that is not there yet.
+    pub fn exposes_plaintext(&self) -> bool {
+        match self {
+            Change::Added(i) => i.wants_plaintext(),
+            Change::Modified { before, after } => after.wants_plaintext() && !before.wants_plaintext(),
+            _ => false,
+        }
+    }
+}
+
+/// See `Vault::db_version`.
+type DbVersion = (i64, i64);
+type Snapshot = Arc<BTreeMap<String, Item>>;
+
+pub struct Vault {
+    root: PathBuf,
+    data: PathBuf,
+    db: Connection,
+    settings: Settings,
+    tz: TimeZone,
+    device: String,
+    /// The parsed snapshot, valid while the database has not changed (see `db_version`).
+    /// Parsing thousands of items on every calendar request made the UI stutter.
+    snap_cache: RefCell<Option<(DbVersion, Snapshot)>>,
+    /// Parsed `data/` files by path, valid while size and mtime stay the same.
+    file_cache: RefCell<HashMap<String, (SystemTime, u64, Item)>>,
+}
+
+impl Vault {
+    pub fn init(root: &Path) -> Result<Vault> {
+        let data = root.join("data");
+        if data.exists() {
+            return Err(VaultError::Invalid(t!("vault.exists", path = data.display())));
+        }
+        let private = format!("calendars/{}", Account::PRIVATE);
+        for dir in ITEM_DIRS.iter().chain([&private.as_str()]).map(|d| data.join(d)).chain([data.join("skills"), root.join(".kaboome")]) {
+            create_private_dir(&dir)?;
+        }
+        write_private(&data.join("AGENTS.md"), AGENTS_MD.as_bytes())?;
+        let db = open_db(&root.join(".kaboome/state.db"))?;
+        save_settings(&db, &Settings::default())?;
+        set_meta(&db, "layout", LAYOUT)?;
+        let mut device = [0u8; 8];
+        crate::crypto::AwsLc.random(&mut device).map_err(|e| VaultError::Invalid(e.to_string()))?;
+        set_meta(&db, "device", data_encoding::HEXLOWER.encode(&device).as_bytes())?;
+        Vault::open(root)
+    }
+
+    pub fn open(root: &Path) -> Result<Vault> {
+        let db_path = root.join(".kaboome/state.db");
+        if !db_path.exists() {
+            return Err(VaultError::Invalid(t!("vault.missing", path = db_path.display())));
+        }
+        let mut db = open_db(&db_path)?;
+        let raw: Vec<u8> = db.query_row("SELECT value FROM meta WHERE key = 'settings'", [], |r| r.get(0))?;
+        let settings: Settings =
+            ciborium::from_reader(raw.as_slice()).map_err(|e| VaultError::Invalid(t!("vault.settings", error = e)))?;
+        let tz = settings.tz().map_err(VaultError::Invalid)?;
+        if get_meta(&db, "layout")?.as_deref() != Some(LAYOUT) {
+            crate::migrate::english_layout(root, &mut db, &tz)?;
+        }
+        let device = String::from_utf8_lossy(&get_meta(&db, "device")?.unwrap_or_default()).into_owned();
+        Ok(Vault {
+            root: root.to_owned(),
+            data: root.join("data"),
+            db,
+            settings,
+            tz,
+            device,
+            snap_cache: RefCell::default(),
+            file_cache: RefCell::default(),
+        })
+    }
+
+    /// App-internal directory (`.kaboome/`), never part of `data/`.
+    pub fn state_dir(&self) -> PathBuf {
+        self.root.join(".kaboome")
+    }
+
+    pub fn meta(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        get_meta(&self.db, key)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &[u8]) -> Result<()> {
+        set_meta(&self.db, key, value)
+    }
+
+    pub(crate) fn db(&self) -> &Connection {
+        &self.db
+    }
+
+    /// Next hybrid logical clock value: `<unix ms>.<counter>.<device>`, sortable as
+    /// a string. Orders concurrent edits across devices without trusting their clocks.
+    pub fn tick(&self) -> Result<String> {
+        let last = self.meta("hlc")?.map(|v| String::from_utf8_lossy(&v).into_owned()).unwrap_or_default();
+        let (last_ms, last_ctr) = parse_hlc(&last);
+        let now_ms = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+        let (ms, ctr) = if now_ms > last_ms { (now_ms, 0) } else { (last_ms, last_ctr + 1) };
+        let hlc = format!("{ms:013}.{ctr:05}.{}", self.device);
+        self.set_meta("hlc", hlc.as_bytes())?;
+        Ok(hlc)
+    }
+
+    /// Advances the local clock past a value seen from another device.
+    pub fn observe(&self, remote_hlc: &str) -> Result<()> {
+        let last = self.meta("hlc")?.map(|v| String::from_utf8_lossy(&v).into_owned()).unwrap_or_default();
+        if parse_hlc(remote_hlc) > parse_hlc(&last) {
+            let (ms, ctr) = parse_hlc(remote_hlc);
+            self.set_meta("hlc", format!("{ms:013}.{ctr:05}.{}", self.device).as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Forgets everything known about the Google side (e.g. when switching from the
+    /// mock to real Google). The next sync starts from scratch; local items stay.
+    /// The next sync lists every calendar in full (merging as usual); nothing else is forgotten.
+    pub fn reset_sync_tokens(&self) -> Result<()> {
+        self.db.execute("DELETE FROM sync_tokens", [])?;
+        Ok(())
+    }
+
+    pub fn reset_sync_state(&self) -> Result<()> {
+        self.db.execute_batch("DELETE FROM remote; DELETE FROM owned; DELETE FROM sync_tokens;")?;
+        Ok(())
+    }
+
+    /// Snapshot items with their HLC.
+    pub fn snapshot_with_clock(&self) -> Result<BTreeMap<String, (Item, String)>> {
+        let mut stmt = self.db.prepare("SELECT path, ics, hlc FROM snapshot")?;
+        let rows =
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (path, text, hlc) = row?;
+            let item = Item::from_ics(&text, &path, &self.tz)
+                .map_err(|e| VaultError::Invalid(t!("vault.snapshotBroken", path = path, error = e)))?;
+            out.insert(item.uid().to_owned(), (item, hlc));
+        }
+        Ok(out)
+    }
+
+    /// One snapshot item with its HLC.
+    pub fn item_with_clock(&self, uid: &str) -> Result<Option<(Item, String)>> {
+        use rusqlite::OptionalExtension;
+        let row: Option<(String, String, String)> = self
+            .db
+            .query_row("SELECT path, ics, hlc FROM snapshot WHERE uid = ?1", params![uid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        let Some((path, text, hlc)) = row else { return Ok(None) };
+        let item = Item::from_ics(&text, &path, &self.tz)
+            .map_err(|e| VaultError::Invalid(t!("vault.snapshotBroken", path = path, error = e)))?;
+        Ok(Some((item, hlc)))
+    }
+
+    /// Stores an item that came from sync (another device or Google): snapshot and
+    /// `data/` together, without review. Refuses if the file has unreviewed edits.
+    pub fn put_synced(&mut self, item: &Item, hlc: &str) -> Result<()> {
+        let old = self.item_with_clock(item.uid())?.map(|(i, _)| i);
+        self.ensure_untouched(item.uid(), old.as_ref())?;
+        if old.as_ref().is_none_or(|o| o.rel_path() != item.rel_path()) {
+            // The target path must not hold an unreviewed file either.
+            let rel = item.rel_path();
+            if fs::symlink_metadata(self.data.join(&rel)).is_ok() {
+                return Err(VaultError::Invalid(t!("vault.pendingData", what = rel)));
+            }
+        }
+        let tx = self.db.transaction()?;
+        upsert(&tx, item, &self.tz, hlc)?;
+        tx.commit()?;
+        if let Some(old) = old.filter(|o| o.rel_path() != item.rel_path()) {
+            self.remove_file(&old.rel_path())?;
+        }
+        self.write_item(item)
+    }
+
+    /// Removes an item because it was deleted elsewhere.
+    pub fn remove_synced(&mut self, uid: &str) -> Result<()> {
+        let Some((old, _)) = self.item_with_clock(uid)? else { return Ok(()) };
+        self.ensure_untouched(uid, Some(&old))?;
+        self.db.execute("DELETE FROM snapshot WHERE uid = ?1", params![uid])?;
+        self.remove_file(&old.rel_path())
+    }
+
+    /// The file of a snapshot item must still say exactly what the snapshot says.
+    /// Checks this one file only, so syncing many items stays linear.
+    fn ensure_untouched(&self, uid: &str, old: Option<&Item>) -> Result<()> {
+        let Some(old) = old else { return Ok(()) };
+        let rel = old.rel_path();
+        let same =
+            self.read_file(&rel).ok().and_then(|t| Item::from_ics(&t, &rel, &self.tz).ok()).as_ref() == Some(old);
+        if !same {
+            return Err(VaultError::Invalid(t!("vault.pendingData", what = uid)));
+        }
+        Ok(())
+    }
+
+    /// The account list with tombstones (see `accounts.rs`).
+    pub fn account_list(&self) -> Result<AccountList> {
+        match self.meta("accounts")? {
+            Some(raw) => ciborium::from_reader(raw.as_slice())
+                .map_err(|e| VaultError::Invalid(t!("vault.accounts", error = e))),
+            None => Ok(AccountList::initial("0")),
+        }
+    }
+
+    pub fn save_account_list(&self, list: &AccountList) -> Result<()> {
+        let mut buf = Vec::new();
+        ciborium::into_writer(list, &mut buf).map_err(|e| VaultError::Invalid(e.to_string()))?;
+        self.set_meta("accounts", &buf)
+    }
+
+    /// Live accounts, private first. Accounts that only show up in the data (a
+    /// folder, an item, e.g. from a device that synced before the list did) are
+    /// included with their id as name.
+    pub fn accounts(&self) -> Result<Vec<AccountInfo>> {
+        let list = self.account_list()?;
+        let mut out: Vec<AccountInfo> = list.live().into_iter().cloned().collect();
+        let mut seen: Vec<Account> = list.taken();
+        let mut extra: Vec<Account> = self.calendar_dirs()?;
+        extra.extend(self.snapshot_shared()?.values().map(|i| match i {
+            Item::Event(e) => e.account,
+            Item::Task(t) => t.account,
+            Item::Block(b) => b.account,
+        }));
+        extra.sort();
+        extra.dedup();
+        for a in extra {
+            if !seen.contains(&a) {
+                seen.push(a);
+                out.push(AccountInfo { id: a, name: String::new(), provider: Provider::Google, removed: false, hlc: String::new() });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Display name: the given one, else "Personal"/"Privat" or the id.
+    pub fn account_label(&self, a: Account) -> String {
+        match self.account_list().ok().and_then(|l| l.get(a).map(|i| i.name.clone())) {
+            Some(n) if !n.trim().is_empty() => n,
+            _ => crate::i18n::account_name(a),
+        }
+    }
+
+    /// Adds a calendar; returns its new id (derived from the name).
+    pub fn add_account(&self, name: &str, provider: Provider) -> Result<Account> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 {
+            return Err(VaultError::Invalid(t!("vault.accountName")));
+        }
+        let mut list = self.account_list()?;
+        let mut taken = list.taken();
+        taken.extend(self.calendar_dirs()?);
+        let id = Account::slug(name, &taken);
+        let hlc = self.tick()?;
+        list.0.insert(id, AccountInfo { id, name: name.to_owned(), provider, removed: false, hlc });
+        self.save_account_list(&list)?;
+        create_private_dir(&self.data.join(format!("calendars/{id}")))?;
+        Ok(id)
+    }
+
+    /// Changes name and/or provider of an account.
+    pub fn update_account(&self, id: Account, name: Option<&str>, provider: Option<Provider>) -> Result<()> {
+        let mut list = self.account_list()?;
+        let hlc = self.tick()?;
+        let entry = list.0.entry(id).or_insert_with(|| AccountInfo {
+            id,
+            name: String::new(),
+            provider: Provider::Google,
+            removed: false,
+            hlc: String::new(),
+        });
+        if let Some(n) = name {
+            let n = n.trim();
+            if n.chars().count() > 80 || (n.is_empty() && !id.is_private()) {
+                return Err(VaultError::Invalid(t!("vault.accountName")));
+            }
+            entry.name = n.to_owned();
+        }
+        if let Some(p) = provider {
+            entry.provider = p;
+        }
+        (entry.removed, entry.hlc) = (false, hlc);
+        self.save_account_list(&list)
+    }
+
+    /// Removes an account from the list. Kaboome's own items in it (events, tasks,
+    /// blocks) move to the private calendar, so nothing is lost; the provider's
+    /// native events must have been forgotten before (signing out does that).
+    pub fn remove_account(&mut self, id: Account) -> Result<()> {
+        if id.is_private() {
+            return Err(VaultError::Invalid(t!("vault.privateRequired")));
+        }
+        if !self.review()?.is_empty() {
+            return Err(VaultError::Invalid(t!("vault.pendingFolder", what = id.as_str())));
+        }
+        let snapshot = self.snapshot()?;
+        if snapshot.values().any(|i| matches!(i, Item::Event(e) if e.account == id && e.origin == crate::model::Origin::Google)) {
+            return Err(VaultError::Invalid(t!("vault.accountStillSignedIn")));
+        }
+        let moved: Vec<(Item, Item)> = snapshot
+            .into_values()
+            .filter_map(|i| {
+                let mut n = i.clone();
+                match &mut n {
+                    Item::Event(e) if e.account == id => e.account = Account::PRIVATE,
+                    Item::Task(t) if t.account == id => t.account = Account::PRIVATE,
+                    Item::Block(b) if b.account == id => b.account = Account::PRIVATE,
+                    _ => return None,
+                }
+                Some((i, n))
+            })
+            .collect();
+        if !moved.is_empty() {
+            let hlc = self.tick()?;
+            let tx = self.db.transaction()?;
+            for (_, new) in &moved {
+                upsert(&tx, new, &self.tz, &hlc)?;
+            }
+            tx.commit()?;
+            for (old, new) in &moved {
+                if old.rel_path() != new.rel_path() {
+                    self.remove_file(&old.rel_path())?;
+                }
+                self.write_item(new)?;
+            }
+        }
+        let mut list = self.account_list()?;
+        if list.get(id).is_some() || !list.0.contains_key(&id) {
+            let hlc = self.tick()?;
+            let entry = list.0.entry(id).or_insert_with(|| AccountInfo {
+                id,
+                name: String::new(),
+                provider: Provider::Google,
+                removed: true,
+                hlc: String::new(),
+            });
+            (entry.removed, entry.hlc) = (true, hlc);
+            self.save_account_list(&list)?;
+        }
+        let dir = self.data.join(format!("calendars/{id}"));
+        let _ = fs::remove_dir(&dir); // only if empty
+        Ok(())
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Re-reads the settings, e.g. after another process (CLI) changed them.
+    pub fn reload_settings(&mut self) -> Result<()> {
+        let raw: Vec<u8> = self.db.query_row("SELECT value FROM meta WHERE key = 'settings'", [], |r| r.get(0))?;
+        let s: Settings =
+            ciborium::from_reader(raw.as_slice()).map_err(|e| VaultError::Invalid(t!("vault.settings", error = e)))?;
+        self.tz = s.tz().map_err(VaultError::Invalid)?;
+        self.settings = s;
+        Ok(())
+    }
+
+    pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) -> Result<()> {
+        let mut s = self.settings.clone();
+        f(&mut s);
+        let tz = s.tz().map_err(VaultError::Invalid)?;
+        save_settings(&self.db, &s)?;
+        (self.settings, self.tz) = (s, tz);
+        Ok(())
+    }
+
+    pub fn tz(&self) -> &TimeZone {
+        &self.tz
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data
+    }
+
+    /// The last approved state, keyed by UID.
+    pub fn snapshot(&self) -> Result<BTreeMap<String, Item>> {
+        Ok((*self.snapshot_shared()?).clone())
+    }
+
+    /// The snapshot without copying it: parsed once and reused until the database
+    /// changes (by this connection or another process).
+    pub fn snapshot_shared(&self) -> Result<Snapshot> {
+        let version = self.db_version()?;
+        if let Some((v, snap)) = &*self.snap_cache.borrow()
+            && Some(*v) == version
+        {
+            return Ok(snap.clone());
+        }
+        let mut stmt = self.db.prepare("SELECT path, ics FROM snapshot")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (path, text) = row?;
+            let item = Item::from_ics(&text, &path, &self.tz)
+                .map_err(|e| VaultError::Invalid(t!("vault.snapshotBroken", path = path, error = e)))?;
+            out.insert(item.uid().to_owned(), item);
+        }
+        let snap = Arc::new(out);
+        if let Some(v) = version {
+            *self.snap_cache.borrow_mut() = Some((v, snap.clone()));
+        }
+        Ok(snap)
+    }
+
+    /// Changes whenever the database content may have changed: rows written by this
+    /// connection, or a commit by another one. `None` inside a transaction (it may
+    /// still be rolled back), then nothing is cached.
+    fn db_version(&self) -> Result<Option<DbVersion>> {
+        if !self.db.is_autocommit() {
+            return Ok(None);
+        }
+        let changes: i64 = self.db.query_row("SELECT total_changes()", [], |r| r.get(0))?;
+        let other: i64 = self.db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        Ok(Some((changes, other)))
+    }
+
+    /// Differences between `data/` and the snapshot, sorted by key.
+    pub fn review(&self) -> Result<Vec<Change>> {
+        let snapshot = self.snapshot_shared()?;
+        let by_path: HashMap<String, &Item> = snapshot.values().map(|i| (i.rel_path(), i)).collect();
+
+        let mut seen: HashMap<String, String> = HashMap::new(); // uid -> path
+        let mut changes = Vec::new();
+        let mut added: Vec<Item> = Vec::new();
+        let files = self.list_files()?;
+        let mut cache = self.file_cache.borrow_mut();
+        cache.retain(|rel, _| files.binary_search(rel).is_ok());
+        for rel in files {
+            let before = by_path.get(&rel).copied();
+            let item = match self.parse_file_cached(&rel, &mut cache) {
+                Ok(item) => item,
+                Err(error) => {
+                    changes.push(Change::Invalid { path: rel, error, before: before.cloned() });
+                    continue;
+                }
+            };
+            if let Some(other) = seen.insert(item.uid().to_owned(), rel.clone()) {
+                changes.push(Change::Invalid {
+                    path: rel,
+                    error: t!("vault.uidElsewhere", uid = item.uid(), other = other),
+                    before: before.cloned(),
+                });
+                continue;
+            }
+            match before {
+                Some(b) if b == item => {}
+                Some(b) if b.uid() == item.uid() => {
+                    changes.push(Change::Modified { before: b.clone(), after: item.clone() })
+                }
+                // Same path, different UID: the old item is gone, a new one appeared.
+                Some(_) | None => added.push(item.clone()),
+            }
+        }
+        drop(cache);
+
+        for (uid, item) in snapshot.iter() {
+            if seen.get(uid) == Some(&item.rel_path()) {
+                continue;
+            }
+            // An event moved between account folders shows up as delete + add with the same UID.
+            if let Some(pos) = added.iter().position(|a| a.uid() == uid) {
+                let after = added.remove(pos);
+                changes.push(Change::Modified { before: item.clone(), after });
+            } else if !changes.iter().any(|c| matches!(c, Change::Invalid { before: Some(b), .. } if b.uid() == uid)) {
+                changes.push(Change::Deleted(item.clone()));
+            }
+        }
+        for a in added {
+            match snapshot.get(a.uid()) {
+                // UID exists in the snapshot under another path that still holds it.
+                Some(_) => changes.push(Change::Invalid {
+                    path: a.rel_path(),
+                    error: t!("vault.uidTaken", uid = a.uid()),
+                    before: None,
+                }),
+                None => changes.push(Change::Added(a)),
+            }
+        }
+        changes.sort_by(|a, b| a.key().cmp(b.key()));
+        Ok(changes)
+    }
+
+    /// Takes over the given changes into the snapshot. Returns the keys approved.
+    /// Plaintext exposure needs `allow_plaintext`; invalid files cannot be approved.
+    pub fn approve(&mut self, keys: &[String], allow_plaintext: bool) -> Result<Vec<String>> {
+        let changes = self.select(keys)?;
+        if let Some(c) = changes.iter().find(|c| matches!(c, Change::Invalid { .. })) {
+            return Err(VaultError::Invalid(t!("vault.invalidOnlyReject", key = c.key())));
+        }
+        if !allow_plaintext && let Some(c) = changes.iter().find(|c| c.exposes_plaintext()) {
+            return Err(VaultError::Invalid(t!("vault.plaintextNeedsConfirm", key = c.key())));
+        }
+        let hlc = self.tick()?;
+        let tx = self.db.transaction()?;
+        let mut rewrites = Vec::new();
+        for c in changes {
+            match c {
+                Change::Added(item) => {
+                    upsert(&tx, &item, &self.tz, &hlc)?;
+                    rewrites.push(item);
+                }
+                Change::Modified { before, after } => {
+                    let after = pin_if_moved(&before, after);
+                    tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![before.uid()])?;
+                    upsert(&tx, &after, &self.tz, &hlc)?;
+                    rewrites.push(after);
+                }
+                Change::Deleted(item) => {
+                    tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![item.uid()])?;
+                }
+                Change::Invalid { .. } => unreachable!("excluded above"),
+            }
+        }
+        tx.commit()?;
+        // Canonical rewrite, so the approved file equals the snapshot byte for byte.
+        for item in rewrites {
+            self.write_item(&item)?;
+        }
+        Ok(keys.to_vec())
+    }
+
+    /// Restores the snapshot state in `data/` for the given changes.
+    pub fn reject(&mut self, keys: &[String]) -> Result<Vec<String>> {
+        for c in self.select(keys)? {
+            match c {
+                Change::Added(item) => self.remove_file(&item.rel_path())?,
+                Change::Modified { before, after } => {
+                    if before.rel_path() != after.rel_path() {
+                        self.remove_file(&after.rel_path())?;
+                    }
+                    self.write_item(&before)?;
+                }
+                Change::Deleted(item) => self.write_item(&item)?,
+                Change::Invalid { path, before, .. } => {
+                    self.remove_file(&path)?;
+                    if let Some(b) = before {
+                        self.write_item(&b)?;
+                    }
+                }
+            }
+        }
+        Ok(keys.to_vec())
+    }
+
+    /// Plans all tasks from the approved state and writes the resulting blocks.
+    /// Returns the plan and the blocks left alone because of unreviewed edits.
+    pub fn replan(&mut self, now: jiff::Timestamp) -> Result<(Plan, Vec<String>)> {
+        let snapshot = self.snapshot()?;
+        let tasks: Vec<Task> =
+            snapshot.values().filter_map(|i| if let Item::Task(t) = i { Some(t.clone()) } else { None }).collect();
+        let blocks: Vec<Block> =
+            snapshot.values().filter_map(|i| if let Item::Block(b) = i { Some(b.clone()) } else { None }).collect();
+        let horizon = SignedDuration::from_hours(24 * (self.settings.horizon_days as i64 + 1));
+        let busy =
+            BusySources::collect(snapshot.values(), &self.tz, now - SignedDuration::from_hours(24), now + horizon)
+                .for_scheduler();
+        // Local block UIDs only need to be deterministic; Google sees HMAC-derived IDs.
+        let block_id = |task: &str, idx: u32| {
+            let h = AwsLc.sha384(format!("kaboome/block/v1\0{task}\0{idx}").as_bytes());
+            data_encoding::HEXLOWER.encode(&h[..16])
+        };
+        let input = Input { now, settings: &self.settings, tasks: &tasks, busy: &busy, blocks: &blocks };
+        let plan = schedule::schedule(&input, &block_id).map_err(VaultError::Invalid)?;
+        let skipped = self.apply_plan(&plan.blocks)?;
+        Ok((plan, skipped))
+    }
+
+    /// Writes the scheduler's plan: blocks are replaced by `plan`, except where
+    /// a block file has unreviewed edits. Returns the UIDs left alone for that reason.
+    pub fn apply_plan(&mut self, plan: &[Block]) -> Result<Vec<String>> {
+        let pending: Vec<String> = self.review()?.iter().map(|c| c.key().to_owned()).collect();
+        let current: BTreeMap<String, Item> =
+            self.snapshot()?.into_iter().filter(|(_, i)| i.kind() == Kind::Block).collect();
+        let mut skipped = Vec::new();
+        let mut writes = Vec::new();
+        let mut deletes = Vec::new();
+        for b in plan {
+            let item = Item::Block(b.clone());
+            if current.get(&b.uid) == Some(&item) {
+                continue;
+            }
+            if pending.contains(&b.uid) {
+                skipped.push(b.uid.clone());
+            } else {
+                writes.push(item);
+            }
+        }
+        for (uid, item) in &current {
+            if plan.iter().any(|b| &b.uid == uid) {
+                continue;
+            }
+            if pending.contains(uid) {
+                skipped.push(uid.clone());
+            } else {
+                deletes.push(item.clone());
+            }
+        }
+        let hlc = self.tick()?;
+        let tx = self.db.transaction()?;
+        for item in &writes {
+            upsert(&tx, item, &self.tz, &hlc)?;
+        }
+        for item in &deletes {
+            tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![item.uid()])?;
+        }
+        tx.commit()?;
+        for item in &writes {
+            self.write_item(item)?;
+        }
+        for item in &deletes {
+            self.remove_file(&item.rel_path())?;
+        }
+        Ok(skipped)
+    }
+
+    /// A change made by the user in the app: written and approved in one step.
+    /// Refused if the item has unreviewed edits from the folder, so nothing a
+    /// harness wrote gets overwritten unseen.
+    pub fn save_user_item(&mut self, item: &Item, allow_plaintext: bool) -> Result<()> {
+        if self.review()?.iter().any(|c| c.key() == item.uid()) {
+            return Err(VaultError::Invalid(t!("vault.pendingFolder", what = item.summary())));
+        }
+        if self.item_with_clock(item.uid())?.is_some_and(|(old, _)| old.rel_path() != item.rel_path()) {
+            return Err(VaultError::Invalid(t!("vault.moveBetweenFolders")));
+        }
+        self.write_item(item)?;
+        if self.review()?.iter().any(|c| c.key() == item.uid()) {
+            self.approve(&[item.uid().to_owned()], allow_plaintext)?;
+        }
+        Ok(())
+    }
+
+    /// A native event this device only knows from the encrypted copy another device
+    /// keeps (it does not reach that calendar): it cannot be changed or removed here.
+    pub fn is_read_only_copy(&self, uid: &str) -> Result<bool> {
+        let cal: Option<String> = self
+            .db
+            .query_row("SELECT calendar FROM remote WHERE uid = ?1", params![uid], |r| r.get(0))
+            .optional()?;
+        let native = matches!(self.snapshot_shared()?.get(uid), Some(Item::Event(e)) if e.origin == Origin::Google);
+        Ok(native && cal.as_deref() == Some("private/kaboome"))
+    }
+
+    /// Deletes an item on behalf of the user (app), without review.
+    pub fn delete_user_item(&mut self, uid: &str) -> Result<()> {
+        if self.review()?.iter().any(|c| c.key() == uid) {
+            return Err(VaultError::Invalid(t!("vault.pendingFolder", what = uid)));
+        }
+        let Some((old, _)) = self.item_with_clock(uid)? else { return Ok(()) };
+        self.remove_file(&old.rel_path())?;
+        self.approve(&[uid.to_owned()], false)?;
+        Ok(())
+    }
+
+    /// The item as it currently stands in `data/`: including unreviewed edits,
+    /// `None` if it does not exist or its file is deleted or invalid.
+    pub fn current(&self, uid: &str) -> Result<Option<Item>> {
+        for c in self.review()? {
+            if c.key() == uid {
+                return Ok(match c {
+                    Change::Added(i) | Change::Modified { after: i, .. } => Some(i),
+                    Change::Deleted(_) | Change::Invalid { .. } => None,
+                });
+            }
+        }
+        Ok(self.item_with_clock(uid)?.map(|(i, _)| i))
+    }
+
+    /// Writes a changed version of an existing item into `data/`. Like any edit
+    /// in the folder, it only takes effect after review.
+    pub fn propose_update(&self, item: &Item) -> Result<()> {
+        let old =
+            self.current(item.uid())?.ok_or_else(|| VaultError::Invalid(t!("vault.notFound", uid = item.uid())))?;
+        if old.rel_path() != item.rel_path() {
+            self.remove_file(&old.rel_path())?;
+        }
+        self.write_item(item)
+    }
+
+    /// Deletes an item's file; the deletion waits for review like any other edit.
+    pub fn propose_delete(&self, uid: &str) -> Result<()> {
+        let old = self.current(uid)?.ok_or_else(|| VaultError::Invalid(t!("vault.notFound", uid = uid)))?;
+        self.remove_file(&old.rel_path())
+    }
+
+    /// Writes a new item into `data/` only. It becomes a pending change like any other edit.
+    pub fn propose(&self, item: &Item) -> Result<()> {
+        let path = self.data.join(item.rel_path());
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(VaultError::Invalid(t!("vault.exists", path = item.rel_path())));
+        }
+        self.write_item(item)
+    }
+
+    /// A fresh random UID (UUID v4 format) from the crypto module's DRBG.
+    pub fn new_uid(p: &dyn CryptoProvider) -> Result<String> {
+        let mut b = [0u8; 16];
+        p.random(&mut b).map_err(|e| VaultError::Invalid(e.to_string()))?;
+        b[6] = (b[6] & 0x0f) | 0x40;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        let h = data_encoding::HEXLOWER.encode(&b);
+        Ok(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
+    }
+
+    fn select(&self, keys: &[String]) -> Result<Vec<Change>> {
+        let all = self.review()?;
+        let mut out = Vec::new();
+        for k in keys {
+            let c = all
+                .iter()
+                .find(|c| c.key() == k)
+                .ok_or_else(|| VaultError::Invalid(t!("vault.noPendingChange", key = k)))?;
+            out.push(c.clone());
+        }
+        Ok(out)
+    }
+
+    /// Account folders under `data/calendars/` (only valid ids count).
+    pub fn calendar_dirs(&self) -> Result<Vec<Account>> {
+        let abs = self.data.join("calendars");
+        let entries = match fs::read_dir(&abs) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(VaultError::Io(abs, e)),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = io(&abs, entry)?;
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Some(a) = Account::new(&entry.file_name().to_string_lossy())
+            {
+                out.push(a);
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    fn list_files(&self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let calendars: Vec<String> = self.calendar_dirs()?.iter().map(|a| format!("calendars/{a}")).collect();
+        for dir in ITEM_DIRS.iter().copied().chain(calendars.iter().map(String::as_str)) {
+            let abs = self.data.join(dir);
+            let entries = match fs::read_dir(&abs) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(VaultError::Io(abs, e)),
+            };
+            for entry in entries {
+                let entry = io(&abs, entry)?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".ics") && !name.starts_with('.') {
+                    out.push(format!("{dir}/{name}"));
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// Parses a `data/` file, reusing the last result while its size and mtime are
+    /// unchanged. Errors are not cached (the file is read again next time).
+    fn parse_file_cached<'c>(
+        &self,
+        rel: &str,
+        cache: &'c mut HashMap<String, (SystemTime, u64, Item)>,
+    ) -> std::result::Result<&'c Item, String> {
+        let meta = fs::symlink_metadata(self.data.join(rel)).map_err(|e| e.to_string())?;
+        let mtime = meta.modified().ok();
+        let fresh = matches!(cache.get(rel), Some((m, l, _)) if Some(*m) == mtime && *l == meta.len());
+        if !fresh {
+            cache.remove(rel);
+            // read_file checks the file type and size itself.
+            let item = self.read_file(rel).and_then(|t| Item::from_ics(&t, rel, &self.tz))?;
+            // Without an mtime the entry never counts as fresh.
+            let len = if mtime.is_some() { meta.len() } else { u64::MAX };
+            cache.insert(rel.to_owned(), (mtime.unwrap_or(SystemTime::UNIX_EPOCH), len, item));
+        }
+        Ok(&cache[rel].2)
+    }
+
+    /// Reads a file without following symlinks and with a size cap.
+    fn read_file(&self, rel: &str) -> std::result::Result<String, String> {
+        let path = self.data.join(rel);
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if !meta.file_type().is_file() {
+            return Err(t!("vault.notRegularFile"));
+        }
+        if meta.len() > MAX_FILE_BYTES {
+            return Err(t!("vault.tooLarge", kib = MAX_FILE_BYTES / 1024));
+        }
+        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        String::from_utf8(bytes).map_err(|_| t!("vault.notUtf8"))
+    }
+
+    fn write_item(&self, item: &Item) -> Result<()> {
+        write_private(&self.data.join(item.rel_path()), item.to_ics(&self.tz).as_bytes())
+    }
+
+    fn remove_file(&self, rel: &str) -> Result<()> {
+        let path = self.data.join(rel);
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(VaultError::Io(path, e)),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A block whose time was changed by hand stays where it was put.
+fn pin_if_moved(before: &Item, after: Item) -> Item {
+    match (before, after) {
+        (Item::Block(b), Item::Block(mut a)) if (a.start, a.end) != (b.start, b.end) => {
+            a.pinned = true;
+            Item::Block(a)
+        }
+        (_, after) => after,
+    }
+}
+
+pub(crate) fn upsert(tx: &rusqlite::Transaction, item: &Item, tz: &TimeZone, hlc: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO snapshot (uid, path, ics, hlc) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(uid) DO UPDATE SET path = excluded.path, ics = excluded.ics, hlc = excluded.hlc",
+        params![item.uid(), item.rel_path(), item.to_ics(tz), hlc],
+    )?;
+    Ok(())
+}
+
+fn open_db(path: &Path) -> Result<Connection> {
+    let db = Connection::open(path)?;
+    // secure_delete overwrites deleted content instead of leaving it in free pages.
+    db.execute_batch(
+        "PRAGMA secure_delete = ON;
+         PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS snapshot (
+             uid TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, ics TEXT NOT NULL, hlc TEXT NOT NULL);
+         -- Last state known to be at Google, per item: the base for three-way merges.
+         -- A difference between snapshot and base is what still has to be pushed.
+         CREATE TABLE IF NOT EXISTS remote (
+             uid TEXT PRIMARY KEY, calendar TEXT NOT NULL, event_id TEXT NOT NULL,
+             etag TEXT NOT NULL, path TEXT, ics TEXT, hlc TEXT NOT NULL);
+         -- Events Kaboome owns in primary calendars (blockers, plaintext copies).
+         CREATE TABLE IF NOT EXISTS owned (
+             calendar TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, fingerprint TEXT NOT NULL,
+             PRIMARY KEY (calendar, event_id));
+         CREATE TABLE IF NOT EXISTS sync_tokens (calendar TEXT PRIMARY KEY, token TEXT NOT NULL);",
+    )?;
+    restrict_permissions(path)?;
+    Ok(db)
+}
+
+pub(crate) fn get_meta(db: &Connection, key: &str) -> Result<Option<Vec<u8>>> {
+    use rusqlite::OptionalExtension;
+    Ok(db.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0)).optional()?)
+}
+
+pub(crate) fn set_meta(db: &Connection, key: &str, value: &[u8]) -> Result<()> {
+    db.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+fn parse_hlc(s: &str) -> (u64, u32) {
+    let mut parts = s.split('.');
+    let ms = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let ctr = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    (ms, ctr)
+}
+
+fn save_settings(db: &Connection, s: &Settings) -> Result<()> {
+    let mut buf = Vec::new();
+    ciborium::into_writer(s, &mut buf).map_err(|e| VaultError::Invalid(e.to_string()))?;
+    db.execute(
+        "INSERT INTO meta (key, value) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![buf],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn create_private_dir(path: &Path) -> Result<()> {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    io(path, b.create(path))
+}
+
+fn restrict_permissions(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        io(path, fs::set_permissions(path, fs::Permissions::from_mode(0o600)))?;
+    }
+    Ok(())
+}
+
+/// Atomic write (temp file + rename) with 0600 permissions. The rename replaces a
+/// symlink at the target instead of writing through it.
+pub(crate) fn write_private(path: &Path, content: &[u8]) -> Result<()> {
+    let dir = path.parent().expect("path has a directory");
+    create_private_dir(dir)?;
+    let tmp = dir.join(format!(".{}.tmp", path.file_name().unwrap().to_string_lossy()));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let _ = fs::remove_file(&tmp);
+    let mut f = io(&tmp, opts.open(&tmp))?;
+    io(&tmp, f.write_all(content))?;
+    io(&tmp, f.sync_all())?;
+    io(path, fs::rename(&tmp, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Account, Task, Transp};
+    use jiff::SignedDuration;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let mut b = [0u8; 8];
+            crate::crypto::AwsLc.random(&mut b).unwrap();
+            let p = std::env::temp_dir().join(format!("kaboome-test-{name}-{}", data_encoding::HEXLOWER.encode(&b)));
+            TempDir(p)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn task(uid: &str) -> Item {
+        Item::Task(Task {
+            uid: uid.into(),
+            account: Account::PRIVATE,
+            summary: "Taxes".into(),
+            description: String::new(),
+            priority: 3,
+            duration: SignedDuration::from_hours(2),
+            min_chunk: SignedDuration::from_mins(30),
+            max_chunk: SignedDuration::from_hours(2),
+            earliest: None,
+            due: None,
+            done: false,
+            encrypt: true,
+        })
+    }
+
+    #[test]
+    fn edits_wait_for_approval() {
+        let dir = TempDir::new("approve");
+        let mut v = Vault::init(&dir.0).unwrap();
+        v.propose(&task("t1")).unwrap();
+
+        let changes = v.review().unwrap();
+        assert!(matches!(changes.as_slice(), [Change::Added(_)]));
+        assert!(v.snapshot().unwrap().is_empty(), "nothing is taken over automatically");
+
+        v.approve(&["t1".into()], false).unwrap();
+        assert!(v.review().unwrap().is_empty());
+        assert_eq!(v.snapshot().unwrap().len(), 1);
+
+        // Edit by a harness, then reject: the file goes back to the snapshot.
+        let path = dir.0.join("data/tasks/t1.ics");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&path, original.replace("PRIORITY:3", "PRIORITY:1")).unwrap();
+        assert!(matches!(v.review().unwrap().as_slice(), [Change::Modified { .. }]));
+        v.reject(&["t1".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        // Deletion is a change too.
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(v.review().unwrap().as_slice(), [Change::Deleted(_)]));
+        v.reject(&["t1".into()]).unwrap();
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn cached_snapshot_sees_writes_from_another_connection() {
+        let dir = TempDir::new("cache");
+        let mut a = Vault::init(&dir.0).unwrap();
+        assert!(a.snapshot_shared().unwrap().is_empty());
+        assert!(a.review().unwrap().is_empty());
+        // Another process (e.g. the CLI) approves a task.
+        let mut b = Vault::open(&dir.0).unwrap();
+        b.propose(&task("t1")).unwrap();
+        b.approve(&["t1".into()], false).unwrap();
+        assert_eq!(a.snapshot_shared().unwrap().len(), 1);
+        assert!(a.review().unwrap().is_empty());
+        // And this connection's own writes count as well.
+        a.delete_user_item("t1").unwrap();
+        assert!(a.snapshot_shared().unwrap().is_empty());
+    }
+
+    #[test]
+    fn moving_an_event_between_accounts_is_a_modification() {
+        use crate::model::{Event, Origin};
+        let dir = TempDir::new("move");
+        let mut v = Vault::init(&dir.0).unwrap();
+        let ev = Item::Event(Event {
+            uid: "e1".into(),
+            account: Account::PRIVATE,
+            origin: Origin::Local,
+            summary: "Doctor".into(),
+            location: String::new(),
+            description: String::new(),
+            start: "2026-11-02T09:00:00Z".parse().unwrap(),
+            end: "2026-11-02T10:00:00Z".parse().unwrap(),
+            all_day: false,
+            rrule: None,
+            exdates: vec![],
+            transp: Transp::Busy,
+            encrypt: true,
+            organizer: None,
+            attendees: vec![],
+            conference: None,
+            link: None,
+            editable: true,
+            invited: false,
+            done: vec![],
+        });
+        v.propose(&ev).unwrap();
+        v.approve(&["e1".into()], false).unwrap();
+        fs::create_dir_all(dir.0.join("data/calendars/work")).unwrap();
+        fs::rename(dir.0.join("data/calendars/private/e1.ics"), dir.0.join("data/calendars/work/e1.ics")).unwrap();
+        let changes = v.review().unwrap();
+        assert!(matches!(changes.as_slice(), [Change::Modified { .. }]), "{changes:?}");
+        v.approve(&["e1".into()], false).unwrap();
+        assert!(v.review().unwrap().is_empty());
+    }
+
+    #[test]
+    fn app_edits_apply_directly_but_never_over_unreviewed_folder_edits() {
+        let dir = TempDir::new("user");
+        let mut v = Vault::init(&dir.0).unwrap();
+        v.save_user_item(&task("t1"), false).unwrap();
+        assert!(v.review().unwrap().is_empty());
+        assert_eq!(v.snapshot().unwrap().len(), 1);
+
+        let path = dir.0.join("data/tasks/t1.ics");
+        fs::write(&path, fs::read_to_string(&path).unwrap().replace("PRIORITY:3", "PRIORITY:1")).unwrap();
+        assert!(
+            v.save_user_item(&task("t1"), false).is_err(),
+            "a harness edit must not be silently overwritten"
+        );
+        assert!(v.delete_user_item("t1").is_err());
+        v.reject(&["t1".into()]).unwrap();
+        v.delete_user_item("t1").unwrap();
+        assert!(v.snapshot().unwrap().is_empty() && !path.exists());
+    }
+
+    #[test]
+    fn plaintext_needs_explicit_consent() {
+        let dir = TempDir::new("plain");
+        let mut v = Vault::init(&dir.0).unwrap();
+        let Item::Task(mut t) = task("t1") else { unreachable!() };
+        t.encrypt = false;
+        v.propose(&Item::Task(t)).unwrap();
+        assert!(v.review().unwrap()[0].exposes_plaintext());
+        assert!(v.approve(&["t1".into()], false).is_err());
+        assert!(v.approve(&["t1".into()], true).is_ok());
+    }
+
+    #[test]
+    fn invalid_and_symlinked_files_cannot_be_approved() {
+        let dir = TempDir::new("invalid");
+        let mut v = Vault::init(&dir.0).unwrap();
+        fs::write(dir.0.join("data/tasks/broken.ics"), "BEGIN:VTODO\nUID:broken\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/hosts", dir.0.join("data/tasks/link.ics")).unwrap();
+
+        let changes = v.review().unwrap();
+        assert!(changes.iter().all(|c| matches!(c, Change::Invalid { .. })), "{changes:?}");
+        assert!(v.approve(&["tasks/broken.ics".into()], false).is_err());
+        v.reject(&changes.iter().map(|c| c.key().to_owned()).collect::<Vec<_>>()).unwrap();
+        assert!(v.review().unwrap().is_empty());
+        assert!(Path::new("/etc/hosts").exists(), "symlink target stays untouched");
+    }
+
+    #[test]
+    fn moved_blocks_get_pinned_and_plan_respects_pending_edits() {
+        let dir = TempDir::new("blocks");
+        let mut v = Vault::init(&dir.0).unwrap();
+        let block = Block {
+            uid: "b1".into(),
+            task_uid: "t1".into(),
+            account: Account::PRIVATE,
+            summary: "Taxes".into(),
+            start: "2026-11-02T09:00:00Z".parse().unwrap(),
+            end: "2026-11-02T10:00:00Z".parse().unwrap(),
+            transp: Transp::Free,
+            pinned: false,
+            status: crate::model::BlockStatus::Planned,
+        };
+        v.apply_plan(std::slice::from_ref(&block)).unwrap();
+        assert!(v.review().unwrap().is_empty(), "app changes are not pending changes");
+
+        let path = dir.0.join("data/blocks/b1.ics");
+        let text = fs::read_to_string(&path).unwrap().replace("20261102T090000Z", "20261102T080000Z");
+        fs::write(&path, &text).unwrap();
+
+        // The scheduler wants to drop the block, but it has unreviewed edits.
+        assert_eq!(v.apply_plan(&[]).unwrap(), vec!["b1".to_string()]);
+        assert!(path.exists());
+
+        v.approve(&["b1".into()], false).unwrap();
+        let Item::Block(b) = &v.snapshot().unwrap()["b1"] else { panic!() };
+        assert!(b.pinned);
+    }
+
+    #[test]
+    fn accounts_can_be_added_and_removed_without_losing_items() {
+        use crate::accounts::Provider;
+        let dir = TempDir::new("accounts");
+        let mut v = Vault::init(&dir.0).unwrap();
+        assert!(dir.0.join("data/calendars/private").is_dir());
+        let acme = v.add_account("ACME", Provider::Outlook).unwrap();
+        assert!(dir.0.join("data/calendars/acme").is_dir());
+        let Item::Task(mut t) = task("t1") else { unreachable!() };
+        t.account = acme;
+        v.save_user_item(&Item::Task(t), false).unwrap();
+        assert!(v.remove_account(Account::PRIVATE).is_err(), "private is required");
+        v.remove_account(acme).unwrap();
+        let Item::Task(t) = &v.snapshot().unwrap()["t1"] else { panic!() };
+        assert_eq!(t.account, Account::PRIVATE, "own items move to private");
+        assert!(v.review().unwrap().is_empty());
+        let ids: Vec<Account> = v.accounts().unwrap().into_iter().map(|a| a.id).collect();
+        assert_eq!(ids, [Account::PRIVATE]);
+        assert_ne!(v.add_account("ACME", Provider::Google).unwrap(), acme, "IDs are not reused");
+    }
+}

@@ -1,0 +1,985 @@
+//! Sync between the local snapshot and Google. See ARCHITECTURE.md › Sync and merge.
+//!
+//! - Encrypted records (one per item) live in the hidden data calendar at a dummy date.
+//! - Native events are read from both primary calendars; approved edits go back.
+//! - Blockers and plaintext copies in the primary calendars are derived and reconciled.
+//! - Mirrors: a device that reaches a calendar keeps encrypted copies of its native
+//!   events in the data calendar. Devices without access (a private phone without
+//!   the work login) read those, so every device plans with the same picture and
+//!   none of them removes blockers the others need.
+//!
+//! The `remote` table holds, per item, the last version known to be at Google.
+//! It is the base for three-way merges, and a snapshot item differing from it is
+//! what still has to be pushed. That makes the outbox implicit and crash-safe.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::accounts::AccountList;
+use crate::crypto::{CryptoError, CryptoProvider, IvSequence, Sealer, WorkingKeys};
+use crate::google::{ApiError, Cal, CalendarApi, RemoteEvent};
+use crate::merge::merge;
+use crate::model::{Account, Event, Item, Origin, Transp};
+use crate::schedule::{Interval, subtract};
+use crate::vault::{Vault, VaultError};
+
+#[derive(Debug)]
+pub struct SyncError(pub String);
+
+impl fmt::Display for SyncError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SyncError {}
+
+macro_rules! from_err {
+    ($($t:ty),*) => {$(
+        impl From<$t> for SyncError {
+            fn from(e: $t) -> Self {
+                SyncError(e.to_string())
+            }
+        }
+    )*};
+}
+from_err!(VaultError, ApiError, CryptoError, rusqlite::Error);
+
+type Result<T> = std::result::Result<T, SyncError>;
+
+#[derive(Debug, Default)]
+pub struct Report {
+    /// Items taken over from Google (other devices, native events).
+    pub received: usize,
+    /// Items removed here because they were deleted elsewhere.
+    pub removed: usize,
+    /// Concurrent edits merged field by field.
+    pub merged: usize,
+    pub pushed: usize,
+    pub deleted_remote: usize,
+    /// Pushes that hit a newer version at Google and were merged and retried.
+    pub retries: usize,
+    /// Blockers and plaintext copies written or deleted.
+    pub owned_written: usize,
+    pub owned_deleted: usize,
+    /// Changes that cannot be sent, with the reason.
+    pub skipped: Vec<String>,
+}
+
+/// What a record's ciphertext contains.
+#[derive(Serialize, Deserialize)]
+struct Payload {
+    path: String,
+    ics: String,
+    hlc: String,
+}
+
+const RECORD: &str = "record";
+const BLOCKER: &str = "blocker";
+const PLAIN: &str = "plain";
+const MIRROR: &str = "mirror";
+/// The account list (names, providers), one record for all devices.
+const ACCOUNTS: &str = "accounts";
+/// Mirrors reach this far back, so the recent past also shows on other devices.
+const MIRROR_PAST_DAYS: i64 = 30;
+
+/// Bookkeeping key (table `owned`) for the mirrors of an account's native events.
+fn mirror_key(account: Account) -> String {
+    format!("mirror/{}", account.as_str())
+}
+/// The only title Kaboome's own entries carry at Google; the content stays encrypted.
+const BLOCKED_TITLE: &str = "Blocked";
+
+/// Every record sits on this day, so Google does not learn when anything happens.
+fn dummy_day() -> (Timestamp, Timestamp) {
+    let start: Timestamp = "2000-01-01T00:00:00Z".parse().expect("valid");
+    (start, start + SignedDuration::from_hours(24))
+}
+
+/// calendar, event_id, etag, path, ics
+type RawRow = (String, String, String, Option<String>, Option<String>);
+
+struct Row {
+    cal: Cal,
+    event_id: String,
+    etag: String,
+    base: Option<Item>,
+}
+
+enum Outcome {
+    Pushed,
+    DeletedRemote,
+    Skipped(String),
+    /// Google has a newer version: fetch it, merge, try again.
+    Retry(Cal, String),
+}
+
+pub struct Syncer<'a> {
+    pub vault: &'a mut Vault,
+    pub api: &'a mut dyn CalendarApi,
+    pub provider: &'a dyn CryptoProvider,
+    pub keys: &'a WorkingKeys,
+    pub ivs: &'a IvSequence,
+}
+
+impl Syncer<'_> {
+    /// Fetches what changed at Google and takes it over (merging concurrent edits).
+    pub fn pull(&mut self, report: &mut Report) -> Result<()> {
+        // The data calendar first: it may bring accounts added on other devices.
+        self.pull_calendar(Cal::Data, report)?;
+        for account in self.accounts()? {
+            self.pull_calendar(Cal::Primary(account), report)?;
+        }
+        Ok(())
+    }
+
+    fn pull_calendar(&mut self, cal: Cal, report: &mut Report) -> Result<()> {
+        if !self.api.connected(cal.account()) {
+            return Ok(());
+        }
+        let token = self.token(cal)?;
+        let (page, full) = match self.api.list(cal, token.as_deref()) {
+            Err(ApiError::Gone) => (self.api.list(cal, None)?, true),
+            other => (other?, token.is_none()),
+        };
+        let seen: BTreeSet<String> = page.events.iter().map(|e| e.id.clone()).collect();
+        for ev in page.events {
+            self.receive(cal, ev, report)?;
+        }
+        // A full listing is the whole truth about a calendar's native events: what
+        // it lacks was deleted while this device did not hear of it (e.g. a series
+        // whose occurrences were never reported one by one).
+        if full && let Cal::Primary(account) = cal {
+            self.drop_unlisted(cal, account, &seen, report)?;
+        }
+        self.vault.db().execute(
+            "INSERT INTO sync_tokens (calendar, token) VALUES (?1, ?2)
+             ON CONFLICT(calendar) DO UPDATE SET token = excluded.token",
+            params![cal.key(), page.next_sync_token],
+        )?;
+        Ok(())
+    }
+
+    /// Sends local changes, then reconciles blockers and plaintext copies.
+    pub fn push(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        self.push_accounts(report)?;
+        let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
+        let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
+        for uid in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            uids.insert(uid?);
+        }
+        drop(stmt);
+        for uid in uids {
+            self.push_item(&uid, report)?;
+        }
+        self.reconcile_owned(now, report)?;
+        self.reconcile_mirrors(now, report)
+    }
+
+    /// Before an account is signed out or bound to another calendar: removes
+    /// Kaboome's entries there and the mirrors of its events (if reachable,
+    /// `remote`), then everything this device knew about that calendar. Another
+    /// device with access re-creates the mirrors on its next sync.
+    ///
+    /// `keep_plain` (signing out): only the "Blocked" entries go, found by listing
+    /// the whole calendar, so also those other devices wrote. Plaintext copies stay:
+    /// Google could read them anyway, and they are taken over again on the next login.
+    pub fn forget_account(&mut self, account: Account, remote: bool, keep_plain: bool) -> Result<()> {
+        let cal = Cal::Primary(account);
+        if remote && self.api.connected(account) {
+            if keep_plain {
+                let page = self.api.list(cal, None)?;
+                for ev in page.events.iter().filter(|e| !e.cancelled && e.marker() == Some(BLOCKER)) {
+                    self.delete_remote(cal, &ev.id, &ev.etag)?;
+                }
+            } else {
+                for ((c, id), (etag, _)) in self.owned()? {
+                    if c == cal {
+                        self.delete_remote(c, &id, &etag)?;
+                    }
+                }
+            }
+            if self.api.connected(Cal::Data.account()) {
+                for (id, (etag, _)) in self.owned_by(&mirror_key(account))? {
+                    self.delete_remote(Cal::Data, &id, &etag)?;
+                }
+            }
+        }
+        let db = self.vault.db();
+        db.execute("DELETE FROM owned WHERE calendar IN (?1, ?2)", params![cal.key(), mirror_key(account)])?;
+        // The data calendar is listed again in full, so mirrors from other devices come in.
+        db.execute("DELETE FROM sync_tokens WHERE calendar IN (?1, ?2)", params![cal.key(), Cal::Data.key()])?;
+        db.execute("DELETE FROM sync_tokens WHERE calendar = ?1", params![format!("{}/primary", account)])?;
+        let natives: Vec<String> = self
+            .vault
+            .snapshot()?
+            .into_values()
+            .filter(|i| matches!(i, Item::Event(e) if e.origin == Origin::Google && e.account == account))
+            .map(|i| i.uid().to_owned())
+            .collect();
+        for uid in natives {
+            self.vault.remove_synced(&uid)?;
+            self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+        }
+        Ok(())
+    }
+
+    fn drop_unlisted(&mut self, cal: Cal, account: Account, seen: &BTreeSet<String>, report: &mut Report) -> Result<()> {
+        let rows: Vec<(String, String)> = {
+            let mut stmt = self.vault.db().prepare("SELECT uid, event_id FROM remote WHERE calendar = ?1")?;
+            let rows = stmt.query_map(params![cal.key()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for (uid, event_id) in rows {
+            if seen.contains(&event_id) || native_uid(account, &event_id) != uid {
+                continue;
+            }
+            let gone = RemoteEvent { cancelled: true, ..RemoteEvent::new(event_id, Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH) };
+            self.apply(&uid, None, cal, &gone, report)?;
+        }
+        Ok(())
+    }
+
+    fn delete_remote(&mut self, cal: Cal, id: &str, etag: &str) -> Result<()> {
+        match self.api.delete(cal, id, etag) {
+            Err(ApiError::PreconditionFailed) => {
+                let cur = self.api.get(cal, id)?;
+                self.api.delete(cal, id, &cur.etag)?;
+                Ok(())
+            }
+            Err(ApiError::NotFound) | Ok(()) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn receive(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<()> {
+        match (cal, ev.marker()) {
+            (Cal::Data, Some(RECORD)) if ev.cancelled => {
+                if let Some(uid) = self.uid_for(cal, &ev.id)? {
+                    self.apply(&uid, None, cal, &ev, report)?;
+                }
+            }
+            (Cal::Data, Some(RECORD)) => {
+                let (item, hlc) = self.open_record(&ev)?;
+                let uid = item.uid().to_owned();
+                self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
+            }
+            (Cal::Data, Some(MIRROR)) => self.receive_mirror(&ev, report)?,
+            (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev)?,
+            // Anything else in the data calendar is not ours.
+            (Cal::Data, _) => {}
+            (Cal::Primary(_), Some(_)) => self.track_owned(cal, &ev)?,
+            (Cal::Primary(account), None) => {
+                let uid = native_uid(account, &ev.id);
+                // A declined invitation is gone from Kaboome's point of view.
+                let remote =
+                    (!ev.cancelled && !ev.declined).then(|| (Item::Event(native_event(account, &ev, &uid)), google_clock(&ev)));
+                self.apply(&uid, remote, cal, &ev, report)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A copy of another calendar's event. Taken over only if this device does not
+    /// reach that calendar itself; otherwise it is just bookkeeping for reconciling.
+    fn receive_mirror(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        if ev.cancelled {
+            self.vault
+                .db()
+                .execute("DELETE FROM owned WHERE event_id = ?1 AND calendar LIKE 'mirror/%'", params![ev.id])?;
+            if let Some(uid) = self.uid_for(Cal::Data, &ev.id)? {
+                self.apply(&uid, None, Cal::Data, ev, report)?;
+            }
+            return Ok(());
+        }
+        let (item, hlc) = self.open_sealed(MIRROR, ev)?;
+        let account = match &item {
+            Item::Event(e) if e.origin == Origin::Google => e.account,
+            _ => return Err(SyncError(t!("sync.mirrorNotEvent", id = ev.id))),
+        };
+        if self.api.connected(account) {
+            let fp = self.item_fingerprint(&item);
+            return self.set_owned_key(&mirror_key(account), &ev.id, &ev.etag, &fp);
+        }
+        let uid = item.uid().to_owned();
+        self.apply(&uid, Some((item, hlc)), Cal::Data, ev, report)
+    }
+
+    /// Takes over a remote version (or deletion) of `uid`, merging with local edits.
+    fn apply(
+        &mut self,
+        uid: &str,
+        remote: Option<(Item, String)>,
+        cal: Cal,
+        ev: &RemoteEvent,
+        report: &mut Report,
+    ) -> Result<()> {
+        let base = self.row(uid)?.and_then(|r| r.base);
+        let local = self.vault.item_with_clock(uid)?;
+        let Some((r, rh)) = remote else {
+            self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+            // If it was edited here while deleted elsewhere, the edit wins and is sent
+            // again (reviving the event).
+            if let Some((l, _)) = local
+                && base.as_ref() == Some(&l)
+            {
+                self.vault.remove_synced(uid)?;
+                report.removed += 1;
+            }
+            return Ok(());
+        };
+        self.vault.observe(&rh)?;
+        match local {
+            // Deleted here, unchanged there: the deletion is pushed later.
+            None if base.as_ref() == Some(&r) => {}
+            // New, or edited there while deleted here (the edit wins).
+            None => {
+                self.vault.put_synced(&r, &rh)?;
+                report.received += 1;
+            }
+            Some((l, _)) if l == r => {}
+            Some((l, _)) if base.as_ref() == Some(&l) => {
+                self.vault.put_synced(&r, &rh)?;
+                report.received += 1;
+            }
+            // Only changed here: pushed later.
+            Some(_) if base.as_ref() == Some(&r) => {}
+            Some((l, lh)) => {
+                let merged = merge(base.as_ref(), (&l, &lh), (&r, &rh), self.vault.tz());
+                let hlc = self.vault.tick()?;
+                self.vault.put_synced(&merged, &hlc)?;
+                report.merged += 1;
+            }
+        }
+        self.set_row(uid, cal, &ev.id, &ev.etag, Some(&r), &rh)
+    }
+
+    fn push_item(&mut self, uid: &str, report: &mut Report) -> Result<()> {
+        for _ in 0..4 {
+            let local = self.vault.item_with_clock(uid)?;
+            let row = self.row(uid)?;
+            let in_sync = match (&local, &row) {
+                (None, None) => true,
+                (Some((l, _)), Some(r)) => r.base.as_ref() == Some(l),
+                _ => false,
+            };
+            if in_sync {
+                return Ok(());
+            }
+            // A copy of a calendar this device does not reach: read-only here.
+            if matches!(&row, Some(r) if r.cal == Cal::Data && matches!(&r.base, Some(Item::Event(e)) if e.origin == Origin::Google))
+            {
+                report
+                    .skipped
+                    .push(t!("sync.mirrorReadOnly", uid = uid));
+                return Ok(());
+            }
+            let native = matches!(&local, Some((Item::Event(e), _)) if e.origin == Origin::Google)
+                || matches!(&row, Some(r) if r.cal != Cal::Data);
+            let outcome = if native { self.push_native(uid, local, row)? } else { self.push_record(uid, local, row)? };
+            match outcome {
+                Outcome::Pushed => report.pushed += 1,
+                Outcome::DeletedRemote => report.deleted_remote += 1,
+                Outcome::Skipped(why) => report.skipped.push(format!("{uid}: {why}")),
+                Outcome::Retry(cal, id) => {
+                    report.retries += 1;
+                    let current = self.api.get(cal, &id)?;
+                    if current.cancelled {
+                        // Deleted elsewhere: keep the tombstone's etag so the update revives it.
+                        self.set_row(uid, cal, &id, &current.etag, None, "")?;
+                    } else {
+                        self.receive(cal, current, report)?;
+                    }
+                    continue;
+                }
+            }
+            return Ok(());
+        }
+        Err(SyncError(t!("sync.tooManyEdits", uid = uid)))
+    }
+
+    fn push_record(&mut self, uid: &str, local: Option<(Item, String)>, row: Option<Row>) -> Result<Outcome> {
+        let id =
+            row.as_ref().map_or_else(|| self.keys.opaque_id(self.provider, RECORD, &[uid]), |r| r.event_id.clone());
+        let Some((item, hlc)) = local else {
+            let row = row.expect("without a local version there is a row");
+            return match self.api.delete(Cal::Data, &row.event_id, &row.etag) {
+                Ok(()) | Err(ApiError::NotFound) => {
+                    self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+                    Ok(Outcome::DeletedRemote)
+                }
+                Err(ApiError::PreconditionFailed) => Ok(Outcome::Retry(Cal::Data, row.event_id)),
+                Err(e) => Err(e.into()),
+            };
+        };
+        let ev = self.seal_event(RECORD, &id, &item, &hlc)?;
+        let res = match &row {
+            Some(r) => self.api.update(Cal::Data, &ev, &r.etag),
+            None => self.api.insert(Cal::Data, &ev),
+        };
+        match res {
+            Ok(saved) => {
+                self.set_row(uid, Cal::Data, &id, &saved.etag, Some(&item), &hlc)?;
+                Ok(Outcome::Pushed)
+            }
+            Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => {
+                Ok(Outcome::Retry(Cal::Data, id))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn push_native(&mut self, uid: &str, local: Option<(Item, String)>, row: Option<Row>) -> Result<Outcome> {
+        let Some(row) = row else {
+            return Ok(Outcome::Skipped(t!("sync.googleCreateOnly")));
+        };
+        let Cal::Primary(account) = row.cal else { unreachable!("native events live in primary calendars") };
+        let Some((item, hlc)) = local else {
+            // Removed here: deleted if it is the user's own event, declined if it is
+            // an invitation. Who organizes it is decided by the current version at
+            // the provider, not by the (possibly older) local copy.
+            let cur = match self.api.get(row.cal, &row.event_id) {
+                Ok(cur) => Some(cur),
+                Err(ApiError::NotFound) => None,
+                Err(e) => return Err(e.into()),
+            };
+            let res = match &cur {
+                None => Ok(()),
+                Some(c) if c.cancelled || c.declined => Ok(()),
+                Some(c) if c.etag != row.etag => Err(ApiError::PreconditionFailed),
+                Some(c) if c.organizer_self => self.api.delete(row.cal, &row.event_id, &row.etag),
+                Some(_) => self.api.decline(row.cal, &row.event_id, &row.etag),
+            };
+            return match res {
+                Ok(()) | Err(ApiError::NotFound) => {
+                    self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+                    Ok(Outcome::DeletedRemote)
+                }
+                Err(ApiError::PreconditionFailed) => Ok(Outcome::Retry(row.cal, row.event_id)),
+                Err(e) => Err(e.into()),
+            };
+        };
+        let Item::Event(e) = &item else {
+            return Ok(Outcome::Skipped(t!("sync.googleKind")));
+        };
+        if e.account != account {
+            return Ok(Outcome::Skipped(t!("sync.googleAccount")));
+        }
+        if !e.editable {
+            return Ok(Outcome::Skipped(t!("sync.googleReadOnly", uid = uid)));
+        }
+        // Patch onto the current event, so organizer, attendees etc. stay as they are.
+        let mut ev = self.api.get(row.cal, &row.event_id)?;
+        if ev.etag != row.etag {
+            return Ok(Outcome::Retry(row.cal, row.event_id));
+        }
+        ev.summary.clone_from(&e.summary);
+        ev.description.clone_from(&e.description);
+        ev.location.clone_from(&e.location);
+        (ev.start, ev.end, ev.all_day, ev.busy) = (e.start, e.end, e.all_day, e.transp == Transp::Busy);
+        match self.api.update(row.cal, &ev, &row.etag) {
+            Ok(saved) => {
+                self.set_row(uid, row.cal, &row.event_id, &saved.etag, Some(&item), &hlc)?;
+                Ok(Outcome::Pushed)
+            }
+            Err(ApiError::PreconditionFailed) => Ok(Outcome::Retry(row.cal, row.event_id)),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Makes the blockers and plaintext copies at Google match what the snapshot implies.
+    fn reconcile_owned(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        let snapshot = self.vault.snapshot()?;
+        let settings = self.vault.settings().clone();
+        let gap = SignedDuration::from_mins(settings.blocker_merge_gap_mins as i64);
+        // Only what is still ahead: the past is Kaboome's alone. Whatever Kaboome
+        // put into a calendar goes again once it is over; only native events stay.
+        let (lo, hi) = (now, now + SignedDuration::from_hours(24 * settings.horizon_days as i64));
+        let tz = self.vault.tz().clone();
+
+        // What makes a calendar look busy or (for tasks) planned-but-free, with the
+        // item behind each piece so the entry can link back to it. Worked and
+        // running blocks are what happened, not what is planned: never shown.
+        let mut busy: Vec<(Option<Account>, Interval, String)> = Vec::new(); // None = shown in every calendar
+        let mut free: Vec<(Account, Interval, String)> = Vec::new();
+        for item in snapshot.values() {
+            match item {
+                Item::Event(e) if e.transp == Transp::Busy => {
+                    // Native and plaintext events are visible in their own calendar already.
+                    let home = (e.origin == Origin::Google || !e.encrypt).then_some(e.account);
+                    for occ in e.occurrences(&tz, lo, hi) {
+                        busy.push((home, occ, e.uid.clone()));
+                    }
+                }
+                Item::Block(b) if !b.is_actual() && b.end > lo && b.start < hi => match b.transp {
+                    Transp::Busy => busy.push((None, (b.start, b.end), b.uid.clone())),
+                    Transp::Free => free.push((b.account, (b.start, b.end), b.uid.clone())),
+                },
+                _ => {}
+            }
+        }
+
+        let mut desired: BTreeMap<(Cal, String), RemoteEvent> = BTreeMap::new();
+        for account in self.accounts()?.into_iter().filter(|a| self.api.connected(*a)) {
+            let busy_here: Vec<(Interval, String)> =
+                busy.iter().filter(|(home, ..)| *home != Some(account)).map(|(_, i, u)| (*i, u.clone())).collect();
+            let busy_merged = merge_runs(busy_here, gap);
+            let busy_spans: Vec<Interval> = busy_merged.iter().map(|(i, _)| *i).collect();
+            // Free task blocks only in their own calendar, and only where nothing busy is shown.
+            let free_here: Vec<(Interval, String)> = free
+                .iter()
+                .filter(|(a, ..)| *a == account)
+                .flat_map(|(_, i, u)| subtract(&[*i], &busy_spans).into_iter().map(move |p| (p, u.clone())))
+                .collect();
+            for (merged, is_busy) in [(busy_merged, true), (merge_runs(free_here, SignedDuration::ZERO), false)] {
+                for ((s, e), first) in merged.into_iter().filter(|((s, e), _)| *e > lo && *s < hi) {
+                    let id = self.keys.opaque_id(
+                        self.provider,
+                        BLOCKER,
+                        &[
+                            account.as_str(),
+                            if is_busy { "busy" } else { "free" },
+                            &s.as_second().to_string(),
+                            &e.as_second().to_string(),
+                        ],
+                    );
+                    let mut ev = RemoteEvent::new(id.clone(), s, e);
+                    ev.summary = BLOCKED_TITLE.into();
+                    ev.busy = is_busy;
+                    ev.description = link_text(&settings.link_base, self.keys, self.provider, &first);
+                    ev.private.insert("kb".into(), BLOCKER.into());
+                    desired.insert((Cal::Primary(account), id), ev);
+                }
+            }
+        }
+        for item in snapshot.values() {
+            if let Item::Event(e) = item
+                && e.origin == Origin::Local
+                && !e.encrypt
+            {
+                // One copy per occurrence in the window (also for recurring events).
+                for (s, end) in e.occurrences(&tz, lo, hi) {
+                    let id = self.keys.opaque_id(self.provider, PLAIN, &[&e.uid, &s.as_second().to_string()]);
+                    let mut ev = RemoteEvent::new(id.clone(), s, end);
+                    (ev.summary, ev.description, ev.location) =
+                        (e.summary.clone(), e.description.clone(), e.location.clone());
+                    (ev.all_day, ev.busy) = (e.all_day, e.transp == Transp::Busy);
+                    ev.private.insert("kb".into(), PLAIN.into());
+                    if self.api.connected(e.account) {
+                        desired.insert((Cal::Primary(e.account), id), ev);
+                    }
+                }
+            }
+        }
+
+        let owned = self.owned()?;
+        for ((cal, id), ev) in &desired {
+            let fp = self.fingerprint(ev);
+            let saved = match owned.get(&(*cal, id.clone())) {
+                Some((_, f)) if *f == fp => continue,
+                Some((etag, _)) => match self.api.update(*cal, ev, etag) {
+                    Err(ApiError::PreconditionFailed) => {
+                        let cur = self.api.get(*cal, id)?;
+                        self.api.update(*cal, ev, &cur.etag)?
+                    }
+                    other => other?,
+                },
+                None => match self.api.insert(*cal, ev) {
+                    // Exists already (another device, or a deleted one): take it over.
+                    Err(ApiError::Conflict) => {
+                        let cur = self.api.get(*cal, id)?;
+                        self.api.update(*cal, ev, &cur.etag)?
+                    }
+                    other => other?,
+                },
+            };
+            self.set_owned(*cal, id, &saved.etag, &fp)?;
+            report.owned_written += 1;
+        }
+        for ((cal, id), (etag, _)) in owned {
+            if desired.contains_key(&(cal, id.clone())) || !self.api.connected(cal.account()) {
+                continue;
+            }
+            match self.api.delete(cal, &id, &etag) {
+                Err(ApiError::PreconditionFailed) => {
+                    let cur = self.api.get(cal, &id)?;
+                    self.api.delete(cal, &id, &cur.etag)?;
+                }
+                Err(ApiError::NotFound) | Ok(()) => {}
+                Err(e) => return Err(e.into()),
+            }
+            self.vault
+                .db()
+                .execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![cal.key(), id])?;
+            report.owned_deleted += 1;
+        }
+        Ok(())
+    }
+
+    /// An encrypted entry for the data calendar: a record or a mirror (`marker`).
+    fn seal_event(&self, marker: &str, id: &str, item: &Item, hlc: &str) -> Result<RemoteEvent> {
+        let payload = Payload { path: item.rel_path(), ics: item.to_ics(self.vault.tz()), hlc: hlc.to_owned() };
+        let mut bytes = zeroize::Zeroizing::new(Vec::new());
+        ciborium::into_writer(&payload, &mut *bytes).map_err(|e| SyncError(e.to_string()))?;
+        self.seal_bytes(marker, id, &bytes)
+    }
+
+    fn seal_bytes(&self, marker: &str, id: &str, bytes: &[u8]) -> Result<RemoteEvent> {
+        let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
+        let (start, end) = dummy_day();
+        let mut ev = RemoteEvent::new(id.to_owned(), start, end);
+        ev.summary = "Kaboome".into();
+        ev.description = sealer.seal(marker, id, bytes)?;
+        (ev.all_day, ev.busy) = (true, false);
+        ev.private.insert("kb".into(), marker.into());
+        Ok(ev)
+    }
+
+    fn open_record(&self, ev: &RemoteEvent) -> Result<(Item, String)> {
+        self.open_sealed(RECORD, ev)
+    }
+
+    fn open_sealed(&self, marker: &str, ev: &RemoteEvent) -> Result<(Item, String)> {
+        let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
+        let bytes = sealer.open(marker, &ev.id, &ev.description)?;
+        let p: Payload =
+            ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
+        let item = Item::from_ics(&p.ics, &p.path, self.vault.tz())
+            .map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
+        // The ID is bound to the UID; an entry moved under another ID is rejected.
+        if self.keys.opaque_id(self.provider, marker, &[item.uid()]) != ev.id {
+            return Err(SyncError(t!("sync.recordId", id = ev.id)));
+        }
+        // Copies written by older versions carry German account names in native UIDs.
+        Ok((item.modernize(), p.hlc))
+    }
+
+    /// Keeps the encrypted copies of every reachable calendar's events (except the
+    /// one holding the data calendar: whoever reads the copies reaches that one).
+    fn reconcile_mirrors(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        if !self.api.connected(Cal::Data.account()) {
+            return Ok(());
+        }
+        let horizon = self.vault.settings().horizon_days as i64;
+        let (lo, hi) =
+            (now - SignedDuration::from_hours(24 * MIRROR_PAST_DAYS), now + SignedDuration::from_hours(24 * horizon));
+        let snapshot = self.vault.snapshot_with_clock()?;
+        let reachable: Vec<Account> =
+            self.accounts()?.into_iter().filter(|a| *a != Cal::Data.account() && self.api.connected(*a)).collect();
+        for account in reachable {
+            let key = mirror_key(account);
+            let desired: BTreeMap<String, (&Item, &String)> = snapshot
+                .iter()
+                .filter(|(_, (i, _))| {
+                    matches!(i, Item::Event(e) if e.origin == Origin::Google && e.account == account && e.end > lo && e.start < hi)
+                })
+                .map(|(uid, (i, h))| (self.keys.opaque_id(self.provider, MIRROR, &[uid]), (i, h)))
+                .collect();
+            let owned = self.owned_by(&key)?;
+            for (id, (item, hlc)) in &desired {
+                let fp = self.item_fingerprint(item);
+                let ev = match owned.get(id) {
+                    Some((_, f)) if *f == fp => continue,
+                    _ => self.seal_event(MIRROR, id, item, hlc)?,
+                };
+                let saved = match owned.get(id) {
+                    Some((etag, _)) => match self.api.update(Cal::Data, &ev, etag) {
+                        Err(ApiError::PreconditionFailed | ApiError::NotFound) => self.upsert(Cal::Data, &ev)?,
+                        other => other?,
+                    },
+                    None => self.upsert(Cal::Data, &ev)?,
+                };
+                self.set_owned_key(&key, id, &saved.etag, &fp)?;
+                report.owned_written += 1;
+            }
+            for (id, (etag, _)) in owned {
+                if desired.contains_key(&id) {
+                    continue;
+                }
+                self.delete_remote(Cal::Data, &id, &etag)?;
+                self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, id])?;
+                report.owned_deleted += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Known accounts: the list (synced) plus any found in the data.
+    fn accounts(&self) -> Result<Vec<Account>> {
+        Ok(self.vault.accounts()?.into_iter().map(|a| a.id).collect())
+    }
+
+    fn accounts_id(&self) -> String {
+        self.keys.opaque_id(self.provider, ACCOUNTS, &["list"])
+    }
+
+    /// The account list another device wrote: merged entry by entry.
+    fn receive_accounts(&mut self, ev: &RemoteEvent) -> Result<()> {
+        if ev.id != self.accounts_id() {
+            return Err(SyncError(t!("sync.recordId", id = ev.id)));
+        }
+        let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
+        let bytes = sealer.open(ACCOUNTS, &ev.id, &ev.description)?;
+        let theirs: AccountList = ciborium::from_reader(bytes.as_slice())
+            .map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
+        for info in theirs.0.values() {
+            self.vault.observe(&info.hlc)?;
+        }
+        let mut mine = self.vault.account_list()?;
+        mine.merge(&theirs);
+        self.vault.save_account_list(&mine)?;
+        self.set_accounts_base(&ev.etag, &theirs)
+    }
+
+    fn accounts_base(&self) -> Result<Option<(String, AccountList)>> {
+        match self.vault.meta("accounts.remote")? {
+            Some(raw) => Ok(ciborium::from_reader(raw.as_slice()).ok()),
+            None => Ok(None),
+        }
+    }
+
+    fn set_accounts_base(&self, etag: &str, list: &AccountList) -> Result<()> {
+        let mut buf = Vec::new();
+        ciborium::into_writer(&(etag, list), &mut buf).map_err(|e| SyncError(e.to_string()))?;
+        Ok(self.vault.set_meta("accounts.remote", &buf)?)
+    }
+
+    /// Sends the account list if it changed here.
+    fn push_accounts(&mut self, report: &mut Report) -> Result<()> {
+        if !self.api.connected(Cal::Data.account()) {
+            return Ok(());
+        }
+        let id = self.accounts_id();
+        for _ in 0..4 {
+            let local = self.vault.account_list()?;
+            let base = self.accounts_base()?;
+            if base.as_ref().is_some_and(|(_, l)| *l == local) {
+                return Ok(());
+            }
+            let mut bytes = zeroize::Zeroizing::new(Vec::new());
+            ciborium::into_writer(&local, &mut *bytes).map_err(|e| SyncError(e.to_string()))?;
+            let ev = self.seal_bytes(ACCOUNTS, &id, &bytes)?;
+            let res = match &base {
+                Some((etag, _)) => self.api.update(Cal::Data, &ev, etag),
+                None => self.api.insert(Cal::Data, &ev),
+            };
+            match res {
+                Ok(saved) => {
+                    report.pushed += 1;
+                    return self.set_accounts_base(&saved.etag, &local);
+                }
+                Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => {
+                    report.retries += 1;
+                    let cur = self.api.get(Cal::Data, &id)?;
+                    if cur.cancelled {
+                        self.set_accounts_base(&cur.etag, &AccountList::default())?;
+                    } else {
+                        self.receive_accounts(&cur)?;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(SyncError(t!("sync.tooManyEdits", uid = ACCOUNTS)))
+    }
+
+    /// Insert, or take over an entry that exists already (another device, a deleted one).
+    fn upsert(&mut self, cal: Cal, ev: &RemoteEvent) -> Result<RemoteEvent> {
+        match self.api.insert(cal, ev) {
+            Err(ApiError::Conflict) => {
+                let cur = self.api.get(cal, &ev.id)?;
+                Ok(self.api.update(cal, ev, &cur.etag)?)
+            }
+            other => Ok(other?),
+        }
+    }
+
+    /// Content fingerprint of an item, independent of how it was encrypted.
+    fn item_fingerprint(&self, item: &Item) -> String {
+        data_encoding::HEXLOWER.encode(&self.provider.sha384(item.to_ics(self.vault.tz()).as_bytes())[..16])
+    }
+
+    fn fingerprint(&self, ev: &RemoteEvent) -> String {
+        let text = format!(
+            "{}\0{}\0{}\0{}\0{}\0{}\0{}",
+            ev.summary,
+            ev.description,
+            ev.location,
+            ev.start.as_second(),
+            ev.end.as_second(),
+            ev.busy,
+            ev.all_day
+        );
+        data_encoding::HEXLOWER.encode(&self.provider.sha384(text.as_bytes())[..16])
+    }
+
+    fn track_owned(&mut self, cal: Cal, ev: &RemoteEvent) -> Result<()> {
+        if ev.cancelled {
+            self.vault
+                .db()
+                .execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![cal.key(), ev.id])?;
+            Ok(())
+        } else {
+            let fp = self.fingerprint(ev);
+            self.set_owned(cal, &ev.id, &ev.etag, &fp)
+        }
+    }
+
+    fn owned(&self) -> Result<BTreeMap<(Cal, String), (String, String)>> {
+        let mut stmt = self.vault.db().prepare("SELECT calendar, event_id, etag, fingerprint FROM owned")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        })?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (cal, id, etag, fp) = row?;
+            if let Some(cal) = Cal::from_key(&cal) {
+                out.insert((cal, id), (etag, fp));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Bookkeeping rows under a key that is not a calendar (mirrors): id → (etag, fingerprint).
+    fn owned_by(&self, key: &str) -> Result<BTreeMap<String, (String, String)>> {
+        let mut stmt = self.vault.db().prepare("SELECT event_id, etag, fingerprint FROM owned WHERE calendar = ?1")?;
+        let rows = stmt.query_map(params![key], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    fn set_owned(&self, cal: Cal, id: &str, etag: &str, fp: &str) -> Result<()> {
+        self.set_owned_key(&cal.key(), id, etag, fp)
+    }
+
+    fn set_owned_key(&self, key: &str, id: &str, etag: &str, fp: &str) -> Result<()> {
+        self.vault.db().execute(
+            "INSERT INTO owned (calendar, event_id, etag, fingerprint) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(calendar, event_id) DO UPDATE SET etag = excluded.etag, fingerprint = excluded.fingerprint",
+            params![key, id, etag, fp],
+        )?;
+        Ok(())
+    }
+
+    fn token(&self, cal: Cal) -> Result<Option<String>> {
+        Ok(self
+            .vault
+            .db()
+            .query_row("SELECT token FROM sync_tokens WHERE calendar = ?1", params![cal.key()], |r| r.get(0))
+            .optional()?)
+    }
+
+    fn uid_for(&self, cal: Cal, event_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .vault
+            .db()
+            .query_row(
+                "SELECT uid FROM remote WHERE calendar = ?1 AND event_id = ?2",
+                params![cal.key(), event_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn row(&self, uid: &str) -> Result<Option<Row>> {
+        let raw: Option<RawRow> = self
+            .vault
+            .db()
+            .query_row("SELECT calendar, event_id, etag, path, ics FROM remote WHERE uid = ?1", params![uid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .optional()?;
+        let Some((cal, event_id, etag, path, ics)) = raw else { return Ok(None) };
+        let cal = Cal::from_key(&cal).ok_or_else(|| SyncError(t!("sync.unknownCalendar", cal = cal)))?;
+        let base = match (path, ics) {
+            (Some(path), Some(ics)) => Some(Item::from_ics(&ics, &path, self.vault.tz()).map_err(SyncError)?),
+            _ => None,
+        };
+        Ok(Some(Row { cal, event_id, etag, base }))
+    }
+
+    fn set_row(&self, uid: &str, cal: Cal, event_id: &str, etag: &str, base: Option<&Item>, hlc: &str) -> Result<()> {
+        let (path, ics) = match base {
+            Some(i) => (Some(i.rel_path()), Some(i.to_ics(self.vault.tz()))),
+            None => (None, None),
+        };
+        self.vault.db().execute(
+            "INSERT INTO remote (uid, calendar, event_id, etag, path, ics, hlc) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(uid) DO UPDATE SET calendar = excluded.calendar, event_id = excluded.event_id,
+                 etag = excluded.etag, path = excluded.path, ics = excluded.ics, hlc = excluded.hlc",
+            params![uid, cal.key(), event_id, etag, path, ics, hlc],
+        )?;
+        Ok(())
+    }
+}
+
+
+/// The description of a "Blocked" entry. Calendars only make https links
+/// clickable, so the first link goes through the static redirect page; the
+/// reference sits after "#" and never reaches that server.
+pub fn link_text(base: &str, keys: &WorkingKeys, p: &dyn CryptoProvider, uid: &str) -> String {
+    let r = link_ref(keys, p, uid);
+    format!("In Kaboome öffnen: {}/open/#{r}\nApp-Link: kaboome://open/{r}", base.trim_end_matches('/'))
+}
+
+/// `kaboome://open/<ref>`: the reference is an opaque HMAC of the item's UID, so
+/// Google learns nothing from it; only a device with the key can resolve it.
+pub fn deep_link(keys: &WorkingKeys, p: &dyn CryptoProvider, uid: &str) -> String {
+    format!("kaboome://open/{}", link_ref(keys, p, uid))
+}
+
+pub fn link_ref(keys: &WorkingKeys, p: &dyn CryptoProvider, uid: &str) -> String {
+    keys.opaque_id(p, "link", &[uid])
+}
+
+/// Merges touching or overlapping intervals (closer than `gap`) and keeps, for each
+/// merged run, the item that starts first.
+fn merge_runs(mut v: Vec<(Interval, String)>, gap: SignedDuration) -> Vec<(Interval, String)> {
+    v.retain(|((s, e), _)| s < e);
+    v.sort();
+    let mut out: Vec<(Interval, String)> = Vec::new();
+    for ((s, e), uid) in v {
+        match out.last_mut() {
+            Some(((_, last_end), _)) if s <= *last_end + gap => *last_end = (*last_end).max(e),
+            _ => out.push(((s, e), uid)),
+        }
+    }
+    out
+}
+
+fn native_uid(account: Account, event_id: &str) -> String {
+    format!("{}-{event_id}", account.as_str())
+}
+
+fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
+    Event {
+        uid: uid.to_owned(),
+        account,
+        origin: Origin::Google,
+        summary: ev.summary.clone(),
+        location: ev.location.clone(),
+        description: ev.description.clone(),
+        start: ev.start,
+        end: ev.end,
+        all_day: ev.all_day,
+        rrule: None,
+        exdates: vec![],
+        transp: if ev.busy { Transp::Busy } else { Transp::Free },
+        encrypt: false,
+        organizer: ev.organizer.clone(),
+        attendees: ev.attendees.clone(),
+        conference: ev.conference.clone(),
+        link: ev.link.clone(),
+        editable: ev.editable,
+        invited: !ev.organizer_self,
+        done: vec![],
+    }
+}
+
+/// Native events have no HLC; their `updated` time stands in.
+fn google_clock(ev: &RemoteEvent) -> String {
+    format!("{:013}.00000.google", ev.updated.as_millisecond().max(0))
+}

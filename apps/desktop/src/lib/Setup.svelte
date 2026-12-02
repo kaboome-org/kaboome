@@ -1,0 +1,165 @@
+<script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { api } from "./api";
+
+  let { onDone }: { onDone: () => void } = $props();
+
+  let mode = $state<"choose" | "join" | "code">("choose");
+  let code = $state("");
+  let input = $state("");
+  let saved = $state(false);
+  let busy = $state(false);
+  let error = $state("");
+
+  async function create() {
+    busy = true;
+    error = "";
+    try {
+      code = await api.setupCreate();
+      mode = "code";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function join() {
+    busy = true;
+    error = "";
+    try {
+      await api.setupJoin(input);
+      onDone();
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      /* the code is selectable as text as well */
+    }
+  }
+</script>
+
+<section class="setup" aria-labelledby="setup-title">
+  <h2 id="setup-title">{t("setup.title")}</h2>
+
+  {#if mode === "choose"}
+    <p>{t("setup.notYet")}</p>
+    <div class="choices">
+      <button class="choice" onclick={create} disabled={busy}>
+        <strong>{t("setup.new")}</strong>
+        <span>{t("setup.newHint")}</span>
+      </button>
+      <button class="choice" onclick={() => (mode = "join")} disabled={busy}>
+        <strong>{t("setup.join")}</strong>
+        <span>{t("setup.joinHint")}</span>
+      </button>
+    </div>
+  {:else if mode === "join"}
+    <label for="recovery-input">{t("setup.codeLabel")}</label>
+    <p class="hint">{t("setup.codeWhere")}</p>
+    <textarea id="recovery-input" rows="3" bind:value={input} autocomplete="off" autocapitalize="characters" spellcheck="false"></textarea>
+    <div class="row">
+      <button class="btn" onclick={() => (mode = "choose")}>{t("setup.back")}</button>
+      <button class="btn primary" onclick={join} disabled={busy || !input.trim()}>{t("setup.connect")}</button>
+    </div>
+  {:else}
+    <p><strong>{t("setup.yourCodeStrong")}</strong> {t("setup.yourCode")}</p>
+    <output class="code" aria-label={t("common.recoveryCode")}>{code}</output>
+    <div class="row">
+      <button class="btn" onclick={copy}>{t("common.copy")}</button>
+      <label class="check"><input type="checkbox" bind:checked={saved} /> {t("setup.saved")}</label>
+      <span class="spacer"></span>
+      <button class="btn primary" onclick={onDone} disabled={!saved}>{t("setup.continue")}</button>
+    </div>
+  {/if}
+
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
+</section>
+
+<style>
+  .setup {
+    padding: 48px 24px;
+    max-width: 640px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  h2 {
+    margin: 0;
+    font-size: 24px;
+    font-weight: 500;
+  }
+  p {
+    margin: 0;
+  }
+  .hint {
+    color: var(--text-soft);
+    font-size: 13px;
+    margin-top: -8px;
+  }
+  .choices {
+    display: grid;
+    gap: 12px;
+  }
+  .choice {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    text-align: left;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: 12px;
+    padding: 16px 18px;
+  }
+  .choice:hover {
+    background: var(--bg-hover);
+  }
+  .choice span {
+    color: var(--text-soft);
+    font-size: 13px;
+  }
+  label {
+    font-weight: 500;
+  }
+  .code {
+    display: block;
+    font: 600 16px/1.6 ui-monospace, "SF Mono", Menlo, monospace;
+    word-break: break-all;
+    background: var(--bg-hover);
+    border-radius: 8px;
+    padding: 12px 14px;
+    user-select: text;
+  }
+  textarea {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .check {
+    font-weight: 400;
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .error {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border-radius: var(--radius);
+    padding: 8px 12px;
+  }
+</style>

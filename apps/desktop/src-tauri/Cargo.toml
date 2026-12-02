@@ -1,0 +1,24 @@
+[package]
+name = "kaboome-desktop"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "kaboome_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+
+[dependencies]
+jiff = "0.2.38"
+kaboome-agent = { version = "0.1.0", path = "../../../crates/kaboome-agent" }
+kaboome-core = { version = "0.1.0", path = "../../../crates/kaboome-core" }
+kaboome-google = { version = "0.1.0", path = "../../../crates/kaboome-google" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tauri = { version = "2.12.5", features = [] }
+tauri-plugin-deep-link = "2.6.3"
+tauri-plugin-opener = "2.7.2"

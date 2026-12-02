@@ -10,6 +10,16 @@ Write clean and well-structured code, and include appropriate comments and docum
 Write a descriptive and concise commit message.
 Submit your pull request.
 
+## Development
+Before submitting, please make sure that:
+- `cargo fmt --all` leaves no changes,
+- `cargo clippy --workspace --all-targets` reports no warnings,
+- `cargo test --workspace` passes,
+- `npx svelte-check` in `apps/desktop` reports no errors or warnings.
+
+Never commit Google client files (`client_secret_*.json`), keys or tokens. The `.gitignore` covers the usual
+locations, but please double-check.
+
 ## Issues
 If you find a bug or have a feature request, please create an issue describing the problem or desired feature. 
 Please include as much detail as possible, including steps to reproduce the issue, and any relevant code or screenshots.

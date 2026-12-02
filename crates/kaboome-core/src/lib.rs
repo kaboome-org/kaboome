@@ -1,0 +1,20 @@
+//! Kaboome core: model, iCalendar, crypto, scheduler and the local folder.
+//! Architecture and decisions: ARCHITECTURE.md in the repository root.
+
+#[macro_use]
+pub mod i18n;
+
+pub mod accounts;
+pub mod crypto;
+pub mod diff;
+pub mod google;
+pub mod ics;
+pub mod keystore;
+pub mod merge;
+mod migrate;
+pub mod model;
+pub mod recur;
+pub mod schedule;
+pub mod sync;
+pub mod vault;
+pub mod work;

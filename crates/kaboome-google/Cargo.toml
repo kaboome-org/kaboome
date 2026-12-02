@@ -1,0 +1,17 @@
+[package]
+name = "kaboome-google"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+data-encoding = "2.11.1"
+jiff = "0.2.38"
+kaboome-core = { version = "0.1.0", path = "../kaboome-core" }
+rustls = "0.23.46"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+ureq = { version = "3.5.0", default-features = false, features = ["rustls", "json"] }
+webpki-roots = "1.0.11"
+zeroize = "1.9.1"

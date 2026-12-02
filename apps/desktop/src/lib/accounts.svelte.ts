@@ -1,0 +1,37 @@
+// The Kaboome calendars ("accounts") as the last status reported them, shared by
+// the side bar, the editors and the calendar views. `private` is always there.
+import type { AccountInfo } from "./api";
+import { t } from "./i18n/index.svelte";
+
+let list = $state<AccountInfo[]>([]);
+
+export const accounts = {
+  get list(): AccountInfo[] {
+    return list;
+  },
+  set(next: AccountInfo[]) {
+    if (JSON.stringify(next) !== JSON.stringify(list)) list = next;
+  },
+};
+
+/** Display name: the given one, "Personal"/"Privat" for the private calendar, else the id. */
+export function accountLabel(id: string): string {
+  if (id === "private") return t("account.private");
+  return list.find((a) => a.account === id)?.name || id;
+}
+
+/** Colour slots (app.css `--cal-0` … `--cal-7`). Stable per id: private and work
+ *  keep their old blue and green, others are hashed, so adding one moves none. */
+const SLOTS = 8;
+export function accountSlot(id: string): number {
+  if (id === "private") return 0;
+  if (id === "work") return 1;
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return 2 + (h % (SLOTS - 2));
+}
+
+/** Inline style that sets `--acc` to the account's colour. */
+export function accountStyle(id: string): string {
+  return `--acc: var(--cal-${accountSlot(id)})`;
+}

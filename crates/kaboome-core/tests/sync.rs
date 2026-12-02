@@ -1,0 +1,942 @@
+//! Several devices sharing one (mock) Google: distribution, offline concurrency,
+//! blockers, and what Google gets to see.
+
+use std::fs;
+use std::path::PathBuf;
+
+use jiff::{SignedDuration, Timestamp};
+use kaboome_core::crypto::{AwsLc, CryptoProvider, IvSequence, MasterKeys, WorkingKeys};
+use kaboome_core::google::{Cal, CalendarApi, MockGoogle, RemoteEvent};
+use kaboome_core::model::{Account, BlockStatus, Event, Item, Origin, Task, Transp};
+use kaboome_core::sync::{Report, Syncer};
+
+const PRIVATE_ONLY: &[Account] = &[Account::PRIVATE];
+const ALL: [Account; 2] = [Account::PRIVATE, Account::WORK];
+const ALL_CALS: [Cal; 3] = [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)];
+use kaboome_core::vault::Vault;
+
+struct World {
+    root: PathBuf,
+    google: PathBuf,
+    recovery: String,
+}
+
+impl World {
+    fn new(name: &str) -> World {
+        let mut b = [0u8; 8];
+        AwsLc.random(&mut b).unwrap();
+        let root = std::env::temp_dir().join(format!("kaboome-it-{name}-{}", data_encoding::HEXLOWER.encode(&b)));
+        fs::create_dir_all(&root).unwrap();
+        let recovery = MasterKeys::generate(&AwsLc).unwrap().recovery_code(&AwsLc).to_string();
+        World { google: root.join("google.cbor"), root, recovery }
+    }
+
+    fn device(&self, name: &str) -> Device {
+        let dir = self.root.join(name);
+        let vault = Vault::init(&dir).unwrap();
+        vault.update_account(Account::WORK, Some("Work"), None).unwrap();
+        let keys = MasterKeys::from_recovery_code(&AwsLc, &self.recovery).unwrap().derive(&AwsLc).unwrap();
+        Device { vault, keys, ivs: IvSequence::new(&AwsLc).unwrap(), dir }
+    }
+
+    fn google(&self) -> MockGoogle {
+        MockGoogle::open(&self.google).unwrap()
+    }
+
+    /// Everything Google stores, as one string to search in.
+    fn google_text(&self) -> String {
+        let g = self.google();
+        let mut out = String::new();
+        for cal in ALL_CALS {
+            for e in g.events(cal) {
+                out.push_str(&format!("{} | {} | {} | {:?}\n", e.summary, e.description, e.location, e.private));
+            }
+        }
+        out
+    }
+
+    /// Simulates someone inviting the user in Google.
+    fn invite(&self, account: Account, id: &str, title: &str, start: &str, end: &str) {
+        let mut ev = RemoteEvent::new(id.into(), ts(start), ts(end));
+        ev.summary = title.into();
+        ev.location = "Room 4.12".into();
+        ev.organizer = Some("mailto:boss@company.example".into());
+        self.google().insert(Cal::Primary(account), &ev).unwrap();
+    }
+
+    /// An invitation the user only attends: someone else organizes it.
+    fn invite_as_guest(&self, account: Account, id: &str, title: &str, start: &str, end: &str) {
+        let mut ev = RemoteEvent::new(id.into(), ts(start), ts(end));
+        ev.summary = title.into();
+        ev.organizer = Some("mailto:boss@company.example".into());
+        (ev.organizer_self, ev.editable) = (false, false);
+        self.google().insert(Cal::Primary(account), &ev).unwrap();
+    }
+
+    /// An event the user created in Google.
+    fn own_native(&self, account: Account, id: &str, title: &str, start: &str, end: &str) {
+        let mut ev = RemoteEvent::new(id.into(), ts(start), ts(end));
+        ev.summary = title.into();
+        self.google().insert(Cal::Primary(account), &ev).unwrap();
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Device {
+    dir: PathBuf,
+    vault: Vault,
+    keys: WorkingKeys,
+    ivs: IvSequence,
+}
+
+impl Device {
+    fn sync(&mut self, world: &World, now: &str) -> Report {
+        self.sync_reaching(world, now, &ALL)
+    }
+
+    /// Sync from a device that only reaches some of the calendars.
+    fn sync_reaching(&mut self, world: &World, now: &str, reach: &[Account]) -> Report {
+        assert!(self.vault.review().unwrap().is_empty(), "sync only without pending changes");
+        let mut api = world.google();
+        api.unreachable = self.vault.accounts().unwrap().into_iter().map(|a| a.id).filter(|a| !reach.contains(a)).collect();
+        let mut report = Report::default();
+        let mut s =
+            Syncer { vault: &mut self.vault, api: &mut api, provider: &AwsLc, keys: &self.keys, ivs: &self.ivs };
+        s.pull(&mut report).unwrap();
+        s.vault.replan(ts(now)).unwrap();
+        s.push(ts(now), &mut report).unwrap();
+        report
+    }
+
+    /// Edit a file like a harness would, then approve it.
+    fn edit(&mut self, rel: &str, f: impl Fn(String) -> String) {
+        let path = self.dir.join("data").join(rel);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, f(text)).unwrap();
+        self.approve_all();
+    }
+
+    fn approve_all(&mut self) {
+        let keys: Vec<String> = self.vault.review().unwrap().iter().map(|c| c.key().to_owned()).collect();
+        self.vault.approve(&keys, true).unwrap();
+    }
+
+    fn add(&mut self, item: Item) {
+        self.vault.propose(&item).unwrap();
+        self.approve_all();
+    }
+
+    fn task(&self, uid: &str) -> Task {
+        match self.vault.snapshot().unwrap().remove(uid) {
+            Some(Item::Task(t)) => t,
+            other => panic!("no task {uid}: {other:?}"),
+        }
+    }
+
+    fn file(&self, rel: &str) -> PathBuf {
+        self.dir.join("data").join(rel)
+    }
+}
+
+fn ts(s: &str) -> Timestamp {
+    format!("{s}+01:00").parse().unwrap()
+}
+
+const NOW: &str = "2026-11-02T08:00:00";
+const SECRET: &str = "Secret project Phoenix";
+
+fn task(uid: &str) -> Item {
+    Item::Task(Task {
+        uid: uid.into(),
+        account: Account::WORK,
+        summary: SECRET.into(),
+        description: "Notes nobody should see".into(),
+        priority: 3,
+        duration: SignedDuration::from_hours(2),
+        min_chunk: SignedDuration::from_mins(30),
+        max_chunk: SignedDuration::from_hours(2),
+        earliest: None,
+        due: None,
+        done: false,
+        encrypt: true,
+    })
+}
+
+#[test]
+fn items_reach_other_devices_and_google_sees_no_content() {
+    let w = World::new("dist");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    let r = a.sync(&w, NOW);
+    assert!(r.pushed >= 2, "task and blocks: {r:?}");
+
+    b.sync(&w, NOW);
+    assert_eq!(b.task("t1").summary, SECRET);
+    assert!(b.file("tasks/t1.ics").exists(), "also lands as a file in the folder");
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap(), "both devices equal");
+
+    let seen = w.google_text();
+    assert!(!seen.contains("Phoenix") && !seen.contains("Notes nobody"), "{seen}");
+    // Records sit at the dummy date; free blocks are not visible at all.
+    let g = w.google();
+    assert!(g.events(Cal::Data).iter().all(|e| e.start == "2000-01-01T00:00:00Z".parse().unwrap()));
+    // Blocks show up in their account's calendar: anonymous and free.
+    let shown = g.events(Cal::Primary(Account::WORK));
+    assert!(!shown.is_empty());
+    assert!(
+        shown.iter().all(|e| e.summary == "Blocked"
+            && !e.busy
+            && e.description.starts_with("In Kaboome öffnen: https://kaboome-org.github.io/kaboome/open/#")),
+        "{shown:?}"
+    );
+    assert!(g.events(Cal::Primary(Account::PRIVATE)).is_empty(), "free blocks do not block the other account");
+}
+
+#[test]
+fn offline_edits_to_different_fields_are_merged() {
+    let w = World::new("merge");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    // Both offline: A raises the priority, B doubles the effort.
+    a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    b.edit("tasks/t1.ics", |t| t.replace("X-KABOOME-DURATION:PT2H", "X-KABOOME-DURATION:PT4H"));
+
+    a.sync(&w, NOW);
+    let r = b.sync(&w, NOW);
+    assert!(r.merged + r.retries > 0, "{r:?}");
+    a.sync(&w, NOW);
+
+    for d in [&a, &b] {
+        let t = d.task("t1");
+        assert_eq!((t.priority, t.duration), (1, SignedDuration::from_hours(4)));
+    }
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+}
+
+#[test]
+fn same_field_conflict_resolves_to_the_newer_edit_everywhere() {
+    let w = World::new("lww");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    a.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from A"));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    assert_eq!(a.task("t1").summary, "Title from B");
+    assert_eq!(b.task("t1").summary, "Title from B");
+}
+
+#[test]
+fn edit_wins_over_concurrent_delete() {
+    let w = World::new("del");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:2"));
+
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!(a.task("t1").priority, 2, "the edit survives");
+    assert_eq!(b.task("t1").priority, 2);
+
+    // A plain delete without a competing edit propagates.
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    assert!(!b.vault.snapshot().unwrap().contains_key("t1"));
+    assert!(!b.file("tasks/t1.ics").exists());
+}
+
+#[test]
+fn invitations_become_merged_blockers_in_the_other_account() {
+    let w = World::new("blockers");
+    let mut a = w.device("a");
+    w.invite(Account::WORK, "meeting1", "Board meeting", "2026-11-02T10:00:00", "2026-11-02T11:00:00");
+    w.invite(Account::WORK, "meeting2", "Budget round", "2026-11-02T11:00:00", "2026-11-02T12:00:00");
+    a.add(Item::Event(Event {
+        uid: "doctor".into(),
+        account: Account::PRIVATE,
+        origin: Origin::Local,
+        summary: "Dentist".into(),
+        location: "Practice Dr. Example".into(),
+        description: String::new(),
+        start: ts("2026-11-02T15:00:00"),
+        end: ts("2026-11-02T16:00:00"),
+        all_day: false,
+        rrule: None,
+        exdates: vec![],
+        transp: Transp::Busy,
+        encrypt: true,
+        organizer: None,
+        attendees: vec![],
+        conference: None,
+        link: None,
+        editable: true,
+        invited: false,
+        done: vec![],
+    }));
+    a.sync(&w, NOW);
+
+    // The invitations arrived as native events.
+    let snap = a.vault.snapshot().unwrap();
+    assert!(snap.values().any(|i| i.summary() == "Board meeting"));
+    assert!(a.file("calendars/work/work-meeting1.ics").exists());
+
+    let g = w.google();
+    let private_events = g.events(Cal::Primary(Account::PRIVATE));
+    let mut spans: Vec<_> =
+        private_events.iter().filter(|e| !e.cancelled).map(|e| (e.start, e.end, e.summary.as_str())).collect();
+    spans.sort();
+    // Two adjacent meetings → one blocker. The encrypted dentist appointment needs a
+    // blocker in both accounts: its record sits at the dummy date.
+    assert_eq!(
+        spans,
+        vec![
+            (ts("2026-11-02T10:00:00"), ts("2026-11-02T12:00:00"), "Blocked"),
+            (ts("2026-11-02T15:00:00"), ts("2026-11-02T16:00:00"), "Blocked"),
+        ]
+    );
+    let work_events: Vec<_> =
+        g.events(Cal::Primary(Account::WORK)).into_iter().filter(|e| e.marker() == Some("blocker")).collect();
+    assert_eq!(work_events.len(), 1);
+    assert_eq!((work_events[0].start, work_events[0].end), (ts("2026-11-02T15:00:00"), ts("2026-11-02T16:00:00")));
+
+    let seen = w.google_text();
+    assert!(!seen.contains("Dentist") && !seen.contains("Practice"), "{seen}");
+
+    // The invitation is cancelled: its blocker disappears.
+    let mut api = w.google();
+    let cur = api.get(Cal::Primary(Account::WORK), "meeting2").unwrap();
+    api.delete(Cal::Primary(Account::WORK), "meeting2", &cur.etag).unwrap();
+    a.sync(&w, NOW);
+    let mut ends: Vec<_> =
+        w.google().events(Cal::Primary(Account::PRIVATE)).into_iter().filter(|e| !e.cancelled).map(|e| e.end).collect();
+    ends.sort();
+    assert_eq!(ends, vec![ts("2026-11-02T11:00:00"), ts("2026-11-02T16:00:00")]);
+    assert!(!a.file("calendars/work/work-meeting2.ics").exists());
+}
+
+#[test]
+fn pressured_tasks_show_up_as_busy_blockers() {
+    let w = World::new("pressure");
+    let mut a = w.device("a");
+    let Item::Task(mut t) = task("t1") else { unreachable!() };
+    t.duration = SignedDuration::from_hours(6);
+    t.due = Some(ts("2026-11-02T17:00:00"));
+    a.add(Item::Task(t));
+    a.sync(&w, NOW);
+    let private_events: Vec<_> = w
+        .google()
+        .events(Cal::Primary(Account::PRIVATE))
+        .into_iter()
+        .filter(|e| e.marker() == Some("blocker"))
+        .collect();
+    assert!(!private_events.is_empty(), "deadline pressure makes the blocks busy → blocker in the other account");
+    // In its own account the block itself is busy; no extra blocker on top.
+    let work_events: Vec<_> = w.google().events(Cal::Primary(Account::WORK));
+    assert!(!work_events.is_empty());
+    assert!(work_events.iter().all(|e| e.summary == "Blocked" && e.busy), "{work_events:?}");
+}
+
+#[test]
+fn plaintext_events_get_a_real_copy_and_native_edits_go_back() {
+    let w = World::new("plain");
+    let mut a = w.device("a");
+    a.add(Item::Event(Event {
+        uid: "run".into(),
+        account: Account::WORK,
+        origin: Origin::Local,
+        summary: "Company run".into(),
+        location: "Park".into(),
+        description: String::new(),
+        start: ts("2026-11-03T17:00:00"),
+        end: ts("2026-11-03T18:00:00"),
+        all_day: false,
+        rrule: None,
+        exdates: vec![],
+        transp: Transp::Busy,
+        encrypt: false,
+        organizer: None,
+        attendees: vec![],
+        conference: None,
+        link: None,
+        editable: true,
+        invited: false,
+        done: vec![],
+    }));
+    w.invite(Account::WORK, "jfmeeting3", "Team sync", "2026-11-03T09:00:00", "2026-11-03T10:00:00");
+    a.sync(&w, NOW);
+
+    let work_events = w.google().events(Cal::Primary(Account::WORK));
+    assert!(work_events.iter().any(|e| e.summary == "Company run" && e.marker() == Some("plain")));
+    assert!(!work_events.iter().any(|e| e.marker() == Some("blocker")), "no duplicate busy block in its own account");
+
+    // Moving the native meeting in the folder moves it at Google, organizer intact.
+    a.edit("calendars/work/work-jfmeeting3.ics", |t| {
+        t.replace("20261103T080000Z", "20261103T100000Z").replace("20261103T090000Z", "20261103T110000Z")
+    });
+    a.sync(&w, NOW);
+    let jf = w.google().get(Cal::Primary(Account::WORK), "jfmeeting3").unwrap();
+    assert_eq!((jf.start, jf.end), (ts("2026-11-03T11:00:00"), ts("2026-11-03T12:00:00")));
+    assert_eq!(jf.organizer.as_deref(), Some("mailto:boss@company.example"));
+}
+
+#[test]
+fn a_device_with_another_key_reads_nothing() {
+    let w = World::new("foreign");
+    let mut a = w.device("a");
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+
+    let other = World::new("foreign-key");
+    let mut stranger = w.device("stranger");
+    stranger.keys = MasterKeys::from_recovery_code(&AwsLc, &other.recovery).unwrap().derive(&AwsLc).unwrap();
+    let mut api = w.google();
+    let mut report = Report::default();
+    let err = Syncer {
+        vault: &mut stranger.vault,
+        api: &mut api,
+        provider: &AwsLc,
+        keys: &stranger.keys,
+        ivs: &stranger.ivs,
+    }
+    .pull(&mut report);
+    assert!(err.is_err(), "a foreign key must fail, not silently take over data");
+    assert!(stranger.vault.snapshot().unwrap().is_empty());
+}
+
+#[test]
+fn a_meeting_booked_over_a_free_block_moves_the_block_and_its_entry() {
+    let w = World::new("move");
+    let mut a = w.device("a");
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    let shown = |w: &World| {
+        let mut v: Vec<_> = w
+            .google()
+            .events(Cal::Primary(Account::WORK))
+            .into_iter()
+            .filter(|e| !e.cancelled && e.marker() == Some("blocker") && !e.busy)
+            .map(|e| (e.start, e.end))
+            .collect();
+        v.sort();
+        v
+    };
+    let before = shown(&w);
+    assert_eq!(before[0].0, ts("2026-11-02T08:00:00"), "no fixed working hours: starting right away");
+
+    // A colleague books exactly that slot (free blocks do not stop them).
+    w.invite(Account::WORK, "colleague1", "Alignment", "2026-11-02T08:00:00", "2026-11-02T09:00:00");
+    a.sync(&w, NOW);
+    let after = shown(&w);
+    assert!(after.iter().all(|(s, e)| *e <= ts("2026-11-02T08:00:00") || *s >= ts("2026-11-02T09:00:00")), "{after:?}");
+    let total: SignedDuration = after.iter().map(|(s, e)| e.duration_since(*s)).sum();
+    assert_eq!(total, SignedDuration::from_hours(2), "the block moved, it did not disappear");
+}
+
+#[test]
+fn adjacent_blocks_of_different_tasks_become_one_entry_linking_to_the_first() {
+    let w = World::new("glue");
+    let mut a = w.device("a");
+    let Item::Task(mut first) = task("first") else { unreachable!() };
+    first.priority = 1;
+    first.duration = SignedDuration::from_mins(45);
+    let Item::Task(mut second) = task("second") else { unreachable!() };
+    second.priority = 2;
+    second.duration = SignedDuration::from_mins(30);
+    a.add(Item::Task(first));
+    a.add(Item::Task(second));
+    a.sync(&w, NOW);
+
+    let entries: Vec<_> = w
+        .google()
+        .events(Cal::Primary(Account::WORK))
+        .into_iter()
+        .filter(|e| !e.cancelled && e.marker() == Some("blocker"))
+        .collect();
+    assert_eq!(entries.len(), 1, "two adjacent tasks = one entry: {entries:?}");
+    assert_eq!((entries[0].start, entries[0].end), (ts("2026-11-02T08:00:00"), ts("2026-11-02T09:15:00")));
+
+    // The link points to the first block, i.e. the P1 task; only the key resolves it.
+    let snap = a.vault.snapshot().unwrap();
+    let first_block = snap
+        .values()
+        .find_map(|i| {
+            if let Item::Block(b) = i
+                && b.task_uid == "first"
+            {
+                Some(b.uid.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let link = kaboome_core::sync::deep_link(&a.keys, &AwsLc, &first_block);
+    assert!(entries[0].description.ends_with(&format!("App-Link: {link}")), "{}", entries[0].description);
+    let r = link.trim_start_matches("kaboome://open/");
+    assert!(entries[0].description.contains(&format!("/open/#{r}")));
+    assert!(!entries[0].description.contains("first"));
+}
+
+/// Planned blocks of a device, to compare plans.
+fn blocks(d: &Device) -> Vec<(Timestamp, Timestamp)> {
+    let mut v: Vec<_> = d
+        .vault
+        .snapshot()
+        .unwrap()
+        .into_values()
+        .filter_map(|i| if let Item::Block(b) = i { Some((b.start, b.end)) } else { None })
+        .collect();
+    v.sort();
+    v
+}
+
+fn live(w: &World, cal: Cal) -> Vec<RemoteEvent> {
+    let mut v: Vec<_> = w.google().events(cal).into_iter().filter(|e| !e.cancelled).collect();
+    v.sort_by_key(|e| (e.start, e.id.clone()));
+    v
+}
+
+#[test]
+fn a_phone_without_the_work_login_sees_work_meetings_through_encrypted_copies() {
+    let w = World::new("mirror");
+    let (mut mac, mut phone) = (w.device("mac"), w.device("phone"));
+    w.invite(Account::WORK, "meeting1", "Board meeting", "2026-11-02T08:00:00", "2026-11-02T10:00:00");
+    mac.add(task("t1"));
+    mac.sync(&w, NOW);
+
+    // The copy sits encrypted in the data calendar: Google learns nothing new there.
+    let data = live(&w, Cal::Data);
+    assert!(data.iter().any(|e| e.marker() == Some("mirror")));
+    assert!(data.iter().all(|e| !e.description.contains("Board") && !e.description.contains("Room 4.12")));
+
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    let seen = phone.vault.snapshot().unwrap();
+    let meeting = seen.values().find(|i| i.summary() == "Board meeting").expect("event via the copy");
+    assert!(matches!(meeting, Item::Event(e) if e.origin == Origin::Google && e.account == Account::WORK));
+    assert_eq!(blocks(&phone), blocks(&mac), "both plan with the same picture");
+    assert!(blocks(&phone).iter().all(|(s, _)| *s >= ts("2026-11-02T10:00:00")), "not into the meeting");
+
+    // No tug of war: neither device changes anything the other one wrote.
+    let blockers = live(&w, Cal::Primary(Account::PRIVATE));
+    assert!(blockers.iter().any(|e| e.start == ts("2026-11-02T08:00:00") && e.busy), "{blockers:?}");
+    for _ in 0..2 {
+        let r = phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+        assert_eq!((r.owned_written, r.owned_deleted, r.pushed), (0, 0, 0), "phone: {r:?}");
+        let r = mac.sync(&w, NOW);
+        assert_eq!((r.owned_written, r.owned_deleted, r.pushed), (0, 0, 0), "Mac: {r:?}");
+    }
+    assert_eq!(live(&w, Cal::Primary(Account::PRIVATE)), blockers);
+
+    // Copies are read-only on the phone.
+    phone.edit("calendars/work/work-meeting1.ics", |t| t.replace("Board meeting", "Changed"));
+    let r = phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(r.skipped.len(), 1, "{r:?}");
+    assert_eq!(w.google().get(Cal::Primary(Account::WORK), "meeting1").unwrap().summary, "Board meeting");
+
+    // Cancelled in Google: the Mac drops the copy, the phone the meeting.
+    let mut api = w.google();
+    let cur = api.get(Cal::Primary(Account::WORK), "meeting1").unwrap();
+    api.delete(Cal::Primary(Account::WORK), "meeting1", &cur.etag).unwrap();
+    mac.sync(&w, NOW);
+    assert!(live(&w, Cal::Data).iter().all(|e| e.marker() != Some("mirror")));
+    let mut fresh = w.device("phone2");
+    fresh.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert!(!fresh.vault.snapshot().unwrap().values().any(|i| i.summary() == "Board meeting"));
+}
+
+#[test]
+fn signing_out_removes_kaboomes_entries_and_copies_of_that_calendar() {
+    let w = World::new("forget");
+    let mut mac = w.device("mac");
+    w.invite(Account::WORK, "meeting1", "Board meeting", "2026-11-02T08:00:00", "2026-11-02T10:00:00");
+    mac.add(task("t1"));
+    mac.sync(&w, NOW);
+    assert!(live(&w, Cal::Primary(Account::WORK)).iter().any(|e| e.marker() == Some("blocker")));
+
+    let mut api = w.google();
+    let mut s = Syncer { vault: &mut mac.vault, api: &mut api, provider: &AwsLc, keys: &mac.keys, ivs: &mac.ivs };
+    s.forget_account(Account::WORK, true, false).unwrap();
+    assert!(live(&w, Cal::Primary(Account::WORK)).iter().all(|e| e.marker().is_none()), "only the meeting stays");
+    assert!(live(&w, Cal::Data).iter().all(|e| e.marker() != Some("mirror")));
+    assert!(!mac.vault.snapshot().unwrap().values().any(|i| i.summary() == "Board meeting"));
+
+    // Afterwards the Mac works with what it still reaches, without errors.
+    let r = mac.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert!(r.skipped.is_empty(), "{r:?}");
+    assert!(live(&w, Cal::Primary(Account::PRIVATE)).iter().all(|e| e.start != ts("2026-11-02T08:00:00")));
+}
+
+#[test]
+fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
+    let w = World::new("logout");
+    let mut mac = w.device("mac");
+    w.invite(Account::WORK, "meeting1", "Board meeting", "2026-11-02T08:00:00", "2026-11-02T10:00:00");
+    mac.add(task("t1"));
+    mac.add(Item::Event(Event {
+        uid: "run".into(),
+        account: Account::WORK,
+        origin: Origin::Local,
+        summary: "Company run".into(),
+        location: "Park".into(),
+        description: String::new(),
+        start: ts("2026-11-03T17:00:00"),
+        end: ts("2026-11-03T18:00:00"),
+        all_day: false,
+        rrule: None,
+        exdates: vec![],
+        transp: Transp::Busy,
+        encrypt: false,
+        organizer: None,
+        attendees: vec![],
+        conference: None,
+        link: None,
+        editable: true,
+        invited: false,
+        done: vec![],
+    }));
+    mac.sync(&w, NOW);
+    let before = live(&w, Cal::Primary(Account::WORK));
+    assert!(before.iter().any(|e| e.marker() == Some("blocker")));
+
+    // A device that never synced (so knows none of the entries) signs out.
+    let mut fresh = w.device("fresh");
+    let mut api = w.google();
+    let mut s = Syncer { vault: &mut fresh.vault, api: &mut api, provider: &AwsLc, keys: &fresh.keys, ivs: &fresh.ivs };
+    s.forget_account(Account::WORK, true, true).unwrap();
+
+    let after = live(&w, Cal::Primary(Account::WORK));
+    assert!(after.iter().all(|e| e.marker() != Some("blocker")), "{after:?}");
+    assert!(after.iter().any(|e| e.summary == "Company run" && e.marker() == Some("plain")), "plain text stays");
+    assert!(after.iter().any(|e| e.summary == "Board meeting"), "native meeting stays");
+}
+
+#[test]
+fn accounts_sync_between_devices_and_blockers_reach_every_calendar() {
+    use kaboome_core::accounts::Provider;
+    let w = World::new("accounts");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let acme = a.vault.add_account("ACME GmbH", Provider::Outlook).unwrap();
+    assert_eq!(acme.as_str(), "acme-gmbh");
+    // A meeting in the third calendar blocks time in both others.
+    w.invite(acme, "acme1", "Client meeting", "2026-11-02T13:00:00", "2026-11-02T14:00:00");
+    a.sync(&w, NOW);
+    a.sync_reaching(&w, NOW, &[Account::PRIVATE, Account::WORK, acme]);
+    for cal in [Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)] {
+        let blockers: Vec<_> =
+            w.google().events(cal).into_iter().filter(|e| !e.cancelled && e.marker() == Some("blocker")).collect();
+        assert!(
+            blockers.iter().any(|e| (e.start, e.end) == (ts("2026-11-02T13:00:00"), ts("2026-11-02T14:00:00"))),
+            "{cal:?}: {blockers:?}"
+        );
+    }
+    assert!(
+        w.google().events(Cal::Primary(acme)).iter().all(|e| e.marker() != Some("blocker") || e.start != ts("2026-11-02T13:00:00")),
+        "no blocker for its own event"
+    );
+
+    // Device b learns the list (name, provider) and sees the meeting through the mirror.
+    b.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    let list = b.vault.account_list().unwrap();
+    let info = list.get(acme).expect("account arrives");
+    assert_eq!((info.name.as_str(), info.provider), ("ACME GmbH", Provider::Outlook));
+    assert!(b.vault.snapshot().unwrap().contains_key("acme-gmbh-acme1"));
+
+    // Renaming on b, removing on a: both end up everywhere.
+    b.vault.update_account(Account::WORK, Some("Job"), None).unwrap();
+    b.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    a.sync(&w, NOW);
+    assert_eq!(a.vault.account_label(Account::WORK), "Job");
+}
+
+#[test]
+fn old_german_layout_is_migrated_without_losing_anything() {
+    use rusqlite::{Connection, params};
+    let w = World::new("migrate");
+    let mut d = w.device("a");
+    let local = Item::Event(Event {
+        uid: "e1".into(),
+        account: Account::PRIVATE,
+        origin: Origin::Local,
+        summary: "Doctor".into(),
+        location: String::new(),
+        description: String::new(),
+        start: ts("2026-11-03T09:00:00"),
+        end: ts("2026-11-03T10:00:00"),
+        all_day: false,
+        rrule: None,
+        exdates: vec![],
+        transp: Transp::Busy,
+        encrypt: true,
+        organizer: None,
+        attendees: vec![],
+        conference: None,
+        link: None,
+        editable: true,
+        invited: false,
+        done: vec![],
+    });
+    d.add(local);
+    d.add(task("t1"));
+    w.invite(Account::WORK, "meeting1", "Team sync", "2026-11-02T10:00:00", "2026-11-02T11:00:00");
+    w.invite(Account::PRIVATE, "dentist", "Dentist", "2026-11-04T10:00:00", "2026-11-04T11:00:00");
+    d.sync(&w, NOW);
+    let before = d.vault.snapshot().unwrap();
+    assert!(before.contains_key("work-meeting1") && before.contains_key("private-dentist"));
+    let dir = d.dir.clone();
+    drop(d);
+
+    // Turn the folder into what an older version left behind.
+    let data = dir.join("data");
+    let legacy = |s: &str| {
+        s.replace("calendars/private/", "calendars/privat/")
+            .replace("calendars/work/", "calendars/beruflich/")
+            .replace("UID:private-", "UID:privat-")
+            .replace("UID:work-", "UID:beruflich-")
+            .replace("X-KABOOME-ACCOUNT:work", "X-KABOOME-ACCOUNT:beruflich")
+            .replace("private-dentist", "privat-dentist")
+            .replace("work-meeting1", "beruflich-meeting1")
+    };
+    for (new, old) in [("private", "privat"), ("work", "beruflich")] {
+        let (nd, od) = (data.join("calendars").join(new), data.join("calendars").join(old));
+        fs::create_dir_all(&od).unwrap();
+        for e in fs::read_dir(&nd).unwrap() {
+            let e = e.unwrap();
+            let name = legacy(&e.file_name().to_string_lossy());
+            fs::write(od.join(name), legacy(&fs::read_to_string(e.path()).unwrap())).unwrap();
+            fs::remove_file(e.path()).unwrap();
+        }
+        fs::remove_dir(&nd).unwrap();
+    }
+    fs::write(data.join("tasks/t1.ics"), legacy(&fs::read_to_string(data.join("tasks/t1.ics")).unwrap())).unwrap();
+    // An unreviewed edit in a native event must survive.
+    let pending = data.join("calendars/beruflich/beruflich-meeting1.ics");
+    fs::write(&pending, fs::read_to_string(&pending).unwrap().replace("SUMMARY:Team sync", "SUMMARY:Team sync (moved)")).unwrap();
+    let state = dir.join(".kaboome");
+    fs::write(state.join("dev-token-privat"), "token").unwrap();
+    {
+        let db = Connection::open(state.join("state.db")).unwrap();
+        for table in ["snapshot", "remote"] {
+            let rows: Vec<(String, Option<String>, Option<String>)> = db
+                .prepare(&format!("SELECT uid, path, ics FROM {table}"))
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            for (uid, path, ics) in rows {
+                db.execute(
+                    &format!("UPDATE {table} SET uid = ?1, path = ?2, ics = ?3 WHERE uid = ?4"),
+                    params![legacy(&uid), path.map(|p| legacy(&p)), ics.map(|i| legacy(&i)), uid],
+                )
+                .unwrap();
+            }
+        }
+        for table in ["remote", "owned", "sync_tokens"] {
+            db.execute(&format!("UPDATE {table} SET calendar = 'privat/primary' WHERE calendar = 'private/primary'"), []).unwrap();
+            db.execute(&format!("UPDATE {table} SET calendar = 'beruflich/primary' WHERE calendar = 'work/primary'"), []).unwrap();
+            db.execute(&format!("UPDATE {table} SET calendar = 'privat/kaboome' WHERE calendar = 'private/kaboome'"), []).unwrap();
+        }
+        db.execute("INSERT INTO meta (key, value) VALUES ('google.email.beruflich', x'61')", []).unwrap();
+        db.execute("DELETE FROM meta WHERE key IN ('layout', 'accounts', 'accounts.remote')", []).unwrap();
+    }
+
+    let mut v = Vault::open(&dir).unwrap();
+    assert!(state.join("state.db.bak-v1").exists());
+    assert!(!data.join("calendars/privat").exists() && !data.join("calendars/beruflich").exists());
+    assert!(data.join("calendars/private/private-dentist.ics").exists());
+    assert!(data.join("calendars/private/e1.ics").exists());
+    assert!(state.join("dev-token-private").exists());
+    assert_eq!(v.meta("login.email.work").unwrap().as_deref(), Some(&b"a"[..]));
+    assert!(v.account_list().unwrap().get(Account::WORK).is_some());
+    let after = v.snapshot().unwrap();
+    assert_eq!(after.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+    assert_eq!(after, before);
+    // Exactly the pending edit is still pending, under the new UID.
+    let review = v.review().unwrap();
+    assert_eq!(review.len(), 1, "{review:?}");
+    assert!(matches!(&review[0], kaboome_core::vault::Change::Modified { after: Item::Event(e), .. }
+        if e.uid == "work-meeting1" && e.summary == "Team sync (moved)"));
+    v.reject(&["work-meeting1".into()]).unwrap();
+
+    // Syncing again changes nothing but blocker IDs.
+    let keys = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().derive(&AwsLc).unwrap();
+    let mut d = Device { vault: v, keys, ivs: IvSequence::new(&AwsLc).unwrap(), dir };
+    let r = d.sync(&w, NOW);
+    assert_eq!((r.received, r.removed, r.merged), (0, 0, 0), "{r:?}");
+    assert_eq!(d.vault.snapshot().unwrap(), before);
+}
+
+#[test]
+fn removing_a_native_event_deletes_own_ones_and_declines_invitations() {
+    let w = World::new("decline");
+    let mut a = w.device("a");
+    let mut b = w.device("b");
+    w.own_native(Account::WORK, "mine1", "Focus time", "2026-11-03T09:00:00", "2026-11-03T10:00:00");
+    w.invite_as_guest(Account::WORK, "invite1", "Sales round", "2026-11-03T11:00:00", "2026-11-03T12:00:00");
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let snap = a.vault.snapshot().unwrap();
+    assert!(matches!(snap.get("work-invite1"), Some(Item::Event(e)) if e.invited));
+    assert!(matches!(snap.get("work-mine1"), Some(Item::Event(e)) if !e.invited));
+
+    // Removed in the app (or approved from the folder): both go at the next sync.
+    a.vault.delete_user_item("work-mine1").unwrap();
+    fs::remove_file(a.file("calendars/work/work-invite1.ics")).unwrap();
+    a.approve_all();
+    let r = a.sync(&w, NOW);
+    assert_eq!(r.deleted_remote, 2, "{r:?}");
+
+    let mut g = w.google();
+    let own = g.get(Cal::Primary(Account::WORK), "mine1").unwrap();
+    assert!(own.cancelled, "own event is deleted");
+    let inv = g.get(Cal::Primary(Account::WORK), "invite1").unwrap();
+    assert!(!inv.cancelled && inv.declined, "invitation is declined, not deleted");
+
+    // A declined invitation stays gone, here and on the other device.
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    for d in [&a, &b] {
+        let snap = d.vault.snapshot().unwrap();
+        assert!(!snap.contains_key("work-invite1") && !snap.contains_key("work-mine1"));
+        assert!(!d.file("calendars/work/work-invite1.ics").exists());
+    }
+}
+
+fn actual(d: &Device) -> Vec<(Timestamp, Timestamp, BlockStatus)> {
+    let mut v: Vec<_> = d
+        .vault
+        .snapshot()
+        .unwrap()
+        .into_values()
+        .filter_map(|i| match i {
+            Item::Block(b) if b.is_actual() => Some((b.start, b.end, b.status)),
+            _ => None,
+        })
+        .collect();
+    v.sort_by_key(|x| x.0);
+    v
+}
+
+#[test]
+fn real_work_reaches_other_devices_but_never_google() {
+    let w = World::new("work");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    // Started on the laptop, seen running on the phone, paused there.
+    a.vault.start_work("t1", ts("2026-11-02T08:10:00")).unwrap();
+    a.sync(&w, "2026-11-02T08:10:00");
+    b.sync(&w, "2026-11-02T08:30:00");
+    assert_eq!(actual(&b), vec![(ts("2026-11-02T08:10:00"), ts("2026-11-02T08:10:00"), BlockStatus::Running)]);
+    b.vault.stop_work(ts("2026-11-02T09:10:00")).unwrap();
+    b.sync(&w, "2026-11-02T09:10:00");
+    a.sync(&w, "2026-11-02T09:10:00");
+    assert_eq!(actual(&a), vec![(ts("2026-11-02T08:10:00"), ts("2026-11-02T09:10:00"), BlockStatus::Worked)]);
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap(), "both devices equal");
+    // One hour of two is done: one more is planned, from now on.
+    let ahead: SignedDuration = a
+        .vault
+        .snapshot()
+        .unwrap()
+        .into_values()
+        .filter_map(|i| match i {
+            Item::Block(b) if b.status == BlockStatus::Planned && b.start >= ts("2026-11-02T09:10:00") => {
+                Some(b.end.duration_since(b.start))
+            }
+            _ => None,
+        })
+        .sum();
+    assert_eq!(ahead, SignedDuration::from_hours(1));
+
+    // Google and Outlook only learn about what is still ahead.
+    let now = ts("2026-11-02T09:10:00");
+    for cal in [Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)] {
+        let shown = live(&w, cal);
+        assert!(!shown.is_empty() || cal == Cal::Primary(Account::PRIVATE));
+        assert!(shown.iter().all(|e| e.end > now), "the past stays in Kaboome: {shown:?}");
+    }
+}
+
+#[test]
+fn whatever_kaboome_put_into_a_calendar_goes_once_it_is_over() {
+    let w = World::new("past");
+    let mut a = w.device("a");
+    a.add(Item::Event(Event {
+        uid: "plain".into(),
+        account: Account::WORK,
+        origin: Origin::Local,
+        summary: "Openly visible".into(),
+        location: String::new(),
+        description: String::new(),
+        start: ts("2026-11-02T10:00:00"),
+        end: ts("2026-11-02T11:00:00"),
+        all_day: false,
+        rrule: None,
+        exdates: vec![],
+        transp: Transp::Busy,
+        encrypt: false,
+        organizer: None,
+        attendees: vec![],
+        conference: None,
+        link: None,
+        editable: true,
+        invited: false,
+        done: vec![],
+    }));
+    w.invite(Account::PRIVATE, "meeting9", "Doctor", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
+    a.sync(&w, NOW);
+    let work = live(&w, Cal::Primary(Account::WORK));
+    assert!(work.iter().any(|e| e.marker() == Some("plain")), "{work:?}");
+    assert!(work.iter().any(|e| e.marker() == Some("blocker")), "{work:?}");
+
+    // Evening: copy and blocker are gone, the native event stays where it is.
+    a.sync(&w, "2026-11-02T18:00:00");
+    let work = live(&w, Cal::Primary(Account::WORK));
+    assert!(work.is_empty(), "{work:?}");
+    assert_eq!(live(&w, Cal::Primary(Account::PRIVATE)).len(), 1, "native stays");
+}
+
+#[test]
+fn a_full_listing_drops_native_events_the_provider_no_longer_has() {
+    let w = World::new("relist");
+    let mut d = w.device("a");
+    w.invite(Account::WORK, "ghost1", "Cancelled series", "2026-11-03T08:00:00", "2026-11-03T08:15:00");
+    w.invite(Account::WORK, "keep1", "Stays", "2026-11-03T09:00:00", "2026-11-03T10:00:00");
+    d.sync(&w, NOW);
+    assert!(d.vault.snapshot().unwrap().contains_key("work-ghost1"));
+
+    // Deleted without any tombstone reaching this device; an incremental sync keeps it.
+    w.google().purge(Cal::Primary(Account::WORK), "ghost1").unwrap();
+    d.sync(&w, NOW);
+    assert!(d.vault.snapshot().unwrap().contains_key("work-ghost1"));
+
+    // The next full listing removes it (file included), and only it.
+    d.vault.reset_sync_tokens().unwrap();
+    let r = d.sync(&w, NOW);
+    let snap = d.vault.snapshot().unwrap();
+    assert!(!snap.contains_key("work-ghost1") && snap.contains_key("work-keep1"), "{r:?}");
+    assert!(!d.file("calendars/work/work-ghost1.ics").exists());
+}

@@ -1,64 +1,94 @@
-# kaboome
+# Kaboome
 
-Kaboome is a revolutionary new time blocking application that aims to improve the way people manage their time and increase productivity. Our unique approach combines gamification with a strong community aspect to help users stay motivated and on track.
+**A calendar that plans your tasks – and keeps quiet about them.**
 
-You can try a frontend-only version here:
-https://kaboome-org.github.io/kaboome/#/
+Kaboome schedules your tasks into free time automatically, the way [Reclaim](https://reclaim.ai) does,
+and syncs through Google Calendar. The difference: everything you create in Kaboome is encrypted on
+your device. Google, your employer's Workspace admin and your colleagues see only when you are busy –
+as a single word: `Blocked`.
 
-## Installation and Configuration
+> **Restart notice.** This repository used to host a server-based Kaboome (ASP.NET, CouchDB, Quasar).
+> It has been rebuilt from scratch as a local-first app. The previous code stays in the history; its
+> last state is commit [`23fc246`](../../tree/23fc246e10d7969a5129b98d1097e12c238b954e).
 
-Kaboome is installed from source and deployed through docker compose.
-So first ensure that Docker Compose is installed. 
-( For example by following https://docs.docker.com/compose/install/ )
-Then clone this repository:
-`git clone https://github.com/kaboome-org/kaboome.git`
+Website: <https://kaboome-org.github.io/kaboome/>
 
-### Preparation: Google Project
+## Features
 
-1. If you don't have a Google cloud Project already follow the steps in: https://console.cloud.google.com/projectcreate
-2. Now go to https://console.cloud.google.com/apis/credentials/consent and configure a consent screen. 
-  1. Add your Google Account(s) as Test User(s) 
-3. On https://console.cloud.google.com/apis/credentials/oauthclient create a new credential
-  1. Application Type: Web Application
-  2. Name: Choose your own :) 
-  3. Authorized redirect URL: http(s)://localhost:{Port you would like to deploy on}/google-auth Example: http://localhost:8000/backend/google-auth
-  4. Download the Json (client_secret_...json) and rename it to client_secret.json and move it into the KaboomeBackend folder
-4. On https://console.developers.google.com/apis/api/calendar-json.googleapis.com/overview enable the Google Calendar API for the project.
+- **Automatic time blocking.** Give a task an effort, a priority and optionally a deadline. Kaboome finds
+  free time, splits work into blocks, keeps a short break between pieces of the same task and replans
+  whenever something changes. When the deadline gets tight, the blocks turn from *free* to *busy*.
+- **No fixed working hours.** Any time not covered by a busy event is available. Sleep, meals or commutes
+  are just recurring events ("Sleep, daily 23:00–07:00").
+- **Encrypted towards Google.** Titles, locations, notes, priorities and recurrence rules of your own
+  items never reach Google in plaintext. They are stored as encrypted records in a hidden calendar,
+  all at a dummy date. Your visible calendars only get merged `Blocked` entries.
+- **Many calendars, one plan.** One private calendar plus any number of others (work, clients, a second
+  job), each on Google or Outlook / Microsoft 365. A dentist appointment keeps the work calendars blocked
+  without saying why, and vice versa.
+- **A folder, not a silo.** Every event and task is an iCalendar file (vdir layout). Scripts and AI agents
+  may edit the folder; nothing is taken over until you approve it in a field-by-field review.
+- **Local assistant.** A built-in chat assistant runs on [Ollama](https://ollama.com) on your machine.
+  It can read your calendar and *propose* changes – it cannot approve anything, switch off encryption
+  or reach the network.
+- **Several devices, offline.** Devices sync through Google Calendar itself. Concurrent offline edits are
+  merged field by field; deletions lose against edits.
+- **Deep links.** Clicking a `Blocked` entry in Google Calendar opens Kaboome at the task behind it.
 
-### Deployment
+## What Google sees
 
-1. Choose a secure password for the admin user and put it into the COUCHDB_ADMIN_PASSWORD variable
-2. Decide if you want to use ssl/tls. If no jump to the last step.
-3. The nginx that acts as the host for the frontend also acts as a reverse proxy for the backend and the couchdb. It handles all ssl/tls encryption in this scenario. WARNING: If you somehow host this docker compose on multiple machines you should evaluate if secrets could be leaked on transfer between the machines.
-4. If you intend to use Let's encrypt certificates and an automatic certificate renew follow https://mindsers.blog/post/https-using-nginx-certbot-docker/
-If you already have certificates, mount them as a volume on the frontend service and modify the frontend/nginx/nginx.conf accordingly.
-5. Run `docker-compose up -d`. After some seconds try accessing the server at port 8000. http://localhost:8000/- or depending on your server_name in the nginx.conf: https://${server_name}/-
+| | Google sees | Google does not see |
+|---|---|---|
+| Your own events and tasks | when you are busy or have planned free task time, merged into `Blocked` entries | title, location, notes, priority, deadline, recurrence |
+| Invitations from others | the invitation (it came from Google) | – |
+| The other account | only `Blocked` | anything else |
 
-## Development
+Cryptography: AES-256-GCM, HKDF-SHA-512, HMAC-SHA-384, following CNSA 2.0 and BSI TR-02102 algorithm
+choices. Keys exist only on your devices; new devices are paired with a recovery code. Kaboome is an
+experimental project and **not** certified.
 
-### Frontend only development
+## Status
 
-Navigate to the `./frontend` folder and execute `quasar dev`.
-This should host a frontend at http://localhost:8000/-/.
-If you need a different port change the `devServer.port` in `./frontend/quasar.config.js`.
-Consider running `yarn test:cover` and checking the HTML coverage report in `(./frontend/)coverage/index.html`,
-when working on unit tests.
+Working: core, scheduler, sync (tested against a mock and a real Google account), desktop app (macOS),
+local assistant, CLI. In progress: Android app, OS keychain instead of development key files, encrypted
+APFS volume for the folder. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design and milestone list.
 
-### Backend only deployment
+## Building
 
-The backend needs some CouchDB server for most of its features and as it also uses hooks into the cookie authentification of CouchDB, it needs to be hosted at the same URL, so the users browser sends the cookie.
-This is achieved through a reverse proxy nginx.
-Both of these systems can be deployed through `docker compose -f .\docker-compose.dev.yml up`.
-Now use `dotnet run` inside the `./KaboomeBackend` folder.
-This should host the backend at http://localhost:5118/.
-If you want to use different ports, you can configure this in `./nginx-dev/nginx.conf`.
+Requirements: Rust (stable), Node.js 22+, and for the app the [Tauri prerequisites](https://tauri.app/start/prerequisites/).
 
-Be sure to access the backend through the reverse proxy at http://localhost:8000/backend.
+```sh
+cargo test --workspace                 # core, sync, assistant tools
+cargo build --release -p kaboome-cli   # the `kb` command line
 
-### Full dev deployment
+cd apps/desktop
+npm ci
+cargo install tauri-cli --version "^2" --locked
+cargo tauri dev                        # or: cargo tauri build
+```
 
-Follow the steps above.
-The development nginx is already configured to route requests to the frontend.
-Change the `devServer.port` in `./frontend/quasar.config.js.` to 9000 and run `quasar dev`.
-The port is left on 8000 in the repo, because we sometimes use a full deployment and at other times a frontend only deployment.
-We want these two deployment types to share the same URL so we have the same data in the frontend.
+To talk to Google you need your own OAuth client (Desktop app) from a Google Cloud project; see
+[docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md). Outlook / Microsoft 365 calendars need an app registration
+in Microsoft Entra; see [docs/OUTLOOK_SETUP.md](docs/OUTLOOK_SETUP.md). Without either, `kb init --mock-google <file>` gives you a
+file-backed fake Google to try everything, including several "devices".
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `crates/kaboome-core` | model, iCalendar, crypto, scheduler, review, sync |
+| `crates/kaboome-google` | Google Calendar API, OAuth (PKCE, loopback), strict TLS |
+| `crates/kaboome-agent` | local assistant on Ollama |
+| `crates/kaboome-cli` | `kb` command line |
+| `apps/desktop` | desktop app (Tauri 2, Svelte 5) |
+| `site-src` | website and the redirect page for deep links, published to GitHub Pages ([docs/SITE.md](docs/SITE.md)) |
+| `brand` | logo and link preview template; app icons are derived from them |
+
+## Contributing
+
+Issues and pull requests are welcome – see [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md). Security issues: [SECURITY.md](SECURITY.md).
+
+## License
+
+[GPL-3.0-or-later](LICENSE).
