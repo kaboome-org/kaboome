@@ -380,7 +380,7 @@ impl Task {
 pub fn split_occurrence(uid: &str) -> Option<(&str, Timestamp)> {
     let (series, start) = uid.split_once(OCCURRENCE_SEP)?;
     let dt = DateTime::strptime("%Y%m%dT%H%M%SZ", start).ok()?;
-    Some((series, dt.to_zoned(TimeZone::UTC).ok()?.timestamp()))
+    Some((series, dt.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp()))
 }
 
 /// What a block stands for: the plan, or what really happened.
@@ -938,18 +938,18 @@ fn parse_time(p: &Prop, default_tz: &TimeZone) -> Option<(Timestamp, bool)> {
     let v = p.value.trim();
     if p.param("VALUE") == Some("DATE") || v.len() == 8 {
         let d = Date::strptime("%Y%m%d", v).ok()?;
-        return Some((d.to_zoned(default_tz.clone()).ok()?.timestamp(), true));
+        return Some((d.to_zoned_datetime(default_tz.clone()).ok()?.timestamp(), true));
     }
     if let Some(utc) = v.strip_suffix('Z') {
         let dt = DateTime::strptime("%Y%m%dT%H%M%S", utc).ok()?;
-        return Some((dt.to_zoned(TimeZone::UTC).ok()?.timestamp(), false));
+        return Some((dt.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp(), false));
     }
     let dt = DateTime::strptime("%Y%m%dT%H%M%S", v).ok()?;
     let tz = match p.param("TZID") {
         Some(id) => TimeZone::get(id).ok()?,
         None => default_tz.clone(),
     };
-    Some((dt.to_zoned(tz).ok()?.timestamp(), false))
+    Some((dt.to_zoned_datetime(tz).ok()?.timestamp(), false))
 }
 
 pub fn fmt_utc(t: Timestamp) -> String {
@@ -957,7 +957,7 @@ pub fn fmt_utc(t: Timestamp) -> String {
 }
 
 fn fmt_date(t: Timestamp, tz: &TimeZone) -> String {
-    t.to_zoned(tz.clone()).strftime("%Y%m%d").to_string()
+    t.to_zoned_datetime(tz.clone()).strftime("%Y%m%d").to_string()
 }
 
 /// RFC 5545 duration subset: `P[nW]` or `P[nD][T[nH][nM][nS]]`, non-negative.
@@ -1163,7 +1163,9 @@ mod tests {
 
     fn daily(all_day: bool) -> Event {
         let tz = berlin();
-        let at = |d: i8, h: i8| jiff::civil::date(2026, 11, d).at(h, 0, 0, 0).to_zoned(tz.clone()).unwrap().timestamp();
+        let at = |d: i8, h: i8| {
+            jiff::civil::date(2026, 11, d).at(h, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap().timestamp()
+        };
         let (start, end) = if all_day { (at(2, 0), at(3, 0)) } else { (at(2, 7), at(2, 8)) };
         Event {
             uid: "sport".into(),
@@ -1234,8 +1236,9 @@ mod tests {
     #[test]
     fn recurring_tasks_roundtrip_and_split_into_occurrences() {
         let tz = berlin();
-        let day =
-            |d: i8, h: i8| jiff::civil::date(2026, 12, d).at(h, 0, 0, 0).to_zoned(tz.clone()).unwrap().timestamp();
+        let day = |d: i8, h: i8| {
+            jiff::civil::date(2026, 12, d).at(h, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap().timestamp()
+        };
         let mut t = Task {
             uid: "health".into(),
             description: "- [0/8] Water ⏰3@+30m ⏰90m\n- [ ] Meditate ⏰18:00".into(),

@@ -100,9 +100,9 @@ fn task_warnings(t: &Task) -> Vec<String> {
 pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
     let tz = v.tz().clone();
     let items = v.current_items()?;
-    let start = from.to_zoned(tz.clone())?.timestamp();
+    let start = from.to_zoned_datetime(tz.clone())?.timestamp();
     let end = start + SignedDuration::from_hours(24 * days.clamp(1, 31));
-    let hm = |t: Timestamp| t.to_zoned(tz.clone()).strftime("%H:%M").to_string();
+    let hm = |t: Timestamp| t.to_zoned_datetime(tz.clone()).strftime("%H:%M").to_string();
     // (day, sort key, line)
     let mut rows: Vec<(Date, Timestamp, String)> = Vec::new();
     for item in items.values() {
@@ -113,7 +113,7 @@ pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
                     let rec = if e.rrule.is_some() {
                         format!(
                             " · recurring, this occurrence starts {}",
-                            s.to_zoned(tz.clone()).strftime("%Y-%m-%dT%H:%M")
+                            s.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%dT%H:%M")
                         )
                     } else {
                         String::new()
@@ -121,7 +121,7 @@ pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
                     let foreign =
                         if e.origin == kaboome_core::model::Origin::Google { " · from Google/Outlook" } else { "" };
                     rows.push((
-                        s.to_zoned(tz.clone()).date().max(from),
+                        s.to_zoned_datetime(tz.clone()).date().max(from),
                         s,
                         format!(
                             "{when}  event  {} · {}{foreign}{rec} · uid={} · {}",
@@ -135,7 +135,7 @@ pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
             }
             Item::Block(b) if b.end > start && b.start < end => {
                 rows.push((
-                    b.start.to_zoned(tz.clone()).date(),
+                    b.start.to_zoned_datetime(tz.clone()).date(),
                     b.start,
                     format!(
                         "{}–{}  block  {} · {} · task={} · {}",
@@ -152,7 +152,7 @@ pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
                 if t.is_recurring() {
                     for (s, en) in t.windows(&tz, start, end) {
                         rows.push((
-                            s.to_zoned(tz.clone()).date().max(from),
+                            s.to_zoned_datetime(tz.clone()).date().max(from),
                             s,
                             format!(
                                 "{}–{}  task↻  {} · window of a recurring task · uid={} · {}",
@@ -166,7 +166,7 @@ pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
                     }
                 } else if let Some(d) = t.due.filter(|d| *d >= start && *d < end) {
                     rows.push((
-                        d.to_zoned(tz.clone()).date(),
+                        d.to_zoned_datetime(tz.clone()).date(),
                         d,
                         format!("due {}  task   {} · uid={} · {}", hm(d), t.summary, t.uid, item.rel_path()),
                     ));
@@ -217,7 +217,7 @@ pub fn find(v: &Vault, query: &str) -> Res<()> {
                     .or_else(|| (e.rrule.is_none()).then_some(e.start));
                 let when = match next {
                     Some(s) => {
-                        let at = s.to_zoned(tz.clone()).strftime("%a %Y-%m-%dT%H:%M").to_string();
+                        let at = s.to_zoned_datetime(tz.clone()).strftime("%a %Y-%m-%dT%H:%M").to_string();
                         if e.rrule.is_some() { format!("recurring, next {at}") } else { at }
                     }
                     None => "recurring, no future occurrence".into(),
@@ -232,7 +232,7 @@ pub fn find(v: &Vault, query: &str) -> Res<()> {
                 let state = if t.done { "done" } else { "open" };
                 let due = t
                     .due
-                    .map(|d| format!(" · due {}", d.to_zoned(tz.clone()).strftime("%Y-%m-%dT%H:%M")))
+                    .map(|d| format!(" · due {}", d.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%dT%H:%M")))
                     .unwrap_or_default();
                 let rec = if t.is_recurring() { " · recurring" } else { "" };
                 (t.summary.clone(), format!("{} {}", t.summary, t.description), format!("task · {state}{due}{rec}"))

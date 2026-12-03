@@ -101,7 +101,7 @@ pub fn run_turn(
 
 fn system_prompt(v: &Vault, now: Timestamp) -> String {
     let tz = v.tz();
-    let z = now.to_zoned(tz.clone());
+    let z = now.to_zoned_datetime(tz.clone());
     let s = v.settings();
     let mut prompt = format!(
         "You are the planning assistant in Kaboome, a calendar that automatically schedules tasks into free time. \

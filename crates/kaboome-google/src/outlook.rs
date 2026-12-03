@@ -562,7 +562,7 @@ impl OutlookCalendar {
     fn when(&self, t: Timestamp, all_day: bool) -> Value {
         // Graph: all-day events start and end at midnight; the date is floating.
         let dt = if all_day {
-            format!("{}T00:00:00", t.to_zoned(self.tz.clone()).date())
+            format!("{}T00:00:00", t.to_zoned_datetime(self.tz.clone()).date())
         } else {
             t.strftime("%Y-%m-%dT%H:%M:%S").to_string()
         };
@@ -572,14 +572,14 @@ impl OutlookCalendar {
     fn parse_when(&self, v: &Value, all_day: bool) -> Option<Timestamp> {
         let dt: DateTime = v["dateTime"].as_str()?.parse().ok()?;
         if all_day {
-            return Some(dt.date().to_zoned(self.tz.clone()).ok()?.timestamp());
+            return Some(dt.date().to_zoned_datetime(self.tz.clone()).ok()?.timestamp());
         }
         let tz = match v["timeZone"].as_str().unwrap_or("UTC") {
             "UTC" | "" => TimeZone::UTC,
             // Only if the Prefer header was ignored; Windows zone names fall back to UTC.
             name => TimeZone::get(name).unwrap_or(TimeZone::UTC),
         };
-        Some(dt.to_zoned(tz).ok()?.timestamp())
+        Some(dt.to_zoned_datetime(tz).ok()?.timestamp())
     }
 
     fn parse_event(&self, v: &Value, props: &Props) -> Result<RemoteEvent, ApiError> {
@@ -1212,7 +1212,7 @@ mod tests {
     #[test]
     fn all_day_dates_use_the_local_day() {
         let g = api("allday");
-        let start = jiff::civil::Date::constant(2000, 1, 1).to_zoned(g.tz.clone()).unwrap().timestamp();
+        let start = jiff::civil::Date::constant(2000, 1, 1).to_zoned_datetime(g.tz.clone()).unwrap().timestamp();
         assert_eq!(g.when(start, true), json!({ "dateTime": "2000-01-01T00:00:00", "timeZone": "UTC" }));
         let t = g.parse_when(&json!({ "dateTime": "2000-01-01T00:00:00.0000000", "timeZone": "UTC" }), true);
         assert_eq!(t, Some(start));

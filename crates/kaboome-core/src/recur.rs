@@ -122,7 +122,7 @@ pub fn nth_weekday_of_month(year: i16, month: i8, n: i8, day: Weekday) -> Option
 /// `start` (local) is needed for rules that repeat the start's day or date.
 pub fn describe(rrule: &str, start: Timestamp, tz: &TimeZone) -> String {
     let Ok(r) = parse(rrule) else { return rrule.to_owned() };
-    let s = start.to_zoned(tz.clone());
+    let s = start.to_zoned_datetime(tz.clone());
     let n = r.interval;
     let names = t!("date.weekdays");
     let day_name = |d: Weekday| names.split(',').nth(d.to_monday_zero_offset() as usize).unwrap_or_default().to_owned();
@@ -158,7 +158,7 @@ pub fn describe(rrule: &str, start: Timestamp, tz: &TimeZone) -> String {
     if let Some(u) = r.until {
         // UNTIL from a date is the end of that day; show the day itself.
         // UNTIL is kept in UTC (see parse_until), so its day is the UTC day.
-        let last = (u - jiff::SignedDuration::from_secs(1)).to_zoned(TimeZone::UTC);
+        let last = (u - jiff::SignedDuration::from_secs(1)).to_zoned_datetime(TimeZone::UTC);
         out.push_str(&t!("rrule.until.text", date = last.strftime(&t!("date.format"))));
     }
     out
@@ -173,7 +173,7 @@ fn ordinal(n: i8) -> String {
 }
 
 /// "November 3" / "3. November"
-fn month_day(z: &jiff::Zoned) -> String {
+fn month_day(z: &jiff::ZonedDateTime) -> String {
     let months = t!("date.months");
     let month = months.split(',').nth(z.month() as usize - 1).unwrap_or_default();
     t!("date.monthDay", month = month, day = z.day())
@@ -181,11 +181,15 @@ fn month_day(z: &jiff::Zoned) -> String {
 
 fn parse_until(v: &str) -> Option<Timestamp> {
     if let Some(utc) = v.strip_suffix('Z') {
-        return DateTime::strptime("%Y%m%dT%H%M%S", utc).ok()?.to_zoned(TimeZone::UTC).ok().map(|z| z.timestamp());
+        return DateTime::strptime("%Y%m%dT%H%M%S", utc)
+            .ok()?
+            .to_zoned_datetime(TimeZone::UTC)
+            .ok()
+            .map(|z| z.timestamp());
     }
     // A bare date means "through the end of that day" (UTC, close enough for UNTIL).
     let d = jiff::civil::Date::strptime("%Y%m%d", v).ok()?;
-    d.tomorrow().ok()?.to_zoned(TimeZone::UTC).ok().map(|z| z.timestamp())
+    d.tomorrow().ok()?.to_zoned_datetime(TimeZone::UTC).ok().map(|z| z.timestamp())
 }
 
 /// All occurrences of an event (`start`..`end`, repeating by `rule`) that overlap `from`..`to`.
@@ -197,9 +201,9 @@ pub fn occurrences(
     from: Timestamp,
     to: Timestamp,
 ) -> Vec<Interval> {
-    let s0 = start.to_zoned(tz.clone()).datetime();
-    let e0 = end.to_zoned(tz.clone()).datetime();
-    let at = |dt: DateTime| dt.to_zoned(tz.clone()).ok().map(|z| z.timestamp());
+    let s0 = start.to_zoned_datetime(tz.clone()).datetime();
+    let e0 = end.to_zoned_datetime(tz.clone()).datetime();
+    let at = |dt: DateTime| dt.to_zoned_datetime(tz.clone()).ok().map(|z| z.timestamp());
 
     let mut out = Vec::new();
     let mut produced = 0u32;
@@ -283,7 +287,7 @@ mod tests {
     }
 
     fn local(s: &str) -> Timestamp {
-        s.parse::<DateTime>().unwrap().to_zoned(berlin()).unwrap().timestamp()
+        s.parse::<DateTime>().unwrap().to_zoned_datetime(berlin()).unwrap().timestamp()
     }
 
     fn occ(rrule: &str, start: &str, end: &str, from: &str, to: &str) -> Vec<(String, String)> {
@@ -292,8 +296,8 @@ mod tests {
             .into_iter()
             .map(|(s, e)| {
                 (
-                    s.to_zoned(tz.clone()).strftime("%a %d.%m %H:%M").to_string(),
-                    e.to_zoned(tz.clone()).strftime("%a %d.%m %H:%M").to_string(),
+                    s.to_zoned_datetime(tz.clone()).strftime("%a %d.%m %H:%M").to_string(),
+                    e.to_zoned_datetime(tz.clone()).strftime("%a %d.%m %H:%M").to_string(),
                 )
             })
             .collect()

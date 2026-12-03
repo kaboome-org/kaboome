@@ -10,7 +10,7 @@ name = "kaboome_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7.4", features = [] }
+tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 jiff = "1.0.3"
@@ -20,10 +20,10 @@ kaboome-google = { version = "0.1.0", path = "../../../crates/kaboome-google" }
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tauri = { version = "2.12.5", features = [] }
+tauri = { version = "2.13.0", features = [] }
 tauri-plugin-deep-link = "2.6.3"
 tauri-plugin-notification = "2.8.1"
-tauri-plugin-opener = "2.7.2"
+tauri-plugin-opener = "2.7.3"
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-barcode-scanner = "2.5.3"

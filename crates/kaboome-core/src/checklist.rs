@@ -433,7 +433,7 @@ impl Tick {
 
 fn utc(s: &str) -> Option<Timestamp> {
     let dt = DateTime::strptime("%Y%m%dT%H%M%SZ", s).ok()?;
-    dt.to_zoned(TimeZone::UTC).ok().map(|z| z.timestamp())
+    dt.to_zoned_datetime(TimeZone::UTC).ok().map(|z| z.timestamp())
 }
 
 /// Where a line stands, from its template and its log.

@@ -17,6 +17,11 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # svelte-check supports TypeScript up to 6 (peer dependency); lift this
+      # once it accepts 7.
+      - dependency-name: typescript
+        versions: [">=7"]
 
   - package-ecosystem: github-actions
     directory: /

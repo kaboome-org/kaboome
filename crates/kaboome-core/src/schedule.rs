@@ -466,7 +466,8 @@ mod tests {
         (0..30)
             .map(|d| {
                 let day = jiff::civil::date(2026, 11, 1).checked_add(jiff::ToSpan::days(d)).unwrap();
-                let s = day.at(17, 0, 0, 0).to_zoned(TimeZone::get("Europe/Berlin").unwrap()).unwrap().timestamp();
+                let s =
+                    day.at(17, 0, 0, 0).to_zoned_datetime(TimeZone::get("Europe/Berlin").unwrap()).unwrap().timestamp();
                 (s, s + SignedDuration::from_hours(16))
             })
             .collect()

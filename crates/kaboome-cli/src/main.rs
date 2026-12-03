@@ -167,7 +167,7 @@ fn run() -> Res<()> {
         }
         "agenda" => {
             let v = Vault::open(&dir)?;
-            let mut from = Timestamp::now().to_zoned(v.tz().clone()).date();
+            let mut from = Timestamp::now().to_zoned_datetime(v.tz().clone()).date();
             let mut days = 1;
             while let Some(arg) = parser.next()? {
                 match arg {
@@ -221,7 +221,11 @@ fn run() -> Res<()> {
                 let mut v = Vault::open(&dir)?;
                 let task = find_task(&v, &parser.value()?.string()?)?;
                 let b = v.start_work(&task.uid, Timestamp::now())?;
-                println!("▶ {} running since {}", task.summary, b.start.to_zoned(v.tz().clone()).strftime("%H:%M"));
+                println!(
+                    "▶ {} running since {}",
+                    task.summary,
+                    b.start.to_zoned_datetime(v.tz().clone()).strftime("%H:%M")
+                );
                 Ok(())
             }
             "stop" => {
@@ -753,7 +757,7 @@ fn print_blocks<'a>(v: &Vault, blocks: impl Iterator<Item = &'a kaboome_core::mo
     let mut any = false;
     for b in blocks {
         any = true;
-        let z = b.start.to_zoned(tz.clone());
+        let z = b.start.to_zoned_datetime(tz.clone());
         if day != Some(z.date()) {
             day = Some(z.date());
             println!("{}", diff::day_heading(b.start, tz));
@@ -770,7 +774,7 @@ fn print_blocks<'a>(v: &Vault, blocks: impl Iterator<Item = &'a kaboome_core::mo
         println!(
             "  {}–{}  {:<8}  {}{pin}",
             z.strftime("%H:%M"),
-            b.span(now).1.to_zoned(tz.clone()).strftime("%H:%M"),
+            b.span(now).1.to_zoned_datetime(tz.clone()).strftime("%H:%M"),
             state,
             b.summary
         );
@@ -814,7 +818,7 @@ fn parse_time(s: &str, tz: &jiff::tz::TimeZone) -> Res<Timestamp> {
         return Ok(t);
     }
     let dt: DateTime = s.parse().map_err(|_| format!("invalid time {s:?} (e.g. 2026-11-05T17:00)"))?;
-    Ok(dt.to_zoned(tz.clone())?.timestamp())
+    Ok(dt.to_zoned_datetime(tz.clone())?.timestamp())
 }
 
 fn parse_dur(s: &str) -> Res<SignedDuration> {

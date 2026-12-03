@@ -245,7 +245,7 @@ impl GoogleCalendar {
 
     fn when(&self, t: Timestamp, all_day: bool) -> Value {
         if all_day {
-            json!({ "date": t.to_zoned(self.tz.clone()).date().to_string() })
+            json!({ "date": t.to_zoned_datetime(self.tz.clone()).date().to_string() })
         } else {
             json!({ "dateTime": t.to_string() })
         }
@@ -316,7 +316,7 @@ impl GoogleCalendar {
             return dt.parse().ok().map(|t| (t, false));
         }
         let d: Date = v["date"].as_str()?.parse().ok()?;
-        Some((d.to_zoned(self.tz.clone()).ok()?.timestamp(), true))
+        Some((d.to_zoned_datetime(self.tz.clone()).ok()?.timestamp(), true))
     }
 }
 
@@ -484,7 +484,7 @@ mod tests {
     #[test]
     fn all_day_dates_use_the_local_day() {
         let g = api();
-        let start = Date::constant(2026, 11, 2).to_zoned(g.tz.clone()).unwrap().timestamp();
+        let start = Date::constant(2026, 11, 2).to_zoned_datetime(g.tz.clone()).unwrap().timestamp();
         assert_eq!(g.when(start, true), json!({ "date": "2026-11-02" }));
         let (t, all_day) = g.parse_when(&json!({ "date": "2026-11-02" })).unwrap();
         assert_eq!((t, all_day), (start, true));

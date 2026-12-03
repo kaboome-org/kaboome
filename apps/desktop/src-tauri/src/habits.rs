@@ -351,9 +351,9 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
     use kaboome_core::model::{BlockStatus, Item, Origin};
     let snap = v.snapshot_shared().ok()?;
     let tz = v.tz().clone();
-    let hm = |t: Timestamp| t.to_zoned(tz.clone()).strftime("%H:%M").to_string();
-    let today = now.to_zoned(tz.clone()).date();
-    let from = today.to_zoned(tz.clone()).ok()?.timestamp();
+    let hm = |t: Timestamp| t.to_zoned_datetime(tz.clone()).strftime("%H:%M").to_string();
+    let today = now.to_zoned_datetime(tz.clone()).date();
+    let from = today.to_zoned_datetime(tz.clone()).ok()?.timestamp();
     let to = from + SignedDuration::from_hours(24 * 7);
     let mut rows = Vec::new();
 
@@ -449,7 +449,7 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
     items.sort_by(|a, b| (a.0, !a.1, &a.2.text).cmp(&(b.0, !b.1, &b.2.text)));
     let mut current: Option<jiff::civil::Date> = None;
     for (s, _, row) in items.into_iter().take(80) {
-        let day = s.to_zoned(tz.clone()).date().max(today);
+        let day = s.to_zoned_datetime(tz.clone()).date().max(today);
         if current != Some(day) {
             current = Some(day);
             rows.push(WidgetRow { kind: "day", text: day_label(day, today), ..Default::default() });
@@ -512,9 +512,9 @@ pub fn apply_widget_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
             Timestamp::from_millisecond(a.at).ok().filter(|t| *t <= Timestamp::now()).unwrap_or_else(Timestamp::now);
         let r = match a.action.op.as_str() {
             // The refresh button: a whole sync (Google/Outlook), like the app's Sync.
-            "sync" => kaboome_google::device::sync(v, Timestamp::now()).map(drop).map_err(|e| {
-                kaboome_core::vault::VaultError::Invalid(e.to_string())
-            }),
+            "sync" => kaboome_google::device::sync(v, Timestamp::now())
+                .map(drop)
+                .map_err(|e| kaboome_core::vault::VaultError::Invalid(e.to_string())),
             "task" if a.done => v.finish_task(&a.action.uid, None, at).map(drop),
             "task" => v.set_task_done(&a.action.uid, false).and_then(|_| v.replan(at).map(drop)),
             "event" => match a.action.start.as_deref().and_then(|s| s.parse::<Timestamp>().ok()) {

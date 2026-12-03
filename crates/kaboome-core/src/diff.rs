@@ -118,14 +118,14 @@ pub fn changes(before: &Item, after: &Item, tz: &TimeZone) -> Vec<FieldChange> {
 }
 
 pub fn local(t: Timestamp, tz: &TimeZone) -> String {
-    let z = t.to_zoned(tz.clone());
+    let z = t.to_zoned_datetime(tz.clone());
     let day: String = weekday(z.weekday()).chars().take(2).collect();
     format!("{day} {} {}", z.strftime(&t!("date.format")), z.strftime("%H:%M"))
 }
 
 /// "Monday, 2026-11-02"
 pub fn day_heading(t: Timestamp, tz: &TimeZone) -> String {
-    let z = t.to_zoned(tz.clone());
+    let z = t.to_zoned_datetime(tz.clone());
     format!("{}, {}", weekday(z.weekday()), z.strftime(&t!("date.format")))
 }
 
@@ -136,7 +136,7 @@ fn weekday(w: Weekday) -> String {
 }
 
 fn span(s: Timestamp, e: Timestamp, tz: &TimeZone) -> String {
-    let (zs, ze) = (s.to_zoned(tz.clone()), e.to_zoned(tz.clone()));
+    let (zs, ze) = (s.to_zoned_datetime(tz.clone()), e.to_zoned_datetime(tz.clone()));
     if zs.date() == ze.date() {
         format!("{} – {}", local(s, tz), ze.strftime("%H:%M"))
     } else {

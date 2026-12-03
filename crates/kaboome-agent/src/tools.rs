@@ -417,11 +417,15 @@ fn list_tasks(v: &Vault, args: &Value, now: Timestamp) -> Result<String, String>
             (Some(r), Some(s), Some(d)) => format!(
                 "recurring {} | window {}–{} each time | this time: {}",
                 repeat_label(r),
-                s.to_zoned(tz.clone()).strftime("%H:%M"),
-                d.to_zoned(tz.clone()).strftime("%H:%M"),
+                s.to_zoned_datetime(tz.clone()).strftime("%H:%M"),
+                d.to_zoned_datetime(tz.clone()).strftime("%H:%M"),
                 occurrence.map_or("–".into(), |o| {
                     let done = t.done_at.binary_search(&o).is_ok();
-                    format!("{}{}", o.to_zoned(tz.clone()).strftime("%Y-%m-%d"), if done { " (done)" } else { "" })
+                    format!(
+                        "{}{}",
+                        o.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%d"),
+                        if done { " (done)" } else { "" }
+                    )
                 })
             ),
             _ => format!(
@@ -469,7 +473,7 @@ fn range(args: &Value, tz: &TimeZone) -> Result<(Timestamp, Timestamp), String> 
     let date: jiff::civil::Date =
         text(args, "from")?.get(..10).unwrap_or_default().parse().map_err(|_| "from: date like 2026-11-02")?;
     let days = args["days"].as_i64().unwrap_or(7).clamp(1, 14);
-    let start = date.to_zoned(tz.clone()).map_err(|e| e.to_string())?;
+    let start = date.to_zoned_datetime(tz.clone()).map_err(|e| e.to_string())?;
     let end = start.checked_add(days.days()).map_err(|e| e.to_string())?;
     Ok((start.timestamp(), end.timestamp()))
 }
@@ -504,7 +508,7 @@ fn parse_time(s: &str, tz: &TimeZone) -> Option<Timestamp> {
         return Some(t);
     }
     let dt: DateTime = s.parse().ok()?;
-    Some(dt.to_zoned(tz.clone()).ok()?.timestamp())
+    Some(dt.to_zoned_datetime(tz.clone()).ok()?.timestamp())
 }
 
 fn opt_account(v: &Vault, args: &Value) -> Result<Option<Account>, String> {
@@ -668,11 +672,11 @@ fn prio_label(p: u8) -> &'static str {
 }
 
 fn local(t: Timestamp, tz: &TimeZone) -> String {
-    t.to_zoned(tz.clone()).strftime("%Y-%m-%dT%H:%M").to_string()
+    t.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%dT%H:%M").to_string()
 }
 
 fn span(s: Timestamp, e: Timestamp, tz: &TimeZone) -> String {
-    let (zs, ze) = (s.to_zoned(tz.clone()), e.to_zoned(tz.clone()));
+    let (zs, ze) = (s.to_zoned_datetime(tz.clone()), e.to_zoned_datetime(tz.clone()));
     if zs.date() == ze.date() {
         format!("{} {}–{}", zs.strftime("%a %Y-%m-%d"), zs.strftime("%H:%M"), ze.strftime("%H:%M"))
     } else {

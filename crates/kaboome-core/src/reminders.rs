@@ -106,7 +106,7 @@ fn event_alerts(e: &crate::model::Event, tz: &TimeZone, after: Timestamp, now: T
         let ctx = Context {
             occurrence: Some(s),
             window: (s - EVENT_LOOKAHEAD, end.max(s + SignedDuration::from_mins(1))),
-            day: Some(s.to_zoned(tz.clone()).date()),
+            day: Some(s.to_zoned_datetime(tz.clone()).date()),
             anchor: s,
             due: Some(s),
         };
@@ -239,13 +239,14 @@ fn contexts(t: &Task, tz: &TimeZone, busy: &[Interval], now: Timestamp) -> Vec<C
             .map(|(s, e)| Context {
                 occurrence: Some(s),
                 window: (s, e),
-                day: Some(s.to_zoned(tz.clone()).date()),
+                day: Some(s.to_zoned_datetime(tz.clone()).date()),
                 anchor: first_free(s, busy).min(e),
                 due: Some(e),
             })
             .collect();
     }
-    let midnight = now.to_zoned(tz.clone()).date().to_zoned(tz.clone()).map(|z| z.timestamp()).unwrap_or(now);
+    let midnight =
+        now.to_zoned_datetime(tz.clone()).date().to_zoned_datetime(tz.clone()).map(|z| z.timestamp()).unwrap_or(now);
     vec![Context {
         occurrence: None,
         window: (Timestamp::MIN, Timestamp::MAX),
@@ -266,7 +267,7 @@ fn first_free(mut t: Timestamp, busy: &[Interval]) -> Timestamp {
 }
 
 fn resolve(p: Point, ctx: &Context, tz: &TimeZone) -> Option<Timestamp> {
-    let at = |d: jiff::civil::DateTime| d.to_zoned(tz.clone()).ok().map(|z| z.timestamp());
+    let at = |d: jiff::civil::DateTime| d.to_zoned_datetime(tz.clone()).ok().map(|z| z.timestamp());
     match p {
         Point::DateTime(dt) => at(dt),
         Point::Date(d) => at(d.at(9, 0, 0, 0)),
@@ -275,7 +276,7 @@ fn resolve(p: Point, ctx: &Context, tz: &TimeZone) -> Option<Timestamp> {
         Point::BeforeDue { by, at: time } => {
             let t = ctx.due? - by;
             match time {
-                Some(time) => at(t.to_zoned(tz.clone()).date().to_datetime(time)),
+                Some(time) => at(t.to_zoned_datetime(tz.clone()).date().to_datetime(time)),
                 None => Some(t),
             }
         }
@@ -393,7 +394,7 @@ mod tests {
         while at < ts("2026-12-03T00:00:00") {
             let next = at + SignedDuration::from_mins(5);
             for a in due([&item], &tz(), busy, at, next) {
-                out.push((a.at.to_zoned(tz()).strftime("%H:%M").to_string(), a.reason));
+                out.push((a.at.to_zoned_datetime(tz()).strftime("%H:%M").to_string(), a.reason));
             }
             at = next;
         }
@@ -461,7 +462,7 @@ mod tests {
         while at < ts("2026-12-03T00:00:00") {
             let next = at + SignedDuration::from_secs(30);
             for a in due([&item], &tz(), &[], at, next) {
-                out.push((a.at.to_zoned(tz()).strftime("%d. %H:%M").to_string(), a.text()));
+                out.push((a.at.to_zoned_datetime(tz()).strftime("%d. %H:%M").to_string(), a.text()));
             }
             at = next;
         }
