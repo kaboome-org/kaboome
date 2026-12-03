@@ -15,7 +15,6 @@ use zeroize::Zeroizing;
 use crate::http::{url_decode, url_encode};
 use kaboome_core::t;
 
-
 /// Scopes, as narrow as the features allow.
 pub const SCOPES: &[&str] = &[
     // Read and write events (native events, blockers, records).
@@ -26,10 +25,10 @@ pub const SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/calendar.calendarlist",
 ];
 
-/// The message, and whether the grant is gone (expired or revoked): then only a
-/// new sign-in helps.
+/// The message, whether the grant is gone (expired or revoked): then only a
+/// new sign-in helps, and whether the network was not reachable (worth retrying).
 #[derive(Debug)]
-pub struct OAuthError(pub String, pub bool);
+pub struct OAuthError(pub String, pub bool, pub bool);
 
 impl fmt::Display for OAuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -40,12 +39,22 @@ impl fmt::Display for OAuthError {
 impl std::error::Error for OAuthError {}
 
 pub(crate) fn err(msg: impl Into<String>) -> OAuthError {
-    OAuthError(msg.into(), false)
+    OAuthError(msg.into(), false, false)
+}
+
+/// The request did not get through (no network, name not resolved): on a phone
+/// this happens while the app is in the background and the system holds back its traffic.
+pub(crate) fn request_err(e: ureq::Error) -> OAuthError {
+    let unreachable = matches!(
+        e,
+        ureq::Error::Io(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_)
+    );
+    OAuthError(t!("oauth.request", error = e), false, unreachable)
 }
 
 /// The refresh token no longer works (`invalid_grant`).
 pub(crate) fn expired() -> OAuthError {
-    OAuthError(t!("oauth.expired"), true)
+    OAuthError(t!("oauth.expired"), true, false)
 }
 
 impl OAuthError {
@@ -105,8 +114,7 @@ impl Client {
     /// The content of a `client_secret_….json`, e.g. built into the app.
     pub fn from_json(text: &str) -> Result<Client, OAuthError> {
         // Errors must not echo the file content.
-        let file: ClientFile =
-            serde_json::from_str(text).map_err(|_| err(t!("oauth.clientJson")))?;
+        let file: ClientFile = serde_json::from_str(text).map_err(|_| err(t!("oauth.clientJson")))?;
         let f = file.installed.ok_or_else(|| err(t!("oauth.clientType")))?;
         for uri in [&f.auth_uri, &f.token_uri] {
             if !uri.starts_with("https://accounts.google.com/") && !uri.starts_with("https://oauth2.googleapis.com/") {
@@ -177,23 +185,27 @@ pub fn login(
         eprintln!("{}\n\n{url}\n", t!("oauth.openBrowser"));
     }
 
-    let code = Zeroizing::new(wait_for_code(&listener, &state)?);
-    let form = [
-        ("code", code.as_str()),
-        ("client_id", client.client_id.as_str()),
-        ("client_secret", client.client_secret.as_str()),
-        ("redirect_uri", redirect.as_str()),
-        ("grant_type", "authorization_code"),
-        ("code_verifier", verifier.as_str()),
-    ];
-    let resp = token_request(agent, client, &form)?;
-    let granted: Vec<&str> = resp.scope.as_deref().unwrap_or_default().split(' ').collect();
-    // Google lets users untick individual permissions on the consent screen.
-    let missing: Vec<&str> = SCOPES.iter().copied().filter(|s| !granted.contains(s)).collect();
-    if !missing.is_empty() {
-        return Err(err(t!("oauth.missingScopes", scopes = missing.join(", "))));
-    }
-    resp.refresh_token.map(Zeroizing::new).ok_or_else(|| err(t!("oauth.noRefreshToken")))
+    let redirect_back = wait_for_code(&listener, &state)?;
+    let code = redirect_back.code.clone();
+    let exchange = || {
+        let form = [
+            ("code", code.as_str()),
+            ("client_id", client.client_id.as_str()),
+            ("client_secret", client.client_secret.as_str()),
+            ("redirect_uri", redirect.as_str()),
+            ("grant_type", "authorization_code"),
+            ("code_verifier", verifier.as_str()),
+        ];
+        let resp = token_request(agent, client, &form)?;
+        let granted: Vec<&str> = resp.scope.as_deref().unwrap_or_default().split(' ').collect();
+        // Google lets users untick individual permissions on the consent screen.
+        let missing: Vec<&str> = SCOPES.iter().copied().filter(|s| !granted.contains(s)).collect();
+        if !missing.is_empty() {
+            return Err(err(t!("oauth.missingScopes", scopes = missing.join(", "))));
+        }
+        resp.refresh_token.map(Zeroizing::new).ok_or_else(|| err(t!("oauth.noRefreshToken")))
+    };
+    redirect_back.exchange(exchange)
 }
 
 pub fn refresh(agent: &ureq::Agent, client: &Client, refresh_token: &str) -> Result<AccessToken, OAuthError> {
@@ -212,10 +224,7 @@ pub fn refresh(agent: &ureq::Agent, client: &Client, refresh_token: &str) -> Res
 }
 
 fn token_request(agent: &ureq::Agent, client: &Client, form: &[(&str, &str)]) -> Result<TokenResponse, OAuthError> {
-    let mut resp = agent
-        .post(&client.token_uri)
-        .send_form(form.iter().copied())
-        .map_err(|e| err(t!("oauth.request", error = e)))?;
+    let mut resp = agent.post(&client.token_uri).send_form(form.iter().copied()).map_err(request_err)?;
     let status = resp.status().as_u16();
     if status != 200 {
         #[derive(Deserialize)]
@@ -238,8 +247,62 @@ pub(crate) fn random_b64(p: &dyn CryptoProvider, n: usize) -> Result<String, OAu
     Ok(BASE64URL_NOPAD.encode(&b))
 }
 
-/// Waits (max. 5 minutes) for Google's redirect to the loopback port.
-pub(crate) fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, OAuthError> {
+/// The browser's redirect with the code. Its page is only answered once the
+/// login is through ([`Redirect::answer`]), so a problem shows where the user looks.
+pub(crate) struct Redirect {
+    pub code: Zeroizing<String>,
+    stream: TcpStream,
+}
+
+/// How long a login keeps trying to reach the provider after the redirect: the
+/// user may take a moment to switch from the browser back to the app.
+const RETRY_FOR: Duration = Duration::from_secs(180);
+
+impl Redirect {
+    /// Runs the token exchange and answers the browser page with the outcome. If
+    /// the network is not reachable (a phone app in the background), the page asks
+    /// to go back to Kaboome, and the exchange is retried until it gets through.
+    pub(crate) fn exchange<T>(self, mut f: impl FnMut() -> Result<T, OAuthError>) -> Result<T, OAuthError> {
+        let first = f();
+        match &first {
+            Err(e) if e.2 => {}
+            _ => return self.answer(first),
+        }
+        respond(self.stream, &t!("oauth.pageReturn"));
+        let deadline = Instant::now() + RETRY_FOR;
+        let mut last = first;
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_secs(2));
+            last = f();
+            match &last {
+                Err(e) if e.2 => continue,
+                _ => break,
+            }
+        }
+        last
+    }
+
+    /// Shows "signed in" or what went wrong in the browser and passes `result` on.
+    pub(crate) fn answer<T>(self, result: Result<T, OAuthError>) -> Result<T, OAuthError> {
+        let body = match &result {
+            Ok(_) => t!("oauth.pageDone"),
+            Err(e) => t!("oauth.pageFailedWith", error = e),
+        };
+        respond(self.stream, &body);
+        result
+    }
+}
+
+fn respond(mut stream: TcpStream, body: &str) {
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+/// Waits (max. 5 minutes) for the redirect to the loopback port.
+pub(crate) fn wait_for_code(listener: &TcpListener, state: &str) -> Result<Redirect, OAuthError> {
     listener.set_nonblocking(true).map_err(|e| err(e.to_string()))?;
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
@@ -261,7 +324,7 @@ pub(crate) fn wait_for_code(listener: &TcpListener, state: &str) -> Result<Strin
 }
 
 /// `None` for unrelated requests (e.g. favicon), so waiting continues.
-fn handle_redirect(mut stream: TcpStream, state: &str) -> Option<Result<String, OAuthError>> {
+fn handle_redirect(stream: TcpStream, state: &str) -> Option<Result<Redirect, OAuthError>> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut line = String::new();
@@ -273,17 +336,14 @@ fn handle_redirect(mut stream: TcpStream, state: &str) -> Option<Result<String, 
         let (k, v) = pair.split_once('=')?;
         params.insert(k, Zeroizing::new(url_decode(v)?));
     }
-    let (ok, result) = match (params.get("state"), params.get("code"), params.get("error")) {
-        (Some(s), _, _) if s.as_str() != state => (false, Err(err(t!("oauth.wrongState")))),
-        (_, _, Some(e)) => (false, Err(err(t!("oauth.cancelled", error = e.as_str())))),
-        (Some(_), Some(code), None) => (true, Ok(code.to_string())),
+    let failed = match (params.get("state"), params.get("code"), params.get("error")) {
+        (Some(s), _, _) if s.as_str() != state => err(t!("oauth.wrongState")),
+        (_, _, Some(e)) => err(t!("oauth.cancelled", error = e.as_str())),
+        (Some(_), Some(code), None) => {
+            return Some(Ok(Redirect { code: Zeroizing::new(code.to_string()), stream }));
+        }
         _ => return None,
     };
-    let body = if ok { t!("oauth.pageDone") } else { t!("oauth.pageFailed") };
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    Some(result)
+    respond(stream, &t!("oauth.pageFailedWith", error = &failed));
+    Some(Err(failed))
 }

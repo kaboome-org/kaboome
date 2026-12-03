@@ -35,13 +35,22 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
             push(t!("field.time"), span(e.start, e.end, tz));
             push(t!("field.location"), e.location.clone());
             push(t!("field.description"), e.description.clone());
-            push(t!("field.repeat"), e.rrule.as_deref().map(|r| crate::recur::describe(r, e.start, tz)).unwrap_or_default());
+            push(
+                t!("field.repeat"),
+                e.rrule.as_deref().map(|r| crate::recur::describe(r, e.start, tz)).unwrap_or_default(),
+            );
             push(t!("field.transp"), transp(e.transp));
             push(
                 t!("field.attendees"),
                 e.attendees
                     .iter()
-                    .map(|a| if a.name.is_empty() { a.address.trim_start_matches("mailto:").to_owned() } else { a.name.clone() })
+                    .map(|a| {
+                        if a.name.is_empty() {
+                            a.address.trim_start_matches("mailto:").to_owned()
+                        } else {
+                            a.name.clone()
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(", "),
             );

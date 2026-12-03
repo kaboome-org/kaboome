@@ -17,8 +17,13 @@ jiff = "0.2.38"
 kaboome-agent = { version = "0.1.0", path = "../../../crates/kaboome-agent" }
 kaboome-core = { version = "0.1.0", path = "../../../crates/kaboome-core" }
 kaboome-google = { version = "0.1.0", path = "../../../crates/kaboome-google" }
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2.12.5", features = [] }
 tauri-plugin-deep-link = "2.6.3"
+tauri-plugin-notification = "2.8.1"
 tauri-plugin-opener = "2.7.2"
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-barcode-scanner = "2.5.3"

@@ -7,8 +7,9 @@
 
 use jiff::{SignedDuration, Timestamp};
 
+use crate::checklist::{self, Op, Tick};
 use crate::crypto::AwsLc;
-use crate::model::{Block, BlockStatus, Item, Origin, Task, Transp};
+use crate::model::{Block, BlockStatus, Item, Origin, Task, Transp, split_occurrence};
 use crate::vault::{Result, Vault, VaultError};
 
 /// Work shorter than this was a slip of the finger and leaves no trace.
@@ -16,6 +17,8 @@ pub const MIN_WORK: SignedDuration = SignedDuration::from_mins(1);
 /// Cutting a planned block at "now" keeps the missed part only if it is at least
 /// this long; a few minutes of lateness are not worth a "missed" entry.
 const MIN_MISSED: SignedDuration = SignedDuration::from_mins(15);
+/// How long the checklist log of a recurring task keeps an occurrence.
+const KEEP_TICKS: SignedDuration = SignedDuration::from_hours(24 * 62);
 
 /// Times are kept to the second, like the files store them.
 fn whole_second(t: Timestamp) -> Timestamp {
@@ -31,10 +34,121 @@ impl Vault {
             .collect())
     }
 
+    /// A task, or one occurrence of a recurring task (`<uid>~<start>`).
     fn task(&self, uid: &str) -> Result<Task> {
-        match self.snapshot_shared()?.get(uid) {
+        let snap = self.snapshot_shared()?;
+        if let Some((series, start)) = split_occurrence(uid) {
+            return match snap.get(series) {
+                Some(Item::Task(t)) if t.is_recurring() => Ok(t.occurrence(start)),
+                _ => Err(VaultError::Invalid(t!("vault.taskNotFound"))),
+            };
+        }
+        match snap.get(uid) {
             Some(Item::Task(t)) => Ok(t.clone()),
             _ => Err(VaultError::Invalid(t!("vault.taskNotFound"))),
+        }
+    }
+
+    /// The stored task behind `uid` (the series for an occurrence) and the
+    /// occurrence's start, if it is one.
+    fn stored_task(&self, uid: &str) -> Result<(Task, Option<Timestamp>)> {
+        let (base, occurrence) = match split_occurrence(uid) {
+            Some((series, start)) => (series, Some(start)),
+            None => (uid, None),
+        };
+        match self.snapshot_shared()?.get(base) {
+            Some(Item::Task(t)) if occurrence.is_none() || t.is_recurring() => Ok((t.clone(), occurrence)),
+            _ => Err(VaultError::Invalid(t!("vault.taskNotFound"))),
+        }
+    }
+
+    /// Marks a task (or an occurrence) done or open again.
+    pub fn set_task_done(&mut self, uid: &str, done: bool) -> Result<()> {
+        let (mut t, occurrence) = self.stored_task(uid)?;
+        let before = t.clone();
+        match occurrence {
+            Some(start) => t.set_done_at(start, done),
+            None => t.done = done,
+        }
+        if t != before {
+            self.save_user_item(&Item::Task(t), false)?;
+        }
+        Ok(())
+    }
+
+    /// Records something in the checklist of a task's notes: checked (+1),
+    /// unchecked (−1), an estimate of the time left. `key` names the line.
+    pub fn check_line(&mut self, task_uid: &str, key: &str, op: Op, now: Timestamp) -> Result<()> {
+        let (mut t, occurrence) = self.stored_task(task_uid)?;
+        let entries = checklist::parse(&t.description).map_err(|e| VaultError::Invalid(e.to_string()))?;
+        if !entries.iter().any(|e| e.key == key) {
+            return Err(VaultError::Invalid(t!("vault.lineNotFound")));
+        }
+        t.ticks.push(Tick { at: whole_second(now), occurrence, key: key.to_owned(), op });
+        if t.is_recurring() {
+            // Old occurrences only matter for a while (history, statistics).
+            let keep_from = now - KEEP_TICKS;
+            t.ticks.retain(|x| x.occurrence.is_none_or(|o| o >= keep_from));
+        }
+        checklist::normalize(&mut t.ticks);
+        self.save_user_item(&Item::Task(t), false)?;
+        Ok(())
+    }
+
+    /// Records something in the checklist of one of Kaboome's own events, for
+    /// the occurrence starting at `start` (see `check_line`).
+    pub fn check_event_line(&mut self, uid: &str, start: Timestamp, key: &str, op: Op, now: Timestamp) -> Result<()> {
+        let mut e = match self.snapshot_shared()?.get(uid) {
+            Some(Item::Event(e)) if e.origin == Origin::Local => e.clone(),
+            _ => return Err(VaultError::Invalid(t!("vault.notOwnEventLines"))),
+        };
+        let entries = checklist::parse(&e.description).map_err(|x| VaultError::Invalid(x.to_string()))?;
+        if !entries.iter().any(|x| x.key == key) {
+            return Err(VaultError::Invalid(t!("vault.lineNotFound")));
+        }
+        e.ticks.push(Tick { at: whole_second(now), occurrence: Some(start), key: key.to_owned(), op });
+        if e.rrule.is_some() {
+            let keep_from = now - KEEP_TICKS;
+            e.ticks.retain(|x| x.occurrence.is_none_or(|o| o >= keep_from));
+        }
+        checklist::normalize(&mut e.ticks);
+        let plain = !e.encrypt;
+        self.save_user_item(&Item::Event(e), plain)?;
+        Ok(())
+    }
+
+    /// "About this much left" for a whole task: its effort becomes the work done
+    /// so far plus `remaining`, and the plan follows. Not for recurring tasks,
+    /// whose effort is the same every time.
+    pub fn set_remaining(&mut self, task_uid: &str, remaining: SignedDuration, now: Timestamp) -> Result<()> {
+        let (mut t, occurrence) = self.stored_task(task_uid)?;
+        if occurrence.is_some() || t.is_recurring() {
+            return Err(VaultError::Invalid(t!("vault.remainingRecurring")));
+        }
+        if remaining <= SignedDuration::ZERO {
+            return Err(VaultError::Invalid(t!("vault.remainingPositive")));
+        }
+        let worked = self.worked(task_uid, now)?;
+        let duration = SignedDuration::from_mins((worked + remaining).as_mins().max(1));
+        if t.duration != duration {
+            t.duration = duration;
+            self.save_user_item(&Item::Task(t), false)?;
+            self.replan(now)?;
+        }
+        Ok(())
+    }
+
+    /// Books worked time on the first open time line of the task's checklist:
+    /// the one worked on, since work goes top down. Best effort: a task with
+    /// unreviewed edits or without such a line is left alone.
+    fn book_work(&mut self, block: &Block, now: Timestamp) {
+        let Ok((t, occurrence)) = self.stored_task(&block.task_uid) else { return };
+        let Ok(entries) = checklist::parse(&t.description) else { return };
+        let Some(line) = checklist::current_time_line(&entries, &t.ticks, occurrence) else { return };
+        let worked = block.end.duration_since(block.start);
+        if worked > SignedDuration::ZERO {
+            let key = line.key.clone();
+            let _ = self.check_line(&block.task_uid, &key, Op::Worked(worked), now);
         }
     }
 
@@ -69,8 +183,8 @@ impl Vault {
             self.end_running(r, now)?;
         }
         if task.done {
+            self.set_task_done(task_uid, false)?;
             task.done = false;
-            self.save_user_item(&Item::Task(task.clone()), false)?;
         }
         self.cut_planned_at(now, |_| true, None)?;
         let block = Block {
@@ -105,7 +219,7 @@ impl Vault {
     /// the task in total.
     pub fn finish_task(&mut self, task_uid: &str, block: Option<&str>, now: Timestamp) -> Result<SignedDuration> {
         let now = whole_second(now);
-        let mut task = self.task(task_uid)?;
+        let task = self.task(task_uid)?;
         if let Some(r) = self.running()?.filter(|r| r.task_uid == task_uid) {
             self.end_running(r, now)?;
         }
@@ -120,12 +234,12 @@ impl Vault {
         });
         if let Some(mut b) = done_here.clone() {
             (b.end, b.status, b.pinned) = (now, BlockStatus::Worked, false);
-            self.save_user_item(&Item::Block(b), false)?;
+            self.save_user_item(&Item::Block(b.clone()), false)?;
+            self.book_work(&b, now);
         }
         self.cut_planned_at(now, |b| b.task_uid == task_uid, done_here.as_ref().map(|b| b.uid.as_str()))?;
         if !task.done {
-            task.done = true;
-            self.save_user_item(&Item::Task(task), false)?;
+            self.set_task_done(task_uid, true)?;
         }
         self.replan(now)?;
         self.worked(task_uid, now)
@@ -139,7 +253,8 @@ impl Vault {
             _ => return Err(VaultError::Invalid(t!("vault.blockNotMissed"))),
         };
         (b.status, b.pinned) = (BlockStatus::Worked, false);
-        self.save_user_item(&Item::Block(b), false)?;
+        self.save_user_item(&Item::Block(b.clone()), false)?;
+        self.book_work(&b, now);
         self.replan(now)?;
         Ok(())
     }
@@ -168,6 +283,7 @@ impl Vault {
         }
         (r.end, r.status) = (now, BlockStatus::Worked);
         self.save_user_item(&Item::Block(r.clone()), false)?;
+        self.book_work(&r, now);
         Ok(Some(r))
     }
 
@@ -237,6 +353,9 @@ mod tests {
             due: None,
             done: false,
             encrypt: true,
+            rrule: None,
+            done_at: vec![],
+            ticks: vec![],
         };
         v.save_user_item(&Item::Task(task), false).unwrap();
         (dir, v)
@@ -372,6 +491,7 @@ mod tests {
             link: None,
             editable: true,
             invited: false,
+            ticks: vec![],
             done: vec![],
         };
         v.save_user_item(&Item::Event(e), false).unwrap();
@@ -384,5 +504,83 @@ mod tests {
         let Item::Event(e) = &v.snapshot().unwrap()["sport"] else { panic!() };
         assert_eq!(e.done, vec![ts("2026-11-03T07:00:00")]);
         assert!(v.set_event_done("t", ts("2026-11-03T07:00:00"), true).is_err());
+    }
+
+    fn habit(v: &mut Vault) -> Task {
+        let Item::Task(t) = v.snapshot().unwrap()["t"].clone() else { panic!() };
+        let h = Task {
+            uid: "h".into(),
+            summary: "Health".into(),
+            description: "- [0/8] Water ⏰90m\n- [ ] Meditate".into(),
+            duration: SignedDuration::from_mins(30),
+            earliest: Some(ts("2026-11-02T07:00:00")),
+            due: Some(ts("2026-11-02T21:00:00")),
+            rrule: Some("FREQ=DAILY".into()),
+            ..t
+        };
+        v.delete_user_item("t").unwrap();
+        v.save_user_item(&Item::Task(h.clone()), false).unwrap();
+        h
+    }
+
+    #[test]
+    fn recurring_tasks_plan_each_occurrence_and_let_missed_ones_lapse() {
+        let (_d, mut v) = setup(1);
+        habit(&mut v);
+        v.replan(ts("2026-11-02T08:00:00")).unwrap();
+        let first = blocks(&v);
+        let today = format!("h~{}", crate::model::fmt_utc(ts("2026-11-02T07:00:00")));
+        assert_eq!(first[0].task_uid, today);
+        assert_eq!(first[0].start, ts("2026-11-02T08:00:00"));
+        assert_eq!(first.iter().filter(|b| b.task_uid == today).count(), 1);
+        assert!(first.iter().any(|b| b.task_uid.ends_with(&crate::model::fmt_utc(ts("2026-11-03T07:00:00")))));
+
+        // Done today: the series remembers the occurrence, the rest of today is free.
+        v.finish_task(&today, None, ts("2026-11-02T08:10:00")).unwrap();
+        let Item::Task(h) = v.snapshot().unwrap()["h"].clone() else { panic!() };
+        assert_eq!(h.done_at, vec![ts("2026-11-02T07:00:00")]);
+        assert!(!h.done, "the series goes on");
+
+        // Tomorrow's occurrence is missed entirely: after its window it is not made up.
+        v.replan(ts("2026-11-03T22:00:00")).unwrap();
+        let tomorrow = format!("h~{}", crate::model::fmt_utc(ts("2026-11-03T07:00:00")));
+        assert!(blocks(&v).iter().filter(|b| b.task_uid == tomorrow).all(|b| b.end <= ts("2026-11-03T21:00:00")));
+        assert!(!blocks(&v).iter().any(|b| b.task_uid == tomorrow && b.start >= ts("2026-11-03T22:00:00")));
+    }
+
+    #[test]
+    fn checklist_lines_are_ticked_per_occurrence() {
+        let (_d, mut v) = setup(1);
+        let h = habit(&mut v);
+        let key = checklist::parse(&h.description).unwrap()[0].key.clone();
+        let today = format!("h~{}", crate::model::fmt_utc(ts("2026-11-02T07:00:00")));
+        v.check_line(&today, &key, Op::Add(1), ts("2026-11-02T07:40:00")).unwrap();
+        v.check_line(&today, &key, Op::Add(1), ts("2026-11-02T09:10:00")).unwrap();
+        assert!(v.check_line(&today, "nope", Op::Add(1), ts("2026-11-02T09:10:00")).is_err());
+        let Item::Task(h) = v.snapshot().unwrap()["h"].clone() else { panic!() };
+        let e = &checklist::parse(&h.description).unwrap()[0];
+        assert_eq!(checklist::state(e, &h.ticks, Some(ts("2026-11-02T07:00:00"))).count, 2);
+        assert_eq!(checklist::state(e, &h.ticks, Some(ts("2026-11-03T07:00:00"))).count, 0);
+        assert_eq!(h.description, "- [0/8] Water ⏰90m\n- [ ] Meditate", "the notes stay a template");
+    }
+
+    #[test]
+    fn worked_time_goes_to_the_top_open_time_line_and_remaining_sets_the_effort() {
+        let (_d, mut v) = setup(4);
+        let Item::Task(mut t) = v.snapshot().unwrap()["t"].clone() else { panic!() };
+        t.description = "- [0/1h] Outline\n- [0/3h] Draft".into();
+        v.save_user_item(&Item::Task(t), false).unwrap();
+        v.start_work("t", ts("2026-11-02T09:00:00")).unwrap();
+        v.stop_work(ts("2026-11-02T09:45:00")).unwrap();
+        let Item::Task(t) = v.snapshot().unwrap()["t"].clone() else { panic!() };
+        let e = checklist::parse(&t.description).unwrap();
+        let s = checklist::state(&e[0], &t.ticks, None);
+        assert_eq!((s.worked, s.remaining), (SignedDuration::from_mins(45), SignedDuration::from_mins(15)));
+        assert_eq!(checklist::state(&e[1], &t.ticks, None).worked, SignedDuration::ZERO);
+
+        v.set_remaining("t", SignedDuration::from_hours(2), ts("2026-11-02T10:00:00")).unwrap();
+        let Item::Task(t) = v.snapshot().unwrap()["t"].clone() else { panic!() };
+        assert_eq!(t.duration, SignedDuration::from_mins(165));
+        assert!(v.set_remaining("t", SignedDuration::ZERO, ts("2026-11-02T10:00:00")).is_err());
     }
 }

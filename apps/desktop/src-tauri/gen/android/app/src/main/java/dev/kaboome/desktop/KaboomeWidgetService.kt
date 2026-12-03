@@ -1,0 +1,72 @@
+package dev.kaboome.desktop
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.view.View
+import android.widget.RemoteViews
+import android.widget.RemoteViewsService
+import org.json.JSONObject
+
+/** The rows of the Kaboome widget, from `widget.json` (see KaboomeWidget). */
+class KaboomeWidgetService : RemoteViewsService() {
+  override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = Rows(applicationContext)
+
+  private class Rows(private val context: Context) : RemoteViewsFactory {
+    private var rows: List<JSONObject> = emptyList()
+
+    override fun onCreate() {}
+    override fun onDestroy() {}
+    override fun getCount() = rows.size
+    override fun getLoadingView(): RemoteViews? = null
+    override fun getViewTypeCount() = 2
+    override fun getItemId(position: Int) = position.toLong()
+    override fun hasStableIds() = false
+
+    override fun onDataSetChanged() {
+      rows = try {
+        val list = JSONObject(KaboomeWidget.file(context).readText()).getJSONArray("rows")
+        (0 until list.length()).map { list.getJSONObject(it) }
+      } catch (_: Exception) {
+        emptyList()
+      }
+    }
+
+    override fun getViewAt(position: Int): RemoteViews {
+      val r = rows.getOrNull(position) ?: return RemoteViews(context.packageName, R.layout.widget_day)
+      val kind = r.optString("kind")
+      if (kind == "day") {
+        return RemoteViews(context.packageName, R.layout.widget_day).apply { setTextViewText(R.id.day_text, r.optString("text")) }
+      }
+      val done = r.optBoolean("done")
+      val target = r.optInt("target", 1)
+      return RemoteViews(context.packageName, R.layout.widget_item).apply {
+        setTextViewText(R.id.item_title, r.optString("text"))
+        setTextViewText(R.id.item_time, r.optString("time"))
+        setViewVisibility(R.id.item_time, if (r.optString("time").isEmpty()) View.GONE else View.VISIBLE)
+        val color = try { Color.parseColor(r.optString("color")) } catch (_: Exception) { Color.parseColor("#4F3BE8") }
+        setInt(R.id.item_bar, "setBackgroundColor", color)
+        // Lines of the running task sit indented under it; task blocks are lighter.
+        setViewPadding(R.id.item_row, if (kind == "line") 28 else 0, 4, 0, 4)
+        val light = r.optBoolean("task") || done
+        setTextColor(R.id.item_title, if (light) Color.parseColor("#C9C5E6") else Color.WHITE)
+        val check = r.optJSONObject("check")
+        if (check == null) {
+          setViewVisibility(R.id.item_check, View.GONE)
+        } else {
+          setViewVisibility(R.id.item_check, View.VISIBLE)
+          setTextViewText(R.id.item_check, when {
+            kind == "line" && target > 1 && !done -> "＋"
+            done -> "☑"
+            else -> "☐"
+          })
+          setOnClickFillInIntent(
+            R.id.item_check,
+            Intent().putExtra(KaboomeWidget.EXTRA_ACTION, check.toString()).putExtra(KaboomeWidget.EXTRA_ROW, position),
+          )
+        }
+        if (kind == "running") setTextViewText(R.id.item_title, r.optString("text"))
+      }
+    }
+  }
+}

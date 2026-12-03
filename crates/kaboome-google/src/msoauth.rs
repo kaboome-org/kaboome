@@ -135,20 +135,24 @@ pub fn login(
         eprintln!("{}\n\n{url}\n", t!("oauth.openBrowser"));
     }
 
-    let code = Zeroizing::new(wait_for_code(&listener, &state)?);
-    let form = [
-        ("client_id", client.client_id.as_str()),
-        ("scope", scope.as_str()),
-        ("code", code.as_str()),
-        ("redirect_uri", redirect.as_str()),
-        ("grant_type", "authorization_code"),
-        ("code_verifier", verifier.as_str()),
-    ];
-    let resp = token_request(agent, client, &form)?;
-    if !has_scope(resp.scope.as_deref().unwrap_or_default(), REQUIRED) {
-        return Err(err(t!("oauth.missingScopes", scopes = REQUIRED)));
-    }
-    resp.refresh_token.map(Zeroizing::new).ok_or_else(|| err("Microsoft did not return a refresh token"))
+    let back = wait_for_code(&listener, &state)?;
+    let code = back.code.clone();
+    let exchange = || {
+        let form = [
+            ("client_id", client.client_id.as_str()),
+            ("scope", scope.as_str()),
+            ("code", code.as_str()),
+            ("redirect_uri", redirect.as_str()),
+            ("grant_type", "authorization_code"),
+            ("code_verifier", verifier.as_str()),
+        ];
+        let resp = token_request(agent, client, &form)?;
+        if !has_scope(resp.scope.as_deref().unwrap_or_default(), REQUIRED) {
+            return Err(err(t!("oauth.missingScopes", scopes = REQUIRED)));
+        }
+        resp.refresh_token.map(Zeroizing::new).ok_or_else(|| err("Microsoft did not return a refresh token"))
+    };
+    back.exchange(exchange)
 }
 
 /// A fresh access token, and the rotated refresh token if Microsoft sent one
@@ -182,10 +186,8 @@ fn has_scope(granted: &str, wanted: &str) -> bool {
 }
 
 fn token_request(agent: &ureq::Agent, client: &MsClient, form: &[(&str, &str)]) -> Result<TokenResponse, OAuthError> {
-    let mut resp = agent
-        .post(&client.token_url())
-        .send_form(form.iter().copied())
-        .map_err(|e| err(t!("oauth.request", error = e)))?;
+    let mut resp =
+        agent.post(&client.token_url()).send_form(form.iter().copied()).map_err(crate::oauth::request_err)?;
     let status = resp.status().as_u16();
     let text = Zeroizing::new(resp.body_mut().read_to_string().unwrap_or_default());
     if status != 200 {
@@ -221,7 +223,8 @@ mod tests {
     fn client_json_is_validated() {
         let c = MsClient::from_json(&format!(r#"{{"client_id": "{ID}"}}"#)).unwrap();
         assert_eq!((c.client_id.as_str(), c.tenant.as_str()), (ID, "common"));
-        let c = MsClient::from_json(&format!(r#"{{"client_id": "{ID}", "tenant": "contoso.onmicrosoft.com"}}"#)).unwrap();
+        let c =
+            MsClient::from_json(&format!(r#"{{"client_id": "{ID}", "tenant": "contoso.onmicrosoft.com"}}"#)).unwrap();
         assert_eq!(c.token_url(), "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token");
         assert!(c.authorize_url().ends_with("/contoso.onmicrosoft.com/oauth2/v2.0/authorize"));
 
@@ -239,7 +242,10 @@ mod tests {
 
     #[test]
     fn granted_scopes_with_or_without_resource() {
-        assert!(has_scope("https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/User.Read", REQUIRED));
+        assert!(has_scope(
+            "https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/User.Read",
+            REQUIRED
+        ));
         assert!(has_scope("openid calendars.readwrite offline_access", REQUIRED));
         assert!(!has_scope("Calendars.Read User.Read", REQUIRED));
         assert!(!has_scope("", REQUIRED));

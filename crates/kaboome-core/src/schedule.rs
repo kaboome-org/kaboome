@@ -7,7 +7,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Account, Block, BlockStatus, Item, Origin, Task, Transp};
+use crate::model::{Account, Block, BlockStatus, Item, Origin, Task, Transp, split_occurrence};
 
 pub type Interval = (Timestamp, Timestamp);
 
@@ -233,6 +233,50 @@ pub fn schedule(input: &Input, block_id: &dyn Fn(&str, u32) -> String) -> Result
     Ok(Plan { blocks: out, at_risk })
 }
 
+/// The tasks to plan: plain tasks as they are, recurring ones as their
+/// occurrences. An occurrence is planned while its window is not over; once it
+/// is, it lapses (planned as done, nothing is made up later). Occurrences that
+/// blocks refer to stay, so worked time and the record of missed blocks remain.
+pub fn plannable_tasks(tasks: &[Task], blocks: &[Block], tz: &TimeZone, now: Timestamp, to: Timestamp) -> Vec<Task> {
+    let mut out = Vec::new();
+    for t in tasks {
+        if !t.is_recurring() {
+            out.push(t.clone());
+            continue;
+        }
+        let mut starts: std::collections::BTreeSet<Timestamp> = std::collections::BTreeSet::new();
+        if !t.done {
+            // Windows still open, and only those the horizon covers completely: one
+            // cut off at the horizon would look as if it could not be done in time.
+            starts.extend(
+                t.windows(tz, now, to).into_iter().filter(|(s, e)| *e > now && (*e <= to || *s <= now)).map(|(s, _)| s),
+            );
+        }
+        // Past occurrences stay known through their blocks (worked, missed);
+        // current and future ones come from the windows above.
+        let len = match (t.earliest, t.due) {
+            (Some(s), Some(d)) => d.duration_since(s),
+            _ => SignedDuration::ZERO,
+        };
+        for b in blocks {
+            if let Some((series, start)) = split_occurrence(&b.task_uid)
+                && series == t.uid
+                && start + len <= now
+            {
+                starts.insert(start);
+            }
+        }
+        for start in starts {
+            let mut o = t.occurrence(start);
+            if o.due.is_some_and(|d| d <= now) {
+                o.done = true;
+            }
+            out.push(o);
+        }
+    }
+    out
+}
+
 /// Busy time by source, as needed by the scheduler and the blocker computation.
 #[derive(Debug, Default)]
 pub struct BusySources {
@@ -406,6 +450,9 @@ mod tests {
             due: due.map(ts),
             done: false,
             encrypt: true,
+            rrule: None,
+            done_at: vec![],
+            ticks: vec![],
         }
     }
 
@@ -466,6 +513,7 @@ mod tests {
             link: None,
             editable: true,
             invited: false,
+            ticks: vec![],
             done: vec![],
         });
         let tz = TimeZone::get("Europe/Berlin").unwrap();
@@ -623,7 +671,11 @@ mod tests {
         assert!(plan.blocks.contains(&worked), "actual time stays");
         assert!(plan.blocks.contains(&missed), "a missed block stays for the record");
         assert!(missed.is_missed(ts("2026-11-02T12:00:00")));
-        assert_eq!(future_hours(&plan, "2026-11-02T12:00:00"), SignedDuration::from_hours(2), "only the actual hour counts");
+        assert_eq!(
+            future_hours(&plan, "2026-11-02T12:00:00"),
+            SignedDuration::from_hours(2),
+            "only the actual hour counts"
+        );
     }
 
     #[test]

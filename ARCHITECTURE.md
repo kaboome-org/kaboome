@@ -186,8 +186,8 @@ Whatever is changed in the folder is never taken over by the app automatically, 
 ```
 Kaboome/                    # encrypted APFS volume
   data/                     # working folder for you and the harness
-    AGENTS.md               # rules for AI harnesses
-    skills/                 # example skills
+    AGENTS.md               # rules for AI harnesses (Kaboome's: kept current, edits backed up to .kaboome/)
+    skills/                 # example skills; the place for one's own agent rules
     calendars/
       private/<uid>.ics     # VEVENT: native events (Google/Outlook) and local events
       work/<uid>.ics        # one folder per calendar ID
@@ -230,7 +230,8 @@ The view is prepared semantically, not as a text diff:
   `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
   `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
   `X-KABOOME-STATUS` (block: `RUNNING` or `WORKED`, absent = planned),
-  `X-KABOOME-DONE` (own event: checked-off occurrences as a UTC list, e.g. `20261102T060000Z,20261103T060000Z`)
+  `X-KABOOME-DONE` (own event or recurring task: checked-off occurrences as a UTC list, e.g. `20261102T060000Z,20261103T060000Z`),
+  `X-KABOOME-TICKS` (task: the checklist log, see "Checklists and habits")
 
 ### Safeguards on approval
 Whatever was changed in the folder is treated as untrusted input.
@@ -283,6 +284,8 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`.
    - Field-by-field 3-way merge against the base. If both sides changed the same field, the higher HLC wins.
    - Retry.
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
+   - `X-KABOOME-DONE` and `X-KABOOME-TICKS` are sets, not fields: what one side added stays, what one side
+     removed goes. Check marks made on two devices before they synced both survive.
 4. **Create** with the deterministic ID `kb_id`.
    - `409` (ID exists) means: another device was faster. Fetch and merge.
    - If the event with this ID was deleted, it is set back to `status=confirmed` via patch.
@@ -344,6 +347,85 @@ The future is the plan, the past is what really happened (`work.rs`).
 - **Moments of success**: Start and Done show a short emoji effect at the click location and an encouraging line.
 - **Google/Outlook** see no actual times and nothing from the past (see "Future only").
 - **CLI**: `kb task start <task>`, `kb task stop`, `kb task done <task>`. `kb plan` shows the status.
+
+## Checklists and habits
+
+Habits (drink enough, meditate daily, use an app once a day) are not a new kind of item. They are built from
+three things that are useful on their own: **recurring tasks**, **checklists in the notes** and **reminders**.
+
+### Recurring tasks
+
+- A task with `RRULE` (`kaboome-core/src/model.rs`). `DTSTART`–`DUE` is the **window** of the first
+  occurrence (e.g. today 07:00–21:00); the rule repeats it. A rule without both is invalid.
+- The scheduler never sees the series, only **occurrences**: ordinary tasks with the window as earliest start
+  and deadline and the UID `<uid>~<UTC window start>` (`schedule::plannable_tasks`). Block IDs derive from
+  that UID, so devices plan the same blocks.
+- An occurrence **lapses** when its window is over: it is treated as done, nothing is made up later.
+  Occurrences that blocks refer to stay known, so worked time and missed blocks remain on record.
+- Checking an occurrence off stores its window start in `X-KABOOME-DONE`; the series itself goes on.
+  Start, pause and done work on occurrences like on tasks (`work.rs`).
+- The app shows the series once, acting on its current occurrence (open window, else the next one).
+- The effort is the same for every occurrence. "About this much left" is for plain tasks only.
+
+### Checklists in the notes
+
+The notes of a task may contain Markdown task-list lines (`kaboome-core/src/checklist.rs`):
+
+```
+- [ ] Approve cover               a check box ([x]: checked in the notes)
+- [0/8] Glass of water ⏰3@+30m ⏰90m   a counter with a target, two reminders
+- [0/6h] Copy-editing             a time line: estimate 6h (the first part is time already done)
+- [Duolingo](duolingo://) daily   not a box (a link): plain text
+```
+
+- **The notes are a template.** They change only when someone edits them. What was checked off lives in a
+  **log** on the task, `X-KABOOME-TICKS`: entries `<UTC time> <occurrence or -> <line key> <op>` with the ops
+  `+1`/`-1` (check, uncheck, count), `r=<duration>` (estimate of what is left) and `w=<duration>` (worked
+  time booked on the line). The log is merged as a set (see "Sync and merge"), so nothing is lost when two
+  devices count at the same time. For recurring tasks each occurrence has its own entries, so the list starts
+  empty every day; entries older than 62 days are dropped.
+- A line is identified by a hash of its text (plus a counter for repeated texts). Renaming a line starts its
+  log afresh.
+- **Tokens** stand at the end of a line only, each without spaces. An invalid token makes the task invalid,
+  like any other invalid field: the review refuses it, the app shows the line.
+- **Time lines**: worked time is booked automatically on the **first open time line** (work goes top down),
+  whenever a running block stops or a block is confirmed. "About this much left" is the user's estimate;
+  0 means done. The pie shows worked ÷ (worked + left).
+- **Effort check**: if the open time lines add up to more than what is left of the task, the app says so and
+  offers to raise the task's effort. Time lines never change the plan by themselves.
+- **"About this much left" for a whole task** sets its effort to worked time + that, which the scheduler plans.
+- Deadlines exist on tasks only. Different deadlines mean different tasks; preconditions are lines of the
+  task that is due.
+
+### Reminders
+
+`⏰` followed by one of (`kaboome-core/src/reminders.rs`):
+
+| Token | Meaning |
+|---|---|
+| `⏰90m` | when nothing was checked off on the line for 90 minutes (counted from the start of the day) |
+| `⏰18:00` | once at 18:00 if the line is still open (recurring tasks only: the day of the occurrence) |
+| `⏰20:00/30m` | from 20:00 every 30 minutes until done |
+| `⏰3@10:00`, `⏰3@+30m` | if fewer than 3 are counted by then (counters only) |
+| `⏰2027-01-13T09:00`, `⏰2027-01-13` | at that time (a date alone: 09:00) |
+| `⏰-2d`, `⏰-2dT09:00` | two days before the task's deadline (at 09:00) |
+
+- Values: times `HH:MM`, dates `YYYY-MM-DD`, durations `90m`, `2h`, `1h30m`, `3d`; `+…` counts from the
+  start of the day, `-…` back from the deadline. A time without a date is only valid in recurring tasks.
+- **Start of the day** is the first free moment of the occurrence's window: a window from 06:00 with a sleep
+  event until 07:00 starts at 07:00.
+- **Busy time waits**: a reminder that falls into a busy event (meeting, sleep) comes when it is over.
+  Kaboome's own blocks do not count as busy here.
+- No reminders after the window of an occurrence, none for done tasks or lines.
+- **Events** get the same: a reminder **1 minute before** every timed occurrence (own events and those from
+  Google or Outlook), plus `⏰` at the end of any line of their notes. On a plain line a duration means
+  "this long before the start" (`⏰15m` = `⏰-15m`); `⏰-1dT18:00` is the evening before. Checklist lines work
+  as in tasks, checked off per occurrence in `X-KABOOME-TICKS` (own events only; the notes of events from
+  Google or Outlook are read leniently and shown read-only). Busy time does not delay event reminders.
+- In tasks, `⏰` on a plain line of the notes refers to the deadline (`⏰-1d`), like on a checklist line.
+- The app asks every 30 seconds which reminders became due since it last asked and shows one notification
+  per task. Nothing about shown reminders is stored. On macOS, closing the window keeps the app running so
+  reminders still come; ⌘Q quits. On other systems reminders come while the app runs.
 
 ## Milestones
 

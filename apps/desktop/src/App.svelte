@@ -12,9 +12,12 @@
   // The one logo (brand/logo.svg); native icons and the website derive from it (brand/sync.sh).
   import logoUrl from "../../../brand/logo.svg";
   import TaskEditor from "./lib/TaskEditor.svelte";
+  import Checklist from "./lib/Checklist.svelte";
+  import Qr from "./lib/Qr.svelte";
+  import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts } from "./lib/accounts.svelte";
-  import { api, emptyEvent, emptyTask, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Status, type TaskDto } from "./lib/api";
+  import { api, emptyEvent, emptyTask, taskOf, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Status, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, startOfDay, startOfWeek } from "./lib/dates";
 
   const AUTO_SYNC_MS = 10 * 60_000;
@@ -62,7 +65,7 @@
       : t("side.weeks", { from: isoWeek(start), to: isoWeek(lastShown) }),
   );
   const visible = $derived(items.filter((i) => !hidden[i.account]));
-  const lateTasks = $derived(new Set(tasks.filter((t) => t.late).map((t) => t.uid)));
+  const lateTasks = $derived(new Set(tasks.filter((t) => t.late).flatMap((t) => [t.uid, t.work_uid])));
   const openTasks = $derived(tasks.filter((t) => !t.done));
   const doneTasks = $derived(tasks.filter((t) => t.done));
   const pending = $derived(status?.pending ?? 0);
@@ -123,8 +126,23 @@
     }
   }
 
+  // A burst of changes (e.g. declining several invitations) goes out in one
+  // sync, a few seconds after the last of them.
+  const SYNC_DEBOUNCE_MS = 4000;
+  let syncTimer: ReturnType<typeof setTimeout> | undefined;
+  function syncSoon() {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
+      if (syncing || changes.waiting > 0) syncSoon();
+      else void sync(true);
+    }, SYNC_DEBOUNCE_MS);
+  }
+  onChange(syncSoon);
+
   async function sync(auto = false) {
     if (syncing) return;
+    clearTimeout(syncTimer);
+    const taken = changes.changed;
     if (pending > 0) {
       if (!auto) {
         reviewItems = await api.review();
@@ -136,6 +154,7 @@
     syncing = true;
     try {
       const r = await api.sync();
+      synced(taken);
       lastSync = new Date();
       const parts = [
         r.received && t("toast.received", { n: r.received }),
@@ -146,11 +165,15 @@
       if (!auto || parts.length) toast(parts.length ? t("toast.synced", { parts: parts.join(", ") }) : t("toast.upToDate"), "ok");
       for (const s of r.skipped) toast(t("toast.notSent", { what: s }), "error");
       for (const [name, min] of r.at_risk) toast(t("toast.atRisk", { name, time: fmtMinutes(min) }), "error");
+      // Expected for habits (a day without room just skips them): only on a manual sync.
+      if (!auto) for (const [name, n] of r.no_room) toast(tn("toast.noRoom", n, { name, n }), "info");
     } catch (e) {
       toast(t("toast.syncFailed", { error: String(e) }), "error");
     } finally {
       syncing = false;
       await refresh();
+      // Changes made while it ran go out with the next one.
+      if (changes.changed > 0 && pending === 0) syncSoon();
     }
   }
 
@@ -173,7 +196,7 @@
 
   function selectItem(item: CalItem, rect: DOMRect) {
     if (item.kind === "block" && item.task_uid) {
-      const t = tasks.find((x) => x.uid === item.task_uid);
+      const t = taskOf(tasks, item.task_uid);
       if (t) {
         editing = t;
         return;
@@ -205,7 +228,7 @@
       setTimeout(() => (highlight = null), 4000);
       await refresh();
       if (target.kind === "block" && target.task_uid) {
-        const t = tasks.find((x) => x.uid === target.task_uid);
+        const t = taskOf(tasks, target.task_uid);
         if (t) editing = t;
       } else if (target.kind === "event") {
         const ev = await api.getEvent(target.uid);
@@ -246,15 +269,16 @@
     await api.deleteEvent(ev.uid, onlyThis ? (ev.occurrence ?? null) : null);
     toast(t(ev.invited ? "toast.eventDeclined" : "toast.eventDeleted"), "ok");
     await refresh();
-    if (ev.origin === "google") void sync(true);
   }
 
   async function removeViewed() {
     const ev = viewingEvent;
     if (!ev) return;
+    // Closes at once: the next invitation can be declined while this one still
+    // waits for a running sync; the badge on Sync counts what is under way.
+    viewingEvent = null;
     try {
       await deleteEvent(ev);
-      viewingEvent = null;
     } catch (e) {
       toast(String(e), "error");
     }
@@ -317,9 +341,9 @@
   }
 
   async function toggleDone(task: TaskDto, anchor?: DOMRect) {
-    if (!task.done) return finishTask(task, anchor);
+    if (!task.done) return finishTask({ uid: task.work_uid, title: task.title }, anchor);
     try {
-      await api.saveTask({ ...task, done: false }, false);
+      await api.setTaskDone(task.work_uid, false);
       await refresh();
     } catch (e) {
       toast(String(e), "error");
@@ -621,6 +645,9 @@
     >
       <span class:spin={syncing} aria-hidden="true">⟳</span>
       <span class="label" aria-hidden="true">{syncing ? t("header.syncing") : t("header.sync")}</span>
+      {#if changes.changed + changes.waiting > 0}
+        <span class="badge" title={tn("header.unsynced", changes.changed + changes.waiting)} aria-hidden="true">{changes.changed + changes.waiting}</span>
+      {/if}
     </button>
   </header>
 
@@ -677,18 +704,35 @@
                 </span>
                 <span class="meta">
                   <i class="dot {task.account}"></i>
-                  {fmtMinutes(task.duration_min)}
-                  {#if task.due}· {t("side.due", { date: fmtDayMonth(new Date(task.due)) })}{/if}
+                  {#if task.repeat}↻ {/if}{fmtMinutes(task.duration_min)}
+                  {#if task.due && !task.repeat}· {t("side.due", { date: fmtDayMonth(new Date(task.due)) })}{/if}
                   {#if task.running_since}· <b class="run">{t("work.running", { time: fmtMinutes(runningMin(task)) })}</b>{:else if task.late}· <b>{t("side.doesNotFit")}</b>{:else if task.next_block}· {t("side.nextBlock", { date: fmtDayMonth(new Date(task.next_block)), time: fmtTime(new Date(task.next_block)) })}{/if}
                   {#if task.worked_min > 0 && !task.running_since}· {t("work.worked", { time: fmtMinutes(task.worked_min) })}{/if}
                 </span>
               </button>
+              {#if task.checklist.lines.length || task.checklist.error}
+                <div class="lines">
+                  <Checklist
+                    checklist={task.checklist}
+                    compact
+                    onStep={async (key, delta) => {
+                      await api.checkLine(task.work_uid, key, delta);
+                      await refresh();
+                    }}
+                    onLeft={async (key, minutes) => {
+                      await api.setLineRemaining(task.work_uid, key, minutes);
+                      await refresh();
+                    }}
+                    onError={(m) => toast(m, "error")}
+                  />
+                </div>
+              {/if}
               {#if task.running_since}
                 <button class="play pause" onclick={() => pauseTask(task.title)} title={t("work.pauseLabel", { title: task.title })} aria-label={t("work.pauseLabel", { title: task.title })}>⏸</button>
               {:else}
                 <button
                   class="play"
-                  onclick={(e) => startTask(task, (e.currentTarget as HTMLElement).getBoundingClientRect())}
+                  onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}
                   title={t("work.start")}
                   aria-label={t("work.startLabel", { title: task.title })}
                 >▶</button>
@@ -932,6 +976,7 @@
       <h2 id="device-title">{t("device.title")}</h2>
       <p>{t("device.how")}</p>
       <p><strong>{t("device.warnStrong")}</strong> {t("device.warn")}</p>
+      <Qr text={deviceCode} />
       <output class="code" aria-label={t("common.recoveryCode")}>{deviceCode}</output>
       <div class="row">
         <button class="btn" onclick={() => navigator.clipboard.writeText(deviceCode ?? "").catch(() => {})}>{t("common.copy")}</button>
@@ -961,7 +1006,14 @@
   {/if}
 
   {#if editing}
-    <TaskEditor task={editing} onSave={saveTask} onDelete={deleteTask} onClose={() => (editing = null)} />
+    <TaskEditor
+      task={editing}
+      live={tasks.find((x) => x.uid === editing!.uid) ?? editing}
+      onSave={saveTask}
+      onDelete={deleteTask}
+      onClose={() => (editing = null)}
+      onChanged={refresh}
+    />
   {/if}
 
   {#if showReview}
@@ -1134,10 +1186,16 @@
   }
   .tasks li {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: 6px;
     border-radius: 8px;
     padding: 4px 4px;
+  }
+  .tasks li .lines {
+    order: 3;
+    flex-basis: 100%;
+    padding: 0 4px 2px 24px;
   }
   .tasks li:hover {
     background: var(--bg-hover);

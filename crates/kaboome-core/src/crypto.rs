@@ -23,9 +23,7 @@ pub enum CryptoError {
 impl fmt::Display for CryptoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CryptoError::Decrypt => {
-                f.write_str(&t!("crypto.decrypt"))
-            }
+            CryptoError::Decrypt => f.write_str(&t!("crypto.decrypt")),
             CryptoError::UnknownKey(id) => f.write_str(&t!("crypto.unknownKey", id = id)),
             CryptoError::Malformed(what) => f.write_str(&t!("crypto.malformed", what = crate::i18n::tr(what, &[]))),
             CryptoError::Provider(what) => f.write_str(&t!("crypto.provider", what = what)),
@@ -79,8 +77,7 @@ impl CryptoProvider for AwsLc {
         plaintext: &[u8],
     ) -> Result<Vec<u8>, CryptoError> {
         use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-        let key =
-            LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| CryptoError::Provider("AES key"))?);
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| CryptoError::Provider("AES key"))?);
         let mut buf = plaintext.to_vec();
         key.seal_in_place_append_tag(Nonce::assume_unique_for_key(*iv), Aad::from(aad), &mut buf)
             .map_err(|_| CryptoError::Provider("AES-GCM seal"))?;
@@ -95,8 +92,7 @@ impl CryptoProvider for AwsLc {
         sealed: &[u8],
     ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-        let key =
-            LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| CryptoError::Provider("AES key"))?);
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| CryptoError::Provider("AES key"))?);
         let mut buf = Zeroizing::new(sealed.to_vec());
         let len = key
             .open_in_place(Nonce::assume_unique_for_key(*iv), Aad::from(aad), &mut buf)
@@ -297,8 +293,7 @@ impl Sealer<'_> {
     }
 
     pub fn open(&self, kind: &str, record_id: &str, envelope: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-        let rest =
-            envelope.trim().strip_prefix(ENVELOPE_PREFIX).ok_or(CryptoError::Malformed("crypto.notEnvelope"))?;
+        let rest = envelope.trim().strip_prefix(ENVELOPE_PREFIX).ok_or(CryptoError::Malformed("crypto.notEnvelope"))?;
         let (key_id, b64) = rest.split_once(':').ok_or(CryptoError::Malformed("crypto.keyIdMissing"))?;
         if key_id != self.keys.key_id() {
             return Err(CryptoError::UnknownKey(key_id.to_owned()));

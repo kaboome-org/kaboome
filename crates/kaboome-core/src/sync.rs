@@ -228,7 +228,13 @@ impl Syncer<'_> {
         Ok(())
     }
 
-    fn drop_unlisted(&mut self, cal: Cal, account: Account, seen: &BTreeSet<String>, report: &mut Report) -> Result<()> {
+    fn drop_unlisted(
+        &mut self,
+        cal: Cal,
+        account: Account,
+        seen: &BTreeSet<String>,
+        report: &mut Report,
+    ) -> Result<()> {
         let rows: Vec<(String, String)> = {
             let mut stmt = self.vault.db().prepare("SELECT uid, event_id FROM remote WHERE calendar = ?1")?;
             let rows = stmt.query_map(params![cal.key()], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -238,7 +244,10 @@ impl Syncer<'_> {
             if seen.contains(&event_id) || native_uid(account, &event_id) != uid {
                 continue;
             }
-            let gone = RemoteEvent { cancelled: true, ..RemoteEvent::new(event_id, Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH) };
+            let gone = RemoteEvent {
+                cancelled: true,
+                ..RemoteEvent::new(event_id, Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH)
+            };
             self.apply(&uid, None, cal, &gone, report)?;
         }
         Ok(())
@@ -276,8 +285,8 @@ impl Syncer<'_> {
             (Cal::Primary(account), None) => {
                 let uid = native_uid(account, &ev.id);
                 // A declined invitation is gone from Kaboome's point of view.
-                let remote =
-                    (!ev.cancelled && !ev.declined).then(|| (Item::Event(native_event(account, &ev, &uid)), google_clock(&ev)));
+                let remote = (!ev.cancelled && !ev.declined)
+                    .then(|| (Item::Event(native_event(account, &ev, &uid)), google_clock(&ev)));
                 self.apply(&uid, remote, cal, &ev, report)?;
             }
         }
@@ -373,9 +382,7 @@ impl Syncer<'_> {
             // A copy of a calendar this device does not reach: read-only here.
             if matches!(&row, Some(r) if r.cal == Cal::Data && matches!(&r.base, Some(Item::Event(e)) if e.origin == Origin::Google))
             {
-                report
-                    .skipped
-                    .push(t!("sync.mirrorReadOnly", uid = uid));
+                report.skipped.push(t!("sync.mirrorReadOnly", uid = uid));
                 return Ok(());
             }
             let native = matches!(&local, Some((Item::Event(e), _)) if e.origin == Origin::Google)
@@ -724,8 +731,8 @@ impl Syncer<'_> {
         }
         let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
         let bytes = sealer.open(ACCOUNTS, &ev.id, &ev.description)?;
-        let theirs: AccountList = ciborium::from_reader(bytes.as_slice())
-            .map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
+        let theirs: AccountList =
+            ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
         for info in theirs.0.values() {
             self.vault.observe(&info.hlc)?;
         }
@@ -916,7 +923,6 @@ impl Syncer<'_> {
     }
 }
 
-
 /// The description of a "Blocked" entry. Calendars only make https links
 /// clickable, so the first link goes through the static redirect page; the
 /// reference sits after "#" and never reaches that server.
@@ -975,6 +981,7 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         link: ev.link.clone(),
         editable: ev.editable,
         invited: !ev.organizer_self,
+        ticks: vec![],
         done: vec![],
     }
 }

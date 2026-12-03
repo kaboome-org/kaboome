@@ -3,6 +3,8 @@
   // rooms, description and a link back to Google Calendar. Read-only.
   import { api, type Attendee, type EventDto } from "./api";
   import { t } from "./i18n/index.svelte";
+  import Checklist from "./Checklist.svelte";
+  const noop = async () => {};
 
   let { event, onError }: { event: EventDto; onError: (msg: string) => void } = $props();
 
@@ -87,6 +89,13 @@
     <section>
       <h4>{t("details.description")}</h4>
       <p class="text">{description}</p>
+    </section>
+  {/if}
+
+  {#if event.checklist?.lines.length}
+    <section>
+      <h4>{t("task.checklist")}</h4>
+      <Checklist checklist={event.checklist} readonly onStep={noop} onLeft={noop} {onError} />
     </section>
   {/if}
 

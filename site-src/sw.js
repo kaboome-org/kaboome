@@ -6,7 +6,7 @@
 // - Everything else is fetched from the network first, the cache is the fallback.
 // - Caches of other versions, including the old Kaboome demo that once had a
 //   service worker at this path, are deleted on activation.
-const CACHE = "kaboome-site-v1";
+const CACHE = "kaboome-site-v2";
 const CORE = ["./", "./de/", "./open/", "./style.css", "./favicon.svg"];
 const scoped = (path) => new URL(path, self.registration.scope).href;
 

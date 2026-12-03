@@ -1,6 +1,28 @@
 <script lang="ts">
   import { t } from "./i18n/index.svelte";
   import { api } from "./api";
+  import Qr from "./Qr.svelte";
+
+  /** Phones have a camera scanner (plugin); desktops type or paste the code. */
+  const canScan = /Android|iPhone|iPad/i.test(navigator.userAgent);
+
+  async function scanCode() {
+    error = "";
+    try {
+      const scanner = await import("@tauri-apps/plugin-barcode-scanner");
+      let perm = await scanner.checkPermissions();
+      if (perm !== "granted") perm = await scanner.requestPermissions();
+      if (perm !== "granted") {
+        error = t("setup.cameraDenied");
+        return;
+      }
+      const result = await scanner.scan({ formats: [scanner.Format.QRCode], windowed: false });
+      input = result.content.trim();
+      if (input) await join();
+    } catch (e) {
+      error = String(e);
+    }
+  }
 
   let { onDone }: { onDone: () => void } = $props();
 
@@ -64,6 +86,9 @@
   {:else if mode === "join"}
     <label for="recovery-input">{t("setup.codeLabel")}</label>
     <p class="hint">{t("setup.codeWhere")}</p>
+    {#if canScan}
+      <button class="btn primary" onclick={scanCode} disabled={busy}>{t("setup.scan")}</button>
+    {/if}
     <textarea id="recovery-input" rows="3" bind:value={input} autocomplete="off" autocapitalize="characters" spellcheck="false"></textarea>
     <div class="row">
       <button class="btn" onclick={() => (mode = "choose")}>{t("setup.back")}</button>
@@ -71,6 +96,7 @@
     </div>
   {:else}
     <p><strong>{t("setup.yourCodeStrong")}</strong> {t("setup.yourCode")}</p>
+    <Qr text={code} />
     <output class="code" aria-label={t("common.recoveryCode")}>{code}</output>
     <div class="row">
       <button class="btn" onclick={copy}>{t("common.copy")}</button>

@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use kaboome_core::accounts::Provider;
 use kaboome_core::crypto::AwsLc;
 use kaboome_core::diff;
-use kaboome_core::model::{Account, Block, BlockStatus, Event, Item, Origin, Task, Transp};
+use kaboome_core::model::{Account, Block, BlockStatus, Event, Item, Origin, Task, Transp, split_occurrence};
 use kaboome_core::vault::{Change, Vault};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -16,6 +16,8 @@ use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_opener::OpenerExt;
 
 use kaboome_core::t;
+
+mod habits;
 
 /// The Google client of the app (a "Desktop app" client; its secret is not
 /// confidential, see Google's docs on installed apps). Empty if the build had none.
@@ -67,6 +69,15 @@ fn vault_dir(app: &tauri::AppHandle) -> PathBuf {
         .and_then(|f| std::fs::read_to_string(f).ok())
         .map(|s| PathBuf::from(s.trim()))
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Kaboome"))
+}
+
+/// Like `with_vault`, but waits for a running sync instead of giving up: for
+/// changes the user made, which must not get lost. Only for commands that run
+/// off the main thread (`#[tauri::command(async)]`), so the window stays responsive.
+fn with_vault_wait<T>(state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
+    let mut guard = state.vault.lock().map_err(|_| t!("app.internal"))?;
+    let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
+    f(v)
 }
 
 fn with_vault<T>(state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
@@ -175,10 +186,25 @@ fn set_locale(locale: String) {
 /// Opens a web link (Meet, Google Calendar) in the browser. Only https.
 #[tauri::command]
 fn open_url(app: tauri::AppHandle, url: String) -> Res<()> {
-    if !url.starts_with("https://") || url.contains(char::is_whitespace) {
+    if !link_allowed(&url) {
         return Err(t!("app.badLink"));
     }
     app.opener().open_url(url, None::<&str>).map_err(err)
+}
+
+/// Links the app opens: https, and links into other apps (`duolingo://…`,
+/// from checklists in task notes). Never local files, scripts or plain http.
+fn link_allowed(url: &str) -> bool {
+    if url.contains(char::is_whitespace) || url.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    let scheme = scheme.to_ascii_lowercase();
+    let well_formed = !scheme.is_empty()
+        && scheme.starts_with(|c: char| c.is_ascii_lowercase())
+        && scheme.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c));
+    let refused = ["http", "file", "javascript", "data", "vbscript", "about", "blob", "smb", "ftp", "kaboome"];
+    well_formed && !rest.is_empty() && !refused.contains(&scheme.as_str())
 }
 
 /// First start on this device: a new folder with a new key. Returns the
@@ -207,9 +233,22 @@ fn setup_join(app: tauri::AppHandle, state: State<AppState>, code: String) -> Re
 }
 
 /// To set up another device.
-#[tauri::command]
+#[tauri::command(async)]
 fn recovery_code(state: State<AppState>) -> Res<String> {
-    with_vault(&state, |v| kaboome_google::device::recovery_code(v).map(|c| c.to_string()).map_err(err))
+    with_vault_wait(&state, |v| kaboome_google::device::recovery_code(v).map(|c| c.to_string()).map_err(err))
+}
+
+/// A QR code for `text` (the recovery code, to set up a phone by scanning it),
+/// as SVG. Dark modules on a light background, with the quiet zone around.
+#[tauri::command]
+fn qr_svg(text: String) -> Res<String> {
+    let code = qrcode::QrCode::with_error_correction_level(text.trim().as_bytes(), qrcode::EcLevel::M).map_err(err)?;
+    Ok(code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(240, 240)
+        .dark_color(qrcode::render::svg::Color("#000000"))
+        .light_color(qrcode::render::svg::Color("#ffffff"))
+        .build())
 }
 
 /// A live account id from the UI.
@@ -226,12 +265,14 @@ fn account_of(v: &Vault, s: &str) -> Res<Account> {
 /// and is only locked for the last step.
 #[tauri::command]
 async fn login(app: tauri::AppHandle, state: State<'_, AppState>, account: String) -> Res<String> {
-    let (account, client) = with_vault(&state, |v| {
+    let (account, client) = on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
         Ok((a, kaboome_google::device::login_client(v, a).map_err(err)?))
-    })?;
+    })
+    .await?;
     let shared = Arc::clone(&state.vault);
-    tauri::async_runtime::spawn_blocking(move || {
+    let log_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let open = |url: &str| app.opener().open_url(url, None::<&str>).is_ok();
         let token = kaboome_google::device::browser_login(&client, None, &open).map_err(err)?;
         let guard = shared.lock().map_err(|_| t!("app.internal"))?;
@@ -239,7 +280,22 @@ async fn login(app: tauri::AppHandle, state: State<'_, AppState>, account: Strin
         kaboome_google::device::finish_login(v, client, account, token).map_err(err)
     })
     .await
-    .map_err(err)?
+    .map_err(err)?;
+    if let Err(e) = &result {
+        log_error(&log_app, "login", e);
+    }
+    result
+}
+
+/// Appends an error to `login.log` in the app's log folder, for diagnosing
+/// problems where no console is at hand (phones). Messages carry no secrets.
+fn log_error(app: &tauri::AppHandle, what: &str, error: &str) {
+    use std::io::Write;
+    let Ok(dir) = app.path().app_log_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("login.log")) {
+        let _ = writeln!(f, "{} {what}: {error}", Timestamp::now());
+    }
 }
 
 /// Signs out and removes Kaboome's entries in that calendar. Returns a warning if
@@ -280,24 +336,26 @@ fn provider_of(s: &str) -> Res<Provider> {
 }
 
 /// A new Kaboome calendar (not signed in yet). Returns its id.
-#[tauri::command]
+#[tauri::command(async)]
 fn add_account(state: State<AppState>, name: String, provider: String) -> Res<String> {
     let provider = provider_of(&provider)?;
-    with_vault(&state, |v| kaboome_google::device::add_account(v, &name, provider).map(|a| a.to_string()).map_err(err))
+    with_vault_wait(&state, |v| {
+        kaboome_google::device::add_account(v, &name, provider).map(|a| a.to_string()).map_err(err)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn rename_account(state: State<AppState>, account: String, name: String) -> Res<()> {
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         let a = account_of(v, &account)?;
         v.update_account(a, Some(&name), None).map_err(err)
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_account_provider(state: State<AppState>, account: String, provider: String) -> Res<()> {
     let provider = provider_of(&provider)?;
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         let a = account_of(v, &account)?;
         kaboome_google::device::set_provider(v, a, provider).map_err(err)
     })
@@ -314,14 +372,15 @@ async fn remove_account(state: State<'_, AppState>, account: String) -> Res<Opti
     .await
 }
 
-/// Network work on the folder, off the UI thread (like sync).
+/// Network work on the folder, off the UI thread (like sync). Waits for a
+/// running sync instead of failing.
 async fn on_vault<T: Send + 'static>(
     state: &State<'_, AppState>,
     f: impl FnOnce(&mut Vault) -> Res<T> + Send + 'static,
 ) -> Res<T> {
     let shared = Arc::clone(&state.vault);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = shared.try_lock().map_err(|_| t!("app.busySync"))?;
+        let mut guard = shared.lock().map_err(|_| t!("app.internal"))?;
         f(guard.as_mut().ok_or_else(|| t!("app.noFolder"))?)
     })
     .await
@@ -355,6 +414,11 @@ struct CalItem {
     status: &'static str,
     /// Checked off: an event occurrence, or worked time.
     done: bool,
+    /// Blocks: progress of the task's checklist (lines done, lines in total) and
+    /// the first open line, the one to work on.
+    lines_done: usize,
+    lines_total: usize,
+    next_line: Option<String>,
 }
 
 #[tauri::command]
@@ -364,7 +428,8 @@ fn calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<CalItem
         let mut out = Vec::new();
         let tz = v.tz().clone();
         let now = Timestamp::now();
-        for item in v.snapshot_shared().map_err(err)?.values() {
+        let snap = v.snapshot_shared().map_err(err)?;
+        for item in snap.values() {
             match item {
                 // Recurring events appear once per occurrence.
                 Item::Event(e) => {
@@ -388,33 +453,44 @@ fn calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<CalItem
                             task_uid: None,
                             status: "",
                             done: e.is_done_at(s),
+                            lines_done: 0,
+                            lines_total: 0,
+                            next_line: None,
                         });
                     }
                 }
-                Item::Block(b) if b.span(now).1 > from && b.start < to => out.push(CalItem {
-                    uid: b.uid.clone(),
-                    kind: "block",
-                    title: b.summary.clone(),
-                    location: String::new(),
-                    start: b.start.to_string(),
-                    // Running: equal to `start`; the view stretches it to "now" itself,
-                    // so the poll does not redraw the calendar every time.
-                    end: b.end.to_string(),
-                    all_day: false,
-                    busy: b.transp == Transp::Busy,
-                    account: b.account.to_string(),
-                    origin: "local",
-                    encrypted: true,
-                    pinned: b.pinned,
-                    recurring: false,
-                    editable: true,
-                    invited: false,
-                    task_uid: Some(b.task_uid.clone()),
-                    status: match b.status {
-                        BlockStatus::Planned if b.is_missed(now) => "missed",
-                        s => s.as_str(),
-                    },
-                    done: b.status == BlockStatus::Worked,
+                Item::Block(b) if b.span(now).1 > from && b.start < to => out.push({
+                    let lines = habits::stored(&snap, &b.task_uid)
+                        .map(|(t, occ)| habits::checklist_of(t, occ).lines)
+                        .unwrap_or_default();
+                    CalItem {
+                        uid: b.uid.clone(),
+                        kind: "block",
+                        title: b.summary.clone(),
+                        location: String::new(),
+                        start: b.start.to_string(),
+                        // Running: equal to `start`; the view stretches it to "now" itself,
+                        // so the poll does not redraw the calendar every time.
+                        end: b.end.to_string(),
+                        all_day: false,
+                        busy: b.transp == Transp::Busy,
+                        account: b.account.to_string(),
+                        origin: "local",
+                        encrypted: true,
+                        pinned: b.pinned,
+                        recurring: false,
+                        editable: true,
+                        invited: false,
+                        task_uid: Some(b.task_uid.clone()),
+                        status: match b.status {
+                            BlockStatus::Planned if b.is_missed(now) => "missed",
+                            s => s.as_str(),
+                        },
+                        done: b.status == BlockStatus::Worked,
+                        lines_done: lines.iter().filter(|l| l.done).count(),
+                        lines_total: lines.len(),
+                        next_line: lines.iter().find(|l| !l.done).map(|l| l.label.clone()),
+                    }
                 }),
                 _ => {}
             }
@@ -451,6 +527,17 @@ struct TaskDto {
     worked_min: i64,
     #[serde(default)]
     running_since: Option<String>,
+    /// RRULE of a recurring task (habit); its window is `earliest`..`due` of the
+    /// first occurrence.
+    #[serde(default)]
+    repeat: Option<String>,
+    /// Read-only: what start, finish and check marks act on: the task itself, or
+    /// for a recurring task its current occurrence (`<uid>~<start>`).
+    #[serde(default)]
+    work_uid: String,
+    /// Read-only: the checklist in the notes, for the current occurrence.
+    #[serde(default, skip_deserializing)]
+    checklist: habits::ChecklistDto,
 }
 
 #[tauri::command]
@@ -464,7 +551,10 @@ fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
             .values()
             .filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None })
             .map(|t| {
-                let mine: Vec<&&Block> = blocks.iter().filter(|b| b.task_uid == t.uid).collect();
+                let occurrence = if t.is_recurring() { habits::current_occurrence(t, v.tz(), now) } else { None };
+                let work_uid = occurrence.map_or_else(|| t.uid.clone(), |o| habits::occurrence_uid(&t.uid, o));
+                let done = t.done || occurrence.is_some_and(|o| t.done_at.binary_search(&o).is_ok());
+                let mine: Vec<&&Block> = blocks.iter().filter(|b| b.task_uid == work_uid).collect();
                 let worked: SignedDuration = mine
                     .iter()
                     .filter(|b| b.is_actual())
@@ -478,8 +568,10 @@ fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
                 let planned: SignedDuration = ahead.iter().map(|b| b.end.duration_since(b.start.max(now))).sum();
                 let future = ahead.iter().map(|b| b.start).min();
                 let running = mine.iter().find(|b| b.status == BlockStatus::Running).map(|b| b.start.to_string());
-                let late = !t.done
-                    && (worked + planned < t.duration || t.due.is_some_and(|d| ahead.iter().any(|b| b.end > d)));
+                // A recurring task is due at the end of its current occurrence's window.
+                let due = occurrence.map_or(t.due, |o| t.occurrence(o).due);
+                let late =
+                    !done && (worked + planned < t.duration || due.is_some_and(|d| ahead.iter().any(|b| b.end > d)));
                 TaskDto {
                     uid: t.uid.clone(),
                     title: t.summary.clone(),
@@ -491,13 +583,16 @@ fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
                     max_chunk_min: t.max_chunk.as_mins(),
                     due: t.due.map(|d| d.to_string()),
                     earliest: t.earliest.map(|d| d.to_string()),
-                    done: t.done,
+                    done,
                     encrypt: t.encrypt,
                     planned_min: planned.as_mins(),
                     late,
                     next_block: future.map(|s| s.to_string()),
                     worked_min: worked.as_mins(),
                     running_since: running,
+                    repeat: t.rrule.clone(),
+                    work_uid,
+                    checklist: habits::checklist_of(t, occurrence),
                 }
             })
             .collect();
@@ -512,7 +607,7 @@ fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Res<String> {
     let parse = |s: &Option<String>| -> Res<Option<Timestamp>> {
         s.as_deref().filter(|s| !s.is_empty()).map(|s| s.parse().map_err(err)).transpose()
@@ -531,6 +626,9 @@ fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Re
         due: parse(&task.due)?,
         done: task.done,
         encrypt: task.encrypt,
+        rrule: task.repeat.clone().filter(|r| !r.trim().is_empty()),
+        done_at: vec![],
+        ticks: vec![],
     };
     if t.summary.is_empty() {
         return Err(t!("app.titleMissing"));
@@ -543,17 +641,28 @@ fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Re
     {
         return Err(t!("app.earliestBeforeDue"));
     }
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         account_of(v, t.account.as_str())?;
-        v.save_user_item(&Item::Task(t), allow_plaintext).map_err(err)?;
+        let mut t = t;
+        // What was checked off stays; the dialog does not carry it.
+        if let Some(Item::Task(old)) = v.snapshot_shared().map_err(err)?.get(&t.uid) {
+            (t.done_at, t.ticks) = (old.done_at.clone(), old.ticks.clone());
+            if t.rrule.is_none() {
+                t.done_at.clear();
+            }
+        }
+        // The same checks as for a file in the folder (window, checklist, rule).
+        let item = Item::Task(t);
+        Item::from_ics(&item.to_ics(v.tz()), &item.rel_path(), v.tz())?;
+        v.save_user_item(&item, allow_plaintext).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(uid)
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_task(state: State<AppState>, uid: String) -> Res<()> {
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         v.delete_user_item(&uid).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(())
@@ -594,6 +703,9 @@ struct EventDto {
     editable: bool,
     #[serde(default)]
     invited: bool,
+    /// Read-only: the checklist in the notes, for this occurrence.
+    #[serde(default, skip_deserializing)]
+    checklist: habits::ChecklistDto,
     /// Opened from one occurrence of a series: its start (then `start`/`end` are
     /// that occurrence's). Saving or deleting can then mean just this one.
     #[serde(default)]
@@ -604,10 +716,10 @@ fn yes() -> bool {
     true
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_event(state: State<AppState>, uid: String, occurrence: Option<String>) -> Res<EventDto> {
     let occurrence: Option<Timestamp> = occurrence.map(|o| o.parse().map_err(err)).transpose()?;
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         let Some(Item::Event(mut e)) = v.snapshot().map_err(err)?.remove(&uid) else {
             return Err(t!("app.eventNotFound"));
         };
@@ -616,6 +728,7 @@ fn get_event(state: State<AppState>, uid: String, occurrence: Option<String>) ->
         if let Some(o) = occurrence {
             (e.start, e.end) = (o, o + e.end.duration_since(e.start));
         }
+        let checklist = habits::event_checklist(&e, e.start);
         Ok(EventDto {
             occurrence: occurrence.map(|o| o.to_string()),
             uid: e.uid,
@@ -636,11 +749,12 @@ fn get_event(state: State<AppState>, uid: String, occurrence: Option<String>) ->
             link: e.link,
             editable: e.editable,
             invited: e.invited,
+            checklist,
         })
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, only_this: Option<bool>) -> Res<String> {
     let start: Timestamp = event.start.parse().map_err(err)?;
     let end: Timestamp = event.end.parse().map_err(err)?;
@@ -651,7 +765,7 @@ fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, on
     if event.title.trim().is_empty() {
         return Err(t!("app.titleMissing"));
     }
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         let existing = if event.uid.is_empty() { None } else { v.snapshot().map_err(err)?.remove(&event.uid) };
         let (uid, old) = match existing {
             // Google events: what the editor shows; the next sync sends it to Google.
@@ -670,7 +784,9 @@ fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, on
                 return Ok(uid);
             }
             // Just this occurrence: it leaves the series and becomes an event of its own.
-            Some(Item::Event(mut series)) if series.rrule.is_some() && occurrence.is_some() && only_this == Some(true) => {
+            Some(Item::Event(mut series))
+                if series.rrule.is_some() && occurrence.is_some() && only_this == Some(true) =>
+            {
                 let mut one = series.detach(occurrence.unwrap_or(series.start), Vault::new_uid(&AwsLc).map_err(err)?);
                 one.summary = event.title.trim().to_owned();
                 (one.location, one.description) = (event.location, event.notes);
@@ -680,6 +796,9 @@ fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, on
                 one.account = account_of(v, &event.account)?;
                 if one.is_done_at(occurrence.unwrap_or(start)) {
                     one.done = vec![start];
+                }
+                for t in one.ticks.iter_mut() {
+                    t.occurrence = Some(start);
                 }
                 let (uid, series_plain) = (one.uid.clone(), !series.encrypt);
                 v.save_user_item(&Item::Event(series), series_plain).map_err(err)?;
@@ -693,17 +812,21 @@ fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, on
         };
         // The whole series, edited from one occurrence: the series moves by as
         // much as that occurrence did, its marks (left out, checked) along with it.
-        let (start, end, exdates, done) = match old {
+        let (start, end, exdates, done, ticks) = match old {
             Some(mut old) if old.rrule.is_some() => {
                 if let Some(o) = occurrence {
                     old.shift(start.duration_since(o));
-                    (old.start, old.start + end.duration_since(start), old.exdates, old.done)
+                    (old.start, old.start + end.duration_since(start), old.exdates, old.done, old.ticks)
                 } else {
-                    (start, end, old.exdates, old.done)
+                    (start, end, old.exdates, old.done, old.ticks)
                 }
             }
-            Some(old) => (start, end, vec![], old.done),
-            None => (start, end, vec![], vec![]),
+            // A single event keeps its check marks when it moves.
+            Some(mut old) => {
+                old.shift(start.duration_since(old.start));
+                (start, end, vec![], old.done, old.ticks)
+            }
+            None => (start, end, vec![], vec![], vec![]),
         };
         let rrule = match event.repeat.trim() {
             "" => None,
@@ -734,6 +857,7 @@ fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, on
             editable: true,
             invited: false,
             done,
+            ticks,
         };
         v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
@@ -744,10 +868,10 @@ fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, on
 /// Removes an event. Native events (Google/Outlook) are removed at the provider
 /// on the next sync: deleted if they are the user's own, declined if they are an
 /// invitation. Copies of a calendar this device does not reach stay read-only.
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_event(state: State<AppState>, uid: String, occurrence: Option<String>) -> Res<()> {
     let occurrence: Option<Timestamp> = occurrence.map(|o| o.parse().map_err(err)).transpose()?;
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         if v.is_read_only_copy(&uid).map_err(err)? {
             return Err(t!("app.deleteOnOtherDevice"));
         }
@@ -770,7 +894,7 @@ fn delete_event(state: State<AppState>, uid: String, occurrence: Option<String>)
 
 /// Drag and drop in the calendar: a new time for an event or a task block.
 /// A moved block stays where it was put (pinned); the plan adapts around it.
-#[tauri::command]
+#[tauri::command(async)]
 fn reschedule(state: State<AppState>, uid: String, start: String, end: String, occurrence: Option<String>) -> Res<()> {
     let start: Timestamp = start.parse().map_err(err)?;
     let end: Timestamp = end.parse().map_err(err)?;
@@ -778,7 +902,7 @@ fn reschedule(state: State<AppState>, uid: String, start: String, end: String, o
     if end <= start {
         return Err(t!("app.endAfterStart"));
     }
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         let item = match v.snapshot().map_err(err)?.remove(&uid) {
             Some(Item::Event(e)) if e.origin == Origin::Google && !e.editable => {
                 return Err(t!("app.moveInGoogle"));
@@ -790,13 +914,18 @@ fn reschedule(state: State<AppState>, uid: String, start: String, end: String, o
                 if one.is_done_at(o) {
                     one.done = vec![start];
                 }
+                for t in one.ticks.iter_mut() {
+                    t.occurrence = Some(start);
+                }
                 (one.start, one.end) = (start, end);
                 let plain = !series.encrypt;
                 v.save_user_item(&Item::Event(series), plain).map_err(err)?;
                 Item::Event(one)
             }
             Some(Item::Event(mut e)) => {
-                (e.start, e.end) = (start, end);
+                // Check marks (keyed by the start) move along.
+                e.shift(start.duration_since(e.start));
+                e.end = end;
                 Item::Event(e)
             }
             // Work going on: only its start can be corrected.
@@ -824,15 +953,15 @@ fn reschedule(state: State<AppState>, uid: String, start: String, end: String, o
 }
 
 /// Starts work on a task now (whatever else runs stops).
-#[tauri::command]
+#[tauri::command(async)]
 fn start_task(state: State<AppState>, uid: String) -> Res<()> {
-    with_vault(&state, |v| v.start_work(&uid, Timestamp::now()).map(drop).map_err(err))
+    with_vault_wait(&state, |v| v.start_work(&uid, Timestamp::now()).map(drop).map_err(err))
 }
 
 /// Pauses the running work. Returns the minutes just worked (0: nothing kept).
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_task(state: State<AppState>) -> Res<i64> {
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         let kept = v.stop_work(Timestamp::now()).map_err(err)?;
         Ok(kept.map_or(0, |b| b.end.duration_since(b.start).as_mins()))
     })
@@ -840,22 +969,22 @@ fn stop_task(state: State<AppState>) -> Res<i64> {
 
 /// Marks a task done; `block` is the calendar block it was checked in, if any.
 /// Returns the minutes really worked on it.
-#[tauri::command]
+#[tauri::command(async)]
 fn finish_task(state: State<AppState>, uid: String, block: Option<String>) -> Res<i64> {
-    with_vault(&state, |v| Ok(v.finish_task(&uid, block.as_deref(), Timestamp::now()).map_err(err)?.as_mins()))
+    with_vault_wait(&state, |v| Ok(v.finish_task(&uid, block.as_deref(), Timestamp::now()).map_err(err)?.as_mins()))
 }
 
 /// "Done after all" for a missed block.
-#[tauri::command]
+#[tauri::command(async)]
 fn confirm_block(state: State<AppState>, uid: String) -> Res<()> {
-    with_vault(&state, |v| v.confirm_block(&uid, Timestamp::now()).map_err(err))
+    with_vault_wait(&state, |v| v.confirm_block(&uid, Timestamp::now()).map_err(err))
 }
 
 /// Checks off (or unchecks) one occurrence of a Kaboome event.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_event_done(state: State<AppState>, uid: String, start: String, done: bool) -> Res<()> {
     let start: Timestamp = start.parse().map_err(err)?;
-    with_vault(&state, |v| v.set_event_done(&uid, start, done).map_err(err))
+    with_vault_wait(&state, |v| v.set_event_done(&uid, start, done).map_err(err))
 }
 
 #[derive(Serialize)]
@@ -889,9 +1018,9 @@ fn span(item: &Item) -> Option<(String, String)> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn review(state: State<AppState>) -> Res<Vec<ReviewItem>> {
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         let tz = v.tz().clone();
         let fields = |i: &Item, after: bool| -> Vec<FieldDto> {
             diff::fields(i, &tz)
@@ -970,18 +1099,18 @@ fn review(state: State<AppState>) -> Res<Vec<ReviewItem>> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> Res<()> {
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         v.approve(&keys, allow_plaintext).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(())
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reject(state: State<AppState>, keys: Vec<String>) -> Res<()> {
-    with_vault(&state, |v| v.reject(&keys).map(|_| ()).map_err(err))
+    with_vault_wait(&state, |v| v.reject(&keys).map(|_| ()).map_err(err))
 }
 
 #[derive(Serialize)]
@@ -994,7 +1123,11 @@ struct SyncResult {
     calendar_written: usize,
     calendar_removed: usize,
     skipped: Vec<String>,
+    /// Tasks whose work does not fit before their deadline: name and minutes missing.
     at_risk: Vec<(String, i64)>,
+    /// Recurring tasks with occurrences that find no free time in their window
+    /// (those lapse, by design): name and how many.
+    no_room: Vec<(String, usize)>,
 }
 
 #[tauri::command]
@@ -1022,8 +1155,18 @@ async fn sync(state: State<'_, AppState>) -> Res<SyncResult> {
             at_risk: plan
                 .at_risk
                 .iter()
+                .filter(|x| split_occurrence(&x.task_uid).is_none())
                 .map(|x| (names.get(&x.task_uid).cloned().unwrap_or_default(), x.missing.as_mins()))
                 .collect(),
+            no_room: {
+                let mut per: std::collections::BTreeMap<String, usize> = Default::default();
+                for x in &plan.at_risk {
+                    if let Some((series, _)) = split_occurrence(&x.task_uid) {
+                        *per.entry(names.get(series).cloned().unwrap_or_default()).or_default() += 1;
+                    }
+                }
+                per.into_iter().collect()
+            },
         })
     })
     .await
@@ -1081,9 +1224,9 @@ async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
     Ok(AgentModels { models, current })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn agent_set_model(state: State<AppState>, model: String) -> Res<()> {
-    with_vault(&state, |v| v.set_meta("agent.model", model.as_bytes()).map_err(err))
+    with_vault_wait(&state, |v| v.set_meta("agent.model", model.as_bytes()).map_err(err))
 }
 
 /// One assistant turn. Tool steps are reported live as `agent-step` events.
@@ -1145,10 +1288,10 @@ struct RefTarget {
 }
 
 /// Finds the item a deep link points to. Needs the key: the reference is an HMAC.
-#[tauri::command]
+#[tauri::command(async)]
 fn resolve_ref(state: State<AppState>, reference: String) -> Res<Option<RefTarget>> {
     use kaboome_core::keystore::Keystore;
-    with_vault(&state, |v| {
+    with_vault_wait(&state, |v| {
         let keys = kaboome_google::device::keystore(v).load(&AwsLc)?.derive(&AwsLc).map_err(err)?;
         let now = Timestamp::now();
         for item in v.snapshot().map_err(err)?.into_values() {
@@ -1176,6 +1319,17 @@ fn resolve_ref(state: State<AppState>, reference: String) -> Res<Option<RefTarge
     })
 }
 
+/// The camera QR scanner exists on phones only.
+#[cfg(mobile)]
+fn scanner() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri_plugin_barcode_scanner::init()
+}
+
+#[cfg(desktop)]
+fn scanner() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("no-scanner").build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if !GOOGLE_CLIENT.trim().is_empty() {
@@ -1185,6 +1339,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(scanner())
         .manage(AppState { vault: Arc::new(Mutex::new(None)), pending_ref: Mutex::new(None) })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -1193,7 +1349,26 @@ pub fn run() {
             }
             let h = handle.clone();
             app.deep_link().on_open_url(move |event| handle_links(&h, event.urls()));
+            #[cfg(mobile)]
+            {
+                use tauri_plugin_notification::{NotificationExt, PermissionState};
+                if handle.notification().permission_state().ok() != Some(PermissionState::Granted) {
+                    let _ = handle.notification().request_permission();
+                }
+            }
+            habits::start_reminders(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
             Ok(())
+        })
+        // On macOS, closing the window keeps Kaboome running (for reminders), like
+        // other Mac apps; the Dock icon brings it back, ⌘Q quits.
+        .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
             status,
@@ -1233,8 +1408,26 @@ pub fn run() {
             confirm_block,
             set_event_done,
             set_locale,
-            open_url
+            open_url,
+            qr_svg,
+            habits::check_line,
+            habits::set_task_done,
+            habits::check_event_line,
+            habits::set_event_line_remaining,
+            habits::set_line_remaining,
+            habits::set_remaining
         ])
-        .run(tauri::generate_context!())
-        .expect("Kaboome could not start");
+        .build(tauri::generate_context!())
+        .expect("Kaboome could not start")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event
+                && let Some(w) = app.get_webview_window("main")
+            {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

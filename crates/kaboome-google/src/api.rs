@@ -99,8 +99,7 @@ impl GoogleCalendar {
             if let Some(t) = &page_token {
                 q.push(("pageToken", t.clone()));
             }
-            let v =
-                self.call(Method::Get, &format!("{BASE}/users/me/calendarList"), &q, None, None)?;
+            let v = self.call(Method::Get, &format!("{BASE}/users/me/calendarList"), &q, None, None)?;
             for c in v["items"].as_array().into_iter().flatten() {
                 if c["description"].as_str() == Some(DATA_CALENDAR_MARKER) {
                     let id = c["id"].as_str().unwrap_or_default().to_owned();
@@ -189,8 +188,8 @@ impl GoogleCalendar {
             };
             let mut resp = result.map_err(|e| ApiError::Other(t!("google.network", error = e)))?;
             let status = resp.status().as_u16();
-            let text = crate::http::read_body(&mut resp)
-                .map_err(|e| ApiError::Other(t!("google.network", error = e)))?;
+            let text =
+                crate::http::read_body(&mut resp).map_err(|e| ApiError::Other(t!("google.network", error = e)))?;
             let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             if (200..=299).contains(&status) && json.is_null() && !text.trim().is_empty() {
                 return Err(ApiError::Other(t!("google.badResponse")));
@@ -299,9 +298,11 @@ impl GoogleCalendar {
         ev.organizer_self = v["organizer"]["self"].as_bool().unwrap_or(v["organizer"].is_null());
         ev.editable = ev.organizer_self || v["guestsCanModify"].as_bool().unwrap_or(false);
         ev.declined = !ev.organizer_self
-            && v["attendees"].as_array().into_iter().flatten().any(|a| {
-                a["self"].as_bool() == Some(true) && a["responseStatus"].as_str() == Some("declined")
-            });
+            && v["attendees"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|a| a["self"].as_bool() == Some(true) && a["responseStatus"].as_str() == Some("declined"));
         if let Some(p) = v["extendedProperties"]["private"].as_object() {
             ev.private =
                 p.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned()))).collect::<BTreeMap<_, _>>();
@@ -411,12 +412,7 @@ impl CalendarApi for GoogleCalendar {
         let url = self.events_url(cal)?;
         let body = self.to_json(ev, false);
         let q = [("sendUpdates", "none".to_owned())];
-        let v = self.call(Method::Patch,
-            &format!("{url}/{}", url_encode(&ev.id)),
-            &q,
-            Some(if_match),
-            Some(body),
-        )?;
+        let v = self.call(Method::Patch, &format!("{url}/{}", url_encode(&ev.id)), &q, Some(if_match), Some(body))?;
         self.parse_event(&v)
     }
 
@@ -514,7 +510,10 @@ mod tests {
         assert_eq!(ev.conference.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
         assert_eq!(ev.link.as_deref(), Some("https://www.google.com/calendar/event?eid=xyz"));
         assert_eq!(ev.attendees.len(), 3);
-        assert_eq!((ev.attendees[1].name.as_str(), ev.attendees[1].status.as_str(), ev.attendees[1].optional), ("Jane Doe", "TENTATIVE", true));
+        assert_eq!(
+            (ev.attendees[1].name.as_str(), ev.attendees[1].status.as_str(), ev.attendees[1].optional),
+            ("Jane Doe", "TENTATIVE", true)
+        );
         assert!(ev.attendees[2].resource);
         assert!(!ev.editable, "guest without guestsCanModify");
 

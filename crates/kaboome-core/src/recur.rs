@@ -38,8 +38,15 @@ const MAX_STEPS: usize = 20_000;
 
 pub fn parse(rrule: &str) -> Result<Rule, String> {
     let mut freq = None;
-    let mut rule =
-        Rule { freq: Freq::Daily, interval: 1, count: None, until: None, by_day: vec![], nth_weekday: None, month_day: None };
+    let mut rule = Rule {
+        freq: Freq::Daily,
+        interval: 1,
+        count: None,
+        until: None,
+        by_day: vec![],
+        nth_weekday: None,
+        month_day: None,
+    };
     for part in rrule.trim().trim_start_matches("RRULE:").split(';').filter(|p| !p.is_empty()) {
         let (k, v) = part.split_once('=').ok_or_else(|| t!("rrule.partNoEq", part = part))?;
         match k.to_ascii_uppercase().as_str() {
@@ -54,9 +61,7 @@ pub fn parse(rrule: &str) -> Result<Rule, String> {
             }
             "INTERVAL" => rule.interval = v.parse().ok().filter(|n| *n >= 1).ok_or_else(|| t!("rrule.interval"))?,
             "COUNT" => rule.count = Some(v.parse().ok().filter(|n| *n >= 1).ok_or_else(|| t!("rrule.count"))?),
-            "UNTIL" => {
-                rule.until = Some(parse_until(v).ok_or_else(|| t!("rrule.until", value = v))?)
-            }
+            "UNTIL" => rule.until = Some(parse_until(v).ok_or_else(|| t!("rrule.until", value = v))?),
             "BYDAY" => {
                 for d in v.split(',') {
                     let d = d.trim().to_ascii_uppercase();
@@ -74,7 +79,8 @@ pub fn parse(rrule: &str) -> Result<Rule, String> {
                 }
             }
             "BYMONTHDAY" => {
-                let d: i8 = v.parse().ok().filter(|d| (1..=31).contains(d)).ok_or_else(|| t!("rrule.monthDay", value = v))?;
+                let d: i8 =
+                    v.parse().ok().filter(|d| (1..=31).contains(d)).ok_or_else(|| t!("rrule.monthDay", value = v))?;
                 rule.month_day = Some(d);
             }
             "WKST" => {}
@@ -379,20 +385,44 @@ mod tests {
 
     #[test]
     fn monthly_on_the_nth_and_last_weekday() {
-        let first = occ("FREQ=MONTHLY;BYDAY=1TU", "2026-11-03T10:00", "2026-11-03T11:00", "2026-11-01T00:00", "2027-02-01T00:00");
+        let first = occ(
+            "FREQ=MONTHLY;BYDAY=1TU",
+            "2026-11-03T10:00",
+            "2026-11-03T11:00",
+            "2026-11-01T00:00",
+            "2027-02-01T00:00",
+        );
         let days: Vec<_> = first.iter().map(|(s, _)| s[..9].to_owned()).collect();
         assert_eq!(days, ["Tue 03.11", "Tue 01.12", "Tue 05.01"]);
 
-        let last = occ("FREQ=MONTHLY;BYDAY=-1FR", "2026-11-27T10:00", "2026-11-27T11:00", "2026-11-01T00:00", "2027-02-01T00:00");
+        let last = occ(
+            "FREQ=MONTHLY;BYDAY=-1FR",
+            "2026-11-27T10:00",
+            "2026-11-27T11:00",
+            "2026-11-01T00:00",
+            "2027-02-01T00:00",
+        );
         let days: Vec<_> = last.iter().map(|(s, _)| s[..9].to_owned()).collect();
         assert_eq!(days, ["Fri 27.11", "Fri 25.12", "Fri 29.01"]);
 
         // A fifth Thursday only exists in some months.
-        let fifth = occ("FREQ=MONTHLY;BYDAY=5TH", "2026-10-29T10:00", "2026-10-29T11:00", "2026-10-01T00:00", "2027-02-01T00:00");
+        let fifth = occ(
+            "FREQ=MONTHLY;BYDAY=5TH",
+            "2026-10-29T10:00",
+            "2026-10-29T11:00",
+            "2026-10-01T00:00",
+            "2027-02-01T00:00",
+        );
         let days: Vec<_> = fifth.iter().map(|(s, _)| s[..9].to_owned()).collect();
         assert_eq!(days, ["Thu 29.10", "Thu 31.12"]);
 
-        let day = occ("FREQ=MONTHLY;BYMONTHDAY=15;COUNT=2", "2026-11-15T10:00", "2026-11-15T11:00", "2026-11-01T00:00", "2027-03-01T00:00");
+        let day = occ(
+            "FREQ=MONTHLY;BYMONTHDAY=15;COUNT=2",
+            "2026-11-15T10:00",
+            "2026-11-15T11:00",
+            "2026-11-01T00:00",
+            "2027-03-01T00:00",
+        );
         assert_eq!(day.len(), 2);
     }
 

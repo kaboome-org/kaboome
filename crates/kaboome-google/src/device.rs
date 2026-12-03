@@ -322,8 +322,8 @@ pub fn calendars(v: &Vault, account: Account) -> Res<Vec<CalendarChoice>> {
     if v.meta("google")?.is_some_and(|c| c.starts_with(b"mock:")) {
         return Ok(Vec::new());
     }
-    let mut api = account_api(v, account)?
-        .ok_or_else(|| t!("google.notSignedIn", account = v.account_label(account)))?;
+    let mut api =
+        account_api(v, account)?.ok_or_else(|| t!("google.notSignedIn", account = v.account_label(account)))?;
     Ok(api.calendars(account)?)
 }
 
@@ -408,7 +408,8 @@ fn forget(v: &mut Vault, account: Account, remote: bool, keep_plain: bool) -> Re
         Err(_) if !remote => Box::new(Offline),
         Err(e) => return Err(e),
     };
-    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.forget_account(account, remote, keep_plain)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }
+        .forget_account(account, remote, keep_plain)?;
     Ok(())
 }
 

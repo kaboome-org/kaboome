@@ -1,5 +1,6 @@
 //! `kb` — Kaboome command line.
 
+mod agent_cmds;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,6 +41,17 @@ Commands:
   task done <task>             Check off a task (stops its running work)
                                <task>: UID or unique start of the title
   schedule [--now <time>]      Schedule tasks (based on the approved state)
+
+For AI harnesses (read-only, see data/AGENTS.md):
+  agenda [<date>] [--days <n>] What is on that day: events (every occurrence of
+                               recurring ones), task blocks, tasks due; with uid and file
+  find <words…>                Tasks and events by title, place or notes; forgives case,
+                               umlauts, parts of words and small typos
+  lines <uid>                  The checklist (sub-tasks) of a task or own event, numbered
+  lines <uid> add <text>… | remove <n>… | check <n>… | uncheck <n>…
+                               Change it; writes a valid file as a pending change
+  check [<file>…]              Check new and changed files in data/ as Kaboome reads
+                               them; fails if one is invalid
   plan                         Show scheduled blocks
   blockers [--now <time>]      Compute the busy blockers Google would see
 
@@ -75,7 +87,7 @@ Mock Google (to try things out without real accounts):
   mock cancel --account <a> <id>
                                Cancel an invitation
 
-Folder: --dir, else $KABOOME_DIR, else the current directory.
+Folder: --dir, else $KABOOME_DIR, else the current directory or the nearest parent that is one.
 Duration: 90m, 2h, 1h30m.  Time: 2026-11-05T17:00 (local) or 2026-11-05T16:00:00Z.
 ";
 
@@ -92,6 +104,15 @@ fn main() -> ExitCode {
 
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The Kaboome folder around the current directory: it or the nearest parent
+/// with `.kaboome/state.db`, so `kb` works from inside `data/` too.
+fn find_folder() -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    cwd.ancestors()
+        .find(|d| d.join(".kaboome/state.db").is_file())
+        .map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf)
+}
+
 fn run() -> Res<()> {
     let mut parser = lexopt::Parser::from_env();
     let mut dir: Option<PathBuf> = std::env::var_os("KABOOME_DIR").map(PathBuf::from);
@@ -106,7 +127,7 @@ fn run() -> Res<()> {
             Some(other) => return Err(other.unexpected().into()),
         }
     };
-    let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+    let dir = dir.unwrap_or_else(find_folder);
 
     match cmd.as_str() {
         "init" => init(&mut parser, &dir),
@@ -136,6 +157,52 @@ fn run() -> Res<()> {
             Ok(())
         }
         "status" => status(&Vault::open(&dir)?),
+        "check" => {
+            let mut files = Vec::new();
+            while let Some(arg) = parser.next()? {
+                let Value(f) = arg else { return Err(arg.unexpected().into()) };
+                files.push(f.string()?);
+            }
+            agent_cmds::check(&Vault::open(&dir)?, &files)
+        }
+        "agenda" => {
+            let v = Vault::open(&dir)?;
+            let mut from = Timestamp::now().to_zoned(v.tz().clone()).date();
+            let mut days = 1;
+            while let Some(arg) = parser.next()? {
+                match arg {
+                    Long("days") => days = parser.value()?.string()?.parse()?,
+                    Value(d) => {
+                        let d = d.string()?;
+                        from =
+                            d.get(..10).unwrap_or(&d).parse().map_err(|_| format!("date like 2026-11-05, not {d}"))?;
+                    }
+                    other => return Err(other.unexpected().into()),
+                }
+            }
+            agent_cmds::agenda(&v, from, days)
+        }
+        "lines" => {
+            let uid = parser.value()?.string()?;
+            let mut rest = Vec::new();
+            while let Some(arg) = parser.next()? {
+                let Value(w) = arg else { return Err(arg.unexpected().into()) };
+                rest.push(w.string()?);
+            }
+            let (op, args) = match rest.split_first() {
+                Some((op, args)) => (Some(op.as_str()), args.to_vec()),
+                None => (None, vec![]),
+            };
+            agent_cmds::lines(&Vault::open(&dir)?, &uid, op, &args)
+        }
+        "find" => {
+            let mut words = Vec::new();
+            while let Some(arg) = parser.next()? {
+                let Value(w) = arg else { return Err(arg.unexpected().into()) };
+                words.push(w.string()?);
+            }
+            agent_cmds::find(&Vault::open(&dir)?, &words.join(" "))
+        }
         "approve" => {
             let (keys, all, allow_plaintext) = keys_args(&mut parser, true)?;
             approve(&mut Vault::open(&dir)?, keys, all, allow_plaintext)
@@ -354,11 +421,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
                 .find(|c| c.id == id || (id == "primary" && c.primary))
                 .ok_or_else(|| format!("Calendar {id:?} not found: kb account calendars {account}"))?;
             kaboome_google::device::set_calendar(v, account, &choice)?;
-            println!(
-                "{} now uses “{}”. Its events arrive with the next kb sync.",
-                account.as_str(),
-                choice.name
-            );
+            println!("{} now uses “{}”. Its events arrive with the next kb sync.", account.as_str(), choice.name);
             Ok(())
         }
         "show" => {
@@ -422,7 +485,7 @@ fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
     for r in &plan.at_risk {
         println!(
             "⚠ {}: {} do not fit before the deadline",
-            names.get(&r.task_uid).map_or("?", |s| s),
+            names.get(series_uid(&r.task_uid)).map_or("?", |s| s),
             diff::dur(r.missing)
         );
     }
@@ -476,7 +539,8 @@ fn mock(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
             let mut raw = [0u8; 10];
             kaboome_core::crypto::CryptoProvider::random(&AwsLc, &mut raw)?;
             let id = data_encoding::BASE32HEX_NOPAD.encode(&raw).to_lowercase();
-            let mut ev = RemoteEvent::new(id.clone(), start.ok_or("--start is missing")?, end.ok_or("--end is missing")?);
+            let mut ev =
+                RemoteEvent::new(id.clone(), start.ok_or("--start is missing")?, end.ok_or("--end is missing")?);
             ev.summary = title.ok_or("--title is missing")?;
             ev.location = location;
             ev.organizer = Some("mailto:colleague@company.example".into());
@@ -597,6 +661,9 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
         due: None,
         done: false,
         encrypt: true,
+        rrule: None,
+        done_at: vec![],
+        ticks: vec![],
     };
     while let Some(arg) = p.next()? {
         match arg {
@@ -630,6 +697,11 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
     Ok(())
 }
 
+/// The task an occurrence of a recurring task (`<uid>~<start>`) belongs to.
+fn series_uid(uid: &str) -> &str {
+    kaboome_core::model::split_occurrence(uid).map_or(uid, |(series, _)| series)
+}
+
 fn run_schedule(v: &mut Vault, now: Timestamp) -> Res<()> {
     let (plan, skipped) = v.replan(now)?;
     let tasks: Vec<Task> =
@@ -637,7 +709,7 @@ fn run_schedule(v: &mut Vault, now: Timestamp) -> Res<()> {
 
     print_blocks(v, plan.blocks.iter().filter(|b| b.end > now));
     for r in &plan.at_risk {
-        let name = tasks.iter().find(|t| t.uid == r.task_uid).map_or("?", |t| t.summary.as_str());
+        let name = tasks.iter().find(|t| t.uid == series_uid(&r.task_uid)).map_or("?", |t| t.summary.as_str());
         println!("⚠ {name}: {} do not fit before the deadline", diff::dur(r.missing));
     }
     if !skipped.is_empty() {
@@ -667,7 +739,11 @@ fn find_task(v: &Vault, query: &str) -> Res<Task> {
     match hits.as_slice() {
         [t] => Ok((*t).clone()),
         [] => Err(format!("no open task {query:?}").into()),
-        _ => Err(format!("{query:?} is ambiguous: {}", hits.iter().map(|t| t.summary.as_str()).collect::<Vec<_>>().join(", ")).into()),
+        _ => Err(format!(
+            "{query:?} is ambiguous: {}",
+            hits.iter().map(|t| t.summary.as_str()).collect::<Vec<_>>().join(", ")
+        )
+        .into()),
     }
 }
 

@@ -103,6 +103,11 @@ OPEN_SCRIPT = """(function () {
   document.title = document.getElementById("title-" + lang).textContent;
   if (!ok) return;
   var url = "kaboome://open/" + ref;
+  // Android hands intent: links to apps more reliably than custom schemes
+  // (Chrome, the Google Calendar app's in-app browser).
+  if (/Android/i.test(navigator.userAgent)) {
+    url = "intent://open/" + ref + "#Intent;scheme=kaboome;package=dev.kaboome.desktop;end";
+  }
   document.getElementById("open-" + lang).href = url;
   window.location.href = url;
 })();"""

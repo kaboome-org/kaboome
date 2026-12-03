@@ -122,11 +122,16 @@ impl Vault {
             return Err(VaultError::Invalid(t!("vault.exists", path = data.display())));
         }
         let private = format!("calendars/{}", Account::PRIVATE);
-        for dir in ITEM_DIRS.iter().chain([&private.as_str()]).map(|d| data.join(d)).chain([data.join("skills"), root.join(".kaboome")]) {
+        for dir in ITEM_DIRS
+            .iter()
+            .chain([&private.as_str()])
+            .map(|d| data.join(d))
+            .chain([data.join("skills"), root.join(".kaboome")])
+        {
             create_private_dir(&dir)?;
         }
-        write_private(&data.join("AGENTS.md"), AGENTS_MD.as_bytes())?;
         let db = open_db(&root.join(".kaboome/state.db"))?;
+        write_agents_md(&db, &data)?;
         save_settings(&db, &Settings::default())?;
         set_meta(&db, "layout", LAYOUT)?;
         let mut device = [0u8; 8];
@@ -148,6 +153,7 @@ impl Vault {
         if get_meta(&db, "layout")?.as_deref() != Some(LAYOUT) {
             crate::migrate::english_layout(root, &mut db, &tz)?;
         }
+        refresh_agents_md(&db, root)?;
         let device = String::from_utf8_lossy(&get_meta(&db, "device")?.unwrap_or_default()).into_owned();
         Ok(Vault {
             root: root.to_owned(),
@@ -288,8 +294,9 @@ impl Vault {
     /// The account list with tombstones (see `accounts.rs`).
     pub fn account_list(&self) -> Result<AccountList> {
         match self.meta("accounts")? {
-            Some(raw) => ciborium::from_reader(raw.as_slice())
-                .map_err(|e| VaultError::Invalid(t!("vault.accounts", error = e))),
+            Some(raw) => {
+                ciborium::from_reader(raw.as_slice()).map_err(|e| VaultError::Invalid(t!("vault.accounts", error = e)))
+            }
             None => Ok(AccountList::initial("0")),
         }
     }
@@ -318,7 +325,13 @@ impl Vault {
         for a in extra {
             if !seen.contains(&a) {
                 seen.push(a);
-                out.push(AccountInfo { id: a, name: String::new(), provider: Provider::Google, removed: false, hlc: String::new() });
+                out.push(AccountInfo {
+                    id: a,
+                    name: String::new(),
+                    provider: Provider::Google,
+                    removed: false,
+                    hlc: String::new(),
+                });
             }
         }
         Ok(out)
@@ -385,7 +398,10 @@ impl Vault {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = id.as_str())));
         }
         let snapshot = self.snapshot()?;
-        if snapshot.values().any(|i| matches!(i, Item::Event(e) if e.account == id && e.origin == crate::model::Origin::Google)) {
+        if snapshot
+            .values()
+            .any(|i| matches!(i, Item::Event(e) if e.account == id && e.origin == crate::model::Origin::Google))
+        {
             return Err(VaultError::Invalid(t!("vault.accountStillSignedIn")));
         }
         let moved: Vec<(Item, Item)> = snapshot
@@ -651,6 +667,9 @@ impl Vault {
             let h = AwsLc.sha384(format!("kaboome/block/v1\0{task}\0{idx}").as_bytes());
             data_encoding::HEXLOWER.encode(&h[..16])
         };
+        // The scheduler's horizon, not the wider one for busy time above.
+        let plan_to = now + SignedDuration::from_hours(24 * self.settings.horizon_days as i64);
+        let tasks = schedule::plannable_tasks(&tasks, &blocks, &self.tz, now, plan_to);
         let input = Input { now, settings: &self.settings, tasks: &tasks, busy: &busy, blocks: &blocks };
         let plan = schedule::schedule(&input, &block_id).map_err(VaultError::Invalid)?;
         let skipped = self.apply_plan(&plan.blocks)?;
@@ -725,10 +744,8 @@ impl Vault {
     /// A native event this device only knows from the encrypted copy another device
     /// keeps (it does not reach that calendar): it cannot be changed or removed here.
     pub fn is_read_only_copy(&self, uid: &str) -> Result<bool> {
-        let cal: Option<String> = self
-            .db
-            .query_row("SELECT calendar FROM remote WHERE uid = ?1", params![uid], |r| r.get(0))
-            .optional()?;
+        let cal: Option<String> =
+            self.db.query_row("SELECT calendar FROM remote WHERE uid = ?1", params![uid], |r| r.get(0)).optional()?;
         let native = matches!(self.snapshot_shared()?.get(uid), Some(Item::Event(e)) if e.origin == Origin::Google);
         Ok(native && cal.as_deref() == Some("private/kaboome"))
     }
@@ -742,6 +759,25 @@ impl Vault {
         self.remove_file(&old.rel_path())?;
         self.approve(&[uid.to_owned()], false)?;
         Ok(())
+    }
+
+    /// Every item as it currently stands in `data/`: the approved state plus
+    /// unreviewed edits (new and changed files; deleted ones left out; invalid
+    /// ones keep their approved version).
+    pub fn current_items(&self) -> Result<BTreeMap<String, Item>> {
+        let mut map = self.snapshot()?;
+        for c in self.review()? {
+            match c {
+                Change::Added(i) | Change::Modified { after: i, .. } => {
+                    map.insert(i.uid().to_owned(), i);
+                }
+                Change::Deleted(i) => {
+                    map.remove(i.uid());
+                }
+                Change::Invalid { .. } => {}
+            }
+        }
+        Ok(map)
     }
 
     /// The item as it currently stands in `data/`: including unreviewed edits,
@@ -909,6 +945,36 @@ fn pin_if_moved(before: &Item, after: Item) -> Item {
     }
 }
 
+/// `data/AGENTS.md` belongs to Kaboome: it tells AI harnesses how the folder
+/// works, and it has to follow new features (checklists, reminders, …). Writes
+/// the current text and remembers its hash, so a later version can tell its own
+/// earlier text from edits made by someone else.
+fn write_agents_md(db: &Connection, data: &Path) -> Result<()> {
+    write_private(&data.join("AGENTS.md"), AGENTS_MD.as_bytes())?;
+    set_meta(db, "agents_md", &AwsLc.sha256(AGENTS_MD.as_bytes()))
+}
+
+/// Brings `data/AGENTS.md` up to date when Kaboome's text changed. A file that
+/// is not the text Kaboome wrote last (edited by hand, or from a version before
+/// this was tracked) is kept as `.kaboome/AGENTS.md.<time>.bak` first. Own rules
+/// for agents belong in `data/skills/`, which Kaboome never touches.
+fn refresh_agents_md(db: &Connection, root: &Path) -> Result<()> {
+    let data = root.join("data");
+    let path = data.join("AGENTS.md");
+    let current = std::fs::read(&path).ok();
+    if current.as_deref() == Some(AGENTS_MD.as_bytes()) {
+        return Ok(());
+    }
+    if let Some(old) = &current {
+        let ours = get_meta(db, "agents_md")?.is_some_and(|h| h.as_slice() == AwsLc.sha256(old).as_slice());
+        if !ours {
+            let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string();
+            write_private(&root.join(format!(".kaboome/AGENTS.md.{stamp}.bak")), old)?;
+        }
+    }
+    write_agents_md(db, &data)
+}
+
 pub(crate) fn upsert(tx: &rusqlite::Transaction, item: &Item, tz: &TimeZone, hlc: &str) -> Result<()> {
     tx.execute(
         "INSERT INTO snapshot (uid, path, ics, hlc) VALUES (?1, ?2, ?3, ?4)
@@ -1043,7 +1109,39 @@ mod tests {
             due: None,
             done: false,
             encrypt: true,
+            rrule: None,
+            done_at: vec![],
+            ticks: vec![],
         })
+    }
+
+    #[test]
+    fn agents_md_follows_kaboome_and_keeps_edits_as_backup() {
+        let dir = TempDir::new("agents");
+        let v = Vault::init(&dir.0).unwrap();
+        let path = dir.0.join("data/AGENTS.md");
+        let backups = || {
+            std::fs::read_dir(dir.0.join(".kaboome"))
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("AGENTS.md."))
+                .count()
+        };
+        // Kaboome's own older text: replaced without a backup.
+        std::fs::write(&path, "old text from an earlier version").unwrap();
+        set_meta(&v.db, "agents_md", &AwsLc.sha256(b"old text from an earlier version")).unwrap();
+        drop(v);
+        let v = Vault::open(&dir.0).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), AGENTS_MD);
+        assert_eq!(backups(), 0);
+        // Edited by hand: replaced, the edit is kept as a backup.
+        std::fs::write(&path, "my own rules").unwrap();
+        drop(v);
+        let v = Vault::open(&dir.0).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), AGENTS_MD);
+        assert_eq!(backups(), 1);
+        drop(v);
+        Vault::open(&dir.0).unwrap();
+        assert_eq!(backups(), 1, "nothing to do when it is current");
     }
 
     #[test]
@@ -1117,6 +1215,7 @@ mod tests {
             link: None,
             editable: true,
             invited: false,
+            ticks: vec![],
             done: vec![],
         });
         v.propose(&ev).unwrap();
@@ -1139,10 +1238,7 @@ mod tests {
 
         let path = dir.0.join("data/tasks/t1.ics");
         fs::write(&path, fs::read_to_string(&path).unwrap().replace("PRIORITY:3", "PRIORITY:1")).unwrap();
-        assert!(
-            v.save_user_item(&task("t1"), false).is_err(),
-            "a harness edit must not be silently overwritten"
-        );
+        assert!(v.save_user_item(&task("t1"), false).is_err(), "a harness edit must not be silently overwritten");
         assert!(v.delete_user_item("t1").is_err());
         v.reject(&["t1".into()]).unwrap();
         v.delete_user_item("t1").unwrap();

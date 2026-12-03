@@ -103,7 +103,8 @@ mod tests {
     #[ignore]
     fn strict_tls_reaches_microsoft() {
         let a = agent_microsoft();
-        let resp = a.get("https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration").call().unwrap();
+        let resp =
+            a.get("https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration").call().unwrap();
         assert_eq!(resp.status().as_u16(), 200);
         let resp = a.get("https://graph.microsoft.com/v1.0/me").call().unwrap();
         assert_eq!(resp.status().as_u16(), 401, "without a token Graph must answer 401");

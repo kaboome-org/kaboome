@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t, tn } from "./i18n/index.svelte";
   import { onMount, untrack } from "svelte";
-  import type { EventDto } from "./api";
+  import { api, type EventDto } from "./api";
   import { accountLabel, accountStyle, accounts } from "./accounts.svelte";
   import EventDetails from "./EventDetails.svelte";
   import NativeRemove from "./NativeRemove.svelte";
@@ -18,6 +18,7 @@
     type RuleForm,
   } from "./rrule";
   import { fromDateInput, fromLocalInput, toDateInput, toLocalInput } from "./dates";
+  import Checklist from "./Checklist.svelte";
 
   let {
     event,
@@ -58,6 +59,14 @@
   onMount(() => titleInput.focus());
 
   const isNew = initial.uid === "";
+
+  // The checklist of this occurrence, reloaded after every click.
+  let checklist = $state(initial.checklist ?? { lines: [], error: null, remaining_min: 0 });
+  const at = initial.occurrence ?? initial.start;
+  async function reloadChecklist() {
+    const fresh = await api.getEvent(initial.uid, initial.occurrence ?? null);
+    if (fresh.checklist) checklist = fresh.checklist;
+  }
   /** Opened at one occurrence of a series: save and delete ask "this one or all?" like Google Calendar. */
   const isOccurrence = !!initial.occurrence && !!initial.repeat;
   let scopeAsk = $state<"save" | "delete" | null>(null);
@@ -281,8 +290,28 @@
     <input id="ev-location" bind:value={e.location} />
 
     {#if !google}
+    {#if !isNew && (checklist.lines.length || checklist.error)}
+      <span class="lbl">{t("task.checklist")}</span>
+      <Checklist
+        {checklist}
+        readonly={initial.origin === "google"}
+        onStep={async (key, delta) => {
+          await api.checkEventLine(initial.uid, at, key, delta);
+          await reloadChecklist();
+        }}
+        onLeft={async (key, minutes) => {
+          await api.setEventLineRemaining(initial.uid, at, key, minutes);
+          await reloadChecklist();
+        }}
+        onError={(m) => (error = m)}
+      />
+    {/if}
+
     <label class="lbl" for="ev-notes">{t("event.notes")}</label>
-    <textarea id="ev-notes" rows="3" bind:value={e.notes}></textarea>
+    <div class="notes">
+      <textarea id="ev-notes" rows="3" bind:value={e.notes}></textarea>
+      <span class="hint">{t("event.notesHint")}</span>
+    </div>
 
     <span class="lbl" id="ev-google">{t("event.atGoogle")}</span>
     <div class="inline">
@@ -501,5 +530,14 @@
   }
   .spacer {
     flex: 1;
+  }
+  .notes {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .notes .hint {
+    color: var(--text-soft);
+    font-size: 12px;
   }
 </style>

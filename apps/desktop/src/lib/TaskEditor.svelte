@@ -2,20 +2,26 @@
   import { t as tr } from "./i18n/index.svelte";
   import type { Key } from "./i18n/en";
   import { onMount, untrack } from "svelte";
-  import type { TaskDto } from "./api";
+  import { api, type TaskDto } from "./api";
   import { accountLabel, accountStyle, accounts } from "./accounts.svelte";
+  import Checklist from "./Checklist.svelte";
   import { fmtMinutes, fromLocalInput, toLocalInput } from "./dates";
 
   let {
     task,
+    live,
     onSave,
     onDelete,
     onClose,
+    onChanged,
   }: {
     task: TaskDto;
+    /** The same task as the list shows it now (checklist state after clicks). */
+    live: TaskDto;
     onSave: (t: TaskDto, allowPlaintext: boolean) => Promise<void>;
     onDelete: (uid: string) => Promise<void>;
     onClose: () => void;
+    onChanged: () => Promise<void>;
   } = $props();
 
   // Editable copy of the task as it was when the dialog opened.
@@ -41,13 +47,70 @@
   ];
   const chunks = [15, 30, 45, 60, 90, 120, 180, 240];
 
+  // Repetition: a few common rules; anything else written elsewhere is kept as is.
+  const RULES: Record<string, string> = {
+    daily: "FREQ=DAILY",
+    weekdays: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+    weekly: "FREQ=WEEKLY",
+  };
+  const ruleId = (r: string | null) =>
+    !r ? "none" : (Object.entries(RULES).find(([, v]) => v === r)?.[0] ?? "custom");
+  let repeatId = $state(ruleId(initial.repeat));
+  const recurring = $derived(repeatId !== "none");
+
+  function onRepeat() {
+    // A repeating task needs a window; suggest today 07:00–21:00.
+    if (repeatId !== "none" && !earliest && !due) {
+      const d = new Date();
+      d.setHours(7, 0, 0, 0);
+      earliest = toLocalInput(d.toISOString());
+      d.setHours(21, 0, 0, 0);
+      due = toLocalInput(d.toISOString());
+    }
+  }
+
+  const error2 = (e: unknown) => (error = String(e));
+
+  // "About this much left" for the whole task (plain tasks only).
+  let leftInput = $state("");
+  const leftNow = $derived(Math.max(0, live.duration_min - live.worked_min));
+  const linesLeft = $derived(live.checklist.remaining_min);
+  function parseLeft(s: string): number | null {
+    const v = s.trim().toLowerCase().replace(",", ".");
+    if (/^\d+(\.\d+)?h?$/.test(v)) return Math.round(parseFloat(v) * 60);
+    const m = /^(?:(\d+)h)?\s*(?:(\d+)m(?:in)?)?$/.exec(v);
+    if (m && (m[1] || m[2])) return Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0);
+    return null;
+  }
+  async function setLeft(left: number | null) {
+    if (left === null || left <= 0) {
+      error = tr("checklist.leftInvalid");
+      return;
+    }
+    try {
+      await api.setRemaining(initial.uid, left);
+      leftInput = "";
+      // Keep the effort fields in step with what was just set.
+      const total = live.worked_min + left;
+      [hours, minutes] = [Math.floor(total / 60), total % 60];
+      await onChanged();
+    } catch (e) {
+      error2(e);
+    }
+  }
+
   async function save() {
     error = "";
+    if (recurring && (!earliest || !due)) {
+      error = tr("task.windowNeeded");
+      return;
+    }
     const out: TaskDto = {
       ...t,
       duration_min: hours * 60 + minutes,
       due: fromLocalInput(due),
       earliest: fromLocalInput(earliest),
+      repeat: repeatId === "none" ? null : repeatId === "custom" ? initial.repeat : RULES[repeatId],
     };
     const newlyPlain = !out.encrypt && (isNew || initial.encrypt);
     if (newlyPlain && !confirmPlain) {
@@ -102,7 +165,7 @@
     <div class="inline" role="group" aria-labelledby="task-effort">
       <input type="number" min="0" max="200" bind:value={hours} aria-label={tr("task.effortHours")} /> <span aria-hidden="true">h</span>
       <input type="number" min="0" max="59" step="15" bind:value={minutes} aria-label={tr("task.effortMinutes")} /> <span aria-hidden="true">min</span>
-      {#if !isNew}<span class="hint">{#if initial.worked_min > 0}{tr("task.worked", { time: fmtMinutes(initial.worked_min) })} · {/if}{tr("task.planned", { time: fmtMinutes(initial.planned_min) })}</span>{/if}
+      {#if !isNew}<span class="hint">{#if live.worked_min > 0}{tr("task.worked", { time: fmtMinutes(live.worked_min) })} · {/if}{tr("task.planned", { time: fmtMinutes(live.planned_min) })}</span>{/if}
     </div>
 
     <span class="lbl" id="task-chunk">{tr("task.chunk")}</span>
@@ -116,17 +179,50 @@
       </select>
     </div>
 
-    <label class="lbl" for="task-due">{tr("task.deadline")}</label>
-    <div class="inline">
-      <input id="task-due" type="datetime-local" bind:value={due} />
-      {#if due}<button class="link" onclick={() => (due = "")} aria-label={tr("task.removeDeadline")}>{tr("common.remove")}</button>{/if}
-    </div>
+    {#if !isNew && !recurring}
+      <label class="lbl" for="task-left">{tr("task.left")}</label>
+      <div class="inline">
+        <form class="inline" onsubmit={(e) => { e.preventDefault(); setLeft(parseLeft(leftInput)); }}>
+          <input id="task-left" size="6" placeholder={fmtMinutes(leftNow)} bind:value={leftInput} aria-label={tr("task.leftLabel")} />
+          <button class="btn small" type="submit" disabled={!leftInput.trim()}>{tr("task.leftSet")}</button>
+        </form>
+        {#if linesLeft > leftNow}
+          <span class="warn-soft">{tr("task.linesMore", { lines: fmtMinutes(linesLeft), left: fmtMinutes(leftNow) })}</span>
+          <button class="link" onclick={() => setLeft(linesLeft)}>{tr("task.raiseTo", { time: fmtMinutes(linesLeft) })}</button>
+        {/if}
+      </div>
+    {/if}
 
-    <label class="lbl" for="task-earliest">{tr("task.earliest")}</label>
-    <div class="inline">
-      <input id="task-earliest" type="datetime-local" bind:value={earliest} />
-      {#if earliest}<button class="link" onclick={() => (earliest = "")} aria-label={tr("task.removeEarliest")}>{tr("common.remove")}</button>{/if}
-    </div>
+    <label class="lbl" for="task-repeat">{tr("task.repeat")}</label>
+    <select id="task-repeat" bind:value={repeatId} onchange={onRepeat}>
+      <option value="none">{tr("task.repeatNone")}</option>
+      <option value="daily">{tr("task.repeatDaily")}</option>
+      <option value="weekdays">{tr("task.repeatWeekdays")}</option>
+      <option value="weekly">{tr("task.repeatWeekly")}</option>
+      {#if initial.repeat && ruleId(initial.repeat) === "custom"}<option value="custom">{tr("task.repeatCustom")}: {initial.repeat}</option>{/if}
+    </select>
+
+    {#if recurring}
+      <span class="lbl" id="task-window">{tr("task.window")}</span>
+      <div class="inline" role="group" aria-labelledby="task-window">
+        <input type="datetime-local" bind:value={earliest} aria-label={tr("task.windowFrom")} />
+        {tr("task.to")}
+        <input type="datetime-local" bind:value={due} aria-label={tr("task.windowTo")} />
+        <span class="hint">{tr("task.windowHint")}</span>
+      </div>
+    {:else}
+      <label class="lbl" for="task-due">{tr("task.deadline")}</label>
+      <div class="inline">
+        <input id="task-due" type="datetime-local" bind:value={due} />
+        {#if due}<button class="link" onclick={() => (due = "")} aria-label={tr("task.removeDeadline")}>{tr("common.remove")}</button>{/if}
+      </div>
+
+      <label class="lbl" for="task-earliest">{tr("task.earliest")}</label>
+      <div class="inline">
+        <input id="task-earliest" type="datetime-local" bind:value={earliest} />
+        {#if earliest}<button class="link" onclick={() => (earliest = "")} aria-label={tr("task.removeEarliest")}>{tr("common.remove")}</button>{/if}
+      </div>
+    {/if}
 
     <span class="lbl" id="task-account">{tr("event.calendar")}</span>
     <div class="seg" role="radiogroup" aria-labelledby="task-account">
@@ -137,8 +233,27 @@
       {/each}
     </div>
 
+    {#if !isNew && (live.checklist.lines.length || live.checklist.error)}
+      <span class="lbl">{tr("task.checklist")}{#if recurring}<br /><small>{tr("task.today")}</small>{/if}</span>
+      <Checklist
+        checklist={live.checklist}
+        onStep={async (key, delta) => {
+          await api.checkLine(live.work_uid, key, delta);
+          await onChanged();
+        }}
+        onLeft={async (key, minutes) => {
+          await api.setLineRemaining(live.work_uid, key, minutes);
+          await onChanged();
+        }}
+        onError={error2}
+      />
+    {/if}
+
     <label class="lbl" for="task-notes">{tr("event.notes")}</label>
-    <textarea id="task-notes" rows="3" bind:value={t.notes}></textarea>
+    <div class="notes">
+      <textarea id="task-notes" rows="5" bind:value={t.notes}></textarea>
+      <span class="hint">{tr("task.notesHint")}</span>
+    </div>
 
     <span class="lbl" id="task-google">{tr("event.atGoogle")}</span>
     <div class="inline">
@@ -275,6 +390,23 @@
   }
   .warn {
     color: var(--danger);
+    font-size: 12px;
+  }
+  .warn-soft {
+    color: var(--text-soft);
+    font-size: 12px;
+  }
+  .notes {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .notes textarea {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+  }
+  .small {
+    padding: 3px 10px;
     font-size: 12px;
   }
   .link {

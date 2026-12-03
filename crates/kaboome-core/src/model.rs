@@ -4,6 +4,7 @@ use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
+use crate::checklist::Tick;
 use crate::ics::{self, Component, Prop};
 
 /// A Kaboome calendar ("account"): a short, stable ASCII id (`[a-z0-9-]`, at most
@@ -172,6 +173,10 @@ pub struct Event {
     /// by their start, sorted. iCalendar X-KABOOME-DONE (UTC list). Always empty
     /// for native events.
     pub done: Vec<Timestamp>,
+    /// Kaboome's own events: what was checked off in the checklist of the notes,
+    /// per occurrence (see `checklist`). iCalendar X-KABOOME-TICKS. Always empty
+    /// for native events.
+    pub ticks: Vec<Tick>,
 }
 
 /// Someone (or a room) invited to an event, as iCalendar ATTENDEE with parameters.
@@ -211,7 +216,9 @@ impl Attendee {
             address: p.value.clone(),
             name: p.param("CN").unwrap_or_default().to_owned(),
             status: p.param("PARTSTAT").unwrap_or_default().to_ascii_uppercase(),
-            resource: p.param("CUTYPE").is_some_and(|c| c.eq_ignore_ascii_case("RESOURCE") || c.eq_ignore_ascii_case("ROOM")),
+            resource: p
+                .param("CUTYPE")
+                .is_some_and(|c| c.eq_ignore_ascii_case("RESOURCE") || c.eq_ignore_ascii_case("ROOM")),
             optional: p.param("ROLE").is_some_and(|r| r.eq_ignore_ascii_case("OPT-PARTICIPANT")),
         }
     }
@@ -242,6 +249,8 @@ impl Event {
         one.start = occurrence;
         one.end = occurrence + self.end.duration_since(self.start);
         one.done = if self.is_done_at(occurrence) { vec![occurrence] } else { vec![] };
+        one.ticks = self.ticks.iter().filter(|t| t.occurrence == Some(occurrence)).cloned().collect();
+        self.ticks.retain(|t| t.occurrence != Some(occurrence));
         self.exclude(occurrence);
         one
     }
@@ -261,6 +270,9 @@ impl Event {
         self.end += by;
         for t in self.exdates.iter_mut().chain(self.done.iter_mut()) {
             *t += by;
+        }
+        for t in self.ticks.iter_mut() {
+            t.occurrence = t.occurrence.map(|o| o + by);
         }
     }
 
@@ -296,13 +308,79 @@ pub struct Task {
     pub due: Option<Timestamp>,
     pub done: bool,
     pub encrypt: bool,
+    /// A recurring task (habit): `earliest`..`due` is the window of the first
+    /// occurrence, and the rule repeats it. Each occurrence is planned like a task
+    /// of its own and lapses when its window is over. Requires `earliest` and `due`.
+    pub rrule: Option<String>,
+    /// Recurring tasks: the occurrences checked off, by window start, sorted.
+    /// iCalendar X-KABOOME-DONE (UTC list).
+    pub done_at: Vec<Timestamp>,
+    /// What was checked off in the checklist of the notes, see `checklist`.
+    /// iCalendar X-KABOOME-TICKS. Sorted, no duplicates.
+    pub ticks: Vec<Tick>,
 }
+
+/// Separates a recurring task's UID from the start of one occurrence in the
+/// UID of that occurrence (`<uid>~<UTC start>`). Never part of a real UID.
+pub const OCCURRENCE_SEP: char = '~';
 
 impl Task {
     /// Priority used for ordering; undefined sorts like a medium priority.
     pub fn effective_priority(&self) -> u8 {
         if self.priority == 0 { 5 } else { self.priority }
     }
+
+    pub fn is_recurring(&self) -> bool {
+        self.rrule.is_some()
+    }
+
+    /// Windows (start, end) of the occurrences of a recurring task overlapping
+    /// `from`..`to`, without the ones left out. Empty for other tasks.
+    pub fn windows(&self, tz: &TimeZone, from: Timestamp, to: Timestamp) -> Vec<(Timestamp, Timestamp)> {
+        let (Some(rule), Some(start), Some(end)) = (self.rrule.as_deref(), self.earliest, self.due) else {
+            return vec![];
+        };
+        match crate::recur::parse(rule) {
+            Ok(rule) => crate::recur::occurrences(&rule, start, end, tz, from, to),
+            Err(_) => vec![],
+        }
+    }
+
+    /// The occurrence of a recurring task whose window starts at `start`, as a
+    /// task of its own: what the scheduler plans and the work is booked on.
+    pub fn occurrence(&self, start: Timestamp) -> Task {
+        let len = match (self.earliest, self.due) {
+            (Some(s), Some(d)) => d.duration_since(s),
+            _ => SignedDuration::from_hours(24),
+        };
+        Task {
+            uid: format!("{}{OCCURRENCE_SEP}{}", self.uid, fmt_utc(start)),
+            earliest: Some(start),
+            due: Some(start + len),
+            rrule: None,
+            done: self.done || self.done_at.binary_search(&start).is_ok(),
+            done_at: vec![],
+            ..self.clone()
+        }
+    }
+
+    /// Checks an occurrence off, or unchecks it.
+    pub fn set_done_at(&mut self, start: Timestamp, done: bool) {
+        match (self.done_at.binary_search(&start), done) {
+            (Err(i), true) => self.done_at.insert(i, start),
+            (Ok(i), false) => {
+                self.done_at.remove(i);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `<uid>~<UTC start>` → (`uid`, start); `None` for UIDs of real items.
+pub fn split_occurrence(uid: &str) -> Option<(&str, Timestamp)> {
+    let (series, start) = uid.split_once(OCCURRENCE_SEP)?;
+    let dt = DateTime::strptime("%Y%m%dT%H%M%SZ", start).ok()?;
+    Some((series, dt.to_zoned(TimeZone::UTC).ok()?.timestamp()))
 }
 
 /// What a block stands for: the plan, or what really happened.
@@ -492,6 +570,10 @@ impl Item {
                         let list: Vec<String> = e.done.iter().map(|t| fmt_utc(*t)).collect();
                         c.push(Prop::new("X-KABOOME-DONE", list.join(",")));
                     }
+                    if !e.ticks.is_empty() {
+                        let list: Vec<String> = e.ticks.iter().map(Tick::encode).collect();
+                        c.push(Prop::new("X-KABOOME-TICKS", list.join(",")));
+                    }
                 }
                 c
             }
@@ -514,6 +596,17 @@ impl Item {
                 c.push(Prop::new("X-KABOOME-MIN-CHUNK", fmt_duration(t.min_chunk)));
                 c.push(Prop::new("X-KABOOME-MAX-CHUNK", fmt_duration(t.max_chunk)));
                 c.push(bool_prop("X-KABOOME-ENCRYPT", t.encrypt));
+                if let Some(r) = &t.rrule {
+                    c.push(Prop::new("RRULE", r));
+                }
+                if !t.done_at.is_empty() {
+                    let list: Vec<String> = t.done_at.iter().map(|t| fmt_utc(*t)).collect();
+                    c.push(Prop::new("X-KABOOME-DONE", list.join(",")));
+                }
+                if !t.ticks.is_empty() {
+                    let list: Vec<String> = t.ticks.iter().map(Tick::encode).collect();
+                    c.push(Prop::new("X-KABOOME-TICKS", list.join(",")));
+                }
                 c
             }
             Item::Block(b) => {
@@ -629,11 +722,27 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
             {
                 return Err(t!("item.startBeforeDue"));
             }
+            let rrule = match c.value("RRULE") {
+                Some(r) => {
+                    crate::recur::parse(r).map_err(|e| t!("item.rrule", error = e))?;
+                    if earliest.is_none() || due.is_none() {
+                        return Err(t!("item.recurringWindow"));
+                    }
+                    Some(r.to_owned())
+                }
+                None => None,
+            };
+            let description = c.text("DESCRIPTION").unwrap_or_default();
+            let entries = crate::checklist::parse(&description).map_err(|e| e.to_string())?;
+            if rrule.is_none() && crate::checklist::needs_occurrence(&entries) {
+                return Err(t!("item.timeOfDayNeedsRecurring"));
+            }
+            let ticks = ticks_list(c)?;
             Ok(Item::Task(Task {
                 uid,
                 account: account_prop(c)?,
                 summary,
-                description: c.text("DESCRIPTION").unwrap_or_default(),
+                description,
                 priority,
                 duration,
                 min_chunk,
@@ -642,6 +751,9 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 due,
                 done: matches!(c.value("STATUS"), Some("COMPLETED" | "CANCELLED")),
                 encrypt: bool_value(c, "X-KABOOME-ENCRYPT", true)?,
+                rrule,
+                done_at: done_list(c)?,
+                ticks,
             }))
         }
         "VEVENT" => {
@@ -716,6 +828,7 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 editable: origin == Origin::Local || bool_value(c, "X-KABOOME-EDITABLE", false)?,
                 invited: origin == Origin::Google && bool_value(c, "X-KABOOME-INVITED", false)?,
                 done: if origin == Origin::Local { done_list(c)? } else { vec![] },
+                ticks: if origin == Origin::Local { ticks_list(c)? } else { vec![] },
             }))
         }
         other => Err(t!("item.component", name = other)),
@@ -729,13 +842,26 @@ fn exdates(c: &Component, tz: &TimeZone) -> Result<Vec<Timestamp>, String> {
     for p in c.props.iter().filter(|p| p.name == "EXDATE") {
         for part in p.value.split(',').map(str::trim).filter(|v| !v.is_empty()) {
             let one = Prop { value: part.to_owned(), ..p.clone() };
-            let (t, _) = parse_time(&one, tz).ok_or_else(|| t!("item.time", name = "EXDATE", value = format!("{part:?}")))?;
+            let (t, _) =
+                parse_time(&one, tz).ok_or_else(|| t!("item.time", name = "EXDATE", value = format!("{part:?}")))?;
             out.push(t);
         }
     }
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// X-KABOOME-TICKS: the checklist log, sorted and without duplicates.
+fn ticks_list(c: &Component) -> Result<Vec<Tick>, String> {
+    let mut ticks = Vec::new();
+    if let Some(v) = c.value("X-KABOOME-TICKS") {
+        for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            ticks.push(Tick::decode(part).ok_or_else(|| t!("item.tick", value = format!("{part:?}")))?);
+        }
+    }
+    crate::checklist::normalize(&mut ticks);
+    Ok(ticks)
 }
 
 /// X-KABOOME-DONE: comma-separated UTC times, returned sorted and without duplicates.
@@ -788,7 +914,9 @@ fn req_duration(c: &Component, name: &str) -> Result<SignedDuration, String> {
 }
 
 fn opt_duration(c: &Component, name: &str) -> Result<Option<SignedDuration>, String> {
-    c.value(name).map(|v| parse_duration(v).ok_or_else(|| t!("item.duration", name = name, value = format!("{v:?}")))).transpose()
+    c.value(name)
+        .map(|v| parse_duration(v).ok_or_else(|| t!("item.duration", name = name, value = format!("{v:?}"))))
+        .transpose()
 }
 
 fn req_time(c: &Component, name: &str, tz: &TimeZone) -> Result<(Timestamp, bool), String> {
@@ -799,9 +927,9 @@ fn req_time(c: &Component, name: &str, tz: &TimeZone) -> Result<(Timestamp, bool
 fn opt_time(c: &Component, name: &str, tz: &TimeZone) -> Result<Option<Timestamp>, String> {
     match c.prop(name) {
         None => Ok(None),
-        Some(p) => {
-            parse_time(p, tz).map(|(t, _)| Some(t)).ok_or_else(|| t!("item.time", name = name, value = format!("{:?}", p.value)))
-        }
+        Some(p) => parse_time(p, tz)
+            .map(|(t, _)| Some(t))
+            .ok_or_else(|| t!("item.time", name = name, value = format!("{:?}", p.value))),
     }
 }
 
@@ -909,7 +1037,9 @@ mod tests {
     fn long_uids_get_a_short_unique_file_name() {
         let tz = berlin();
         let uid = format!("privat-{}", "e9im6r31".repeat(31));
-        let text = format!("BEGIN:VEVENT\nUID:{uid}\nSUMMARY:Daily\nDTSTART:20261102T090000Z\nDTEND:20261102T091500Z\nEND:VEVENT\n");
+        let text = format!(
+            "BEGIN:VEVENT\nUID:{uid}\nSUMMARY:Daily\nDTSTART:20261102T090000Z\nDTEND:20261102T091500Z\nEND:VEVENT\n"
+        );
         let item = Item::from_ics(&text, &format!("calendars/privat/{}.ics", file_stem(&uid)), &tz).unwrap();
         assert_eq!(item.uid(), uid);
         let name = item.rel_path().rsplit('/').next().unwrap().to_owned();
@@ -940,6 +1070,9 @@ mod tests {
             due: Some("2026-11-06T16:00:00Z".parse().unwrap()),
             done: false,
             encrypt: true,
+            rrule: None,
+            done_at: vec![],
+            ticks: vec![],
         }
     }
 
@@ -1012,6 +1145,7 @@ mod tests {
             link: Some("https://www.google.com/calendar/event?eid=xyz".into()),
             editable: false,
             invited: true,
+            ticks: vec![],
             done: vec![],
         });
         let text = e.to_ics(&tz);
@@ -1020,8 +1154,7 @@ mod tests {
 
     #[test]
     fn all_day_dates_stay_on_their_day() {
-        let text =
-            "BEGIN:VEVENT\nUID:u\nSUMMARY:Vacation\nDTSTART;VALUE=DATE:20261102\nDTEND;VALUE=DATE:20261103\nEND:VEVENT\n";
+        let text = "BEGIN:VEVENT\nUID:u\nSUMMARY:Vacation\nDTSTART;VALUE=DATE:20261102\nDTEND;VALUE=DATE:20261103\nEND:VEVENT\n";
         let item = Item::from_ics(text, "calendars/privat/u.ics", &berlin()).unwrap();
         let out = item.to_ics(&berlin());
         assert!(out.contains("DTSTART;VALUE=DATE:20261102"), "{out}");
@@ -1052,6 +1185,7 @@ mod tests {
             link: None,
             editable: true,
             invited: false,
+            ticks: vec![],
             done: vec![],
         }
     }
@@ -1095,6 +1229,45 @@ mod tests {
         assert_eq!(e.start, first + SignedDuration::from_mins(30));
         assert!(e.is_done_at(e.start));
         assert_eq!(e.exdates, vec![first + SignedDuration::from_mins(24 * 60 + 30)]);
+    }
+
+    #[test]
+    fn recurring_tasks_roundtrip_and_split_into_occurrences() {
+        let tz = berlin();
+        let day =
+            |d: i8, h: i8| jiff::civil::date(2026, 12, d).at(h, 0, 0, 0).to_zoned(tz.clone()).unwrap().timestamp();
+        let mut t = Task {
+            uid: "health".into(),
+            description: "- [0/8] Water ⏰3@+30m ⏰90m\n- [ ] Meditate ⏰18:00".into(),
+            earliest: Some(day(2, 7)),
+            due: Some(day(2, 21)),
+            rrule: Some("FREQ=DAILY".into()),
+            ..task()
+        };
+        t.set_done_at(day(3, 7), true);
+        t.ticks = vec![Tick {
+            at: day(2, 8),
+            occurrence: Some(day(2, 7)),
+            key: crate::checklist::parse(&t.description).unwrap()[0].key.clone(),
+            op: crate::checklist::Op::Add(1),
+        }];
+        let item = Item::Task(t.clone());
+        let text = item.to_ics(&tz);
+        assert_eq!(Item::from_ics(&text, "tasks/health.ics", &tz).unwrap(), item, "{text}");
+
+        let w = t.windows(&tz, day(2, 0), day(5, 0));
+        assert_eq!(w, vec![(day(2, 7), day(2, 21)), (day(3, 7), day(3, 21)), (day(4, 7), day(4, 21))]);
+        let occ = t.occurrence(day(3, 7));
+        assert!(occ.done);
+        assert_eq!((occ.earliest, occ.due, occ.rrule.as_deref()), (Some(day(3, 7)), Some(day(3, 21)), None));
+        assert_eq!(split_occurrence(&occ.uid), Some(("health", day(3, 7))));
+        assert_eq!(split_occurrence("health"), None);
+
+        // A rule needs a window; a time of day needs a recurring task.
+        let no_window = text.replace(&format!("DTSTART:{}\r\n", fmt_utc(day(2, 7))), "");
+        assert!(Item::from_ics(&no_window, "tasks/health.ics", &tz).is_err());
+        let plain = Item::Task(Task { rrule: None, done_at: vec![], ticks: vec![], ..t }).to_ics(&tz);
+        assert!(Item::from_ics(&plain, "tasks/health.ics", &tz).is_err());
     }
 
     #[test]

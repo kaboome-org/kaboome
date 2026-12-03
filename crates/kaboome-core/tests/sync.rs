@@ -103,7 +103,8 @@ impl Device {
     fn sync_reaching(&mut self, world: &World, now: &str, reach: &[Account]) -> Report {
         assert!(self.vault.review().unwrap().is_empty(), "sync only without pending changes");
         let mut api = world.google();
-        api.unreachable = self.vault.accounts().unwrap().into_iter().map(|a| a.id).filter(|a| !reach.contains(a)).collect();
+        api.unreachable =
+            self.vault.accounts().unwrap().into_iter().map(|a| a.id).filter(|a| !reach.contains(a)).collect();
         let mut report = Report::default();
         let mut s =
             Syncer { vault: &mut self.vault, api: &mut api, provider: &AwsLc, keys: &self.keys, ivs: &self.ivs };
@@ -164,6 +165,9 @@ fn task(uid: &str) -> Item {
         due: None,
         done: false,
         encrypt: true,
+        rrule: None,
+        done_at: vec![],
+        ticks: vec![],
     })
 }
 
@@ -293,6 +297,7 @@ fn invitations_become_merged_blockers_in_the_other_account() {
         link: None,
         editable: true,
         invited: false,
+        ticks: vec![],
         done: vec![],
     }));
     a.sync(&w, NOW);
@@ -382,6 +387,7 @@ fn plaintext_events_get_a_real_copy_and_native_edits_go_back() {
         link: None,
         editable: true,
         invited: false,
+        ticks: vec![],
         done: vec![],
     }));
     w.invite(Account::WORK, "jfmeeting3", "Team sync", "2026-11-03T09:00:00", "2026-11-03T10:00:00");
@@ -613,6 +619,7 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
         link: None,
         editable: true,
         invited: false,
+        ticks: vec![],
         done: vec![],
     }));
     mac.sync(&w, NOW);
@@ -651,7 +658,10 @@ fn accounts_sync_between_devices_and_blockers_reach_every_calendar() {
         );
     }
     assert!(
-        w.google().events(Cal::Primary(acme)).iter().all(|e| e.marker() != Some("blocker") || e.start != ts("2026-11-02T13:00:00")),
+        w.google()
+            .events(Cal::Primary(acme))
+            .iter()
+            .all(|e| e.marker() != Some("blocker") || e.start != ts("2026-11-02T13:00:00")),
         "no blocker for its own event"
     );
 
@@ -694,6 +704,7 @@ fn old_german_layout_is_migrated_without_losing_anything() {
         link: None,
         editable: true,
         invited: false,
+        ticks: vec![],
         done: vec![],
     });
     d.add(local);
@@ -731,7 +742,11 @@ fn old_german_layout_is_migrated_without_losing_anything() {
     fs::write(data.join("tasks/t1.ics"), legacy(&fs::read_to_string(data.join("tasks/t1.ics")).unwrap())).unwrap();
     // An unreviewed edit in a native event must survive.
     let pending = data.join("calendars/beruflich/beruflich-meeting1.ics");
-    fs::write(&pending, fs::read_to_string(&pending).unwrap().replace("SUMMARY:Team sync", "SUMMARY:Team sync (moved)")).unwrap();
+    fs::write(
+        &pending,
+        fs::read_to_string(&pending).unwrap().replace("SUMMARY:Team sync", "SUMMARY:Team sync (moved)"),
+    )
+    .unwrap();
     let state = dir.join(".kaboome");
     fs::write(state.join("dev-token-privat"), "token").unwrap();
     {
@@ -753,9 +768,21 @@ fn old_german_layout_is_migrated_without_losing_anything() {
             }
         }
         for table in ["remote", "owned", "sync_tokens"] {
-            db.execute(&format!("UPDATE {table} SET calendar = 'privat/primary' WHERE calendar = 'private/primary'"), []).unwrap();
-            db.execute(&format!("UPDATE {table} SET calendar = 'beruflich/primary' WHERE calendar = 'work/primary'"), []).unwrap();
-            db.execute(&format!("UPDATE {table} SET calendar = 'privat/kaboome' WHERE calendar = 'private/kaboome'"), []).unwrap();
+            db.execute(
+                &format!("UPDATE {table} SET calendar = 'privat/primary' WHERE calendar = 'private/primary'"),
+                [],
+            )
+            .unwrap();
+            db.execute(
+                &format!("UPDATE {table} SET calendar = 'beruflich/primary' WHERE calendar = 'work/primary'"),
+                [],
+            )
+            .unwrap();
+            db.execute(
+                &format!("UPDATE {table} SET calendar = 'privat/kaboome' WHERE calendar = 'private/kaboome'"),
+                [],
+            )
+            .unwrap();
         }
         db.execute("INSERT INTO meta (key, value) VALUES ('google.email.beruflich', x'61')", []).unwrap();
         db.execute("DELETE FROM meta WHERE key IN ('layout', 'accounts', 'accounts.remote')", []).unwrap();
@@ -904,6 +931,7 @@ fn whatever_kaboome_put_into_a_calendar_goes_once_it_is_over() {
         link: None,
         editable: true,
         invited: false,
+        ticks: vec![],
         done: vec![],
     }));
     w.invite(Account::PRIVATE, "meeting9", "Doctor", "2026-11-02T12:00:00", "2026-11-02T13:00:00");

@@ -14,9 +14,10 @@ fn root() -> PathBuf {
 }
 
 fn find(prefix: &str) -> Option<PathBuf> {
-    std::fs::read_dir(root()).ok()?.filter_map(|e| e.ok().map(|e| e.path())).find(|p| {
-        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(prefix) && n.ends_with(".json"))
-    })
+    std::fs::read_dir(root())
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(prefix) && n.ends_with(".json")))
 }
 
 fn read(p: &Path) -> Vec<u8> {

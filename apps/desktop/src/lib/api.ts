@@ -1,5 +1,6 @@
 // Typed wrappers around the Rust commands (src-tauri/src/main.rs).
 import { invoke } from "@tauri-apps/api/core";
+import { change } from "./changes.svelte";
 
 /** A calendar id (`private`, `work`, …; see `kaboome-core/src/accounts.rs`). */
 export type AccountName = string;
@@ -57,6 +58,34 @@ export interface CalItem {
   status: "" | "planned" | "missed" | "running" | "worked";
   /** Checked off: an event occurrence, or worked time. */
   done: boolean;
+  /** Blocks: the task's checklist progress and the first open line. */
+  lines_done: number;
+  lines_total: number;
+  next_line: string | null;
+}
+
+/** One line of a task's checklist (`- [ ]`, `- [0/8]`, `- [0/6h]` in the notes). */
+export interface ChecklistLine {
+  key: string;
+  label: string;
+  indent: number;
+  kind: "check" | "count" | "time";
+  done: boolean;
+  count: number;
+  target: number;
+  worked_min: number;
+  remaining_min: number;
+  estimate_min: number;
+  /** The `⏰` reminders, in words. */
+  reminders: string[];
+}
+
+export interface Checklist {
+  lines: ChecklistLine[];
+  /** What is wrong with the notes, if anything. */
+  error: string | null;
+  /** What is left on the open time lines, in minutes. */
+  remaining_min: number;
 }
 
 export interface TaskDto {
@@ -79,6 +108,11 @@ export interface TaskDto {
   worked_min: number;
   /** Start of the work going on right now, if any. */
   running_since: string | null;
+  /** RRULE of a recurring task; `earliest`–`due` is the first window. */
+  repeat: string | null;
+  /** What start, finish and check marks act on (the current occurrence of a recurring task). */
+  work_uid: string;
+  checklist: Checklist;
 }
 
 export interface EventDto {
@@ -106,6 +140,8 @@ export interface EventDto {
   invited?: boolean;
   /** Opened from one occurrence of a series: its start (start/end are that occurrence's). */
   occurrence?: string | null;
+  /** The checklist in the notes, for this occurrence (read-only field). */
+  checklist?: Checklist;
 }
 
 export interface Attendee {
@@ -142,6 +178,8 @@ export interface SyncResult {
   calendar_removed: number;
   skipped: string[];
   at_risk: [string, number][];
+  /** Recurring tasks with occurrences that find no free time: name, how many. */
+  no_room: [string, number][];
 }
 
 export interface AgentMessage {
@@ -170,12 +208,12 @@ export const api = {
     invoke<CalItem[]>("calendar", { from: from.toISOString(), to: to.toISOString() }),
   tasks: () => invoke<TaskDto[]>("tasks"),
   saveTask: (task: TaskDto, allowPlaintext: boolean) =>
-    invoke<string>("save_task", { task, allowPlaintext }),
-  deleteTask: (uid: string) => invoke<void>("delete_task", { uid }),
+    change(() => invoke<string>("save_task", { task, allowPlaintext })),
+  deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
   review: () => invoke<ReviewItem[]>("review"),
   approve: (keys: string[], allowPlaintext: boolean) =>
-    invoke<void>("approve", { keys, allowPlaintext }),
-  reject: (keys: string[]) => invoke<void>("reject", { keys }),
+    change(() => invoke<void>("approve", { keys, allowPlaintext })),
+  reject: (keys: string[]) => change(() => invoke<void>("reject", { keys })),
   sync: () => invoke<SyncResult>("sync"),
   agentModels: () => invoke<{ models: string[]; current: string }>("agent_models"),
   agentSetModel: (model: string) => invoke<void>("agent_set_model", { model }),
@@ -188,22 +226,32 @@ export const api = {
     invoke<{ uid: string; kind: "block" | "event" | "task"; start: string; task_uid: string | null } | null>("resolve_ref", { reference }),
   /** `onlyThis`: of a series opened at one occurrence, change just that one. */
   saveEvent: (event: EventDto, allowPlaintext: boolean, onlyThis = false) =>
-    invoke<string>("save_event", { event, allowPlaintext, onlyThis }),
+    change(() => invoke<string>("save_event", { event, allowPlaintext, onlyThis })),
   /** `occurrence`: leave just that occurrence out of its series. */
-  deleteEvent: (uid: string, occurrence: string | null = null) => invoke<void>("delete_event", { uid, occurrence }),
+  deleteEvent: (uid: string, occurrence: string | null = null) => change(() => invoke<void>("delete_event", { uid, occurrence })),
   /** `occurrence`: of a series, move just the occurrence starting there. */
   reschedule: (uid: string, start: Date, end: Date, occurrence: string | null = null) =>
-    invoke<void>("reschedule", { uid, start: start.toISOString(), end: end.toISOString(), occurrence }),
-  startTask: (uid: string) => invoke<void>("start_task", { uid }),
+    change(() => invoke<void>("reschedule", { uid, start: start.toISOString(), end: end.toISOString(), occurrence })),
+  startTask: (uid: string) => change(() => invoke<void>("start_task", { uid })),
   /** Minutes just worked (0: nothing kept). */
-  stopTask: () => invoke<number>("stop_task"),
+  stopTask: () => change(() => invoke<number>("stop_task")),
   /** Minutes really worked on the task in total. */
-  finishTask: (uid: string, block: string | null = null) => invoke<number>("finish_task", { uid, block }),
-  confirmBlock: (uid: string) => invoke<void>("confirm_block", { uid }),
+  finishTask: (uid: string, block: string | null = null) => change(() => invoke<number>("finish_task", { uid, block })),
+  confirmBlock: (uid: string) => change(() => invoke<void>("confirm_block", { uid })),
+  checkEventLine: (uid: string, start: string, key: string, delta: 1 | -1) =>
+    change(() => invoke<void>("check_event_line", { uid, start, key, delta })),
+  setEventLineRemaining: (uid: string, start: string, key: string, minutes: number) =>
+    change(() => invoke<void>("set_event_line_remaining", { uid, start, key, minutes })),
+  setTaskDone: (uid: string, done: boolean) => change(() => invoke<void>("set_task_done", { uid, done })),
+  checkLine: (uid: string, key: string, delta: 1 | -1) => change(() => invoke<void>("check_line", { uid, key, delta })),
+  setLineRemaining: (uid: string, key: string, minutes: number) =>
+    change(() => invoke<void>("set_line_remaining", { uid, key, minutes })),
+  setRemaining: (uid: string, minutes: number) => change(() => invoke<void>("set_remaining", { uid, minutes })),
   setEventDone: (uid: string, start: Date, done: boolean) =>
-    invoke<void>("set_event_done", { uid, start: start.toISOString(), done }),
+    change(() => invoke<void>("set_event_done", { uid, start: start.toISOString(), done })),
   openInEditor: () => invoke<void>("open_in_editor"),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  qrSvg: (text: string) => invoke<string>("qr_svg", { text }),
   setupCreate: () => invoke<string>("setup_create"),
   setupJoin: (code: string) => invoke<void>("setup_join", { code }),
   recoveryCode: () => invoke<string>("recovery_code"),
@@ -257,5 +305,14 @@ export function emptyTask(): TaskDto {
     next_block: null,
     worked_min: 0,
     running_since: null,
+    repeat: null,
+    work_uid: "",
+    checklist: { lines: [], error: null, remaining_min: 0 },
   };
+}
+
+/** The task a block (or a deep link) belongs to: a task, or the series of an occurrence. */
+export function taskOf(tasks: TaskDto[], uid: string | null): TaskDto | undefined {
+  if (!uid) return undefined;
+  return tasks.find((t) => t.uid === uid || t.work_uid === uid || uid.startsWith(t.uid + "~"));
 }

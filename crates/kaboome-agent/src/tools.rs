@@ -5,8 +5,9 @@
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ToSpan};
+use kaboome_core::checklist::{self, EntryKind};
 use kaboome_core::crypto::AwsLc;
-use kaboome_core::model::{Account, BlockStatus, Event, Item, Origin, Task, Transp};
+use kaboome_core::model::{Account, BlockStatus, Event, Item, Origin, Task, Transp, split_occurrence};
 use kaboome_core::schedule::{BusySources, Interval, normalize};
 use kaboome_core::vault::Vault;
 use serde_json::{Value, json};
@@ -25,6 +26,10 @@ pub fn definitions() -> Value {
     let repeat = json!({ "type": "string", "enum": ["none", "daily", "weekdays", "weekly", "monthly"],
                          "description": "Repetition: daily, weekdays (Mon–Fri), weekly, monthly" });
     let prio = json!({ "type": "string", "enum": ["P1", "P2", "P3", "P4", "none"], "description": "P1 = critical … P4 = low" });
+    let lines_param = json!({ "type": "array", "items": { "type": "string" },
+        "description": "Checklist lines. Plain text becomes a check box. Or write the box yourself: \
+'[0/8] Glass of water' (counter), '[0/2h] Draft' (time estimate). Reminders at the end: \
+⏰90m (every 90 min without a check), ⏰18:00 (recurring tasks only), ⏰3@10:00 (counter target), ⏰-2dT09:00 (before the deadline)" });
     json!([
         f(
             "list_calendar",
@@ -34,7 +39,8 @@ pub fn definitions() -> Value {
         ),
         f(
             "list_tasks",
-            "All tasks with effort, priority, deadline and how much of them is scheduled.",
+            "All tasks with effort, priority, deadline, how much is scheduled, repetition, and their checklist \
+(numbered lines with their current state) and other notes.",
             json!({ "include_done": { "type": "boolean" } }),
             &[]
         ),
@@ -47,17 +53,33 @@ pub fn definitions() -> Value {
         ),
         f(
             "propose_new_task",
-            "Proposes a new task. After approval the planner schedules it automatically.",
+            "Proposes a new task. After approval the planner schedules it automatically. \
+With repeat it becomes a recurring task (habit): then earliest and due are required and give the window \
+of the first day (e.g. 2026-11-02T07:00 to 2026-11-02T21:00), repeated by the rule.",
             json!({ "title": { "type": "string" }, "duration_minutes": { "type": "integer" }, "priority": prio,
-                  "due": time, "earliest": time, "account": account, "notes": { "type": "string" } }),
+                  "due": time, "earliest": time, "account": account, "repeat": repeat,
+                  "checklist": lines_param.clone(), "notes": { "type": "string", "description": "Other notes (free text)" } }),
             &["title", "duration_minutes"]
         ),
         f(
             "propose_task_change",
-            "Proposes changes to a task. Only the given fields change. Empty text for due/earliest removes the value.",
-            json!({ "uid": { "type": "string" }, "title": { "type": "string" }, "duration_minutes": { "type": "integer" },
-                  "priority": prio, "due": time, "earliest": time, "notes": { "type": "string" },
+            "Proposes changes to a task. Only the given fields change. Empty text for due/earliest removes the value. \
+To change checklist lines use propose_checklist_change instead of rewriting notes.",
+            json!({ "uid": { "type": "string", "description": "uid of the task (or its exact title)" }, "title": { "type": "string" }, "duration_minutes": { "type": "integer" },
+                  "priority": prio, "due": time, "earliest": time, "repeat": repeat,
+                  "notes": { "type": "string", "description": "Replaces ALL notes including the checklist. Avoid; prefer propose_checklist_change" },
                   "done": { "type": "boolean" } }),
+            &["uid"]
+        ),
+        f(
+            "propose_checklist_change",
+            "Changes the checklist (sub-tasks) in the notes of a task or an own event: add lines, remove or check off lines by their \
+number from list_tasks. Everything else in the notes stays as it is.",
+            json!({ "uid": { "type": "string", "description": "uid of the task (or its exact title)" },
+                  "add": lines_param,
+                  "remove": { "type": "array", "items": { "type": "integer" }, "description": "Line numbers to remove" },
+                  "check": { "type": "array", "items": { "type": "integer" }, "description": "Line numbers to check off (not for recurring tasks)" },
+                  "uncheck": { "type": "array", "items": { "type": "integer" }, "description": "Line numbers to uncheck (not for recurring tasks)" } }),
             &["uid"]
         ),
         f(
@@ -86,6 +108,14 @@ pub fn definitions() -> Value {
 pub struct Outcome {
     pub text: String,
     pub proposed: bool,
+}
+
+/// A reading tool without a `&mut` vault (for the system prompt).
+pub fn execute_read(v: &Vault, name: &str, args: &Value, now: Timestamp) -> Result<String, String> {
+    match name {
+        "list_tasks" => list_tasks(v, args, now),
+        other => Err(format!("{other} is not a reading tool")),
+    }
 }
 
 pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Result<Outcome, String> {
@@ -146,46 +176,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join("\n")
             })
         }
-        "list_tasks" => {
-            let include_done = args["include_done"].as_bool().unwrap_or(false);
-            let items = all_current(v)?;
-            let mut lines = Vec::new();
-            for item in &items {
-                let Item::Task(t) = item else { continue };
-                if t.done && !include_done {
-                    continue;
-                }
-                let mine = || {
-                    items.iter().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).filter(|b| b.task_uid == t.uid)
-                };
-                let worked: SignedDuration = mine()
-                    .filter(|b| b.is_actual())
-                    .map(|b| {
-                        let (s, e) = b.span(now);
-                        e.duration_since(s)
-                    })
-                    .sum();
-                let planned: SignedDuration = mine()
-                    .filter(|b| !b.is_actual() && b.end > now)
-                    .map(|b| b.end.duration_since(b.start.max(now)))
-                    .sum();
-                lines.push(format!(
-                    "{} | {} | {} | effort {} | worked {} | still scheduled {} | deadline {} | from {} | {}{} | uid={}",
-                    t.summary,
-                    prio_label(t.priority),
-                    t.account.as_str(),
-                    mins(t.duration),
-                    mins(worked),
-                    mins(planned),
-                    t.due.map_or("–".into(), |d| local(d, &tz)),
-                    t.earliest.map_or("–".into(), |d| local(d, &tz)),
-                    if t.done { "done" } else { "open" },
-                    if t.description.is_empty() { String::new() } else { format!(" | notes: {}", t.description) },
-                    t.uid
-                ));
-            }
-            read(if lines.is_empty() { "No tasks.".into() } else { lines.join("\n") })
-        }
+        "list_tasks" => read(list_tasks(v, args, now)?),
         "find_free_time" => {
             let (from, to) = range(args, &tz)?;
             let min = SignedDuration::from_mins(args["min_minutes"].as_i64().unwrap_or(30).max(5));
@@ -219,7 +210,10 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 uid: Vault::new_uid(&AwsLc).map_err(|e| e.to_string())?,
                 account: opt_account(v, args)?.unwrap_or(Account::PRIVATE),
                 summary: text(args, "title")?,
-                description: args["notes"].as_str().unwrap_or_default().to_owned(),
+                description: compose_notes(
+                    args["notes"].as_str().unwrap_or_default(),
+                    &string_list(args, "add").into_iter().chain(string_list(args, "checklist")).collect::<Vec<_>>(),
+                ),
                 priority: opt_prio(args)?.unwrap_or(0),
                 duration,
                 min_chunk: SignedDuration::from_mins(30).min(duration),
@@ -228,20 +222,26 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 due: opt_time(args, "due", &tz)?.flatten(),
                 done: false,
                 encrypt: true,
+                rrule: repeat_rule(args)?,
+                done_at: vec![],
+                ticks: vec![],
             };
             let item = Item::Task(t);
+            valid(&item, &tz)?;
             v.propose(&item).map_err(|e| e.to_string())?;
-            proposal(format!(
-                "Proposed: new task “{}” (uid={}). Waiting for approval.",
-                item.summary(),
-                item.uid()
-            ))
+            proposal(format!("Proposed: new task “{}” (uid={}). Waiting for approval.", item.summary(), item.uid()))
         }
         "propose_task_change" => {
-            let uid = text(args, "uid")?;
+            let uid = task_uid(v, &text(args, "uid")?)?;
             let Some(Item::Task(mut t)) = v.current(&uid).map_err(|e| e.to_string())? else {
                 return Err(format!("no task with uid={uid}"));
             };
+            if args["repeat"].is_string() {
+                t.rrule = repeat_rule(args)?;
+                if t.rrule.is_none() {
+                    t.done_at.clear();
+                }
+            }
             if let Some(s) = args["title"].as_str().filter(|s| !s.trim().is_empty()) {
                 t.summary = s.trim().to_owned();
             }
@@ -265,8 +265,58 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 t.done = d;
             }
             let item = Item::Task(t);
+            valid(&item, &tz)?;
             v.propose_update(&item).map_err(|e| e.to_string())?;
             proposal(format!("Proposed: change to “{}”. Waiting for approval.", item.summary()))
+        }
+        "propose_checklist_change" => {
+            let given = text(args, "uid")?;
+            let numbers = |key: &str| -> Vec<usize> {
+                args[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|n| {
+                        n.as_u64().or_else(|| n.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0) as usize
+                    })
+                    .collect()
+            };
+            let edit = checklist::LinesEdit {
+                add: string_list(args, "add"),
+                remove: numbers("remove"),
+                check: numbers("check"),
+                uncheck: numbers("uncheck"),
+            };
+            // An own event by its uid, else a task by uid or title.
+            let event = match v.current(&series_uid(&given)).map_err(|e| e.to_string())? {
+                Some(Item::Event(e)) if e.origin == Origin::Local => Some(e),
+                Some(Item::Event(_)) => return Err("events from Google or Outlook cannot get a checklist here".into()),
+                _ => None,
+            };
+            let item = match event {
+                Some(mut e) => {
+                    e.description = checklist::edit_lines(&e.description, e.rrule.is_some(), &edit)?;
+                    Item::Event(e)
+                }
+                None => {
+                    let uid = task_uid(v, &given)?;
+                    let Some(Item::Task(mut t)) = v.current(&uid).map_err(|e| e.to_string())? else {
+                        return Err(format!("no task with uid={uid}"));
+                    };
+                    t.description = checklist::edit_lines(&t.description, t.is_recurring(), &edit)?;
+                    Item::Task(t)
+                }
+            };
+            valid(&item, &tz)?;
+            v.propose_update(&item).map_err(|e| e.to_string())?;
+            proposal(format!(
+                "Proposed: checklist of “{}”: {} added, {} removed, {} checked, {} unchecked. Waiting for approval.",
+                item.summary(),
+                edit.add.len(),
+                edit.remove.len(),
+                edit.check.len(),
+                edit.uncheck.len()
+            ))
         }
         "propose_new_event" => {
             let start = time(args, "start", &tz)?;
@@ -294,15 +344,12 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 link: None,
                 editable: true,
                 invited: false,
+                ticks: vec![],
                 done: vec![],
             };
             let item = Item::Event(e);
             v.propose(&item).map_err(|e| e.to_string())?;
-            proposal(format!(
-                "Proposed: event “{}” {}. Waiting for approval.",
-                item.summary(),
-                span(start, end, &tz)
-            ))
+            proposal(format!("Proposed: event “{}” {}. Waiting for approval.", item.summary(), span(start, end, &tz)))
         }
         "propose_move_block" => {
             let uid = text(args, "uid")?;
@@ -332,6 +379,72 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
         }
         other => Err(format!("unknown tool {other}")),
     }
+}
+
+fn list_tasks(v: &Vault, args: &Value, now: Timestamp) -> Result<String, String> {
+    let tz = v.tz().clone();
+    let include_done = args["include_done"].as_bool().unwrap_or(false);
+    let items = all_current(v)?;
+    let mut lines = Vec::new();
+    for item in &items {
+        let Item::Task(t) = item else { continue };
+        if t.done && !include_done {
+            continue;
+        }
+        // Blocks of the task, or of the current occurrence of a recurring one.
+        let occurrence = current_occurrence(t, &tz, now);
+        let own = |uid: &str| match (split_occurrence(uid), occurrence) {
+            (Some((series, start)), Some(o)) => series == t.uid && start == o,
+            (None, None) => uid == t.uid,
+            _ => false,
+        };
+        let mine = || {
+            items
+                .iter()
+                .filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None })
+                .filter(|b| own(&b.task_uid))
+        };
+        let worked: SignedDuration = mine()
+            .filter(|b| b.is_actual())
+            .map(|b| {
+                let (s, e) = b.span(now);
+                e.duration_since(s)
+            })
+            .sum();
+        let planned: SignedDuration =
+            mine().filter(|b| !b.is_actual() && b.end > now).map(|b| b.end.duration_since(b.start.max(now))).sum();
+        let when = match (&t.rrule, t.earliest, t.due) {
+            (Some(r), Some(s), Some(d)) => format!(
+                "recurring {} | window {}–{} each time | this time: {}",
+                repeat_label(r),
+                s.to_zoned(tz.clone()).strftime("%H:%M"),
+                d.to_zoned(tz.clone()).strftime("%H:%M"),
+                occurrence.map_or("–".into(), |o| {
+                    let done = t.done_at.binary_search(&o).is_ok();
+                    format!("{}{}", o.to_zoned(tz.clone()).strftime("%Y-%m-%d"), if done { " (done)" } else { "" })
+                })
+            ),
+            _ => format!(
+                "deadline {} | from {}",
+                t.due.map_or("–".into(), |d| local(d, &tz)),
+                t.earliest.map_or("–".into(), |d| local(d, &tz))
+            ),
+        };
+        lines.push(format!(
+            "• {} | {} | {} | effort {} | worked {} | still scheduled {} | {} | {} | uid={}{}",
+            t.summary,
+            prio_label(t.priority),
+            t.account.as_str(),
+            mins(t.duration),
+            mins(worked),
+            mins(planned),
+            when,
+            if t.done { "done" } else { "open" },
+            t.uid,
+            notes_view(t, occurrence)
+        ));
+    }
+    Ok(if lines.is_empty() { "No tasks.".into() } else { lines.join("\n") })
 }
 
 /// Approved state plus pending edits, so the agent sees its own proposals.
@@ -366,7 +479,10 @@ fn text(args: &Value, key: &str) -> Result<String, String> {
 }
 
 fn int(args: &Value, key: &str) -> Result<i64, String> {
-    args[key].as_i64().or_else(|| args[key].as_str().and_then(|s| s.parse().ok())).ok_or_else(|| format!("{key} is missing"))
+    args[key]
+        .as_i64()
+        .or_else(|| args[key].as_str().and_then(|s| s.parse().ok()))
+        .ok_or_else(|| format!("{key} is missing"))
 }
 
 fn time(args: &Value, key: &str, tz: &TimeZone) -> Result<Timestamp, String> {
@@ -424,6 +540,121 @@ fn repeat_rule(args: &Value) -> Result<Option<String>, String> {
         "monthly" => Some("FREQ=MONTHLY".into()),
         other => return Err(format!("Repetition {other}: none, daily, weekdays, weekly or monthly")),
     })
+}
+
+/// The task a UID stands for: occurrences of a recurring task (`<uid>~<start>`,
+/// as blocks name them) mean the recurring task itself.
+fn series_uid(uid: &str) -> String {
+    split_occurrence(uid).map_or(uid, |(series, _)| series).to_owned()
+}
+
+/// A task by UID (also an occurrence's `<uid>~<start>`) or, failing that, by its
+/// title: small models tend to pass the title.
+fn task_uid(v: &Vault, given: &str) -> Result<String, String> {
+    let uid = series_uid(given);
+    let tasks: Vec<Task> =
+        all_current(v)?.into_iter().filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None }).collect();
+    if tasks.iter().any(|t| t.uid == uid) {
+        return Ok(uid);
+    }
+    let want = given.trim().trim_matches(['"', '“', '”', '„']).to_lowercase();
+    let exact: Vec<&Task> = tasks.iter().filter(|t| t.summary.to_lowercase() == want).collect();
+    let like: Vec<&Task> = tasks
+        .iter()
+        .filter(|t| {
+            let s = t.summary.to_lowercase();
+            !want.is_empty() && (s.contains(&want) || want.contains(&s))
+        })
+        .collect();
+    match (exact.as_slice(), like.as_slice()) {
+        ([t], _) | ([], [t]) => Ok(t.uid.clone()),
+        ([], []) => Err(format!("no task with uid or title {given:?}; call list_tasks")),
+        _ => Err(format!(
+            "several tasks match {given:?}: {}; use the uid",
+            like.iter().map(|t| format!("{} (uid={})", t.summary, t.uid)).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// The occurrence of a recurring task that counts now: the open window, else the next.
+fn current_occurrence(t: &Task, tz: &TimeZone, now: Timestamp) -> Option<Timestamp> {
+    let w = t.windows(tz, now - SignedDuration::from_hours(24 * 8), now + SignedDuration::from_hours(24 * 400));
+    w.iter().find(|(s, e)| *s <= now && now < *e).or_else(|| w.iter().find(|(s, _)| *s > now)).map(|(s, _)| *s)
+}
+
+/// The same checks as for a file in the folder, so the model learns about a
+/// mistake now instead of leaving an invalid proposal.
+fn valid(item: &Item, tz: &TimeZone) -> Result<(), String> {
+    Item::from_ics(&item.to_ics(tz), &item.rel_path(), tz).map(drop)
+}
+
+fn string_list(args: &Value, key: &str) -> Vec<String> {
+    match &args[key] {
+        Value::Array(a) => {
+            a.iter().filter_map(|x| x.as_str()).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()
+        }
+        Value::String(s) => s.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect(),
+        _ => vec![],
+    }
+}
+
+/// Free notes followed by checklist lines.
+fn compose_notes(notes: &str, lines: &[String]) -> String {
+    let list: Vec<String> = lines.iter().map(|l| checklist::as_line(l)).collect();
+    match (notes.trim().is_empty(), list.is_empty()) {
+        (_, true) => notes.trim().to_owned(),
+        (true, false) => list.join("\n"),
+        (false, false) => format!("{}\n\n{}", notes.trim(), list.join("\n")),
+    }
+}
+
+/// The notes for the model: numbered checklist lines with their state, then the rest.
+fn notes_view(t: &Task, occurrence: Option<Timestamp>) -> String {
+    if t.description.trim().is_empty() {
+        return String::new();
+    }
+    let entries = match checklist::parse(&t.description) {
+        Ok(e) => e,
+        Err(e) => return format!("\n  notes (checklist invalid: {e}):\n    {}", t.description.replace('\n', "\n    ")),
+    };
+    let raw: Vec<&str> = t.description.lines().collect();
+    let mut out = String::new();
+    if !entries.is_empty() {
+        out.push_str(if t.is_recurring() { "\n  checklist (this time):" } else { "\n  checklist:" });
+        for (n, e) in entries.iter().enumerate() {
+            let s = checklist::state(e, &t.ticks, occurrence);
+            let state = match e.kind {
+                EntryKind::Check { .. } => (if s.done { "[x]" } else { "[ ]" }).to_owned(),
+                EntryKind::Count { target, .. } => format!("[{}/{target}]", s.count),
+                EntryKind::Time { estimate, .. } => format!(
+                    "[{}: {} worked, ~{} left, estimated {}]",
+                    if s.done { "done" } else { "time" },
+                    mins(s.worked),
+                    mins(s.remaining),
+                    mins(estimate)
+                ),
+            };
+            let text = raw[e.line].split_once("] ").map_or(e.label.as_str(), |(_, rest)| rest.trim());
+            out.push_str(&format!("\n    {}. {state} {text}", n + 1));
+        }
+    }
+    let lines: Vec<usize> = entries.iter().map(|e| e.line).collect();
+    let rest: Vec<&str> =
+        raw.iter().enumerate().filter(|(i, l)| !lines.contains(i) && !l.trim().is_empty()).map(|(_, l)| *l).collect();
+    if !rest.is_empty() {
+        out.push_str(&format!("\n  other notes: {}", rest.join(" / ")));
+    }
+    out
+}
+
+fn repeat_label(rule: &str) -> &str {
+    match rule {
+        "FREQ=DAILY" => "daily",
+        "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR" => "on weekdays",
+        "FREQ=WEEKLY" => "weekly",
+        "FREQ=MONTHLY" => "monthly",
+        other => other,
+    }
 }
 
 fn prio_label(p: u8) -> &'static str {

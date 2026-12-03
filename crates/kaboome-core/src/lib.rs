@@ -5,6 +5,7 @@
 pub mod i18n;
 
 pub mod accounts;
+pub mod checklist;
 pub mod crypto;
 pub mod diff;
 pub mod google;
@@ -14,6 +15,7 @@ pub mod merge;
 mod migrate;
 pub mod model;
 pub mod recur;
+pub mod reminders;
 pub mod schedule;
 pub mod sync;
 pub mod vault;

@@ -44,7 +44,15 @@
         "schemes": [
           "kaboome"
         ]
-      }
+      },
+      "mobile": [
+        {
+          "scheme": [
+            "kaboome"
+          ],
+          "appLink": false
+        }
+      ]
     }
   }
 }

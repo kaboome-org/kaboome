@@ -19,6 +19,10 @@ pub fn merge(base: Option<&Item>, local: (&Item, &str), remote: (&Item, &str), t
     let names: BTreeSet<&String> = b.keys().chain(l.keys()).chain(r.keys()).collect();
     let mut comp = Component::new(&inner(winner, tz).name);
     for name in names {
+        if SET_PROPS.contains(&name.as_str()) {
+            comp.props.extend(merge_set(name, b.get(name), l.get(name), r.get(name)));
+            continue;
+        }
         let pick = three_way(b.get(name), l.get(name), r.get(name), local_newer);
         comp.props.extend(pick.into_iter().flatten().cloned());
     }
@@ -29,6 +33,25 @@ pub fn merge(base: Option<&Item>, local: (&Item, &str), remote: (&Item, &str), t
     let mut cal = Component::new("VCALENDAR");
     cal.children.push(comp);
     Item::from_ics(&ics::write(&cal), &path, tz).unwrap_or_else(|_| winner.clone())
+}
+
+/// Comma-separated lists that are sets: what one side added stays, what one
+/// side removed goes. Checked-off occurrences and the checklist log, so a
+/// check mark from each of two devices both survive.
+const SET_PROPS: &[&str] = &["X-KABOOME-DONE", "X-KABOOME-TICKS"];
+
+fn merge_set(name: &str, b: Option<&Vec<Prop>>, l: Option<&Vec<Prop>>, r: Option<&Vec<Prop>>) -> Option<Prop> {
+    let set = |v: Option<&Vec<Prop>>| -> BTreeSet<String> {
+        v.into_iter()
+            .flatten()
+            .flat_map(|p| p.value.split(',').map(|x| x.trim().to_owned()).collect::<Vec<_>>())
+            .filter(|x| !x.is_empty())
+            .collect()
+    };
+    let (b, l, r) = (set(b), set(l), set(r));
+    let merged: Vec<String> =
+        l.union(&r).filter(|x| !(b.contains(*x) && (!l.contains(*x) || !r.contains(*x)))).cloned().collect();
+    (!merged.is_empty()).then(|| Prop::new(name, merged.join(",")))
 }
 
 fn three_way<'a, T: PartialEq>(
@@ -82,6 +105,9 @@ mod tests {
             due: None,
             done: false,
             encrypt: true,
+            rrule: None,
+            done_at: vec![],
+            ticks: vec![],
         }
     }
 
@@ -94,6 +120,21 @@ mod tests {
         let merged = merge(Some(&base), (&local, "1"), (&remote, "2"), &tz);
         let Item::Task(m) = merged else { panic!() };
         assert_eq!((m.priority, m.duration), (1, SignedDuration::from_hours(4)));
+    }
+
+    #[test]
+    fn checklist_ticks_from_both_sides_survive() {
+        use crate::checklist::{Op, Tick};
+        let tz = TimeZone::UTC;
+        let tick = |at: &str| Tick { at: at.parse().unwrap(), occurrence: None, key: "k".into(), op: Op::Add(1) };
+        let base = Task { ticks: vec![tick("2026-12-02T07:00:00Z")], ..task() };
+        let local = Task { ticks: vec![tick("2026-12-02T07:00:00Z"), tick("2026-12-02T08:00:00Z")], ..task() };
+        let remote = Task { ticks: vec![tick("2026-12-02T09:00:00Z")], summary: "renamed".into(), ..task() };
+        let merged = merge(Some(&Item::Task(base)), (&Item::Task(local), "2"), (&Item::Task(remote), "1"), &tz);
+        let Item::Task(m) = merged else { panic!() };
+        // Remote dropped the 07:00 tick (e.g. pruned), both new ones stay.
+        assert_eq!(m.ticks, vec![tick("2026-12-02T08:00:00Z"), tick("2026-12-02T09:00:00Z")]);
+        assert_eq!(m.summary, "renamed");
     }
 
     #[test]

@@ -219,6 +219,8 @@
     if (i.status === "missed" || i.status === "running" || i.status === "worked") parts.push(t(`strip.${i.status}`));
     if (i.done && i.kind === "event") parts.push(t("strip.checked"));
     if (i.task_uid && lateTasks.has(i.task_uid)) parts.push(t("strip.late"));
+    if (i.lines_total > 0) parts.push(t("checklist.progress", { done: i.lines_done, total: i.lines_total }));
+    if (i.next_line && i.status !== "worked") parts.push(t("checklist.next", { line: i.next_line }));
     return parts.join(", ");
   }
 
@@ -332,6 +334,17 @@
     const [s, e] = preview(d);
     if (s.getTime() !== d.s0.getTime() || e.getTime() !== d.e0.getTime()) await onReschedule(d.item, s, e);
   }
+
+  // Touch: once an entry is held (long press), the finger moves it instead of
+  // scrolling the page. Without this the browser starts scrolling, cancels the
+  // gesture (pointercancel) and the move is lost. Needs a non-passive listener.
+  $effect(() => {
+    const hold = (e: TouchEvent) => {
+      if (drag) e.preventDefault();
+    };
+    window.addEventListener("touchmove", hold, { passive: false });
+    return () => window.removeEventListener("touchmove", hold);
+  });
 
   function pointerCancel() {
     mark = null;
@@ -540,6 +553,9 @@
                   </span>
                   {#if p.height >= SHORT_PX}
                     <span class="when" aria-hidden="true">{fmtTime(p.start)} – {fmtTime(p.end)}{p.item.location ? ` · ${p.item.location}` : ""}</span>
+                  {/if}
+                  {#if p.item.kind === "block" && p.item.lines_total > 0 && p.height >= 2 * SHORT_PX}
+                    <span class="when lines" aria-hidden="true">{t("checklist.progress", { done: p.item.lines_done, total: p.item.lines_total })}{p.item.next_line && p.item.status !== "worked" ? ` · ${t("checklist.next", { line: p.item.next_line.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") })}` : ""}</span>
                   {/if}
                   {#if editable(p.item) && p.end <= addDays(startOfDay(day), 1)}
                     <span class="handle" aria-hidden="true"></span>
@@ -770,6 +786,12 @@
     font-size: min(12px, calc(var(--h) - 1px));
     line-height: 1.1;
   }
+  .ev .lines {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
   .ev.short .at {
     font-weight: 400;
     opacity: 0.9;
@@ -929,6 +951,8 @@
     opacity: 0.95;
   }
   .ev.armed {
+    /* A held entry follows the finger; the page does not scroll under it. */
+    touch-action: none;
     z-index: 4;
     box-shadow:
       0 0 0 2px var(--bg),

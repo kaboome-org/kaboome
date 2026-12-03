@@ -224,7 +224,8 @@ pub(crate) fn english_layout(root: &Path, db: &mut Connection, tz: &TimeZone) ->
     type RemoteRow = (String, String, String, String, Option<String>, Option<String>, String);
     let remote: Vec<RemoteRow> = {
         let mut stmt = tx.prepare("SELECT uid, calendar, event_id, etag, path, ics, hlc FROM remote")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?;
+        let rows =
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?;
         rows.collect::<std::result::Result<_, _>>()?
     };
     tx.execute("DELETE FROM remote", [])?;
@@ -251,7 +252,10 @@ pub(crate) fn english_layout(root: &Path, db: &mut Connection, tz: &TimeZone) ->
         for key in keys {
             let new = modern_key(&key);
             if new != key {
-                tx.execute(&format!("UPDATE OR REPLACE {table} SET calendar = ?1 WHERE calendar = ?2"), params![new, key])?;
+                tx.execute(
+                    &format!("UPDATE OR REPLACE {table} SET calendar = ?1 WHERE calendar = ?2"),
+                    params![new, key],
+                )?;
             }
         }
     }

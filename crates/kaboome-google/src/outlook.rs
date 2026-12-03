@@ -29,8 +29,8 @@ use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use kaboome_core::google::{ApiError, Cal, CalendarApi, CalendarChoice, Page, RemoteEvent};
-use kaboome_core::model::{Account, Attendee};
 use kaboome_core::i18n::account_name;
+use kaboome_core::model::{Account, Attendee};
 use kaboome_core::t;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -442,7 +442,11 @@ impl OutlookCalendar {
             (Cal::Primary(_), None) => format!("{GRAPH}/me/calendarView/delta"),
             _ => format!("{}/calendarView/delta", self.cal_base(cal)?),
         };
-        Ok(format!("{base}?startDateTime={}&endDateTime={}", url_encode(&start.to_string()), url_encode(&end.to_string())))
+        Ok(format!(
+            "{base}?startDateTime={}&endDateTime={}",
+            url_encode(&start.to_string()),
+            url_encode(&end.to_string())
+        ))
     }
 
     fn event_url(gid: &str) -> String {
@@ -456,13 +460,12 @@ impl OutlookCalendar {
 
     fn token(&mut self) -> Result<String, ApiError> {
         if self.access.as_ref().is_none_or(|a| a.expires <= Instant::now()) {
-            let (access, rotated) = msoauth::refresh(&self.agent, &self.client, &self.refresh_token)
-                .map_err(|e| {
-                    if e.is_expired() {
-                        crate::oauth::note_expired(&self.token_path);
-                    }
-                    other(format!("{}: {e}", account_name(self.account)))
-                })?;
+            let (access, rotated) = msoauth::refresh(&self.agent, &self.client, &self.refresh_token).map_err(|e| {
+                if e.is_expired() {
+                    crate::oauth::note_expired(&self.token_path);
+                }
+                other(format!("{}: {e}", account_name(self.account)))
+            })?;
             if let Some(new) = rotated {
                 write_private(&self.token_path, new.as_bytes())
                     .map_err(|e| other(format!("{}: {e}", self.token_path.display())))?;
@@ -474,7 +477,13 @@ impl OutlookCalendar {
     }
 
     /// One Graph call with retries for throttling and a token refresh on 401.
-    fn call(&mut self, method: Method, url: &str, if_match: Option<&str>, body: Option<&Value>) -> Result<Value, ApiError> {
+    fn call(
+        &mut self,
+        method: Method,
+        url: &str,
+        if_match: Option<&str>,
+        body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
         if !url.starts_with(GRAPH_ORIGIN) {
             return Err(other("refusing to send the Microsoft token outside graph.microsoft.com"));
         }
@@ -592,10 +601,8 @@ impl OutlookCalendar {
         ev.location = s(&v["location"]["displayName"]);
         ev.all_day = all_day;
         ev.busy = v["showAs"].as_str() != Some("free");
-        ev.organizer = v["organizer"]["emailAddress"]["address"]
-            .as_str()
-            .filter(|a| !a.is_empty())
-            .map(|a| format!("mailto:{a}"));
+        ev.organizer =
+            v["organizer"]["emailAddress"]["address"].as_str().filter(|a| !a.is_empty()).map(|a| format!("mailto:{a}"));
         ev.attendees = v["attendees"]
             .as_array()
             .into_iter()
@@ -761,7 +768,8 @@ impl OutlookCalendar {
         for gid in order {
             let item = &latest[&gid];
             // A removed series takes its known occurrences along.
-            if item.get("@removed").is_some() || (is_series_master(item) && item["isCancelled"].as_bool() == Some(true)) {
+            if item.get("@removed").is_some() || (is_series_master(item) && item["isCancelled"].as_bool() == Some(true))
+            {
                 let occurrences: Vec<String> =
                     self.state.series.iter().filter(|(_, m)| **m == gid).map(|(o, _)| o.clone()).collect();
                 for occ in occurrences {
@@ -855,7 +863,8 @@ impl OutlookCalendar {
                 Err(e) => return Err(e),
             }
         }
-        let filter = format!("singleValueExtendedProperties/Any(ep: ep/id eq '{}' and ep/value eq '{kbid}')", prop(P_KBID));
+        let filter =
+            format!("singleValueExtendedProperties/Any(ep: ep/id eq '{}' and ep/value eq '{kbid}')", prop(P_KBID));
         let url = format!("{}/events?$filter={}&$expand={expand}&$top=5", self.cal_base(cal)?, url_encode(&filter));
         let v = self.call(Method::Get, &url, None, None)?;
         let found = v["value"].as_array().and_then(|a| a.first()).cloned();
@@ -1097,14 +1106,24 @@ impl CalendarApi for OutlookCalendar {
     /// `POST /me/events/{id}/decline`. The organizer gets the answer (Graph has
     /// no other way to let them know); Outlook then removes the event from the
     /// calendar, so the next delta reports it as deleted.
+    ///
+    /// Some invitations ask for no answer (webinars, large mailings): Graph then
+    /// refuses to decline ("the meeting organizer hasn't requested a response").
+    /// There is nobody to tell, so the event is just removed from the calendar.
     fn decline(&mut self, cal: Cal, id: &str, _if_match: &str) -> Result<(), ApiError> {
         if is_own_id(id) {
             return Err(ApiError::Other(t!("api.notInvited")));
         }
         let gid = graph_id(id).ok_or(ApiError::NotFound)?;
         let url = format!("{}/decline", Self::event_url(&gid));
-        match self.call(Method::Post, &url, None, Some(&json!({ "sendResponse": true }))) {
-            Ok(_) | Err(ApiError::NotFound) => {
+        let declined = match self.call(Method::Post, &url, None, Some(&json!({ "sendResponse": true }))) {
+            Err(ApiError::Other(m)) if no_response_requested(&m) => {
+                self.call(Method::Delete, &Self::event_url(&gid), None, None).map(drop)
+            }
+            other => other.map(drop),
+        };
+        match declined {
+            Ok(()) | Err(ApiError::NotFound) => {
                 self.state.forget(cal, &gid);
                 self.save_state()
             }
@@ -1113,9 +1132,22 @@ impl CalendarApi for OutlookCalendar {
     }
 }
 
+/// Graph's answer when an invitation asks for no response and cannot be declined.
+fn no_response_requested(message: &str) -> bool {
+    message.to_ascii_lowercase().contains("requested a response")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invitations_without_requested_response_are_recognised() {
+        assert!(no_response_requested(
+            "Microsoft Graph 400: ErrorInvalidRequest: Your request can't be completed. The meeting organizer hasn't requested a response."
+        ));
+        assert!(!no_response_requested("Microsoft Graph 400: ErrorInvalidRequest: something else"));
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -1209,7 +1241,10 @@ mod tests {
         });
         let ev = g.parse_event(&v, &Props::default()).unwrap();
         assert_eq!(graph_id(&ev.id).as_deref(), Some(GID));
-        assert_eq!((ev.summary.as_str(), ev.description.as_str(), ev.location.as_str()), ("Team sync", "Agenda", "Room 4.12"));
+        assert_eq!(
+            (ev.summary.as_str(), ev.description.as_str(), ev.location.as_str()),
+            ("Team sync", "Agenda", "Room 4.12")
+        );
         assert_eq!(ev.start, "2026-11-04T09:00:00Z".parse::<Timestamp>().unwrap());
         assert!(ev.busy, "tentative counts as busy");
         assert!(!ev.editable);
@@ -1223,7 +1258,10 @@ mod tests {
         assert_eq!(ev.link.as_deref(), Some("https://outlook.office365.com/owa/?itemid=x"));
         assert_eq!(ev.updated, "2026-11-01T08:00:00.1234567Z".parse::<Timestamp>().unwrap());
         let a = &ev.attendees;
-        assert_eq!((a[0].status.as_str(), a[1].status.as_str(), a[2].status.as_str()), ("ACCEPTED", "TENTATIVE", "NEEDS-ACTION"));
+        assert_eq!(
+            (a[0].status.as_str(), a[1].status.as_str(), a[2].status.as_str()),
+            ("ACCEPTED", "TENTATIVE", "NEEDS-ACTION")
+        );
         assert!(a[1].optional && !a[1].resource && a[2].resource);
         assert_eq!(a[1].name, "Jane Doe");
 
@@ -1265,7 +1303,10 @@ mod tests {
     #[test]
     fn the_property_listing_does_not_restrict_fields() {
         // With `$select=id`, Graph leaves the expanded extended properties out.
-        let url = props_listing_url("https://graph.microsoft.com/v1.0/me", window(Cal::Primary(Account::WORK), Timestamp::now()));
+        let url = props_listing_url(
+            "https://graph.microsoft.com/v1.0/me",
+            window(Cal::Primary(Account::WORK), Timestamp::now()),
+        );
         assert!(!url.contains("select"), "{url}");
         assert!(url.contains("expand=singleValueExtendedProperties"), "{url}");
     }
@@ -1281,7 +1322,8 @@ mod tests {
         own_json.as_object_mut().unwrap().remove("singleValueExtendedProperties");
 
         // Earlier versions: the lookup came back without properties, so "native".
-        let evs = g.absorb(cal, vec![own_json.clone()], &[("OWN1".to_owned(), Props::default())].into(), false).unwrap();
+        let evs =
+            g.absorb(cal, vec![own_json.clone()], &[("OWN1".to_owned(), Props::default())].into(), false).unwrap();
         assert_eq!(evs[0].id, "M_OWN1");
 
         // The next full listing exposes it as Kaboome's again and withdraws the native copy.
@@ -1306,20 +1348,28 @@ mod tests {
             "location": { "displayName": "Room 1" }, "recurrence": { "range": { "type": "noEnd" } },
             "start": when("2026-11-02T08:00:00"), "end": when("2026-11-02T08:15:00") });
         // What delta sends for an occurrence: nothing but times and the master's ID.
-        let occ = |id: &str, day: u8| json!({ "id": id, "type": "occurrence", "seriesMasterId": "MASTER",
+        let occ = |id: &str, day: u8| {
+            json!({ "id": id, "type": "occurrence", "seriesMasterId": "MASTER",
             "@odata.etag": format!("W/\"{id}\""),
-            "start": when(&format!("2026-11-{day:02}T08:00:00")), "end": when(&format!("2026-11-{day:02}T08:15:00")) });
+            "start": when(&format!("2026-11-{day:02}T08:00:00")), "end": when(&format!("2026-11-{day:02}T08:15:00")) })
+        };
         let items = g.resolve_series(vec![master.clone(), occ("OCC1", 3), occ("OCC2", 4)]).unwrap();
         assert!(g.needs_props(cal, &items, false).is_empty(), "series need no property query");
         let evs = g.absorb(cal, items, &BTreeMap::new(), false).unwrap();
         let got: Vec<(&str, &str, &str)> =
             evs.iter().map(|e| (e.id.as_str(), e.summary.as_str(), e.location.as_str())).collect();
-        assert_eq!(got, [("M_OCC1", "Daily", "Room 1"), ("M_OCC2", "Daily", "Room 1")], "the master itself is not an event");
+        assert_eq!(
+            got,
+            [("M_OCC1", "Daily", "Room 1"), ("M_OCC2", "Daily", "Room 1")],
+            "the master itself is not an event"
+        );
         assert_eq!(evs[0].start, "2026-11-03T08:00:00Z".parse().unwrap());
         assert!(!evs[0].editable && evs[0].busy);
 
         // The series is deleted; Graph reports only the master.
-        let evs = g.absorb(cal, vec![json!({ "id": "MASTER", "@removed": { "reason": "deleted" } })], &BTreeMap::new(), true).unwrap();
+        let evs = g
+            .absorb(cal, vec![json!({ "id": "MASTER", "@removed": { "reason": "deleted" } })], &BTreeMap::new(), true)
+            .unwrap();
         let mut gone: Vec<(&str, bool)> = evs.iter().map(|e| (e.id.as_str(), e.cancelled)).collect();
         gone.sort();
         assert_eq!(gone, [("M_MASTER", true), ("M_OCC1", true), ("M_OCC2", true)]);
