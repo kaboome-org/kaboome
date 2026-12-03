@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; script-src 'sha256-42Gzd7+OUjQPeJJ1WVXPRmWYq0R4E/QZL6wcaI3wSDI='; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; script-src 'sha256-PlUTlHu391JM0JJCRFD/1hA56K85hA5df9yAbhsEYc8='; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Open Kaboome</title>
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
@@ -49,6 +49,11 @@
   document.title = document.getElementById("title-" + lang).textContent;
   if (!ok) return;
   var url = "kaboome://open/" + ref;
+  // Android hands intent: links to apps more reliably than custom schemes
+  // (Chrome, the Google Calendar app's in-app browser).
+  if (/Android/i.test(navigator.userAgent)) {
+    url = "intent://open/" + ref + "#Intent;scheme=kaboome;package=dev.kaboome.desktop;end";
+  }
   document.getElementById("open-" + lang).href = url;
   window.location.href = url;
 })();</script>
