@@ -13,11 +13,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
-jiff = "0.2.38"
+jiff = "1.0.3"
 kaboome-agent = { version = "0.1.0", path = "../../../crates/kaboome-agent" }
 kaboome-core = { version = "0.1.0", path = "../../../crates/kaboome-core" }
 kaboome-google = { version = "0.1.0", path = "../../../crates/kaboome-google" }
-qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2.12.5", features = [] }

@@ -7,7 +7,7 @@ repository.workspace = true
 
 [dependencies]
 data-encoding = "2.11.1"
-jiff = "0.2.38"
+jiff = "1.0.3"
 kaboome-core = { version = "0.1.0", path = "../kaboome-core" }
 rustls = "0.23.46"
 serde = { version = "1.0.229", features = ["derive"] }
