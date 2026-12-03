@@ -9,7 +9,7 @@ repository.workspace = true
 aws-lc-rs = "1.19.0"
 ciborium = "0.2.2"
 data-encoding = "2.11.1"
-jiff = { version = "0.2.38", features = ["serde"] }
-rusqlite = { version = "0.41.1", features = ["bundled"] }
+jiff = { version = "1.0.3", features = ["serde"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 zeroize = "1.9.1"

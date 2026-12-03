@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
-jiff = "0.2.38"
+jiff = "1.0.3"
 kaboome-agent = { version = "0.1.0", path = "../../../crates/kaboome-agent" }
 kaboome-core = { version = "0.1.0", path = "../../../crates/kaboome-core" }
 kaboome-google = { version = "0.1.0", path = "../../../crates/kaboome-google" }
