@@ -1,9 +1,10 @@
 //! Builds the OAuth clients into the app:
 //! - Google: `$KABOOME_GOOGLE_CLIENT`, else the `client_secret_*.json` in the
-//!   repository root. Without one, the app asks for `kb google setup`.
+//!   repository root. Without one, the app asks for the file at the first sign-in
+//!   (or finds it in the Kaboome folder or next to the program, see `client_dirs`).
 //! - Microsoft (Outlook): `$KABOOME_OUTLOOK_CLIENT` (a file, or just the client
 //!   ID), else an `outlook_client*.json` (`{"client_id": …, "tenant": …}`) in the
-//!   repository root. Without one, Outlook calendars cannot sign in.
+//!   repository root. Without one, the app asks for the file like for Google.
 
 use std::path::{Path, PathBuf};
 

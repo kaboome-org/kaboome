@@ -28,6 +28,8 @@ export interface Status {
   backend: string;
   accounts: AccountInfo[];
   pending: number;
+  /** Whether sign-in has an OAuth client file, per provider. */
+  clients: Record<Provider, boolean>;
 }
 
 export interface CalendarChoice {
@@ -251,6 +253,7 @@ export const api = {
     change(() => invoke<void>("set_event_done", { uid, start: start.toISOString(), done })),
   openInEditor: () => invoke<void>("open_in_editor"),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  importClient: (provider: Provider, json: string) => invoke<void>("import_client", { provider, json }),
   qrSvg: (text: string) => invoke<string>("qr_svg", { text }),
   setupCreate: () => invoke<string>("setup_create"),
   setupJoin: (code: string) => invoke<void>("setup_join", { code }),

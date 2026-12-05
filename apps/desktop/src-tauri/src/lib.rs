@@ -54,7 +54,7 @@ fn vault_dir(app: &tauri::AppHandle) -> PathBuf {
 }
 
 /// The folder the app works on: `$KABOOME_DIR` (remembered for later starts, e.g.
-/// via a deep link), else the remembered one, else `~/Kaboome`.
+/// via a deep link), else the remembered one, else `~/Kaboome` (see `default_vault_dir`).
 #[cfg(desktop)]
 fn vault_dir(app: &tauri::AppHandle) -> PathBuf {
     let remembered = app.path().app_config_dir().ok().map(|d| d.join("vault-dir"));
@@ -68,7 +68,46 @@ fn vault_dir(app: &tauri::AppHandle) -> PathBuf {
     remembered
         .and_then(|f| std::fs::read_to_string(f).ok())
         .map(|s| PathBuf::from(s.trim()))
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Kaboome"))
+        .unwrap_or_else(|| default_vault_dir(app))
+}
+
+/// `$HOME/Kaboome`. On Windows `HOME` is usually not set, so the user's profile
+/// folder comes from the system (`C:\Users\<name>\Kaboome`).
+#[cfg(desktop)]
+fn default_vault_dir(app: &tauri::AppHandle) -> PathBuf {
+    // `HOME` first: where it is set, the folder stays where earlier versions put it.
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(|| app.path().home_dir().ok())
+        .unwrap_or_default()
+        .join("Kaboome")
+}
+
+/// Earlier versions built the default folder from `HOME` alone. Where that is
+/// not set (Windows), the folder ended up as a relative `Kaboome`, i.e. inside
+/// the working directory: usually the install folder, which an uninstall may
+/// remove. Moves such a folder to the new default once; if moving fails, the
+/// app keeps using it where it is.
+#[cfg(desktop)]
+fn move_legacy_vault(app: &tauri::AppHandle) {
+    if std::env::var_os("HOME").is_some() || std::env::var_os("KABOOME_DIR").is_some() {
+        return;
+    }
+    let Ok(config) = app.path().app_config_dir() else { return };
+    let remembered = config.join("vault-dir");
+    let target = default_vault_dir(app);
+    if remembered.exists() || target.exists() || !target.is_absolute() {
+        return;
+    }
+    let candidates = [
+        std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("Kaboome"))),
+        std::env::current_dir().ok().map(|d| d.join("Kaboome")),
+    ];
+    let Some(old) = candidates.into_iter().flatten().find(|d| d.join(".kaboome").is_dir()) else { return };
+    if std::fs::rename(&old, &target).is_err() {
+        let _ = std::fs::create_dir_all(&config);
+        let _ = std::fs::write(&remembered, old.to_string_lossy().as_bytes());
+    }
 }
 
 /// Like `with_vault`, but waits for a running sync instead of giving up: for
@@ -96,6 +135,14 @@ struct Status {
     backend: String,
     accounts: Vec<AccountStatus>,
     pending: usize,
+    /// Whether sign-in has an OAuth client, per provider.
+    clients: Clients,
+}
+
+#[derive(Serialize, Default)]
+struct Clients {
+    google: bool,
+    outlook: bool,
 }
 
 #[derive(Serialize)]
@@ -131,6 +178,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                     backend: String::new(),
                     accounts: vec![],
                     pending: 0,
+                    clients: Clients::default(),
                 });
             }
         }
@@ -174,6 +222,10 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
         backend: backend.into(),
         accounts,
         pending: v.review().map_err(err)?.len(),
+        clients: Clients {
+            google: kaboome_google::device::has_client(v, Provider::Google),
+            outlook: kaboome_google::device::has_client(v, Provider::Outlook),
+        },
     })
 }
 
@@ -333,6 +385,26 @@ async fn set_calendar(
 
 fn provider_of(s: &str) -> Res<Provider> {
     Provider::parse(s).ok_or_else(|| t!("app.unknownProvider"))
+}
+
+/// Besides the Kaboome folder, client files (`client_secret_….json`,
+/// `outlook_client.json`) are found next to the program (on Windows the
+/// install folder, which also holds `OAUTH-SETUP.txt`) and in the app's
+/// config folder.
+fn client_dirs(app: &tauri::AppHandle) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(desktop)]
+    dirs.extend(std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)));
+    dirs.extend(app.path().app_config_dir().ok());
+    dirs
+}
+
+/// A client file the user picked in the app (Google `client_secret_….json` or
+/// Microsoft `{"client_id": …}`): checked and kept in the Kaboome folder.
+#[tauri::command(async)]
+fn import_client(state: State<AppState>, provider: String, json: String) -> Res<()> {
+    let provider = provider_of(&provider)?;
+    with_vault_wait(&state, |v| kaboome_google::device::import_client(v, provider, &json).map_err(err))
 }
 
 /// A new Kaboome calendar (not signed in yet). Returns its id.
@@ -1344,6 +1416,9 @@ pub fn run() {
         .manage(AppState { vault: Arc::new(Mutex::new(None)), pending_ref: Mutex::new(None) })
         .setup(|app| {
             let handle = app.handle().clone();
+            #[cfg(desktop)]
+            move_legacy_vault(&handle);
+            kaboome_google::device::set_client_dirs(client_dirs(&handle));
             if let Ok(Some(urls)) = app.deep_link().get_current() {
                 handle_links(&handle, urls);
             }
@@ -1394,6 +1469,7 @@ pub fn run() {
             setup_join,
             recovery_code,
             login,
+            import_client,
             logout,
             calendars,
             set_calendar,

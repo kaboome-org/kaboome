@@ -448,8 +448,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("device.unknownConfig", "unknown Google configuration {cfg}", "unbekannte Google-Konfiguration {cfg}"),
     (
         "device.noClient",
-        "run kb google setup <client-file> first (or KABOOME_GOOGLE_CLIENT=<file>)",
-        "erst kb google setup <client-datei> (oder KABOOME_GOOGLE_CLIENT=<datei>)",
+        "No Google client found. Put the client_secret_….json of your Google Cloud project into one of these folders: {dirs} (guide: docs/GOOGLE_SETUP.md; CLI: kb google setup <client-file>)",
+        "Kein Google-Client gefunden. Lege die client_secret_….json deines Google-Cloud-Projekts in einen dieser Ordner: {dirs} (Anleitung: docs/GOOGLE_SETUP.md; CLI: kb google setup <client-datei>)",
     ),
     (
         "device.privatNotSignedIn",
@@ -463,8 +463,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     (
         "device.noOutlookClient",
-        "This build has no Microsoft app registration (KABOOME_OUTLOOK_CLIENT=<client id or file>)",
-        "Dieser Build hat keine Microsoft-App-Registrierung (KABOOME_OUTLOOK_CLIENT=<Client-ID oder Datei>)",
+        "No Microsoft app registration found. Put an outlook_client.json ({\"client_id\": \"…\"}) into one of these folders: {dirs} (guide: docs/OUTLOOK_SETUP.md; CLI: KABOOME_OUTLOOK_CLIENT=<client id or file>)",
+        "Keine Microsoft-App-Registrierung gefunden. Lege eine outlook_client.json ({\"client_id\": \"…\"}) in einen dieser Ordner: {dirs} (Anleitung: docs/OUTLOOK_SETUP.md; CLI: KABOOME_OUTLOOK_CLIENT=<Client-ID oder Datei>)",
     ),
     (
         "device.pendingReview",

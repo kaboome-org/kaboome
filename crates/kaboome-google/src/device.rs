@@ -63,6 +63,9 @@ pub fn write_secret(path: &Path, secret: &str) -> Res<()> {
 static BUILTIN_CLIENT: OnceLock<&'static str> = OnceLock::new();
 /// The Microsoft app registration built into an app (`{"client_id": …}`).
 static BUILTIN_OUTLOOK: OnceLock<&'static str> = OnceLock::new();
+/// Further folders to look for client files in (set by the app: e.g. the
+/// folder it is installed in), after the Kaboome folder itself.
+static CLIENT_DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
 pub fn set_builtin_client(json: &'static str) {
     let _ = BUILTIN_CLIENT.set(json);
@@ -74,10 +77,59 @@ pub fn set_builtin_outlook_client(json: &'static str) {
     }
 }
 
+pub fn set_client_dirs(dirs: Vec<PathBuf>) {
+    let _ = CLIENT_DIRS.set(dirs);
+}
+
+/// File names of a Google client file (as downloaded from the Cloud Console).
+const GOOGLE_PREFIXES: &[&str] = &["client_secret", "google_client"];
+/// File names of a Microsoft app registration file.
+const OUTLOOK_PREFIXES: &[&str] = &["outlook_client"];
+
+/// Where client files are looked for, in this order: `.kaboome/` (where the
+/// app puts an imported file), the Kaboome folder, then the app's folders.
+pub fn client_dirs(v: &Vault) -> Vec<PathBuf> {
+    let state = v.state_dir();
+    let mut dirs = vec![state.clone()];
+    dirs.extend(state.parent().map(Path::to_path_buf));
+    for d in CLIENT_DIRS.get().into_iter().flatten() {
+        if !dirs.contains(d) {
+            dirs.push(d.clone());
+        }
+    }
+    dirs
+}
+
+/// The first `<prefix>….json` in the client folders (sorted by name, so the
+/// choice does not depend on the file system).
+fn find_client_file(v: &Vault, prefixes: &[&str]) -> Option<PathBuf> {
+    client_dirs(v).into_iter().find_map(|dir| {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .ok()?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        let n = n.to_ascii_lowercase();
+                        n.ends_with(".json") && prefixes.iter().any(|pre| n.starts_with(pre))
+                    })
+            })
+            .collect();
+        found.sort();
+        found.into_iter().next()
+    })
+}
+
+fn dirs_list(v: &Vault) -> String {
+    client_dirs(v).iter().skip(1).map(|d| d.display().to_string()).collect::<Vec<_>>().join(" | ")
+}
+
 /// Marks a folder that uses the built-in client.
 pub const BUILTIN: &str = "oauth:builtin";
 
-/// The Google OAuth client: the file from `kb google setup`, else the built-in one.
+/// The Google OAuth client: the file from `kb google setup`, else a
+/// `client_secret_….json` in the client folders, else the built-in one, else
+/// `$KABOOME_GOOGLE_CLIENT`.
 pub fn client(v: &Vault) -> Res<Client> {
     let cfg = v.meta("google")?.map(String::from_utf8).transpose()?;
     match cfg.as_deref() {
@@ -86,26 +138,35 @@ pub fn client(v: &Vault) -> Res<Client> {
             let path = c.strip_prefix("oauth:").ok_or_else(|| t!("device.unknownConfig", cfg = format!("{c:?}")))?;
             Ok(Client::load(Path::new(path))?)
         }
-        _ => match (BUILTIN_CLIENT.get(), std::env::var_os("KABOOME_GOOGLE_CLIENT")) {
-            (Some(json), _) if !json.trim().is_empty() => Ok(Client::from_json(json)?),
-            // The CLI has no client built in; it can be pointed at the same file.
-            (_, Some(path)) => Ok(Client::load(Path::new(&path))?),
-            _ => Err(t!("device.noClient").into()),
-        },
+        _ => {
+            if let Some(path) = find_client_file(v, GOOGLE_PREFIXES) {
+                return Ok(Client::load(&path)?);
+            }
+            match (BUILTIN_CLIENT.get(), std::env::var_os("KABOOME_GOOGLE_CLIENT")) {
+                (Some(json), _) if !json.trim().is_empty() => Ok(Client::from_json(json)?),
+                // The CLI has no client built in; it can be pointed at the same file.
+                (_, Some(path)) => Ok(Client::load(Path::new(&path))?),
+                _ => Err(t!("device.noClient", dirs = dirs_list(v)).into()),
+            }
+        }
     }
 }
 
-/// The Microsoft app registration: built in, else `$KABOOME_OUTLOOK_CLIENT` (a
-/// JSON file `{"client_id": …, "tenant": …}` or just the client ID).
+/// The Microsoft app registration: an `outlook_client….json` in the client
+/// folders, else the built-in one, else `$KABOOME_OUTLOOK_CLIENT` (a JSON file
+/// `{"client_id": …, "tenant": …}` or just the client ID).
 pub fn outlook_client(v: &Vault) -> Res<MsClient> {
     if v.meta("google")?.is_some_and(|c| c.starts_with(b"mock:")) {
         return Err(t!("device.mockNoLogin").into());
+    }
+    if let Some(path) = find_client_file(v, OUTLOOK_PREFIXES) {
+        return Ok(MsClient::from_json(&std::fs::read_to_string(path)?)?);
     }
     if let Some(json) = BUILTIN_OUTLOOK.get() {
         return Ok(MsClient::from_json(json)?);
     }
     let Some(cfg) = std::env::var_os("KABOOME_OUTLOOK_CLIENT") else {
-        return Err(t!("device.noOutlookClient").into());
+        return Err(t!("device.noOutlookClient", dirs = dirs_list(v)).into());
     };
     let cfg = cfg.to_string_lossy().into_owned();
     let path = Path::new(&cfg);
@@ -113,6 +174,31 @@ pub fn outlook_client(v: &Vault) -> Res<MsClient> {
         return Ok(MsClient::from_json(&std::fs::read_to_string(path)?)?);
     }
     Ok(MsClient::from_json(&serde_json::json!({ "client_id": cfg.trim() }).to_string())?)
+}
+
+/// Whether sign-in with this provider has a client to use.
+pub fn has_client(v: &Vault, p: Provider) -> bool {
+    match p {
+        Provider::Google => client(v).is_ok(),
+        Provider::Outlook => outlook_client(v).is_ok(),
+    }
+}
+
+/// Takes a client file the user picked in the app: checks it and keeps a copy
+/// in `.kaboome/`, where `client` and `outlook_client` find it first.
+pub fn import_client(v: &Vault, p: Provider, json: &str) -> Res<()> {
+    let name = match p {
+        Provider::Google => {
+            Client::from_json(json)?;
+            "client_secret_imported.json"
+        }
+        Provider::Outlook => {
+            MsClient::from_json(json)?;
+            "outlook_client_imported.json"
+        }
+    };
+    std::fs::create_dir_all(v.state_dir())?;
+    write_secret(&v.state_dir().join(name), json)
 }
 
 /// A new folder with a new key. Returns the recovery code, to be shown once.
@@ -515,4 +601,49 @@ fn clean_up_removed(v: &mut Vault) -> Res<Vec<String>> {
         }
     }
     Ok(warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GUID: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+    const GOOGLE: &str = r#"{"installed": {"client_id": "id.apps.googleusercontent.com", "client_secret": "s",
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}}"#;
+
+    fn vault(name: &str) -> (PathBuf, Vault) {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("kaboome-device-{name}-{}-{nanos}", std::process::id()));
+        let v = Vault::init(&dir).unwrap();
+        v.set_meta("google", BUILTIN.as_bytes()).unwrap();
+        (dir, v)
+    }
+
+    #[test]
+    fn client_files_in_the_folder_are_found() {
+        let (dir, v) = vault("found");
+        if std::env::var_os("KABOOME_GOOGLE_CLIENT").is_none() {
+            let e = client(&v).unwrap_err().to_string();
+            assert!(e.contains(&dir.display().to_string()), "names the folder: {e}");
+        }
+        std::fs::write(dir.join("client_secret_123.apps.googleusercontent.com.json"), GOOGLE).unwrap();
+        std::fs::write(dir.join("outlook_client.json"), format!(r#"{{"client_id": "{GUID}"}}"#)).unwrap();
+        assert_eq!(client(&v).unwrap().client_id, "id.apps.googleusercontent.com");
+        assert_eq!(outlook_client(&v).unwrap().client_id, GUID);
+        assert!(has_client(&v, Provider::Google) && has_client(&v, Provider::Outlook));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn imported_files_are_checked_and_kept() {
+        let (dir, v) = vault("import");
+        assert!(import_client(&v, Provider::Google, r#"{"client_id": "x"}"#).is_err());
+        assert!(import_client(&v, Provider::Outlook, r#"{"client_id": "not-a-guid"}"#).is_err());
+        import_client(&v, Provider::Google, GOOGLE).unwrap();
+        import_client(&v, Provider::Outlook, &format!(r#"{{"client_id": "{GUID}"}}"#)).unwrap();
+        assert!(v.state_dir().join("client_secret_imported.json").is_file());
+        assert_eq!(client(&v).unwrap().client_id, "id.apps.googleusercontent.com");
+        assert_eq!(outlook_client(&v).unwrap().client_id, GUID);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

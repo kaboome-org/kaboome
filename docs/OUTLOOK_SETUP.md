@@ -31,8 +31,13 @@ in `.gitignore`:
 { "client_id": "<Application (client) ID>", "tenant": "common" }
 ```
 
-`apps/desktop/src-tauri/build.rs` builds it into the app, like the Google client. Alternatively, set
-`KABOOME_OUTLOOK_CLIENT=<file or client ID>` when building. The CLI reads the same variable at runtime.
+**Downloaded app:** click **Sign in** on an Outlook calendar; if the app has no registration yet, a
+dialog asks for this file. Instead, you can put `outlook_client.json` into the Kaboome folder or next to
+the program (on Windows the install folder, e.g. `%LOCALAPPDATA%\Kaboome`).
+
+**Own build:** `apps/desktop/src-tauri/build.rs` builds it into the app, like the Google client.
+Alternatively, set `KABOOME_OUTLOOK_CLIENT=<file or client ID>` when building. The CLI reads the same
+variable at runtime.
 
 ## 3. Add a calendar and sign in
 

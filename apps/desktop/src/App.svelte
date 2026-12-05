@@ -47,6 +47,12 @@
   let hasEditor = $state(false);
   let editorHint = $state(false);
   let loggingIn = $state<AccountName | null>(null);
+  /** Sign-in was asked for, but the app has no OAuth client for the provider yet. */
+  let clientSetup = $state<{ account: AccountName; provider: Provider } | null>(null);
+  const SETUP_DOCS: Record<Provider, string> = {
+    google: "https://github.com/kaboome-org/kaboome/blob/main/docs/GOOGLE_SETUP.md",
+    outlook: "https://github.com/kaboome-org/kaboome/blob/main/docs/OUTLOOK_SETUP.md",
+  };
   let showSide = $state(false);
   let deviceCode = $state<string | null>(null);
   /** The account whose calendar is being chosen, with its calendars. */
@@ -411,6 +417,11 @@
   }
 
   async function login(account: AccountName) {
+    const provider = status?.accounts.find((a) => a.account === account)?.provider;
+    if (provider && status && !status.clients[provider]) {
+      clientSetup = { account, provider };
+      return;
+    }
     loggingIn = account;
     toast(t("toast.browserOpens"), "info");
     try {
@@ -422,6 +433,22 @@
       toast(t("toast.signInFailed", { error: String(e) }), "error");
     } finally {
       loggingIn = null;
+    }
+  }
+
+  async function importClientFile(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || !clientSetup) return;
+    const { account, provider } = clientSetup;
+    try {
+      await api.importClient(provider, await file.text());
+      clientSetup = null;
+      await refresh();
+      await login(account);
+    } catch (err) {
+      toast(t("clientSetup.invalid", { error: String(err) }), "error");
     }
   }
 
@@ -537,7 +564,7 @@
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
   const layers = $derived(
-    [showSide, !!selected, showReview, editorHint, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
+    [showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
       .length,
   );
   let historyDepth = 0;
@@ -559,6 +586,7 @@
     else if (editing) editing = null;
     else if (viewingEvent) viewingEvent = null;
     else if (deviceCode) deviceCode = null;
+    else if (clientSetup) clientSetup = null;
     else if (editorHint) editorHint = false;
     else if (showReview) showReview = false;
     else if (selected) selected = null;
@@ -982,6 +1010,33 @@
         <button class="btn" onclick={() => navigator.clipboard.writeText(deviceCode ?? "").catch(() => {})}>{t("common.copy")}</button>
         <span class="spacer"></span>
         <button class="btn primary" onclick={() => (deviceCode = null)}>{t("common.done")}</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if clientSetup}
+    {@const p = clientSetup.provider}
+    <div class="hint-backdrop" role="presentation" onclick={() => (clientSetup = null)}></div>
+    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="client-title">
+      <h2 id="client-title">{t(p === "google" ? "clientSetup.titleGoogle" : "clientSetup.titleOutlook")}</h2>
+      <p>{t(p === "google" ? "clientSetup.whyGoogle" : "clientSetup.whyOutlook")}</p>
+      <ol>
+        <li>
+          {t(p === "google" ? "clientSetup.step1Google" : "clientSetup.step1Outlook")}
+          <button class="link" onclick={() => api.openUrl(SETUP_DOCS[p]).catch((e) => toast(String(e), "error"))}
+            >{t("clientSetup.guide")}</button
+          >
+        </li>
+        <li>{t(p === "google" ? "clientSetup.step2Google" : "clientSetup.step2Outlook")}</li>
+      </ol>
+      <p class="muted">{t(p === "google" ? "clientSetup.folderGoogle" : "clientSetup.folderOutlook", { dir: status?.dir ?? "" })}</p>
+      <div class="row">
+        <span class="spacer"></span>
+        <button class="btn" onclick={() => (clientSetup = null)}>{t("common.cancel")}</button>
+        <label class="btn primary">
+          {t("clientSetup.pick")}
+          <input type="file" accept=".json,application/json" hidden onchange={importClientFile} />
+        </label>
       </div>
     </div>
   {/if}

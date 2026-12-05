@@ -14,7 +14,7 @@
 # - OAuth clients: if the secrets KABOOME_GOOGLE_CLIENT_JSON (content of a
 #   client_secret_*.json) and KABOOME_OUTLOOK_CLIENT (client ID) are set, they
 #   are built in (see apps/desktop/src-tauri/build.rs). Without them the app
-#   asks for its own client on first sign-in.
+#   asks for the client files on first sign-in (see OAUTH-SETUP.txt).
 name: Build
 
 on:

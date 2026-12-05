@@ -69,6 +69,14 @@ once the app exists. So skip this step for now.
 
 ## 7. Connect Kaboome
 
+**In the app** (e.g. a downloaded release): click **Sign in**. If the app has no Google client yet,
+a dialog asks for the `client_secret_….json`; choose it and Kaboome keeps a checked copy in
+`.kaboome/`. Instead, you can also put the file into the Kaboome folder or next to the
+program (on Windows the install folder, e.g. `%LOCALAPPDATA%\Kaboome`); Kaboome finds every
+`client_secret*.json` / `google_client*.json` there.
+
+**With the CLI:**
+
 ```
 kb --dir <folder> google setup <path/to/client_secret.json>
 kb --dir <folder> account login private     # browser: sign in with the private account
@@ -78,7 +86,7 @@ kb --dir <folder> account list
 kb --dir <folder> sync
 ```
 
-- Kaboome stores only the **path** to the client file, not its contents.
+- `kb google setup` stores only the **path** to the client file, not its contents.
 - Signing in creates the hidden calendar "Kaboome" in the private account.
   On further devices it is found again.
 - Each device signs in by itself. Logins are not copied between devices.

@@ -78,6 +78,11 @@ To talk to Google you need your own OAuth client (Desktop app) from a Google Clo
 in Microsoft Entra; see [docs/OUTLOOK_SETUP.md](docs/OUTLOOK_SETUP.md). Without either, `kb init --mock-google <file>` gives you a
 file-backed fake Google to try everything, including several "devices".
 
+**Downloaded a release?** Release builds may come without OAuth clients. On the first **Sign in** the
+app asks for your `client_secret_….json` (Google) or `outlook_client.json` (Outlook) and remembers it;
+you can also drop these files into your Kaboome folder or next to the program. The installer puts an
+`OAUTH-SETUP.txt` with the short version next to the program.
+
 ## Repository layout
 
 | Path | What |

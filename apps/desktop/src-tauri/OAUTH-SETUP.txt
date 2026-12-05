@@ -1,0 +1,51 @@
+KABOOME – CONNECTING GOOGLE AND OUTLOOK
+======================================
+
+(Deutsch weiter unten.)
+
+Kaboome talks to your calendars through your own OAuth client. If this build
+came without one, signing in shows a dialog that explains what to do. In short:
+
+Google
+  1. Create a project and an OAuth client of type "Desktop app" in the
+     Google Cloud Console and download its JSON (client_secret_....json).
+     Guide: https://github.com/kaboome-org/kaboome/blob/main/docs/GOOGLE_SETUP.md
+  2. In Kaboome, click "Sign in" and choose that file, OR put the file into
+     this folder (next to the Kaboome program) or into your Kaboome folder.
+
+Outlook / Microsoft 365
+  1. Register an app in Microsoft Entra.
+     Guide: https://github.com/kaboome-org/kaboome/blob/main/docs/OUTLOOK_SETUP.md
+  2. Save a file named outlook_client.json with this content:
+       { "client_id": "<Application (client) ID>", "tenant": "common" }
+  3. In Kaboome, click "Sign in" and choose that file, OR put the file into
+     this folder or into your Kaboome folder.
+
+Kaboome finds files whose names start with "client_secret" or "google_client"
+(Google) and "outlook_client" (Outlook) and end in ".json".
+
+
+DEUTSCH
+=======
+
+Kaboome spricht über deinen eigenen OAuth-Client mit deinen Kalendern. Bringt
+dieser Build keinen mit, erklärt ein Dialog beim Anmelden, was zu tun ist.
+Kurz:
+
+Google
+  1. In der Google Cloud Console ein Projekt und einen OAuth-Client vom Typ
+     "Desktop-App" anlegen und dessen JSON herunterladen (client_secret_....json).
+     Anleitung: https://github.com/kaboome-org/kaboome/blob/main/docs/GOOGLE_SETUP.md
+  2. In Kaboome auf "Anmelden" klicken und die Datei auswählen, ODER die Datei
+     in diesen Ordner (neben das Kaboome-Programm) oder in deinen Kaboome-Ordner legen.
+
+Outlook / Microsoft 365
+  1. In Microsoft Entra eine App registrieren.
+     Anleitung: https://github.com/kaboome-org/kaboome/blob/main/docs/OUTLOOK_SETUP.md
+  2. Eine Datei outlook_client.json mit diesem Inhalt speichern:
+       { "client_id": "<Anwendungs-ID (Client)>", "tenant": "common" }
+  3. In Kaboome auf "Anmelden" klicken und die Datei auswählen, ODER die Datei
+     in diesen Ordner oder in deinen Kaboome-Ordner legen.
+
+Kaboome findet Dateien, deren Name mit "client_secret" oder "google_client"
+(Google) bzw. "outlook_client" (Outlook) beginnt und auf ".json" endet.
