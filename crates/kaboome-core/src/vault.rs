@@ -20,13 +20,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::accounts::{AccountInfo, AccountList, Provider};
 use crate::crypto::{AwsLc, CryptoProvider};
-use crate::model::{Account, Block, Item, Kind, Origin, Task};
+use crate::model::{Account, Block, Item, Kind, Origin, State, Task};
 use crate::schedule::{self, BusySources, Input, Plan, Settings};
 
 const MAX_FILE_BYTES: u64 = 1 << 20;
 const AGENTS_MD: &str = include_str!("../assets/AGENTS.md");
 /// Item folders besides `calendars/<account>/` (one per account, found on disk).
-const ITEM_DIRS: [&str; 2] = ["tasks", "blocks"];
+const ITEM_DIRS: [&str; 3] = ["tasks", "blocks", "states"];
 /// Folder layout version (meta `layout`): 2 = English names (`calendars/private`).
 const LAYOUT: &[u8] = b"2";
 
@@ -154,6 +154,13 @@ impl Vault {
             crate::migrate::english_layout(root, &mut db, &tz)?;
         }
         refresh_agents_md(&db, root)?;
+        // Folders of later versions (`states/`) are created in older vaults too.
+        for dir in ITEM_DIRS {
+            let abs = root.join("data").join(dir);
+            if !abs.exists() {
+                create_private_dir(&abs)?;
+            }
+        }
         let device = String::from_utf8_lossy(&get_meta(&db, "device")?.unwrap_or_default()).into_owned();
         Ok(Vault {
             root: root.to_owned(),
@@ -319,6 +326,7 @@ impl Vault {
             Item::Event(e) => e.account,
             Item::Task(t) => t.account,
             Item::Block(b) => b.account,
+            Item::State(_) => Account::PRIVATE,
         }));
         extra.sort();
         extra.dedup();
@@ -330,6 +338,7 @@ impl Vault {
                     name: String::new(),
                     provider: Provider::Google,
                     removed: false,
+                    group_key: None,
                     hlc: String::new(),
                 });
             }
@@ -356,7 +365,7 @@ impl Vault {
         taken.extend(self.calendar_dirs()?);
         let id = Account::slug(name, &taken);
         let hlc = self.tick()?;
-        list.0.insert(id, AccountInfo { id, name: name.to_owned(), provider, removed: false, hlc });
+        list.0.insert(id, AccountInfo { id, name: name.to_owned(), provider, removed: false, group_key: None, hlc });
         self.save_account_list(&list)?;
         create_private_dir(&self.data.join(format!("calendars/{id}")))?;
         Ok(id)
@@ -371,6 +380,7 @@ impl Vault {
             name: String::new(),
             provider: Provider::Google,
             removed: false,
+            group_key: None,
             hlc: String::new(),
         });
         if let Some(n) = name {
@@ -404,6 +414,17 @@ impl Vault {
         {
             return Err(VaultError::Invalid(t!("vault.accountStillSignedIn")));
         }
+        // Leaving a group: its items stay in the group's calendar for the others
+        // and are only forgotten here.
+        if self.account_list()?.get(id).is_some_and(|i| i.group_key.is_some()) {
+            let gone: Vec<String> =
+                snapshot.values().filter(|i| i.account() == id).map(|i| i.uid().to_owned()).collect();
+            for uid in gone {
+                self.remove_synced(&uid)?;
+                self.db.execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+            }
+            return self.tombstone_account(id);
+        }
         let moved: Vec<(Item, Item)> = snapshot
             .into_values()
             .filter_map(|i| {
@@ -431,6 +452,10 @@ impl Vault {
                 self.write_item(new)?;
             }
         }
+        self.tombstone_account(id)
+    }
+
+    fn tombstone_account(&mut self, id: Account) -> Result<()> {
         let mut list = self.account_list()?;
         if list.get(id).is_some() || !list.0.contains_key(&id) {
             let hlc = self.tick()?;
@@ -439,14 +464,41 @@ impl Vault {
                 name: String::new(),
                 provider: Provider::Google,
                 removed: true,
+                group_key: None,
                 hlc: String::new(),
             });
-            (entry.removed, entry.hlc) = (true, hlc);
+            (entry.removed, entry.group_key, entry.hlc) = (true, None, hlc);
             self.save_account_list(&list)?;
         }
         let dir = self.data.join(format!("calendars/{id}"));
         let _ = fs::remove_dir(&dir); // only if empty
         Ok(())
+    }
+
+    /// Makes an account a group (or, with `None`, an ordinary calendar again):
+    /// `sealed` is the group key sealed with the user's own key. Synced to the
+    /// user's other devices with the account list.
+    pub fn set_group_key(&self, id: Account, sealed: Option<String>) -> Result<()> {
+        let mut list = self.account_list()?;
+        let hlc = self.tick()?;
+        let entry = list
+            .0
+            .get_mut(&id)
+            .filter(|e| !e.removed)
+            .ok_or_else(|| VaultError::Invalid(t!("vault.unknownAccount", id = id.as_str())))?;
+        (entry.group_key, entry.hlc) = (sealed, hlc);
+        self.save_account_list(&list)
+    }
+
+    /// Whether `id` is a group.
+    pub fn is_group(&self, id: Account) -> Result<bool> {
+        Ok(self.account_list()?.get(id).is_some_and(|i| i.group_key.is_some()))
+    }
+
+    /// This person's tag in shared calendars (set by the first sync; see
+    /// `group::member_tag`). Tasks of a group someone committed to carry it.
+    pub fn member(&self) -> Result<Option<String>> {
+        Ok(self.meta("member")?.map(|m| String::from_utf8_lossy(&m).into_owned()))
     }
 
     pub fn settings(&self) -> &Settings {
@@ -658,6 +710,8 @@ impl Vault {
             snapshot.values().filter_map(|i| if let Item::Task(t) = i { Some(t.clone()) } else { None }).collect();
         let blocks: Vec<Block> =
             snapshot.values().filter_map(|i| if let Item::Block(b) = i { Some(b.clone()) } else { None }).collect();
+        let states: Vec<State> =
+            snapshot.values().filter_map(|i| if let Item::State(s) = i { Some(s.clone()) } else { None }).collect();
         let horizon = SignedDuration::from_hours(24 * (self.settings.horizon_days as i64 + 1));
         let busy =
             BusySources::collect(snapshot.values(), &self.tz, now - SignedDuration::from_hours(24), now + horizon)
@@ -669,8 +723,17 @@ impl Vault {
         };
         // The scheduler's horizon, not the wider one for busy time above.
         let plan_to = now + SignedDuration::from_hours(24 * self.settings.horizon_days as i64);
-        let tasks = schedule::plannable_tasks(&tasks, &blocks, &self.tz, now, plan_to);
-        let input = Input { now, settings: &self.settings, tasks: &tasks, busy: &busy, blocks: &blocks };
+        let tasks = schedule::plannable_tasks(&tasks, &blocks, &states, &self.tz, now, plan_to);
+        let me = self.member()?;
+        let input = Input {
+            now,
+            settings: &self.settings,
+            tasks: &tasks,
+            busy: &busy,
+            blocks: &blocks,
+            states: &states,
+            me: me.as_deref(),
+        };
         let plan = schedule::schedule(&input, &block_id).map_err(VaultError::Invalid)?;
         let skipped = self.apply_plan(&plan.blocks)?;
         Ok((plan, skipped))
@@ -1103,8 +1166,10 @@ mod tests {
             description: String::new(),
             priority: 3,
             duration: SignedDuration::from_hours(2),
-            min_chunk: SignedDuration::from_mins(30),
-            max_chunk: SignedDuration::from_hours(2),
+            day: None,
+            block: None,
+            category: String::new(),
+            by: None,
             earliest: None,
             due: None,
             done: false,
@@ -1279,7 +1344,7 @@ mod tests {
         let mut v = Vault::init(&dir.0).unwrap();
         let block = Block {
             uid: "b1".into(),
-            task_uid: "t1".into(),
+            task_uid: Some("t1".into()),
             account: Account::PRIVATE,
             summary: "Taxes".into(),
             start: "2026-11-02T09:00:00Z".parse().unwrap(),

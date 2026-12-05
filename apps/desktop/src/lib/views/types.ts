@@ -12,8 +12,8 @@ export interface ViewProps {
   /** Everything in the range the view asked for (`CalendarView.range`). */
   items: CalItem[];
   tasks: TaskDto[];
-  /** Tasks whose plan misses the deadline. */
-  lateTasks: Set<string>;
+  /** Days (`YYYY-MM-DD`) whose committed tasks do not fit into the free time. */
+  lateDays: Set<string>;
   /** UID to draw attention to (from a deep link). */
   highlight?: string | null;
   onSelect: (item: CalItem, anchor: DOMRect) => void;
@@ -29,4 +29,7 @@ export interface ViewProps {
   /** ✓ on an entry: finish the task of a block, confirm a missed block, or
    *  check off (uncheck) the occurrence of an own event starting at `start`. */
   onCheck: (item: CalItem, start: Date, anchor: DOMRect) => void;
+  /** A task from the list was dropped on a day (or on a focus block of it):
+   *  the user commits to doing it then. */
+  onCommit: (taskUid: string, day: Date, block: string | null) => void;
 }

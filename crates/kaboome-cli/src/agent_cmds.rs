@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use jiff::civil::Date;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, ToSpan};
 use kaboome_core::checklist::{self, EntryKind};
 use kaboome_core::model::{Item, Task};
 use kaboome_core::vault::{Change, Vault};
@@ -96,7 +96,8 @@ fn task_warnings(t: &Task) -> Vec<String> {
 }
 
 /// `kb agenda [<date>] [--days <n>]`: what is on, day by day, as Kaboome sees
-/// it: events with every occurrence of recurring ones, task blocks, tasks due.
+/// it: events with every occurrence of recurring ones, focus and worked time,
+/// tasks committed to the day, tasks due.
 pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
     let tz = v.tz().clone();
     let items = v.current_items()?;
@@ -137,15 +138,17 @@ pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
                 rows.push((
                     b.start.to_zoned_datetime(tz.clone()).date(),
                     b.start,
-                    format!(
-                        "{}–{}  block  {} · {} · task={} · {}",
-                        hm(b.start),
-                        hm(b.end),
-                        b.summary,
-                        b.status.as_str(),
-                        b.task_uid,
-                        item.rel_path()
-                    ),
+                    match &b.task_uid {
+                        None => format!("{}–{}  focus  {} · {}", hm(b.start), hm(b.end), b.summary, item.rel_path()),
+                        Some(task) => format!(
+                            "{}–{}  worked  {} · {} · task={task} · {}",
+                            hm(b.start),
+                            hm(b.end),
+                            b.summary,
+                            b.status.as_str(),
+                            item.rel_path()
+                        ),
+                    },
                 ));
             }
             Item::Task(t) if !t.done => {
@@ -164,12 +167,28 @@ pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
                             ),
                         ));
                     }
-                } else if let Some(d) = t.due.filter(|d| *d >= start && *d < end) {
-                    rows.push((
-                        d.to_zoned_datetime(tz.clone()).date(),
-                        d,
-                        format!("due {}  task   {} · uid={} · {}", hm(d), t.summary, t.uid, item.rel_path()),
-                    ));
+                } else {
+                    if let Some(d) = t.due.filter(|d| *d >= start && *d < end) {
+                        rows.push((
+                            d.to_zoned_datetime(tz.clone()).date(),
+                            d,
+                            format!("due {}  task   {} · uid={} · {}", hm(d), t.summary, t.uid, item.rel_path()),
+                        ));
+                    }
+                    // Committed to a day by the human (focus time is reserved for it).
+                    if let Some(day) = t.day.filter(|d| *d >= from && *d < from.checked_add(days.days()).unwrap_or(*d))
+                    {
+                        rows.push((
+                            day,
+                            start,
+                            format!(
+                                "day    task   {} · committed to this day · uid={} · {}",
+                                t.summary,
+                                t.uid,
+                                item.rel_path()
+                            ),
+                        ));
+                    }
                 }
             }
             _ => {}
@@ -237,6 +256,11 @@ pub fn find(v: &Vault, query: &str) -> Res<()> {
                 let rec = if t.is_recurring() { " · recurring" } else { "" };
                 (t.summary.clone(), format!("{} {}", t.summary, t.description), format!("task · {state}{due}{rec}"))
             }
+            Item::State(s) => (
+                s.summary.clone(),
+                format!("{} {}", s.summary, s.description),
+                format!("state · from {}", s.start.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%d")),
+            ),
             Item::Block(_) => continue,
         };
         let score = score(&words, &norm(&title), &norm(&text));
@@ -362,7 +386,11 @@ pub fn lines(v: &Vault, uid: &str, op: Option<&str>, args: &[String]) -> Res<()>
             (e.description.clone(), e.rrule.is_some(), e.ticks.clone(), occ.or(Some(e.start)))
         }
         Item::Event(_) => return Err("events from Google or Outlook cannot get a checklist here".into()),
-        Item::Block(b) => return Err(format!("this is a block of task {}: use that uid", b.task_uid).into()),
+        Item::Block(b) => match &b.task_uid {
+            Some(t) => return Err(format!("this is work on task {t}: use that uid").into()),
+            None => return Err("this is focus time, it has no checklist".into()),
+        },
+        Item::State(_) => return Err("states have no checklist".into()),
     };
     let Some(op) = op else {
         let entries = checklist::parse(&notes).map_err(|e| e.to_string())?;
@@ -426,7 +454,7 @@ pub fn lines(v: &Vault, uid: &str, op: Option<&str>, args: &[String]) -> Res<()>
             e.description = new_notes;
             Item::Event(e)
         }
-        Item::Block(_) => unreachable!("refused above"),
+        Item::Block(_) | Item::State(_) => unreachable!("refused above"),
     };
     v.propose_update(&item)?;
     println!("ok: {} written as a pending change. Current lines:", item.rel_path());

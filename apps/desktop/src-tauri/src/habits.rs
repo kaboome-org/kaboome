@@ -204,11 +204,69 @@ pub fn set_remaining(state: State<AppState>, uid: String, minutes: i64) -> Res<(
     })
 }
 
-/// Every half minute: shows the reminders that became due since the last look.
-/// Skips a round while the folder is busy (sync) and catches up in the next one.
+/// What is alerting right now (principle "loud until acted on"): reminders not
+/// acknowledged yet, and a free window in which no task was started.
+#[derive(Serialize, Clone, PartialEq, Default)]
+pub struct Alarms {
+    pub reminders: Vec<AlertDto>,
+    /// Start and end of the free window that has begun, if one has.
+    pub free_window: Option<(String, String)>,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+pub struct AlertDto {
+    pub task_uid: String,
+    pub task: String,
+    pub key: String,
+    pub text: String,
+    pub at: String,
+}
+
+fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<Alarms> {
+    let snap = v.snapshot_shared().map_err(err)?;
+    let tz = v.tz().clone();
+    let busy = BusySources::collect(
+        snap.values(),
+        &tz,
+        now - SignedDuration::from_hours(48),
+        now + SignedDuration::from_hours(24),
+    )
+    .for_scheduler();
+    let reminders = reminders::pending(snap.values(), &tz, &busy, after, now)
+        .into_iter()
+        .map(|a| AlertDto { text: a.text(), task_uid: a.task_uid, task: a.task, key: a.key, at: a.at.to_string() })
+        .collect();
+    let free_window = v.free_window(now).map_err(err)?.map(|(s, e)| (s.to_string(), e.to_string()));
+    Ok(Alarms { reminders, free_window })
+}
+
+/// What is alerting now, for the banner in the app.
+#[tauri::command(async)]
+pub fn alarms(state: State<AppState>) -> Res<Alarms> {
+    let now = Timestamp::now();
+    with_vault_wait(&state, |v| alarms_of(v, now - SignedDuration::from_mins(1), now))
+}
+
+/// Acknowledges a reminder: it stops alerting here and, after the next sync,
+/// on the other devices.
+#[tauri::command(async)]
+pub fn ack_reminder(state: State<AppState>, uid: String, key: String) -> Res<()> {
+    with_vault_wait(&state, |v| v.ack_reminder(&uid, &key, Timestamp::now()).map_err(err))
+}
+
+/// How often a notification is repeated while nothing is done about it.
+const REPEAT: SignedDuration = SignedDuration::from_mins(2);
+
+/// Every half minute: reminders and free windows. They keep alerting (a
+/// notification every two minutes, and the banner in the app) until the
+/// reminder is acknowledged or a task is started. Skips a round while the
+/// folder is busy (sync) and catches up in the next one.
 pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) {
     std::thread::spawn(move || {
         let mut last = Timestamp::now() - SignedDuration::from_mins(1);
+        // What alerted last round, and when a notification was last shown.
+        let mut state = Alarms::default();
+        let mut shown: Option<Timestamp> = None;
         let mut widget: Option<String> = None;
         let mut tick: u32 = 0;
         loop {
@@ -230,7 +288,7 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
                 continue;
             }
             let now = Timestamp::now();
-            let alerts = {
+            let current = {
                 let Ok(guard) = vault.try_lock() else { continue };
                 let Some(v) = guard.as_ref() else {
                     last = now;
@@ -239,33 +297,39 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
                 if cfg!(mobile) {
                     write_widget(&app, v, &mut widget);
                 }
-                let Ok(snap) = v.snapshot_shared() else { continue };
-                let tz = v.tz().clone();
-                let busy = BusySources::collect(
-                    snap.values(),
-                    &tz,
-                    now - SignedDuration::from_hours(48),
-                    now + SignedDuration::from_hours(24),
-                )
-                .for_scheduler();
-                reminders::due(snap.values(), &tz, &busy, last, now)
+                match alarms_of(v, last, now) {
+                    Ok(a) => a,
+                    Err(_) => continue,
+                }
             };
             last = now;
-            notify(&app, &alerts);
+            let repeat = shown.is_none_or(|t| now.duration_since(t) >= REPEAT);
+            let new = current != state;
+            if (new || repeat) && (!current.reminders.is_empty() || current.free_window.is_some()) {
+                notify(&app, &current);
+                shown = Some(now);
+            }
+            if new {
+                let _ = app.emit("alarms", &current);
+                if current.reminders.is_empty() && current.free_window.is_none() {
+                    shown = None;
+                }
+                state = current;
+            }
         }
     });
 }
 
-fn notify(app: &tauri::AppHandle, alerts: &[reminders::Alert]) {
-    let mut tasks: Vec<&str> = alerts.iter().map(|a| a.task_uid.as_str()).collect();
+fn notify(app: &tauri::AppHandle, alarms: &Alarms) {
+    let mut tasks: Vec<&str> = alarms.reminders.iter().map(|a| a.task_uid.as_str()).collect();
     tasks.dedup();
     for uid in tasks {
-        let mine: Vec<&reminders::Alert> = alerts.iter().filter(|a| a.task_uid == uid).collect();
-        let body: Vec<String> = mine.iter().map(|a| a.text()).collect();
+        let mine: Vec<&AlertDto> = alarms.reminders.iter().filter(|a| a.task_uid == uid).collect();
+        let body: Vec<String> = mine.iter().map(|a| a.text.clone()).collect();
         let _ = app.notification().builder().title(&mine[0].task).body(body.join("\n")).show();
     }
-    if !alerts.is_empty() {
-        let _ = app.emit("reminders", alerts.len());
+    if alarms.free_window.is_some() {
+        let _ = app.notification().builder().title(t!("app.freeWindowTitle")).body(t!("app.freeWindowBody")).show();
     }
 }
 
@@ -363,14 +427,15 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
         _ => None,
     });
     if let Some(b) = &running
-        && let Some((t, occ)) = stored(&snap, &b.task_uid)
+        && let Some(work_uid) = b.task_uid.clone()
+        && let Some((t, occ)) = stored(&snap, &work_uid)
     {
         rows.push(WidgetRow {
             kind: "running",
             text: format!("▶ {}", t.summary),
             time: format!("{} {}", if de() { "seit" } else { "since" }, hm(b.start)),
             color: account_color(t.account.as_str()).into(),
-            check: Some(WidgetAction { op: "task".into(), uid: b.task_uid.clone(), start: None, key: None }),
+            check: Some(WidgetAction { op: "task".into(), uid: work_uid.clone(), start: None, key: None }),
             ..Default::default()
         });
         for l in checklist_of(t, occ).lines {
@@ -387,7 +452,7 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
                 target: l.target,
                 check: Some(WidgetAction {
                     op: "line".into(),
-                    uid: b.task_uid.clone(),
+                    uid: work_uid.clone(),
                     start: None,
                     key: Some(l.key.clone()),
                 }),
@@ -428,17 +493,14 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
                     items.push((s, e.all_day, row));
                 }
             }
-            Item::Block(b) if b.status == BlockStatus::Planned && b.end > now && b.start < to => {
-                let done = stored(&snap, &b.task_uid)
-                    .is_some_and(|(t, occ)| t.done || occ.is_some_and(|o| t.done_at.binary_search(&o).is_ok()));
+            // Focus time: what to do in it is chosen when it begins.
+            Item::Block(b) if b.is_focus() && b.end > now && b.start < to => {
                 let row = WidgetRow {
                     kind: "item",
-                    text: b.summary.clone(),
+                    text: t!("app.focus"),
                     time: format!("{}–{}", hm(b.start), hm(b.end)),
                     color: account_color(b.account.as_str()).into(),
                     task: true,
-                    done,
-                    check: Some(WidgetAction { op: "task".into(), uid: b.task_uid.clone(), start: None, key: None }),
                     ..Default::default()
                 };
                 items.push((b.start, false, row));

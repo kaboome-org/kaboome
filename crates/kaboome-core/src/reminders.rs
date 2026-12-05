@@ -1,10 +1,13 @@
 //! Which `⏰` reminders of checklists are due. See ARCHITECTURE.md › Checklists
 //! and habits.
 //!
-//! The app asks every so often: "what became due after the last time I asked,
-//! up to now?" Nothing is stored about reminders that were shown; asking for
-//! each interval once is enough. A reminder that falls into something busy
-//! (a meeting, sleep) waits until it is over.
+//! The app asks every so often which reminders are still pending: due, and not
+//! acknowledged since. A reminder stays loud until the user acknowledges it
+//! (an `ack` entry in the checklist log, synced like any check mark, so
+//! acknowledging on one device silences the others) or checks the line off.
+//! A reminder that falls into something busy (a meeting, sleep) waits until it
+//! is over. Reminders of events from Google or Outlook cannot be acknowledged
+//! (Kaboome stores nothing on them): they come once.
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -139,6 +142,44 @@ fn event_alerts(e: &crate::model::Event, tz: &TimeZone, after: Timestamp, now: T
         }
     }
     out
+}
+
+/// How far back unacknowledged reminders keep alerting.
+pub const PENDING_FOR: SignedDuration = SignedDuration::from_hours(24);
+
+/// Reminders that are due and not acknowledged: still alerting at `now`.
+/// `after` is when the app last asked: reminders of events from Google or
+/// Outlook only come in that interval, once.
+pub fn pending<'a>(
+    items: impl IntoIterator<Item = &'a Item> + Clone,
+    tz: &TimeZone,
+    busy: &[Interval],
+    after: Timestamp,
+    now: Timestamp,
+) -> Vec<Alert> {
+    let by_uid: std::collections::HashMap<&str, &Item> = items.clone().into_iter().map(|i| (i.uid(), i)).collect();
+    due(items, tz, busy, (now - PENDING_FOR).min(after), now)
+        .into_iter()
+        .filter(|a| {
+            let (uid, occurrence) = match crate::model::split_occurrence(&a.task_uid) {
+                Some((u, o)) => (u, Some(o)),
+                None => (a.task_uid.as_str(), None),
+            };
+            match by_uid.get(uid) {
+                Some(Item::Task(t)) => !acknowledged(&t.ticks, occurrence, &a.key, a.at),
+                Some(Item::Event(e)) if e.origin == crate::model::Origin::Local => {
+                    !acknowledged(&e.ticks, occurrence, &a.key, a.at)
+                }
+                // Native events: once, in the interval asked for.
+                _ => after < a.at,
+            }
+        })
+        .collect()
+}
+
+/// Whether the line `key` (of `occurrence`) was acknowledged or ticked at or after `at`.
+fn acknowledged(ticks: &[checklist::Tick], occurrence: Option<Timestamp>, key: &str, at: Timestamp) -> bool {
+    ticks.iter().any(|t| t.key == key && t.occurrence == occurrence && t.at >= at)
 }
 
 /// Where a reminder of one task (occurrence) is evaluated.
@@ -364,8 +405,10 @@ mod tests {
             description: notes.into(),
             priority: 0,
             duration: SignedDuration::from_mins(20),
-            min_chunk: SignedDuration::from_mins(15),
-            max_chunk: SignedDuration::from_mins(30),
+            day: None,
+            block: None,
+            category: String::new(),
+            by: None,
             earliest: Some(ts("2026-12-02T06:00:00")),
             due: Some(ts("2026-12-02T21:00:00")),
             done: false,
@@ -507,5 +550,30 @@ mod tests {
         let got = day(&t, &[]);
         assert_eq!(got, vec![("09:00".into(), Reason::Due(SignedDuration::from_mins(2 * 1440 + 8 * 60)))]);
         assert_eq!(human(SignedDuration::from_mins(90)), "1 h 30 min");
+    }
+
+    #[test]
+    fn reminders_stay_pending_until_acknowledged() {
+        let mut t = habit("- [0/8] Water ⏰60m");
+        let key = checklist::parse(&t.description).unwrap()[0].key.clone();
+        let occ = Some(ts("2026-12-02T06:00:00"));
+        let pending_at = |t: &Task, at: &str| {
+            let items = [Item::Task(t.clone())];
+            pending(items.iter(), &tz(), &[], ts(at) - SignedDuration::from_mins(1), ts(at)).len()
+        };
+        // Due once nothing is counted for an hour; still loud half an hour later.
+        assert_eq!(pending_at(&t, "2026-12-02T06:30:00"), 0);
+        assert_eq!(pending_at(&t, "2026-12-02T07:00:00"), 1);
+        assert_eq!(pending_at(&t, "2026-12-02T07:20:00"), 1, "asking again does not silence it");
+        t.ticks.push(checklist::Tick {
+            at: ts("2026-12-02T07:25:00"),
+            occurrence: occ,
+            key: key.clone(),
+            op: checklist::Op::Ack,
+        });
+        assert_eq!(pending_at(&t, "2026-12-02T07:30:00"), 0, "acknowledged");
+        assert_eq!(pending_at(&t, "2026-12-02T08:00:00"), 1, "due again an hour later");
+        let decoded = checklist::Tick::decode(&t.ticks[0].encode()).unwrap();
+        assert_eq!(decoded.op, checklist::Op::Ack);
     }
 }

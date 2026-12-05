@@ -302,10 +302,23 @@ pub struct Task {
     /// RFC 5545: 1 = highest, 9 = lowest, 0 = undefined.
     pub priority: u8,
     pub duration: SignedDuration,
-    pub min_chunk: SignedDuration,
-    pub max_chunk: SignedDuration,
     pub earliest: Option<Timestamp>,
     pub due: Option<Timestamp>,
+    /// The day the user committed to doing it (X-KABOOME-DAY). Kaboome never sets
+    /// it on its own: choosing the day is the user's commitment. Focus time is
+    /// reserved for the tasks of each day (see `schedule`).
+    pub day: Option<Date>,
+    /// Optionally, the focus block of that day it is meant for (X-KABOOME-BLOCK).
+    /// That block is kept where it is (pinned).
+    pub block: Option<String>,
+    /// Free category for the task list (iCalendar CATEGORIES, one value). Tasks of
+    /// a group are listed under the group anyway.
+    pub category: String,
+    /// A group's task: who committed to it (their member tag, X-KABOOME-BY).
+    /// Focus time is reserved only by that person.
+    pub by: Option<String>,
+    /// Only recurring series end this way; a plain task that is done is deleted
+    /// (what remains is its worked time in the calendar).
     pub done: bool,
     pub encrypt: bool,
     /// A recurring task (habit): `earliest`..`due` is the window of the first
@@ -355,6 +368,8 @@ impl Task {
         };
         Task {
             uid: format!("{}{OCCURRENCE_SEP}{}", self.uid, fmt_utc(start)),
+            // Routines need no commitment: each occurrence belongs to its day.
+            day: self.day,
             earliest: Some(start),
             due: Some(start + len),
             rrule: None,
@@ -411,7 +426,11 @@ impl BlockStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub uid: String,
-    pub task_uid: String,
+    /// The task worked on (worked and running blocks). Planned blocks are focus
+    /// time and belong to no task: what to do in them is chosen when they begin.
+    /// A worked block outlives its task (done tasks are deleted), so it carries
+    /// the title itself.
+    pub task_uid: Option<String>,
     pub account: Account,
     pub summary: String,
     pub start: Timestamp,
@@ -422,6 +441,15 @@ pub struct Block {
 }
 
 impl Block {
+    /// Focus time: planned, for no task in particular.
+    pub fn is_focus(&self) -> bool {
+        self.status == BlockStatus::Planned && self.task_uid.is_none()
+    }
+
+    pub fn is_for(&self, task_uid: &str) -> bool {
+        self.task_uid.as_deref() == Some(task_uid)
+    }
+
     /// Real work (done or going on), as opposed to the plan.
     pub fn is_actual(&self) -> bool {
         self.status != BlockStatus::Planned
@@ -446,6 +474,7 @@ pub enum Item {
     Event(Event),
     Task(Task),
     Block(Block),
+    State(State),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -453,6 +482,76 @@ pub enum Kind {
     Event,
     Task,
     Block,
+    State,
+}
+
+/// A state the user is in for a while (sick, away from home, looking after the
+/// kids …), with what it changes. iCalendar VEVENT with X-KABOOME-KIND:state in
+/// `states/`. The rules are learned in conversations with the assistant and can
+/// be read and corrected like any other item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    pub uid: String,
+    pub summary: String,
+    pub description: String,
+    pub start: Timestamp,
+    /// `None`: until further notice.
+    pub end: Option<Timestamp>,
+    pub rules: Vec<Rule>,
+}
+
+/// What a state changes while it lasts (X-KABOOME-RULE).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rule {
+    /// `pause=<task uid>`: a recurring task is left out.
+    Pause(String),
+    /// `effort=<task uid>/<duration>`: a recurring task takes this long instead.
+    Effort(String, SignedDuration),
+    /// `nofocus`: no focus time is reserved.
+    NoFocus,
+    /// `focusmax=<duration>`: at most this much focus time per day.
+    FocusMax(SignedDuration),
+}
+
+impl Rule {
+    pub fn encode(&self) -> String {
+        match self {
+            Rule::Pause(uid) => format!("pause={uid}"),
+            Rule::Effort(uid, d) => format!("effort={uid}/{}", fmt_duration(*d)),
+            Rule::NoFocus => "nofocus".into(),
+            Rule::FocusMax(d) => format!("focusmax={}", fmt_duration(*d)),
+        }
+    }
+
+    pub fn decode(s: &str) -> Option<Rule> {
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("nofocus") {
+            return Some(Rule::NoFocus);
+        }
+        let (k, v) = s.split_once('=')?;
+        match k.trim().to_ascii_lowercase().as_str() {
+            "pause" if !v.trim().is_empty() => Some(Rule::Pause(v.trim().to_owned())),
+            "effort" => {
+                let (uid, d) = v.rsplit_once('/')?;
+                let d = parse_duration(d)?;
+                (!uid.trim().is_empty() && d > SignedDuration::ZERO).then(|| Rule::Effort(uid.trim().to_owned(), d))
+            }
+            "focusmax" => parse_duration(v).map(Rule::FocusMax),
+            _ => None,
+        }
+    }
+}
+
+impl State {
+    /// Whether the state holds at `t`.
+    pub fn covers(&self, t: Timestamp) -> bool {
+        self.start <= t && self.end.is_none_or(|e| t < e)
+    }
+
+    /// Whether the state holds at any time in `from`..`to`.
+    pub fn overlaps(&self, from: Timestamp, to: Timestamp) -> bool {
+        self.start < to && self.end.is_none_or(|e| e > from)
+    }
 }
 
 impl Kind {
@@ -461,6 +560,7 @@ impl Kind {
             Kind::Event => "event",
             Kind::Task => "task",
             Kind::Block => "block",
+            Kind::State => "state",
         }
     }
 }
@@ -471,6 +571,7 @@ impl Item {
             Item::Event(e) => &e.uid,
             Item::Task(t) => &t.uid,
             Item::Block(b) => &b.uid,
+            Item::State(s) => &s.uid,
         }
     }
 
@@ -479,6 +580,7 @@ impl Item {
             Item::Event(_) => Kind::Event,
             Item::Task(_) => Kind::Task,
             Item::Block(_) => Kind::Block,
+            Item::State(_) => Kind::State,
         }
     }
 
@@ -487,6 +589,7 @@ impl Item {
             Item::Event(e) => &e.summary,
             Item::Task(t) => &t.summary,
             Item::Block(b) => &b.summary,
+            Item::State(s) => &s.summary,
         }
     }
 
@@ -496,6 +599,7 @@ impl Item {
             Item::Event(e) => format!("calendars/{}/{}.ics", e.account.as_str(), file_stem(&e.uid)),
             Item::Task(t) => format!("tasks/{}.ics", file_stem(&t.uid)),
             Item::Block(b) => format!("blocks/{}.ics", file_stem(&b.uid)),
+            Item::State(s) => format!("states/{}.ics", file_stem(&s.uid)),
         }
     }
 
@@ -504,7 +608,7 @@ impl Item {
         match self {
             Item::Event(e) => e.origin == Origin::Local && !e.encrypt,
             Item::Task(t) => !t.encrypt,
-            Item::Block(_) => false,
+            Item::Block(_) | Item::State(_) => false,
         }
     }
 
@@ -591,10 +695,20 @@ impl Item {
                 }
                 c.push(Prop::new("PRIORITY", t.priority.to_string()));
                 c.push(Prop::new("STATUS", if t.done { "COMPLETED" } else { "NEEDS-ACTION" }));
+                if !t.category.is_empty() {
+                    c.push_text("CATEGORIES", &t.category);
+                }
                 c.push(Prop::new("X-KABOOME-ACCOUNT", t.account.as_str()));
                 c.push(Prop::new("X-KABOOME-DURATION", fmt_duration(t.duration)));
-                c.push(Prop::new("X-KABOOME-MIN-CHUNK", fmt_duration(t.min_chunk)));
-                c.push(Prop::new("X-KABOOME-MAX-CHUNK", fmt_duration(t.max_chunk)));
+                if let Some(d) = t.day {
+                    c.push(Prop::new("X-KABOOME-DAY", d.strftime("%Y%m%d").to_string()).with_param("VALUE", "DATE"));
+                }
+                if let Some(b) = &t.block {
+                    c.push(Prop::new("X-KABOOME-BLOCK", b));
+                }
+                if let Some(b) = &t.by {
+                    c.push(Prop::new("X-KABOOME-BY", b));
+                }
                 c.push(bool_prop("X-KABOOME-ENCRYPT", t.encrypt));
                 if let Some(r) = &t.rrule {
                     c.push(Prop::new("RRULE", r));
@@ -617,12 +731,31 @@ impl Item {
                 c.push(Prop::new("DTSTART", fmt_utc(b.start)));
                 c.push(Prop::new("DTEND", fmt_utc(b.end)));
                 c.push(transp_prop(b.transp));
-                c.push(Prop::new("RELATED-TO", &b.task_uid));
+                if let Some(t) = &b.task_uid {
+                    c.push(Prop::new("RELATED-TO", t));
+                }
                 c.push(Prop::new("X-KABOOME-KIND", "block"));
                 c.push(Prop::new("X-KABOOME-ACCOUNT", b.account.as_str()));
                 c.push(bool_prop("X-KABOOME-PINNED", b.pinned));
                 if b.status != BlockStatus::Planned {
                     c.push(Prop::new("X-KABOOME-STATUS", b.status.as_str().to_ascii_uppercase()));
+                }
+                c
+            }
+            Item::State(st) => {
+                let mut c = Component::new("VEVENT");
+                c.push(Prop::new("UID", &st.uid));
+                c.push(Prop::new("DTSTAMP", DTSTAMP));
+                c.push_text("SUMMARY", &st.summary);
+                push_text_opt(&mut c, "DESCRIPTION", &st.description);
+                c.push(Prop::new("DTSTART", fmt_utc(st.start)));
+                if let Some(e) = st.end {
+                    c.push(Prop::new("DTEND", fmt_utc(e)));
+                }
+                c.push(Prop::new("TRANSP", "TRANSPARENT"));
+                c.push(Prop::new("X-KABOOME-KIND", "state"));
+                for r in &st.rules {
+                    c.push(Prop::new("X-KABOOME-RULE", r.encode()));
                 }
                 c
             }
@@ -657,6 +790,27 @@ impl Item {
 }
 
 impl Item {
+    /// The calendar the item belongs to (states: the private one).
+    pub fn account(&self) -> Account {
+        match self {
+            Item::Event(e) => e.account,
+            Item::Task(t) => t.account,
+            Item::Block(b) => b.account,
+            Item::State(_) => Account::PRIVATE,
+        }
+    }
+
+    /// The same item in another calendar (states stay where they are).
+    pub fn with_account(mut self, a: Account) -> Item {
+        match &mut self {
+            Item::Event(e) => e.account = a,
+            Item::Task(t) => t.account = a,
+            Item::Block(b) => b.account = a,
+            Item::State(_) => {}
+        }
+        self
+    }
+
     /// Native events of older versions had UIDs after the German account names
     /// (`privat-<id>`); they now follow the account id (`private-<id>`).
     pub fn modernize(self) -> Item {
@@ -703,14 +857,18 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
     match c.name.as_str() {
         "VTODO" => {
             let duration = req_duration(c, "X-KABOOME-DURATION")?;
-            let min_chunk = opt_duration(c, "X-KABOOME-MIN-CHUNK")?.unwrap_or(SignedDuration::from_mins(30));
-            let max_chunk = opt_duration(c, "X-KABOOME-MAX-CHUNK")?.unwrap_or(SignedDuration::from_hours(2));
             if duration <= SignedDuration::ZERO {
                 return Err("X-KABOOME-DURATION must be positive".into());
             }
-            if min_chunk <= SignedDuration::ZERO || min_chunk > max_chunk {
-                return Err(t!("item.chunks"));
-            }
+            // X-KABOOME-MIN-CHUNK / MAX-CHUNK of older versions are ignored: tasks are
+            // no longer planned in pieces of their own, only focus time is.
+            let day = match c.value("X-KABOOME-DAY") {
+                Some(v) => Some(
+                    Date::strptime("%Y%m%d", v.trim())
+                        .map_err(|_| t!("item.time", name = "X-KABOOME-DAY", value = format!("{v:?}")))?,
+                ),
+                None => None,
+            };
             let priority: u8 = match c.value("PRIORITY") {
                 Some(p) => p.trim().parse().ok().filter(|p| *p <= 9).ok_or_else(|| t!("item.priority"))?,
                 None => 0,
@@ -745,10 +903,12 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 description,
                 priority,
                 duration,
-                min_chunk,
-                max_chunk,
                 earliest,
                 due,
+                day,
+                block: c.value("X-KABOOME-BLOCK").map(|b| b.trim().to_owned()).filter(|b| !b.is_empty()),
+                category: c.text("CATEGORIES").map(|s| s.trim().to_owned()).unwrap_or_default(),
+                by: c.value("X-KABOOME-BY").map(|b| b.trim().to_owned()).filter(|b| !b.is_empty()),
                 done: matches!(c.value("STATUS"), Some("COMPLETED" | "CANCELLED")),
                 encrypt: bool_value(c, "X-KABOOME-ENCRYPT", true)?,
                 rrule,
@@ -758,6 +918,30 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
         }
         "VEVENT" => {
             let (start, start_is_date) = req_time(c, "DTSTART", tz)?;
+            let transp = match c.value("TRANSP") {
+                Some("TRANSPARENT") => Transp::Free,
+                Some("OPAQUE") | None => Transp::Busy,
+                Some(t) => return Err(t!("item.transp", value = format!("{t:?}"))),
+            };
+            if c.value("X-KABOOME-KIND") == Some("state") {
+                let mut rules = Vec::new();
+                for p in c.props.iter().filter(|p| p.name == "X-KABOOME-RULE") {
+                    rules
+                        .push(Rule::decode(&p.value).ok_or_else(|| t!("item.rule", value = format!("{:?}", p.value)))?);
+                }
+                let end = opt_time(c, "DTEND", tz)?;
+                if end.is_some_and(|e| e <= start) {
+                    return Err(t!("item.endAfterStart"));
+                }
+                return Ok(Item::State(State {
+                    uid,
+                    summary,
+                    description: c.text("DESCRIPTION").unwrap_or_default(),
+                    start,
+                    end,
+                    rules,
+                }));
+            }
             let end = match opt_time(c, "DTEND", tz)? {
                 Some(e) => e,
                 None if start_is_date => start + SignedDuration::from_hours(24),
@@ -767,13 +951,17 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
             if end < start {
                 return Err(t!("item.endAfterStart"));
             }
-            let transp = match c.value("TRANSP") {
-                Some("TRANSPARENT") => Transp::Free,
-                Some("OPAQUE") | None => Transp::Busy,
-                Some(t) => return Err(t!("item.transp", value = format!("{t:?}"))),
-            };
             if c.value("X-KABOOME-KIND") == Some("block") {
-                let task_uid = c.value("RELATED-TO").ok_or_else(|| t!("item.blockTask"))?.to_owned();
+                let task_uid = c.value("RELATED-TO").map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+                let status = match c.value("X-KABOOME-STATUS").map(str::to_ascii_uppercase).as_deref() {
+                    None | Some("PLANNED") => BlockStatus::Planned,
+                    Some("RUNNING") => BlockStatus::Running,
+                    Some("WORKED") => BlockStatus::Worked,
+                    Some(v) => return Err(t!("item.blockStatus", value = format!("{v:?}"))),
+                };
+                if status != BlockStatus::Planned && task_uid.is_none() {
+                    return Err(t!("item.blockTask"));
+                }
                 return Ok(Item::Block(Block {
                     uid,
                     task_uid,
@@ -783,12 +971,7 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                     end,
                     transp,
                     pinned: bool_value(c, "X-KABOOME-PINNED", false)?,
-                    status: match c.value("X-KABOOME-STATUS").map(str::to_ascii_uppercase).as_deref() {
-                        None | Some("PLANNED") => BlockStatus::Planned,
-                        Some("RUNNING") => BlockStatus::Running,
-                        Some("WORKED") => BlockStatus::Worked,
-                        Some(v) => return Err(t!("item.blockStatus", value = format!("{v:?}"))),
-                    },
+                    status,
                 }));
             }
             let account = rel_path
@@ -1064,8 +1247,10 @@ mod tests {
             description: "Line 1\nLine 2".into(),
             priority: 2,
             duration: SignedDuration::from_mins(150),
-            min_chunk: SignedDuration::from_mins(30),
-            max_chunk: SignedDuration::from_hours(2),
+            day: None,
+            block: None,
+            category: String::new(),
+            by: None,
             earliest: None,
             due: Some("2026-11-06T16:00:00Z".parse().unwrap()),
             done: false,

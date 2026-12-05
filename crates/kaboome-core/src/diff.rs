@@ -71,7 +71,9 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
             push(t!("field.account"), task.account.as_str().into());
             push(t!("field.priority"), if task.priority == 0 { t!("value.none") } else { task.priority.to_string() });
             push(t!("field.effort"), dur(task.duration));
-            push(t!("field.chunk"), format!("{} – {}", dur(task.min_chunk), dur(task.max_chunk)));
+            push(t!("field.category"), task.category.clone());
+            push(t!("field.day"), task.day.map(|d| d.strftime("%a %Y-%m-%d").to_string()).unwrap_or_default());
+            push(t!("field.focusBlock"), task.block.clone().unwrap_or_default());
             push(t!("field.earliest"), task.earliest.map(|s| local(s, tz)).unwrap_or_default());
             push(t!("field.deadline"), task.due.map(|d| local(d, tz)).unwrap_or_default());
             push(t!("field.status"), if task.done { t!("value.done") } else { t!("value.open") });
@@ -81,7 +83,7 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
         Item::Block(b) => {
             push(t!("field.type"), t!("value.block"));
             push(t!("field.title"), b.summary.clone());
-            push(t!("field.task"), b.task_uid.clone());
+            push(t!("field.task"), b.task_uid.clone().unwrap_or_else(|| t!("value.focus")));
             push(t!("field.time"), span(b.start, b.end, tz));
             push(t!("field.transp"), transp(b.transp));
             push(t!("field.pinned"), if b.pinned { t!("value.yes") } else { String::new() });
@@ -93,6 +95,19 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
                     crate::model::BlockStatus::Worked => t!("value.worked"),
                 },
             );
+        }
+        Item::State(st) => {
+            push(t!("field.type"), t!("value.state"));
+            push(t!("field.title"), st.summary.clone());
+            push(
+                t!("field.time"),
+                match st.end {
+                    Some(e) => span(st.start, e, tz),
+                    None => format!("{} – {}", local(st.start, tz), t!("value.untilFurther")),
+                },
+            );
+            push(t!("field.description"), st.description.clone());
+            push(t!("field.rules"), st.rules.iter().map(|r| r.encode()).collect::<Vec<_>>().join(", "));
         }
     }
     out

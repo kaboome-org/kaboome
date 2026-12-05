@@ -17,8 +17,8 @@
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts } from "./lib/accounts.svelte";
-  import { api, emptyEvent, emptyTask, taskOf, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Status, type TaskDto } from "./lib/api";
-  import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, startOfDay, startOfWeek } from "./lib/dates";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type StateDto, type Status, type TaskDto } from "./lib/api";
+  import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
   const AUTO_SYNC_MS = 10 * 60_000;
 
@@ -71,9 +71,41 @@
       : t("side.weeks", { from: isoWeek(start), to: isoWeek(lastShown) }),
   );
   const visible = $derived(items.filter((i) => !hidden[i.account]));
-  const lateTasks = $derived(new Set(tasks.filter((t) => t.late).flatMap((t) => [t.uid, t.work_uid])));
+  /** Days whose committed tasks did not fit at the last sync. */
+  let lateDays = $state<Set<string>>(new Set());
+  /** Done tasks are gone (only their worked time stays in the calendar); a
+   *  recurring task's occurrence that is done drops out until the next one. */
   const openTasks = $derived(tasks.filter((t) => !t.done));
-  const doneTasks = $derived(tasks.filter((t) => t.done));
+  const categories = $derived([...new Set(tasks.filter((t) => !t.group && t.category).map((t) => t.category))].sort((a, b) => a.localeCompare(b)));
+  /** The task list by category: own categories, then "Other", then one per group. */
+  const taskGroups = $derived.by(() => {
+    const m = new Map<string, { key: string; label: string; group: boolean; tasks: TaskDto[] }>();
+    for (const task of openTasks) {
+      const key = task.group ? `group:${task.account}` : `cat:${task.category}`;
+      const label = task.group ? accountLabel(task.account) : task.category || t("side.uncategorized");
+      if (!m.has(key)) m.set(key, { key, label, group: task.group, tasks: [] });
+      m.get(key)!.tasks.push(task);
+    }
+    const rank = (g: { key: string; group: boolean }) => (g.group ? 2 : g.key === "cat:" ? 1 : 0);
+    const list = [...m.values()].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label));
+    // Within a category: committed ones by day first, then the rest as before.
+    for (const g of list) g.tasks.sort((a, b) => (a.day ?? "~").localeCompare(b.day ?? "~"));
+    return list;
+  });
+  let states = $state<StateDto[]>([]);
+  let alarms = $state<Alarms>({ reminders: [], free_window: null });
+  /** The task whose day menu is open. */
+  let commitMenu = $state<string | null>(null);
+  let logging = $state<{ task: TaskDto; from: string; to: string; done: boolean } | null>(null);
+  let splitting = $state<{ task: TaskDto; steps: { title: string; min: number }[] } | null>(null);
+  let stateEdit = $state<{ item: StateDto; until: string; from: string; noFocus: boolean; focusMax: string; paused: string[] } | null>(null);
+  let groupDialog = $state<{ kind: "invite" | "join"; account: AccountName; code: string; check: string } | null>(null);
+  let keyDialog = $state<{ kind: "code" | "rekey"; value: string } | null>(null);
+  let planChat = $state(false);
+  const recurringTasks = $derived(tasks.filter((t) => t.repeat));
+  /** The next days to commit a task to, from the menu. */
+  const nextDays = $derived(Array.from({ length: 8 }, (_, i) => addDays(startOfDay(new Date(clock)), i)));
+  const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
@@ -109,9 +141,11 @@
       if (!status.open || onboarding) return;
       const seq = ++loadSeq;
       const [from, to] = range;
-      const [nextItems, nextTasks] = await Promise.all([api.calendar(from, to), api.tasks()]);
+      const [nextItems, nextTasks, nextStates, nextAlarms] = await Promise.all([api.calendar(from, to), api.tasks(), api.states(), api.alarms()]);
       if (seq === loadSeq) setItems(nextItems);
       setTasks(nextTasks);
+      if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
+      setAlarms(nextAlarms);
       if (showReview || status.pending > 0) reviewItems = await api.review();
     } catch (e) {
       // "Sync is running" is expected while syncing.
@@ -170,9 +204,9 @@
       ].filter(Boolean);
       if (!auto || parts.length) toast(parts.length ? t("toast.synced", { parts: parts.join(", ") }) : t("toast.upToDate"), "ok");
       for (const s of r.skipped) toast(t("toast.notSent", { what: s }), "error");
-      for (const [name, min] of r.at_risk) toast(t("toast.atRisk", { name, time: fmtMinutes(min) }), "error");
-      // Expected for habits (a day without room just skips them): only on a manual sync.
-      if (!auto) for (const [name, n] of r.no_room) toast(tn("toast.noRoom", n, { name, n }), "info");
+      lateDays = new Set(r.at_risk.map(([day]) => day));
+      for (const [day, account, min] of r.at_risk)
+        toast(t("toast.dayAtRisk", { day: fmtDayMonth(parseDay(day)), account, time: fmtMinutes(min) }), "error");
     } catch (e) {
       toast(t("toast.syncFailed", { error: String(e) }), "error");
     } finally {
@@ -201,6 +235,10 @@
   }
 
   function selectItem(item: CalItem, rect: DOMRect) {
+    if (item.kind === "block" && !item.task_uid) {
+      selected = { item, x: Math.min(rect.right + 8, window.innerWidth - 340), y: Math.min(rect.top, window.innerHeight - 320) };
+      return;
+    }
     if (item.kind === "block" && item.task_uid) {
       const t = taskOf(tasks, item.task_uid);
       if (t) {
@@ -365,19 +403,9 @@
 
   /** ✓ on an entry in the calendar. */
   async function checkItem(item: CalItem, at: Date, anchor: DOMRect) {
-    if (item.kind === "block" && item.task_uid) {
-      if (item.status !== "missed") return finishTask({ uid: item.task_uid, title: item.title }, anchor, item.uid);
-      try {
-        await api.confirmBlock(item.uid);
-        cheer("done", anchor);
-        toast(t("toast.confirmed"), "ok");
-      } catch (e) {
-        toast(String(e), "error");
-      } finally {
-        await refresh();
-      }
-      return;
-    }
+    // Passed focus time: say what was worked on then.
+    if (item.kind === "block" && !item.task_uid) return selectItem(item, anchor);
+    if (item.kind === "block" && item.task_uid) return finishTask({ uid: item.task_uid, title: item.title }, anchor, item.uid);
     try {
       await api.setEventDone(item.uid, at, !item.done);
       if (!item.done) {
@@ -389,6 +417,251 @@
     } finally {
       await refresh();
     }
+  }
+
+  // ---- Committing, following up, states, groups, alarms ----------------------
+
+  /** The tasks committed to the day of `d` (for a focus block). */
+  const tasksOn = (d: Date) => openTasks.filter((x) => x.day === dayKey(d) || (x.repeat && x.due && sameDay(new Date(x.due), d)));
+
+  async function commit(task: TaskDto, day: Date | null, block: string | null = null) {
+    commitMenu = null;
+    try {
+      await api.commitTask(task.uid, day ? dayKey(day) : null, block);
+      toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
+  function commitDrop(uid: string, day: Date, block: string | null) {
+    const task = tasks.find((x) => x.uid === uid);
+    if (task && !task.repeat) void commit(task, day, block);
+  }
+
+  async function confirmFocus(item: CalItem, task: TaskDto, done: boolean) {
+    selected = null;
+    try {
+      await api.confirmBlock(item.uid, task.work_uid, done);
+      toast(t("toast.confirmed"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
+  function startLog(task: TaskDto) {
+    const end = new Date(Math.floor(Date.now() / 900_000) * 900_000);
+    const day = task.day ? parseDay(task.day) : null;
+    // Something that was meant for a past day most likely happened in its evening.
+    const to = day && day < startOfDay(new Date()) ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), 18) : end;
+    const from = new Date(to.getTime() - Math.min(task.duration_min, 120) * 60_000);
+    logging = { task, from: toLocalInput(from.toISOString()), to: toLocalInput(to.toISOString()), done: false };
+  }
+
+  async function saveLog() {
+    if (!logging) return;
+    const { task, from, to, done } = logging;
+    try {
+      await api.logWork(task.work_uid, new Date(fromLocalInput(from)!), new Date(fromLocalInput(to)!), done);
+      logging = null;
+      toast(t("toast.logged"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
+  function startSplit(task: TaskDto) {
+    const half = Math.max(15, Math.round(task.duration_min / 2 / 15) * 15);
+    splitting = { task, steps: [{ title: "", min: half }, { title: "", min: half }] };
+  }
+
+  async function saveSplit() {
+    if (!splitting) return;
+    const steps = splitting.steps.filter((x) => x.title.trim()).map((x) => [x.title.trim(), x.min] as [string, number]);
+    try {
+      await api.splitTask(splitting.task.uid, steps);
+      toast(t("toast.split", { n: steps.length }), "ok");
+      splitting = null;
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
+  function editState(item: StateDto | null) {
+    const now = new Date();
+    const it: StateDto = item ?? { uid: "", title: "", notes: "", start: startOfDay(now).toISOString(), end: null, rules: [] };
+    const focusMax = it.rules.find((r) => r.startsWith("focusmax="));
+    const mins = focusMax ? /PT(?:(\d+)H)?(?:(\d+)M)?/.exec(focusMax.slice(9)) : null;
+    stateEdit = {
+      item: { ...it },
+      from: toLocalInput(it.start),
+      until: toLocalInput(it.end),
+      noFocus: it.rules.includes("nofocus"),
+      focusMax: mins ? String(Number(mins[1] ?? 0) * 60 + Number(mins[2] ?? 0)) : "",
+      paused: it.rules.filter((r) => r.startsWith("pause=")).map((r) => r.slice(6)),
+    };
+  }
+
+  async function saveState() {
+    if (!stateEdit) return;
+    const e = stateEdit;
+    // Rules the form does not show (learned by the assistant) stay as they are.
+    const kept = e.item.rules.filter((r) => !r.startsWith("pause=") && r !== "nofocus" && !r.startsWith("focusmax="));
+    const rules = [
+      ...kept,
+      ...e.paused.map((uid) => `pause=${uid}`),
+      ...(e.noFocus ? ["nofocus"] : []),
+      ...(Number(e.focusMax) > 0 ? [`focusmax=PT${Math.round(Number(e.focusMax))}M`] : []),
+    ];
+    try {
+      await api.saveState({ ...e.item, start: fromLocalInput(e.from) ?? e.item.start, end: fromLocalInput(e.until), rules });
+      stateEdit = null;
+      toast(t("toast.stateSaved"), "ok");
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
+  async function deleteState(item: StateDto) {
+    if (!confirm(t("state.deleteConfirm", { title: item.title }))) return;
+    try {
+      await api.deleteState(item.uid);
+      stateEdit = null;
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
+  async function makeGroup(account: AccountName) {
+    if (!confirm(t("side.makeGroupConfirm", { account: accountName(account) }))) return;
+    try {
+      await api.makeGroup(account);
+      toast(t("group.made", { account: accountName(account) }), "ok");
+      await refresh();
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  async function invite(account: AccountName) {
+    try {
+      const inv = await api.groupInvite(account);
+      groupDialog = { kind: "invite", account, code: inv.code, check: inv.check };
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  async function joinGroup() {
+    if (!groupDialog) return;
+    try {
+      const check = await api.groupJoin(groupDialog.account, groupDialog.code);
+      groupDialog = { ...groupDialog, check };
+      toast(t("group.joined", { check }), "ok");
+      await refresh();
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  async function rotateGroup(account: AccountName) {
+    if (!confirm(t("side.rotateGroupConfirm", { account: accountName(account) }))) return;
+    try {
+      await api.rotateGroupKey(account);
+      toast(t("group.rotated"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  async function rotateOwnKey() {
+    if (!confirm(t("key.rotateConfirm"))) return;
+    try {
+      keyDialog = { kind: "code", value: await api.rotateOwnKey() };
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  async function rekey() {
+    if (!keyDialog) return;
+    try {
+      await api.rekey(keyDialog.value);
+      keyDialog = null;
+      toast(t("key.rekeyDone"), "ok");
+      await sync(true);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  // Loud until acted on: a sound and the bar at the top, repeated while it lasts.
+  let alarmsJson = "";
+  let lastBeep = 0;
+  function setAlarms(next: Alarms) {
+    const json = JSON.stringify(next);
+    const fresh = json !== alarmsJson;
+    [alarmsJson, alarms] = [json, next];
+    const loud = next.reminders.length > 0 || next.free_window !== null;
+    if (loud && (fresh || Date.now() - lastBeep > 120_000)) {
+      lastBeep = Date.now();
+      beep();
+    }
+  }
+
+  function beep() {
+    try {
+      const ctx = new AudioContext();
+      for (const [i, f] of [880, 660, 880].entries()) {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, ctx.currentTime + i * 0.18);
+        g.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + i * 0.18 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.18 + 0.16);
+        o.connect(g).connect(ctx.destination);
+        o.start(ctx.currentTime + i * 0.18);
+        o.stop(ctx.currentTime + i * 0.18 + 0.17);
+      }
+      setTimeout(() => ctx.close(), 1000);
+    } catch {
+      /* no audio: the notification and the bar remain */
+    }
+  }
+
+  async function ack(uid: string, key: string) {
+    try {
+      await api.ackReminder(uid, key);
+      setAlarms(await api.alarms());
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  /** "Take a break": the free window becomes a free-time event, so it is quiet. */
+  function takeBreak() {
+    if (!alarms.free_window) return;
+    const ev = emptyEvent(new Date(), false);
+    ev.title = t("alarm.breakTitle");
+    ev.end = alarms.free_window[1];
+    editingEvent = ev;
+  }
+
+  function planDay() {
+    planChat = true;
+    showChat = true;
   }
 
   async function openReview() {
@@ -612,6 +885,7 @@
       api.takePendingRef();
       openRef(e.payload);
     });
+    const unlistenAlarms = listen<Alarms>("alarms", (e) => setAlarms(e.payload));
     // Folder edits by a harness only show up as a pending count; poll for them.
     const poll = setInterval(refresh, 15_000);
     const tick = setInterval(() => (clock = Date.now()), 30_000);
@@ -624,6 +898,7 @@
       clearInterval(auto);
       window.removeEventListener("focus", focus);
       unlisten.then((f) => f());
+      unlistenAlarms.then((f) => f());
     };
   });
 </script>
@@ -650,6 +925,9 @@
     <span class="spacer"></span>
 
     {#if hasEditor}
+      <button class="btn wide" onclick={planDay} disabled={!status?.open} title={t("side.planDay")}>
+        <span class="label">{t("side.planDay")}</span>
+      </button>
       <button class="btn wide" class:on={showChat} onclick={() => (showChat = !showChat)} aria-pressed={showChat} aria-label={t("header.assistant")} title={t("header.assistantKey")}>
         <span aria-hidden="true">✦</span><span class="label" aria-hidden="true">{t("header.assistant")}</span>
       </button>
@@ -678,6 +956,33 @@
       {/if}
     </button>
   </header>
+
+  {#if alarms.free_window || alarms.reminders.length}
+    <div class="alarms" role="alert">
+      {#if alarms.free_window}
+        {@const today = tasksOn(new Date(clock))}
+        <div class="alarm free">
+          <strong>⏰ {t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
+          <span>{t("alarm.freeBody")}</span>
+          <span class="picks">
+            {#each today.slice(0, 4) as task (task.uid)}
+              <button class="btn small primary" onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>▶ {task.title}</button>
+            {:else}
+              <span class="muted">{t("alarm.nothingToday")}</span>
+            {/each}
+            <button class="btn small" onclick={takeBreak}>{t("alarm.freeTime")}</button>
+          </span>
+        </div>
+      {/if}
+      {#each alarms.reminders as a (a.task_uid + a.key + a.at)}
+        <div class="alarm">
+          <strong>🔔 {a.task}</strong>
+          <span>{a.text}</span>
+          <button class="btn small primary" onclick={() => ack(a.task_uid, a.key)} aria-label={t("alarm.ackLabel", { text: a.text })}>{t("alarm.ack")}</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
 
   <div class="main">
     {#if showSide}
@@ -716,76 +1021,118 @@
         {#if openTasks.length === 0}
           <p class="muted">{t("side.noTasks")} <kbd>c</kbd>.</p>
         {/if}
+        <p class="muted hint-line">{t("side.dragHint")}</p>
+        {#each taskGroups as g (g.key)}
+          <h4 class="cat">{#if g.group}<span aria-hidden="true">👥 </span>{/if}{g.label} <span class="count">{g.tasks.length}</span></h4>
+          <ul class="tasks">
+            {#each g.tasks as task (task.uid)}
+              <li
+                class:late={task.notice === "overdue" || task.notice === "dayAfterDue"}
+                class:running={!!task.running_since}
+                class:other={task.taken_by_other}
+                draggable={!task.repeat}
+                ondragstart={(e) => {
+                  e.dataTransfer?.setData("text/x-kaboome-task", task.uid);
+                  if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={task.done}
+                  onchange={(e) => toggleDone(task, (e.currentTarget as HTMLElement).getBoundingClientRect())}
+                  aria-label={t("side.taskDone", { title: task.title })}
+                />
+                <button class="task" onclick={() => (editing = task)} aria-label={t("side.editTask", { title: task.title })}>
+                  <span class="tt">
+                    {#if prioLabel(task.priority)}<span class="prio p{prioLabel(task.priority)}">{prioLabel(task.priority)}</span>{/if}
+                    {task.title}
+                  </span>
+                  <span class="meta">
+                    <i class="dot {task.account}"></i>
+                    {#if task.repeat}↻ {/if}{fmtMinutes(task.duration_min)}
+                    {#if task.due && !task.repeat}· {t("side.due", { date: fmtDayMonth(new Date(task.due)) })}{/if}
+                    {#if task.running_since}· <b class="run">{t("work.running", { time: fmtMinutes(runningMin(task)) })}</b>{/if}
+                    {#if task.worked_min > 0 && !task.running_since}· {t("work.worked", { time: fmtMinutes(task.worked_min) })}{/if}
+                    {#if task.taken_by_other}· {t("side.takenByOther")}{/if}
+                    {#if task.notice === "noDay"}· <b class="warn">{t("side.noticeNoDay")}</b>{/if}
+                    {#if task.notice === "dayAfterDue"}· <b>{t("side.noticeDayAfterDue")}</b>{/if}
+                    {#if task.notice === "overdue"}· <b>{t("side.noticeOverdue")}</b>{/if}
+                  </span>
+                </button>
+                {#if !task.repeat}
+                  <button
+                    class="daychip"
+                    class:set={!!task.day}
+                    onclick={() => (commitMenu = commitMenu === task.uid ? null : task.uid)}
+                    aria-expanded={commitMenu === task.uid}
+                    aria-label={t("side.commit", { title: task.title })}
+                    title={t("side.commit", { title: task.title })}
+                  >📌 {task.day ? fmtDay(parseDay(task.day)) : ""}</button>
+                {/if}
+                {#if task.running_since}
+                  <button class="play pause" onclick={() => pauseTask(task.title)} title={t("work.pauseLabel", { title: task.title })} aria-label={t("work.pauseLabel", { title: task.title })}>⏸</button>
+                {:else}
+                  <button
+                    class="play"
+                    onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}
+                    title={t("work.start")}
+                    aria-label={t("work.startLabel", { title: task.title })}
+                  >▶</button>
+                {/if}
+                {#if commitMenu === task.uid}
+                  <div class="daymenu" role="group" aria-label={t("side.commit", { title: task.title })}>
+                    {#each nextDays as d (d.getTime())}
+                      <button class="btn small" class:primary={task.day === dayKey(d)} onclick={() => commit(task, d)}>{fmtDay(d)}</button>
+                    {/each}
+                    {#if task.day}<button class="link small" onclick={() => commit(task, null)}>{t("side.uncommit")}</button>{/if}
+                  </div>
+                {/if}
+                {#if task.notice === "overdue"}
+                  <div class="followup">
+                    <button class="btn small" onclick={() => startLog(task)}>{t("side.log")}</button>
+                    <button class="btn small" onclick={() => startSplit(task)}>{t("side.split")}</button>
+                  </div>
+                {/if}
+                {#if task.checklist.lines.length || task.checklist.error}
+                  <div class="lines">
+                    <Checklist
+                      checklist={task.checklist}
+                      compact
+                      onStep={async (key, delta) => {
+                        await api.checkLine(task.work_uid, key, delta);
+                        await refresh();
+                      }}
+                      onLeft={async (key, minutes) => {
+                        await api.setLineRemaining(task.work_uid, key, minutes);
+                        await refresh();
+                      }}
+                      onError={(m) => toast(m, "error")}
+                    />
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/each}
+      </section>
+
+      <section aria-labelledby="states-title">
+        <h3 id="states-title">{t("side.states")}</h3>
+        {#if states.length === 0}<p class="muted">{t("side.noStates")}</p>{/if}
         <ul class="tasks">
-          {#each openTasks as task (task.uid)}
-            <li class:late={task.late} class:running={!!task.running_since}>
-              <input
-                type="checkbox"
-                checked={task.done}
-                onchange={(e) => toggleDone(task, (e.currentTarget as HTMLElement).getBoundingClientRect())}
-                aria-label={t("side.taskDone", { title: task.title })}
-              />
-              <button class="task" onclick={() => (editing = task)} aria-label={t(task.late ? "side.editTaskLate" : "side.editTask", { title: task.title })}>
-                <span class="tt">
-                  {#if prioLabel(task.priority)}<span class="prio p{prioLabel(task.priority)}">{prioLabel(task.priority)}</span>{/if}
-                  {task.title}
-                </span>
+          {#each states as st (st.uid)}
+            <li class:running={st.active}>
+              <button class="task" onclick={() => editState(st)}>
+                <span class="tt">{st.title}{#if st.active} <span class="chip">{t("side.stateActive")}</span>{/if}</span>
                 <span class="meta">
-                  <i class="dot {task.account}"></i>
-                  {#if task.repeat}↻ {/if}{fmtMinutes(task.duration_min)}
-                  {#if task.due && !task.repeat}· {t("side.due", { date: fmtDayMonth(new Date(task.due)) })}{/if}
-                  {#if task.running_since}· <b class="run">{t("work.running", { time: fmtMinutes(runningMin(task)) })}</b>{:else if task.late}· <b>{t("side.doesNotFit")}</b>{:else if task.next_block}· {t("side.nextBlock", { date: fmtDayMonth(new Date(task.next_block)), time: fmtTime(new Date(task.next_block)) })}{/if}
-                  {#if task.worked_min > 0 && !task.running_since}· {t("work.worked", { time: fmtMinutes(task.worked_min) })}{/if}
+                  {fmtDayMonth(new Date(st.start))} – {st.end ? fmtDayMonth(new Date(st.end)) : t("side.untilFurther")}
+                  {#if st.rules_text?.length}· {st.rules_text.join(", ")}{/if}
                 </span>
               </button>
-              {#if task.checklist.lines.length || task.checklist.error}
-                <div class="lines">
-                  <Checklist
-                    checklist={task.checklist}
-                    compact
-                    onStep={async (key, delta) => {
-                      await api.checkLine(task.work_uid, key, delta);
-                      await refresh();
-                    }}
-                    onLeft={async (key, minutes) => {
-                      await api.setLineRemaining(task.work_uid, key, minutes);
-                      await refresh();
-                    }}
-                    onError={(m) => toast(m, "error")}
-                  />
-                </div>
-              {/if}
-              {#if task.running_since}
-                <button class="play pause" onclick={() => pauseTask(task.title)} title={t("work.pauseLabel", { title: task.title })} aria-label={t("work.pauseLabel", { title: task.title })}>⏸</button>
-              {:else}
-                <button
-                  class="play"
-                  onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}
-                  title={t("work.start")}
-                  aria-label={t("work.startLabel", { title: task.title })}
-                >▶</button>
-              {/if}
             </li>
           {/each}
         </ul>
-        {#if doneTasks.length}
-          <button class="link" onclick={() => (showDone = !showDone)} aria-expanded={showDone}>
-            <span aria-hidden="true">{showDone ? "▾" : "▸"}</span> {t("side.done", { n: doneTasks.length })}
-          </button>
-          {#if showDone}
-            <ul class="tasks done">
-              {#each doneTasks as task (task.uid)}
-                <li>
-                  <input type="checkbox" checked onchange={() => toggleDone(task)} aria-label={t("side.taskDone", { title: task.title })} />
-                  <button class="task" onclick={() => (editing = task)} aria-label={t("side.editTask", { title: task.title })}>
-                    <span class="tt">✅ {task.title}</span>
-                    {#if task.worked_min > 0}<span class="meta">{t("work.worked", { time: fmtMinutes(task.worked_min) })}</span>{/if}
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        {/if}
+        {#if status?.open}<button class="link small" onclick={() => editState(null)}>+ {t("side.addState")}</button>{/if}
       </section>
 
       <section aria-labelledby="cal-title">
@@ -802,7 +1149,7 @@
               <label for="show-{a.account}">
                 <i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>
                 <span>
-                  {accountName(a.account)}
+                  {accountName(a.account)}{#if a.group} <span class="chip">👥 {t("side.group")}</span>{/if}
                   <small>{t(a.provider === "outlook" ? "side.outlook" : "side.google")} · {a.email ?? t("side.notSignedIn")}{#if a.expired}<span class="expired"> · {t("side.expired")}</span>{/if}</small>
                 </span>
               </label>
@@ -839,6 +1186,15 @@
                     aria-label={t("side.signInLabel", { account: accountName(a.account) })}
                     aria-busy={loggingIn === a.account}
                   >{loggingIn === a.account ? t("side.waiting") : t("side.signIn")}</button>
+                {/if}
+                {#if !a.private && a.provider === "google" && (a.email || status?.backend === "Mock")}
+                  {#if a.group}
+                    <button class="link small" onclick={() => invite(a.account)}>{t("side.invite")}</button>
+                    <button class="link small" onclick={() => rotateGroup(a.account)}>{t("side.rotateGroup")}</button>
+                  {:else}
+                    <button class="link small" onclick={() => makeGroup(a.account)}>{t("side.makeGroup")}</button>
+                    <button class="link small" onclick={() => (groupDialog = { kind: "join", account: a.account, code: "", check: "" })}>{t("side.join")}</button>
+                  {/if}
                 {/if}
                 {#if !a.private}
                   <button
@@ -898,8 +1254,7 @@
           {/if}
         {/if}
         <div class="legend" aria-label={t("side.legend")}>
-          <span><i class="sw block-free" aria-hidden="true"></i>{t("side.taskFree")}</span>
-          <span><i class="sw block-busy" aria-hidden="true"></i>{t("side.taskBusy")}</span>
+          <span><i class="sw block-focus" aria-hidden="true"></i>{t("side.legendFocus")}</span>
           <span><i class="sw block-worked" aria-hidden="true"></i>✅ {t("side.taskWorked")}</span>
           <span><i class="sw block-missed" aria-hidden="true"></i>{t("side.taskMissed")}</span>
         </div>
@@ -908,6 +1263,10 @@
       <footer class="muted">
         {#if status?.open}
           <button class="link" onclick={showDeviceCode}>{t("side.addDevice")}</button>
+          <br />
+          <button class="link" onclick={rotateOwnKey}>{t("side.rotateOwn")}</button>
+          <br />
+          <button class="link" onclick={() => (keyDialog = { kind: "rekey", value: "" })}>{t("side.rekey")}</button>
           <br />
           {#if hasEditor}
             <button class="link" onclick={() => openEditor()} title={t("header.vscodeTitle")}>{t("header.vscode")} …</button>
@@ -941,7 +1300,7 @@
           days={view.days}
           items={visible}
           {tasks}
-          {lateTasks}
+          {lateDays}
           {highlight}
           onSelect={selectItem}
           onCreate={newEvent}
@@ -949,21 +1308,61 @@
           onReschedule={reschedule}
           onPlay={playBlock}
           onCheck={checkItem}
+          onCommit={commitDrop}
         />
       {/if}
     </main>
     {#if showChat}
       <ChatPanel
+        plan={planChat}
         onProposals={async () => {
           await refresh();
           reviewItems = await api.review();
         }}
-        onClose={() => (showChat = false)}
+        onClose={() => {
+          showChat = false;
+          planChat = false;
+        }}
       />
     {/if}
   </div>
 
-  {#if selected}
+  {#if selected && selected.item.kind === "block" && !selected.item.task_uid}
+    {@const item = selected.item}
+    {@const day = new Date(item.start)}
+    {@const onDay = tasksOn(day)}
+    <div class="pop-backdrop" role="presentation" onclick={() => (selected = null)}></div>
+    <div class="popover" role="dialog" aria-label={t("focus.title", { range: fmtRange(new Date(item.start), new Date(item.end)) })} style="left: {selected.x}px; top: {selected.y}px">
+      <div class="pop-title">{t("focus.title", { range: fmtRange(new Date(item.start), new Date(item.end)) })}</div>
+      {#if item.status === "missed"}
+        <div class="muted">{t("focus.workedOn")}</div>
+        {#each onDay as task (task.uid)}
+          <div class="focusrow">
+            <span>{task.title}</span>
+            <button class="btn small" onclick={() => confirmFocus(item, task, false)}>{t("focus.worked")}</button>
+            <button class="btn small primary" onclick={() => confirmFocus(item, task, true)}>{t("focus.workedDone")}</button>
+          </div>
+        {:else}
+          <div class="muted">{t("focus.none")}</div>
+        {/each}
+      {:else}
+        <div class="muted">{onDay.length ? t("focus.tasks") : t("focus.none")}</div>
+        {#each onDay as task (task.uid)}
+          <div class="focusrow">
+            <span>{task.title} <span class="muted">{fmtMinutes(task.duration_min)}</span></span>
+            <button
+              class="btn small primary"
+              onclick={(e) => {
+                selected = null;
+                startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect());
+              }}
+            >▶</button>
+          </div>
+        {/each}
+      {/if}
+      <button class="btn close" onclick={() => (selected = null)}>{t("common.close")}</button>
+    </div>
+  {:else if selected}
     <div class="pop-backdrop" role="presentation" onclick={() => (selected = null)}></div>
     <div class="popover" role="dialog" aria-label={t("pop.event", { title: selected.item.title || t("common.untitledPlain") })} style="left: {selected.x}px; top: {selected.y}px">
       <div class="pop-title">
@@ -1056,6 +1455,126 @@
     </div>
   {/if}
 
+  {#if logging}
+    <div class="hint-backdrop" role="presentation" onclick={() => (logging = null)}></div>
+    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="log-title">
+      <form onsubmit={(e) => { e.preventDefault(); saveLog(); }}>
+      <h2 id="log-title">{t("log.title", { title: logging.task.title })}</h2>
+      <div class="row"><label>{t("log.from")} <input type="datetime-local" bind:value={logging.from} required /></label></div>
+      <div class="row"><label>{t("log.to")} <input type="datetime-local" bind:value={logging.to} required /></label></div>
+      <div class="row"><label><input type="checkbox" bind:checked={logging.done} /> {t("log.done")}</label></div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button class="btn" type="button" onclick={() => (logging = null)}>{t("common.cancel")}</button>
+        <button class="btn primary" type="submit">{t("log.save")}</button>
+      </div>
+      </form>
+    </div>
+  {/if}
+
+  {#if splitting}
+    <div class="hint-backdrop" role="presentation" onclick={() => (splitting = null)}></div>
+    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="split-title">
+      <form onsubmit={(e) => { e.preventDefault(); saveSplit(); }}>
+      <h2 id="split-title">{t("split.title", { title: splitting.task.title })}</h2>
+      <p>{t("split.hint")}</p>
+      {#each splitting.steps as step, i (i)}
+        <div class="row">
+          <input class="grow" placeholder={t("split.step", { n: i + 1 })} aria-label={t("split.step", { n: i + 1 })} bind:value={step.title} />
+          <input type="number" min="5" step="5" style="width: 5em" aria-label={t("split.minutes")} bind:value={step.min} /> min
+        </div>
+      {/each}
+      <div class="row">
+        <button class="link" type="button" onclick={() => splitting && (splitting.steps = [...splitting.steps, { title: "", min: 30 }])}>{t("split.add")}</button>
+        <span class="spacer"></span>
+        <button class="btn" type="button" onclick={() => (splitting = null)}>{t("common.cancel")}</button>
+        <button class="btn primary" type="submit" disabled={splitting.steps.filter((x) => x.title.trim()).length < 2}>{t("split.save")}</button>
+      </div>
+      </form>
+    </div>
+  {/if}
+
+  {#if stateEdit}
+    <div class="hint-backdrop" role="presentation" onclick={() => (stateEdit = null)}></div>
+    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="state-title">
+      <form onsubmit={(e) => { e.preventDefault(); saveState(); }}>
+      <h2 id="state-title">{t("state.title")}</h2>
+      <div class="row"><input class="grow" placeholder={t("state.namePlaceholder")} aria-label={t("state.name")} bind:value={stateEdit.item.title} required /></div>
+      <div class="row"><label>{t("state.from")} <input type="datetime-local" bind:value={stateEdit.from} required /></label></div>
+      <div class="row"><label>{t("state.until")} <input type="datetime-local" bind:value={stateEdit.until} /></label></div>
+      <div class="row"><label><input type="checkbox" bind:checked={stateEdit.noFocus} /> {t("state.noFocus")}</label></div>
+      <div class="row"><label>{t("state.focusMax")} <input type="number" min="0" step="15" style="width: 5em" bind:value={stateEdit.focusMax} /></label></div>
+      {#if recurringTasks.length}
+        <p>{t("state.pause")}</p>
+        {#each recurringTasks as r (r.uid)}
+          <div class="row"><label><input type="checkbox" value={r.uid} bind:group={stateEdit.paused} /> {r.title}</label></div>
+        {/each}
+      {/if}
+      <div class="row"><textarea class="grow" rows="2" placeholder={t("state.notes")} aria-label={t("state.notes")} bind:value={stateEdit.item.notes}></textarea></div>
+      <div class="row">
+        {#if stateEdit.item.uid}<button class="btn danger" type="button" onclick={() => stateEdit && deleteState(stateEdit.item)}>{t("common.delete")}</button>{/if}
+        <span class="spacer"></span>
+        <button class="btn" type="button" onclick={() => (stateEdit = null)}>{t("common.cancel")}</button>
+        <button class="btn primary" type="submit">{t("common.save")}</button>
+      </div>
+      </form>
+    </div>
+  {/if}
+
+  {#if groupDialog}
+    <div class="hint-backdrop" role="presentation" onclick={() => (groupDialog = null)}></div>
+    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="group-title">
+      {#if groupDialog.kind === "invite"}
+        <h2 id="group-title">{t("group.inviteTitle", { account: accountName(groupDialog.account) })}</h2>
+        <p>{t("group.inviteHow")}</p>
+        <Qr text={groupDialog.code} />
+        <output class="code" aria-label={t("group.code")}>{groupDialog.code}</output>
+        <p><strong>{t("group.check", { check: groupDialog.check })}</strong></p>
+        <div class="row">
+          <button class="btn" onclick={() => navigator.clipboard.writeText(groupDialog?.code ?? "").catch(() => {})}>{t("common.copy")}</button>
+          <span class="spacer"></span>
+          <button class="btn primary" onclick={() => (groupDialog = null)}>{t("common.done")}</button>
+        </div>
+      {:else}
+        <h2 id="group-title">{t("group.joinTitle", { account: accountName(groupDialog.account) })}</h2>
+        <p>{t("group.joinHow")}</p>
+        {#if groupDialog.check}
+          <p><strong>{t("group.check", { check: groupDialog.check })}</strong></p>
+          <div class="row"><span class="spacer"></span><button class="btn primary" onclick={() => (groupDialog = null)}>{t("common.done")}</button></div>
+        {:else}
+          <form class="row" onsubmit={(e) => { e.preventDefault(); joinGroup(); }}>
+            <input class="grow" aria-label={t("group.code")} placeholder={t("group.code")} bind:value={groupDialog.code} required />
+            <button class="btn primary" type="submit">{t("side.join")}</button>
+          </form>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+
+  {#if keyDialog}
+    <div class="hint-backdrop" role="presentation" onclick={() => keyDialog?.kind === "rekey" && (keyDialog = null)}></div>
+    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="key-title">
+      {#if keyDialog.kind === "code"}
+        <h2 id="key-title">{t("common.recoveryCode")}</h2>
+        <p>{t("key.newCode")}</p>
+        <Qr text={keyDialog.value} />
+        <output class="code" aria-label={t("common.recoveryCode")}>{keyDialog.value}</output>
+        <div class="row">
+          <button class="btn" onclick={() => navigator.clipboard.writeText(keyDialog?.value ?? "").catch(() => {})}>{t("common.copy")}</button>
+          <span class="spacer"></span>
+          <button class="btn primary" onclick={() => (keyDialog = null)}>{t("common.done")}</button>
+        </div>
+      {:else}
+        <h2 id="key-title">{t("key.rekeyTitle")}</h2>
+        <form class="row" onsubmit={(e) => { e.preventDefault(); rekey(); }}>
+          <input class="grow" aria-label={t("common.recoveryCode")} bind:value={keyDialog.value} required />
+          <button class="btn" type="button" onclick={() => (keyDialog = null)}>{t("common.cancel")}</button>
+          <button class="btn primary" type="submit">{t("common.save")}</button>
+        </form>
+      {/if}
+    </div>
+  {/if}
+
   {#if editingEvent}
     <EventEditor event={editingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={() => (editingEvent = null)} />
   {/if}
@@ -1068,6 +1587,7 @@
       onDelete={deleteTask}
       onClose={() => (editing = null)}
       onChanged={refresh}
+      {categories}
     />
   {/if}
 
@@ -1255,6 +1775,83 @@
   .tasks li:hover {
     background: var(--bg-hover);
   }
+  .cat {
+    margin: 10px 0 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-soft);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .hint-line {
+    margin: 0 0 4px;
+  }
+  .tasks li[draggable="true"] {
+    cursor: grab;
+  }
+  .tasks li.other {
+    opacity: 0.6;
+  }
+  .daychip {
+    flex: none;
+    border: 1px dashed var(--line);
+    background: none;
+    border-radius: 12px;
+    padding: 2px 6px;
+    font-size: 11px;
+    color: var(--text-soft);
+    white-space: nowrap;
+  }
+  .daychip.set {
+    border-style: solid;
+    color: var(--text);
+    background: var(--accent-soft);
+  }
+  .daymenu,
+  .followup {
+    order: 4;
+    flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 2px 4px 4px 24px;
+  }
+  .meta .warn {
+    color: var(--danger);
+  }
+  .alarms {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 12px;
+    background: var(--danger-soft);
+    border-bottom: 1px solid var(--line);
+  }
+  .alarm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .alarm .picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .focusrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .focusrow > span {
+    flex: 1;
+    min-width: 0;
+  }
+  .hint .grow {
+    flex: 1;
+  }
   .tasks li.late {
     background: var(--danger-soft);
   }
@@ -1309,10 +1906,6 @@
     font-size: 13px;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .done .tt {
-    text-decoration: line-through;
-    color: var(--text-soft);
   }
   .meta {
     font-size: 11px;
@@ -1488,12 +2081,14 @@
     margin-right: 8px;
     vertical-align: -1px;
   }
-  .sw.block-busy {
-    background: var(--task);
-  }
-  .sw.block-free {
-    background: var(--task-free-bg);
-    border-left: 3px solid var(--task);
+  .sw.block-focus {
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--task) 14%, var(--bg)),
+      color-mix(in srgb, var(--task) 14%, var(--bg)) 4px,
+      color-mix(in srgb, var(--task) 22%, var(--bg)) 4px,
+      color-mix(in srgb, var(--task) 22%, var(--bg)) 8px
+    );
   }
   .sw.block-worked {
     background: var(--task);

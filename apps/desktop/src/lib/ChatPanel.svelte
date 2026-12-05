@@ -5,7 +5,16 @@
   import { listen } from "@tauri-apps/api/event";
   import { api, type AgentMessage, type AgentStep } from "./api";
 
-  let { onProposals, onClose }: { onProposals: (n: number) => void; onClose: () => void } = $props();
+  let {
+    onProposals,
+    onClose,
+    plan = false,
+  }: {
+    onProposals: (n: number) => void;
+    onClose: () => void;
+    /** Opened with "Plan my day": the planning routine starts right away. */
+    plan?: boolean;
+  } = $props();
 
   /** What the model sees (user, assistant, tool messages). */
   let history = $state<AgentMessage[]>([]);
@@ -36,6 +45,7 @@
         model = r.current;
       })
       .catch((e) => (error = String(e)));
+    if (plan) void send(t("chat.planPrompt"));
     const un = listen<AgentStep>("agent-step", (e) => {
       feed = [...feed, { kind: "step", step: e.payload }];
       scrollDown();
@@ -130,6 +140,7 @@
       <div class="intro">
         <p>{t("chat.intro1")}</p>
         <p>{t("chat.intro2")}</p>
+        <button class="example" onclick={() => send(t("chat.planPrompt"))}>✦ {t("chat.plan")}</button>
         {#each examples as ex (ex)}
           <button class="example" onclick={() => send(t(ex))}>{t(ex)}</button>
         {/each}

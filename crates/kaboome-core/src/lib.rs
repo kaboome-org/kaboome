@@ -9,6 +9,7 @@ pub mod checklist;
 pub mod crypto;
 pub mod diff;
 pub mod google;
+pub mod group;
 pub mod ics;
 pub mod keystore;
 pub mod merge;

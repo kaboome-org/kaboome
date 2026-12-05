@@ -213,7 +213,7 @@ fn checklists_are_listed_with_numbers_and_changed_line_by_line() {
 }
 
 #[test]
-fn recurring_tasks_are_found_through_their_blocks() {
+fn recurring_tasks_are_found_through_their_occurrences() {
     let (_d, mut v) = vault("habit");
     execute(
         &mut v,
@@ -229,15 +229,116 @@ fn recurring_tasks_are_found_through_their_blocks() {
     let list = execute(&mut v, "list_tasks", &json!({}), now()).unwrap().text;
     assert!(list.contains("recurring daily | window 07:00–21:00"), "{list}");
     assert!(list.contains("1. [0/8] Glass of water ⏰90m"), "{list}");
-    assert!(list.contains("still scheduled 0 h 20 min"), "{list}");
     let cal = execute(&mut v, "list_calendar", &json!({ "from": "2026-11-02", "days": 1 }), now()).unwrap().text;
-    let task = cal.split("task=").nth(1).unwrap().trim().to_owned();
-    assert!(task.starts_with(&uid_of(&list, "Health")) && task.contains('~'), "{cal}");
-    // The block's task UID works like the task's own.
+    assert!(cal.contains("Focus time"), "focus time is reserved for the habit: {cal}");
+    // Work on an occurrence names it `<uid>~<start>`; that works like the task's own UID.
+    let task = format!("{}~20261102T060000Z", uid_of(&list, "Health"));
     execute(&mut v, "propose_checklist_change", &json!({ "uid": task, "add": ["Stretch"] }), now()).unwrap();
     assert!(execute(&mut v, "propose_checklist_change", &json!({ "uid": task, "check": [2] }), now()).is_err());
     let list = execute(&mut v, "list_tasks", &json!({}), now()).unwrap().text;
     assert!(list.contains("3. [ ] Stretch"), "{list}");
+}
+
+#[test]
+fn days_are_only_proposed_and_yesterday_is_followed_up() {
+    let (_d, mut v) = vault("commit");
+    execute(
+        &mut v,
+        "propose_new_task",
+        &json!({ "title": "Tax return", "duration_minutes": 120, "category": "Paperwork", "day": "2026-11-01" }),
+        now(),
+    )
+    .unwrap();
+    execute(&mut v, "propose_new_task", &json!({ "title": "Groceries", "duration_minutes": 45 }), now()).unwrap();
+    approve_all(&mut v);
+    let list = execute(&mut v, "list_tasks", &json!({}), now()).unwrap().text;
+    assert!(list.contains("Tax return | Paperwork | committed to 2026-11-01"), "{list}");
+    assert!(list.contains("Groceries | no category | not committed to a day"), "{list}");
+
+    let review = execute(&mut v, "review_yesterday", &json!({}), now()).unwrap().text;
+    assert!(review.contains("Not checked off: “Tax return” | committed to 2026-11-01"), "{review}");
+
+    // It did happen in part: log it. Then split the rest.
+    let tax = uid_of(&list, "Tax return");
+    let out = execute(
+        &mut v,
+        "propose_log_work",
+        &json!({ "uid": tax, "start": "2026-11-01T18:00", "end": "2026-11-01T18:30" }),
+        now(),
+    )
+    .unwrap();
+    assert!(out.proposed);
+    execute(
+        &mut v,
+        "propose_split_task",
+        &json!({ "uid": "Tax return", "steps": [
+            { "title": "Collect receipts", "duration_minutes": 30 },
+            { "title": "Fill in the forms", "duration_minutes": 60 } ] }),
+        now(),
+    )
+    .unwrap();
+    assert!(
+        execute(&mut v, "propose_split_task", &json!({ "uid": "Groceries", "steps": [] }), now()).is_err(),
+        "a split needs steps"
+    );
+    approve_all(&mut v);
+    let list = execute(&mut v, "list_tasks", &json!({}), now()).unwrap().text;
+    assert!(
+        !list.contains("Tax return") && list.contains("Collect receipts") && list.contains("Fill in the forms"),
+        "{list}"
+    );
+    assert!(
+        list.contains("Collect receipts | Paperwork | not committed to a day"),
+        "the steps wait for the user: {list}"
+    );
+    let history = execute(&mut v, "task_history", &json!({ "days": 30 }), now()).unwrap().text;
+    assert!(history.contains("Tax return | 1 days | 0 h 30 min in total"), "{history}");
+}
+
+#[test]
+fn states_carry_rules_for_recurring_tasks() {
+    let (_d, mut v) = vault("states");
+    execute(
+        &mut v,
+        "propose_new_task",
+        &json!({ "title": "Workout", "duration_minutes": 45, "repeat": "daily",
+                 "earliest": "2026-11-02T07:00", "due": "2026-11-02T21:00" }),
+        now(),
+    )
+    .unwrap();
+    execute(&mut v, "propose_new_task", &json!({ "title": "Tax return", "duration_minutes": 120 }), now()).unwrap();
+    approve_all(&mut v);
+    assert!(
+        execute(
+            &mut v,
+            "propose_state",
+            &json!({ "title": "Sick", "start": "2026-11-02T00:00", "rules": ["pause=Tax return"] }),
+            now()
+        )
+        .is_err(),
+        "pause is for recurring tasks"
+    );
+    execute(
+        &mut v,
+        "propose_state",
+        &json!({ "title": "Sick", "start": "2026-11-02T00:00", "end": "2026-11-05T00:00",
+                 "rules": ["pause=Workout", "focusmax=1h"] }),
+        now(),
+    )
+    .unwrap();
+    approve_all(&mut v);
+    let states = execute(&mut v, "list_states", &json!({}), now()).unwrap().text;
+    assert!(states.contains("Sick |") && states.contains("pauses “Workout”, at most 1 h focus time a day"), "{states}");
+}
+
+#[test]
+fn learned_facts_go_into_a_readable_context_file() {
+    let (_d, mut v) = vault("learned");
+    execute(&mut v, "remember", &json!({ "fact": "Groceries: about every 4 days" }), now()).unwrap();
+    execute(&mut v, "remember", &json!({ "fact": "Groceries: about every 4 days" }), now()).unwrap();
+    let ctx = execute(&mut v, "read_context", &json!({}), now()).unwrap().text;
+    assert_eq!(ctx.matches("Groceries: about every 4 days").count(), 1, "{ctx}");
+    assert!(v.review().unwrap().is_empty(), "context files are no calendar items");
 }
 
 /// Needs Ollama with the model (KABOOME_MODEL, else the default):

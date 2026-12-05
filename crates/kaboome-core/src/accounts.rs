@@ -48,6 +48,12 @@ pub struct AccountInfo {
     /// A tombstone: removed on some device. Kept so the removal syncs.
     #[serde(default)]
     pub removed: bool,
+    /// A group: a calendar shared with others, whose task list is synced through
+    /// that calendar, encrypted with a key shared among the members. This is that
+    /// key, sealed with the user's own key (so it is never stored in the clear).
+    /// See `group.rs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_key: Option<String>,
     /// When this entry last changed (hybrid logical clock, see `Vault::tick`).
     pub hlc: String,
 }
@@ -67,6 +73,7 @@ impl AccountList {
                 name: String::new(),
                 provider: Provider::Google,
                 removed: false,
+                group_key: None,
                 hlc: hlc.to_owned(),
             },
         );
@@ -118,6 +125,7 @@ mod tests {
             name: name.into(),
             provider: Provider::Outlook,
             removed,
+            group_key: None,
             hlc: hlc.into(),
         }
     }

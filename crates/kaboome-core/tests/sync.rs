@@ -159,8 +159,10 @@ fn task(uid: &str) -> Item {
         description: "Notes nobody should see".into(),
         priority: 3,
         duration: SignedDuration::from_hours(2),
-        min_chunk: SignedDuration::from_mins(30),
-        max_chunk: SignedDuration::from_hours(2),
+        day: Some("2026-11-02".parse().unwrap()),
+        block: None,
+        category: String::new(),
+        by: None,
         earliest: None,
         due: None,
         done: false,
@@ -461,7 +463,7 @@ fn a_meeting_booked_over_a_free_block_moves_the_block_and_its_entry() {
 }
 
 #[test]
-fn adjacent_blocks_of_different_tasks_become_one_entry_linking_to_the_first() {
+fn tasks_of_one_day_share_one_focus_entry_linking_to_it() {
     let w = World::new("glue");
     let mut a = w.device("a");
     let Item::Task(mut first) = task("first") else { unreachable!() };
@@ -480,16 +482,16 @@ fn adjacent_blocks_of_different_tasks_become_one_entry_linking_to_the_first() {
         .into_iter()
         .filter(|e| !e.cancelled && e.marker() == Some("blocker"))
         .collect();
-    assert_eq!(entries.len(), 1, "two adjacent tasks = one entry: {entries:?}");
+    assert_eq!(entries.len(), 1, "two tasks of one day = one focus block = one entry: {entries:?}");
     assert_eq!((entries[0].start, entries[0].end), (ts("2026-11-02T08:00:00"), ts("2026-11-02T09:15:00")));
 
-    // The link points to the first block, i.e. the P1 task; only the key resolves it.
+    // The link points to the focus block; only the key resolves it.
     let snap = a.vault.snapshot().unwrap();
     let first_block = snap
         .values()
         .find_map(|i| {
             if let Item::Block(b) = i
-                && b.task_uid == "first"
+                && b.is_focus()
             {
                 Some(b.uid.clone())
             } else {
@@ -883,20 +885,20 @@ fn real_work_reaches_other_devices_but_never_google() {
     a.sync(&w, "2026-11-02T09:10:00");
     assert_eq!(actual(&a), vec![(ts("2026-11-02T08:10:00"), ts("2026-11-02T09:10:00"), BlockStatus::Worked)]);
     assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap(), "both devices equal");
-    // One hour of two is done: one more is planned, from now on.
+    // One hour of two is done: one more hour of focus time lies ahead (the rest
+    // of the block under way plus what is added, in quarter hours).
+    let at = ts("2026-11-02T09:10:00");
     let ahead: SignedDuration = a
         .vault
         .snapshot()
         .unwrap()
         .into_values()
         .filter_map(|i| match i {
-            Item::Block(b) if b.status == BlockStatus::Planned && b.start >= ts("2026-11-02T09:10:00") => {
-                Some(b.end.duration_since(b.start))
-            }
+            Item::Block(b) if b.is_focus() && b.end > at => Some(b.end.duration_since(b.start.max(at))),
             _ => None,
         })
         .sum();
-    assert_eq!(ahead, SignedDuration::from_hours(1));
+    assert!(ahead >= SignedDuration::from_hours(1) && ahead <= SignedDuration::from_mins(75), "{ahead:?}");
 
     // Google and Outlook only learn about what is still ahead.
     let now = ts("2026-11-02T09:10:00");
@@ -967,4 +969,246 @@ fn a_full_listing_drops_native_events_the_provider_no_longer_has() {
     let snap = d.vault.snapshot().unwrap();
     assert!(!snap.contains_key("work-ghost1") && snap.contains_key("work-keep1"), "{r:?}");
     assert!(!d.file("calendars/work/work-ghost1.ics").exists());
+}
+
+/// One person's view: their own Google (private and data calendar) plus a
+/// calendar shared with others, which they call `local` and the shared mock
+/// knows as `shared`.
+struct Person {
+    own: MockGoogle,
+    shared: MockGoogle,
+    local: Account,
+}
+
+fn shared_id() -> Account {
+    Account::new("family").unwrap()
+}
+
+fn event(uid: &str) -> Item {
+    Item::Event(Event {
+        uid: uid.into(),
+        account: Account::PRIVATE,
+        origin: Origin::Local,
+        summary: "Dentist".into(),
+        location: String::new(),
+        description: String::new(),
+        start: ts("2026-11-02T15:00:00"),
+        end: ts("2026-11-02T16:00:00"),
+        all_day: false,
+        rrule: None,
+        exdates: vec![],
+        transp: Transp::Busy,
+        encrypt: true,
+        organizer: None,
+        attendees: vec![],
+        conference: None,
+        link: None,
+        editable: true,
+        invited: false,
+        ticks: vec![],
+        done: vec![],
+    })
+}
+
+impl Person {
+    fn map(&self, cal: Cal) -> Option<Cal> {
+        (cal == Cal::Primary(self.local)).then_some(Cal::Primary(shared_id()))
+    }
+}
+
+impl CalendarApi for Person {
+    fn connected(&self, a: Account) -> bool {
+        a == self.local || a == Account::PRIVATE
+    }
+    fn list(
+        &mut self,
+        cal: Cal,
+        token: Option<&str>,
+    ) -> Result<kaboome_core::google::Page, kaboome_core::google::ApiError> {
+        match self.map(cal) {
+            Some(c) => self.shared.list(c, token),
+            None => self.own.list(cal, token),
+        }
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Result<RemoteEvent, kaboome_core::google::ApiError> {
+        match self.map(cal) {
+            Some(c) => self.shared.get(c, id),
+            None => self.own.get(cal, id),
+        }
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Result<RemoteEvent, kaboome_core::google::ApiError> {
+        match self.map(cal) {
+            Some(c) => self.shared.insert(c, ev),
+            None => self.own.insert(cal, ev),
+        }
+    }
+    fn update(
+        &mut self,
+        cal: Cal,
+        ev: &RemoteEvent,
+        etag: &str,
+    ) -> Result<RemoteEvent, kaboome_core::google::ApiError> {
+        match self.map(cal) {
+            Some(c) => self.shared.update(c, ev, etag),
+            None => self.own.update(cal, ev, etag),
+        }
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Result<(), kaboome_core::google::ApiError> {
+        match self.map(cal) {
+            Some(c) => self.shared.delete(c, id, etag),
+            None => self.own.delete(cal, id, etag),
+        }
+    }
+}
+
+struct Member {
+    world: World,
+    device: Device,
+    local: Account,
+}
+
+impl Member {
+    fn new(name: &str, group_name: &str) -> Member {
+        let world = World::new(name);
+        let device = world.device("laptop");
+        let local = Account::new(group_name).unwrap();
+        device.vault.update_account(local, Some(group_name), None).unwrap();
+        Member { world, device, local }
+    }
+
+    fn api(&self, shared: &std::path::Path) -> Person {
+        Person { own: self.world.google(), shared: MockGoogle::open(shared).unwrap(), local: self.local }
+    }
+
+    fn sync(&mut self, shared: &std::path::Path, now: &str) -> Report {
+        let mut api = self.api(shared);
+        let d = &mut self.device;
+        let mut report = Report::default();
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        s.pull(&mut report).unwrap();
+        s.vault.replan(ts(now)).unwrap();
+        s.push(ts(now), &mut report).unwrap();
+        report
+    }
+
+    fn set_key(&self, key: &MasterKeys) {
+        let sealed =
+            kaboome_core::group::seal_key(&AwsLc, &self.device.keys, &self.device.ivs, self.local, key).unwrap();
+        self.device.vault.set_group_key(self.local, Some(sealed)).unwrap();
+    }
+
+    /// Accepts an invitation found in the shared calendar.
+    fn join(&self, shared: &std::path::Path, code: &str, now: &str) -> String {
+        let (t, _cal) = kaboome_core::group::parse_code(code).unwrap();
+        let mut api = self.api(shared);
+        let id = kaboome_core::group::invite_id(&AwsLc, &t);
+        let ev = api.get(Cal::Primary(self.local), &id).unwrap();
+        let key = kaboome_core::group::accept(&AwsLc, &t, &ev, ts(now)).unwrap();
+        api.delete(Cal::Primary(self.local), &id, &ev.etag).unwrap();
+        self.set_key(&key);
+        kaboome_core::group::check_code(&AwsLc, &t)
+    }
+
+    fn items(&self) -> Vec<Item> {
+        self.device.vault.snapshot().unwrap().into_values().collect()
+    }
+}
+
+#[test]
+fn a_group_shares_its_tasks_through_the_shared_calendar() {
+    let shared_dir = World::new("shared");
+    let shared = shared_dir.root.join("shared.cbor");
+    let (mut a, mut b) = (Member::new("alex", "family"), Member::new("sam", "home"));
+
+    // Alex makes the shared calendar a group and invites Sam in person.
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    a.set_key(&key);
+    let inv = kaboome_core::group::invite(&AwsLc, &key, "family@group.calendar.google.com", ts(NOW)).unwrap();
+    MockGoogle::open(&shared).unwrap().insert(Cal::Primary(shared_id()), &inv.event).unwrap();
+    assert_eq!(b.join(&shared, &inv.code, "2026-11-02T08:02:00"), inv.check, "both see the same check code");
+
+    // A shared shopping list entry, created by Alex.
+    let Item::Task(mut t) = task("shop") else { unreachable!() };
+    (t.account, t.summary, t.day) = (a.local, "Groceries".into(), None);
+    a.device.add(Item::Task(t));
+    a.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    let Some(Item::Task(seen)) = b.items().into_iter().find(|i| i.uid() == "shop") else { panic!("Sam sees it") };
+    assert_eq!((seen.account, seen.summary.as_str()), (b.local, "Groceries"), "under Sam's own name for the group");
+    let text: String = MockGoogle::open(&shared)
+        .unwrap()
+        .events(Cal::Primary(shared_id()))
+        .iter()
+        .map(|e| format!("{} {} {:?}\n", e.summary, e.description, e.private))
+        .collect();
+    assert!(!text.contains("Groceries") && !text.contains(SECRET), "Google reads nothing: {text}");
+
+    // Sam takes it on for Monday: focus time only in Sam's plan.
+    b.device.vault.commit_task("shop", Some("2026-11-02".parse().unwrap()), None, ts(NOW)).unwrap();
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    let Some(Item::Task(at_a)) = a.items().into_iter().find(|i| i.uid() == "shop") else { panic!() };
+    assert!(at_a.by.is_some() && at_a.by == b.device.vault.member().unwrap());
+    let focus = |m: &Member| m.items().iter().filter(|i| matches!(i, Item::Block(bl) if bl.is_focus())).count();
+    assert_eq!(focus(&a), 0, "Alex reserves nothing for what Sam took on");
+    assert!(focus(&b) > 0);
+
+    // Sam does it: the task is gone for both, the record of the work stays.
+    b.device.vault.start_work("shop", ts("2026-11-02T08:10:00")).unwrap();
+    b.device.vault.finish_task("shop", None, ts("2026-11-02T08:40:00")).unwrap();
+    b.sync(&shared, "2026-11-02T08:40:00");
+    a.sync(&shared, "2026-11-02T08:40:00");
+    assert!(!a.items().iter().any(|i| i.uid() == "shop"));
+    assert!(a.items().iter().any(|i| matches!(i, Item::Block(bl) if bl.is_for("shop") && bl.account == a.local)));
+    assert_eq!(focus(&a), 0, "focus time stays personal");
+
+    // Alex's busy time shows in the group for Sam, without content, and Sam's
+    // sync leaves Alex's entries alone.
+    a.device.add(event("dentist"));
+    a.sync(&shared, "2026-11-02T09:00:00");
+    b.sync(&shared, "2026-11-02T09:00:00");
+    let busy: Vec<_> = b
+        .items()
+        .into_iter()
+        .filter_map(|i| match i {
+            Item::Event(e) if e.account == b.local && e.origin == Origin::Google => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(busy.len(), 1, "{busy:?}");
+    assert_eq!((busy[0].start, busy[0].transp, busy[0].editable), (ts("2026-11-02T15:00:00"), Transp::Free, false));
+    a.sync(&shared, "2026-11-02T09:00:00");
+    let blockers = MockGoogle::open(&shared).unwrap().events(Cal::Primary(shared_id()));
+    assert!(blockers.iter().any(|e| !e.cancelled && e.start == ts("2026-11-02T15:00:00")), "still there");
+
+    // Alex rotates the key: Sam reads nothing new until invited again.
+    let rotated = key.rotated(&AwsLc).unwrap();
+    a.set_key(&rotated);
+    {
+        let mut api = a.api(&shared);
+        let d = &mut a.device;
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        s.reseal(Cal::Primary(a.local)).unwrap();
+    }
+    let Item::Task(mut t2) = task("bins") else { unreachable!() };
+    (t2.account, t2.day) = (a.local, None);
+    a.device.add(Item::Task(t2));
+    a.sync(&shared, "2026-11-02T10:00:00");
+    let r = b.sync(&shared, "2026-11-02T10:00:00");
+    assert!(r.unreadable > 0);
+    assert!(!b.items().iter().any(|i| i.uid() == "bins"));
+    let again =
+        kaboome_core::group::invite(&AwsLc, &rotated, "family@group.calendar.google.com", ts("2026-11-02T10:00:00"))
+            .unwrap();
+    MockGoogle::open(&shared).unwrap().insert(Cal::Primary(shared_id()), &again.event).unwrap();
+    b.join(&shared, &again.code, "2026-11-02T10:01:00");
+    {
+        let mut api = b.api(&shared);
+        let d = &mut b.device;
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        s.reseal(Cal::Primary(b.local)).unwrap();
+    }
+    let r = b.sync(&shared, "2026-11-02T10:02:00");
+    assert_eq!(r.unreadable, 0);
+    assert!(b.items().iter().any(|i| i.uid() == "bins"));
 }

@@ -8,7 +8,8 @@ use jiff::{SignedDuration, Timestamp};
 use kaboome_core::accounts::Provider;
 use kaboome_core::crypto::AwsLc;
 use kaboome_core::diff;
-use kaboome_core::model::{Account, Block, BlockStatus, Event, Item, Origin, Task, Transp, split_occurrence};
+use kaboome_core::model::{Account, Block, BlockStatus, Event, Item, Origin, Rule, Task, Transp};
+use kaboome_core::schedule::NoticeKind;
 use kaboome_core::vault::{Change, Vault};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -160,6 +161,8 @@ struct AccountStatus {
     needs_calendar: bool,
     /// Signed in, but the provider rejected the login: sign in again.
     expired: bool,
+    /// A group: a calendar shared with others, its tasks synced through it.
+    group: bool,
 }
 
 #[tauri::command]
@@ -207,6 +210,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                 private: a.is_private(),
                 needs_calendar: email.is_some() && chosen.as_deref() == Some(""),
                 expired: email.is_some() && kaboome_google::device::login_expired(v, a),
+                group: info.group_key.is_some(),
                 calendar: chosen
                     .filter(|c| !c.is_empty())
                     .and_then(|_| kaboome_google::device::calendar_name(v, a).ok().flatten()),
@@ -532,13 +536,17 @@ fn calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<CalItem
                     }
                 }
                 Item::Block(b) if b.span(now).1 > from && b.start < to => out.push({
-                    let lines = habits::stored(&snap, &b.task_uid)
+                    let lines = b
+                        .task_uid
+                        .as_deref()
+                        .and_then(|u| habits::stored(&snap, u))
                         .map(|(t, occ)| habits::checklist_of(t, occ).lines)
                         .unwrap_or_default();
                     CalItem {
                         uid: b.uid.clone(),
                         kind: "block",
-                        title: b.summary.clone(),
+                        // Focus time (no task) is for whatever is chosen when it begins.
+                        title: if b.task_uid.is_none() { t!("app.focus") } else { b.summary.clone() },
                         location: String::new(),
                         start: b.start.to_string(),
                         // Running: equal to `start`; the view stretches it to "now" itself,
@@ -553,7 +561,7 @@ fn calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<CalItem
                         recurring: false,
                         editable: true,
                         invited: false,
-                        task_uid: Some(b.task_uid.clone()),
+                        task_uid: b.task_uid.clone(),
                         status: match b.status {
                             BlockStatus::Planned if b.is_missed(now) => "missed",
                             s => s.as_str(),
@@ -580,19 +588,28 @@ struct TaskDto {
     account: String,
     priority: u8,
     duration_min: i64,
-    min_chunk_min: i64,
-    max_chunk_min: i64,
     due: Option<String>,
     earliest: Option<String>,
     done: bool,
     encrypt: bool,
-    /// Read-only: planned minutes in the future, and whether the plan misses the due date.
+    /// Category in the task list (free text; group tasks are listed under the group).
     #[serde(default)]
-    planned_min: i64,
+    category: String,
+    /// Read-only (changed with `commit_task`): the day the user committed it to
+    /// (`2026-11-02`), and the focus block of that day, if one was chosen.
     #[serde(default)]
-    late: bool,
+    day: Option<String>,
     #[serde(default)]
-    next_block: Option<String>,
+    block: Option<String>,
+    /// Read-only: a group's task, and who took it on (member tag; `mine` if it is
+    /// this person).
+    #[serde(default)]
+    group: bool,
+    #[serde(default)]
+    taken_by_other: bool,
+    /// Read-only: what the list warns about ("noDay", "dayAfterDue", "overdue").
+    #[serde(default, skip_deserializing)]
+    notice: Option<NoticeKind>,
     /// Read-only: real work so far (a running block up to now), and since when
     /// work on it is going on, if it is.
     #[serde(default)]
@@ -619,6 +636,12 @@ fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
         let now = Timestamp::now();
         let blocks: Vec<&Block> =
             snap.values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).collect();
+        let all: Vec<Task> =
+            snap.values().filter_map(|i| if let Item::Task(t) = i { Some(t.clone()) } else { None }).collect();
+        let me = v.member().map_err(err)?;
+        let notices = kaboome_core::schedule::notices(&all, me.as_deref(), v.tz(), now);
+        let groups: Vec<Account> =
+            v.accounts().map_err(err)?.into_iter().filter(|i| i.group_key.is_some()).map(|i| i.id).collect();
         let mut out: Vec<TaskDto> = snap
             .values()
             .filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None })
@@ -626,7 +649,7 @@ fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
                 let occurrence = if t.is_recurring() { habits::current_occurrence(t, v.tz(), now) } else { None };
                 let work_uid = occurrence.map_or_else(|| t.uid.clone(), |o| habits::occurrence_uid(&t.uid, o));
                 let done = t.done || occurrence.is_some_and(|o| t.done_at.binary_search(&o).is_ok());
-                let mine: Vec<&&Block> = blocks.iter().filter(|b| b.task_uid == work_uid).collect();
+                let mine: Vec<&&Block> = blocks.iter().filter(|b| b.is_for(&work_uid)).collect();
                 let worked: SignedDuration = mine
                     .iter()
                     .filter(|b| b.is_actual())
@@ -635,15 +658,7 @@ fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
                         e.duration_since(s)
                     })
                     .sum();
-                // The plan from now on (the rest of a block under way included).
-                let ahead: Vec<&&&Block> = mine.iter().filter(|b| !b.is_actual() && b.end > now).collect();
-                let planned: SignedDuration = ahead.iter().map(|b| b.end.duration_since(b.start.max(now))).sum();
-                let future = ahead.iter().map(|b| b.start).min();
                 let running = mine.iter().find(|b| b.status == BlockStatus::Running).map(|b| b.start.to_string());
-                // A recurring task is due at the end of its current occurrence's window.
-                let due = occurrence.map_or(t.due, |o| t.occurrence(o).due);
-                let late =
-                    !done && (worked + planned < t.duration || due.is_some_and(|d| ahead.iter().any(|b| b.end > d)));
                 TaskDto {
                     uid: t.uid.clone(),
                     title: t.summary.clone(),
@@ -651,15 +666,16 @@ fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
                     account: t.account.as_str().into(),
                     priority: t.priority,
                     duration_min: t.duration.as_mins(),
-                    min_chunk_min: t.min_chunk.as_mins(),
-                    max_chunk_min: t.max_chunk.as_mins(),
                     due: t.due.map(|d| d.to_string()),
                     earliest: t.earliest.map(|d| d.to_string()),
                     done,
                     encrypt: t.encrypt,
-                    planned_min: planned.as_mins(),
-                    late,
-                    next_block: future.map(|s| s.to_string()),
+                    category: t.category.clone(),
+                    day: t.day.map(|d| d.to_string()),
+                    block: t.block.clone(),
+                    group: groups.contains(&t.account),
+                    taken_by_other: t.by.is_some() && t.by != me,
+                    notice: notices.iter().find(|n| n.task_uid == t.uid).map(|n| n.kind),
                     worked_min: worked.as_mins(),
                     running_since: running,
                     repeat: t.rrule.clone(),
@@ -669,10 +685,11 @@ fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
             })
             .collect();
         out.sort_by(|a, b| {
-            (a.done, a.priority.max(1), a.due.clone().unwrap_or_else(|| "~".into())).cmp(&(
+            (a.done, a.priority.max(1), a.due.clone().unwrap_or_else(|| "~".into()), &a.title).cmp(&(
                 b.done,
                 b.priority.max(1),
                 b.due.clone().unwrap_or_else(|| "~".into()),
+                &b.title,
             ))
         });
         Ok(out)
@@ -692,10 +709,13 @@ fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Re
         description: task.notes,
         priority: task.priority.min(9),
         duration: SignedDuration::from_mins(task.duration_min),
-        min_chunk: SignedDuration::from_mins(task.min_chunk_min),
-        max_chunk: SignedDuration::from_mins(task.max_chunk_min),
         earliest: parse(&task.earliest)?,
         due: parse(&task.due)?,
+        // Committing is `commit_task`; a new task lands in the list.
+        day: None,
+        block: None,
+        category: task.category.trim().to_owned(),
+        by: None,
         done: task.done,
         encrypt: task.encrypt,
         rrule: task.repeat.clone().filter(|r| !r.trim().is_empty()),
@@ -705,8 +725,8 @@ fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Re
     if t.summary.is_empty() {
         return Err(t!("app.titleMissing"));
     }
-    if t.duration <= SignedDuration::ZERO || t.min_chunk <= SignedDuration::ZERO || t.min_chunk > t.max_chunk {
-        return Err(t!("app.checkChunks"));
+    if t.duration <= SignedDuration::ZERO {
+        return Err(t!("app.checkDuration"));
     }
     if let (Some(s), Some(d)) = (t.earliest, t.due)
         && s >= d
@@ -719,6 +739,7 @@ fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Re
         // What was checked off stays; the dialog does not carry it.
         if let Some(Item::Task(old)) = v.snapshot_shared().map_err(err)?.get(&t.uid) {
             (t.done_at, t.ticks) = (old.done_at.clone(), old.ticks.clone());
+            (t.day, t.block, t.by) = (old.day, old.block.clone(), old.by.clone());
             if t.rrule.is_none() {
                 t.done_at.clear();
             }
@@ -1046,10 +1067,184 @@ fn finish_task(state: State<AppState>, uid: String, block: Option<String>) -> Re
     with_vault_wait(&state, |v| Ok(v.finish_task(&uid, block.as_deref(), Timestamp::now()).map_err(err)?.as_mins()))
 }
 
-/// "Done after all" for a missed block.
+/// Focus time that passed without being tracked: "I did work on this task then".
 #[tauri::command(async)]
-fn confirm_block(state: State<AppState>, uid: String) -> Res<()> {
-    with_vault_wait(&state, |v| v.confirm_block(&uid, Timestamp::now()).map_err(err))
+fn confirm_block(state: State<AppState>, uid: String, task_uid: String, done: bool) -> Res<()> {
+    with_vault_wait(&state, |v| v.confirm_block(&uid, &task_uid, done, Timestamp::now()).map_err(err))
+}
+
+/// Commits a task to a day (`2026-11-02`), optionally to a focus block of that
+/// day; `None` takes it back to the list.
+#[tauri::command(async)]
+fn commit_task(state: State<AppState>, uid: String, day: Option<String>, block: Option<String>) -> Res<()> {
+    let day: Option<jiff::civil::Date> = day.filter(|d| !d.is_empty()).map(|d| d.parse().map_err(err)).transpose()?;
+    with_vault_wait(&state, |v| v.commit_task(&uid, day, block.as_deref(), Timestamp::now()).map_err(err))
+}
+
+/// Replaces a task by smaller steps (title, minutes).
+#[tauri::command(async)]
+fn split_task(state: State<AppState>, uid: String, steps: Vec<(String, i64)>) -> Res<Vec<String>> {
+    let steps: Vec<(String, SignedDuration)> =
+        steps.into_iter().map(|(s, m)| (s, SignedDuration::from_mins(m))).collect();
+    with_vault_wait(&state, |v| v.split_task(&uid, &steps, Timestamp::now()).map_err(err))
+}
+
+/// Work done without Kaboome running, logged afterwards.
+#[tauri::command(async)]
+fn log_work(state: State<AppState>, uid: String, start: String, end: String, done: bool) -> Res<()> {
+    let (start, end): (Timestamp, Timestamp) = (start.parse().map_err(err)?, end.parse().map_err(err)?);
+    with_vault_wait(&state, |v| v.log_work(&uid, start, end, done, Timestamp::now()).map(drop).map_err(err))
+}
+
+/// A state (sick, away …) with its rules, for the UI.
+#[derive(Serialize, Deserialize)]
+struct StateDto {
+    /// Empty for a new one.
+    uid: String,
+    title: String,
+    notes: String,
+    start: String,
+    end: Option<String>,
+    /// As stored (`pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`).
+    rules: Vec<String>,
+    /// Read-only: the rules in words.
+    #[serde(default, skip_deserializing)]
+    rules_text: Vec<String>,
+    #[serde(default, skip_deserializing)]
+    active: bool,
+}
+
+#[tauri::command(async)]
+fn states(state: State<AppState>) -> Res<Vec<StateDto>> {
+    with_vault_wait(&state, |v| {
+        let snap = v.snapshot_shared().map_err(err)?;
+        let now = Timestamp::now();
+        let title = |uid: &str| snap.get(uid).map_or_else(|| uid.to_owned(), |i| i.summary().to_owned());
+        let mut out: Vec<StateDto> = snap
+            .values()
+            .filter_map(|i| if let Item::State(s) = i { Some(s) } else { None })
+            .filter(|s| s.end.is_none_or(|e| e > now - SignedDuration::from_hours(24 * 7)))
+            .map(|s| StateDto {
+                uid: s.uid.clone(),
+                title: s.summary.clone(),
+                notes: s.description.clone(),
+                start: s.start.to_string(),
+                end: s.end.map(|e| e.to_string()),
+                rules: s.rules.iter().map(Rule::encode).collect(),
+                rules_text: s
+                    .rules
+                    .iter()
+                    .map(|r| match r {
+                        Rule::Pause(u) => t!("app.rulePause", task = title(u)),
+                        Rule::Effort(u, d) => t!("app.ruleEffort", task = title(u), mins = d.as_mins()),
+                        Rule::NoFocus => t!("app.ruleNoFocus"),
+                        Rule::FocusMax(d) => t!("app.ruleFocusMax", mins = d.as_mins()),
+                    })
+                    .collect(),
+                active: s.covers(now),
+            })
+            .collect();
+        out.sort_by(|a, b| a.start.cmp(&b.start));
+        Ok(out)
+    })
+}
+
+#[tauri::command(async)]
+fn save_state(state: State<AppState>, item: StateDto) -> Res<String> {
+    let start: Timestamp = item.start.parse().map_err(err)?;
+    let end: Option<Timestamp> = item.end.filter(|e| !e.is_empty()).map(|e| e.parse().map_err(err)).transpose()?;
+    if item.title.trim().is_empty() {
+        return Err(t!("app.titleMissing"));
+    }
+    if end.is_some_and(|e| e <= start) {
+        return Err(t!("app.endAfterStart"));
+    }
+    let rules = item
+        .rules
+        .iter()
+        .map(|r| Rule::decode(r).ok_or_else(|| t!("app.badRule", rule = r.clone())))
+        .collect::<Res<Vec<Rule>>>()?;
+    with_vault_wait(&state, |v| {
+        let uid = if item.uid.is_empty() { Vault::new_uid(&AwsLc).map_err(err)? } else { item.uid.clone() };
+        let s = kaboome_core::model::State {
+            uid: uid.clone(),
+            summary: item.title.trim().to_owned(),
+            description: item.notes,
+            start,
+            end,
+            rules,
+        };
+        v.save_user_item(&Item::State(s), false).map_err(err)?;
+        v.replan(Timestamp::now()).map_err(err)?;
+        Ok(uid)
+    })
+}
+
+#[tauri::command(async)]
+fn delete_state(state: State<AppState>, uid: String) -> Res<()> {
+    with_vault_wait(&state, |v| {
+        v.delete_user_item(&uid).map_err(err)?;
+        v.replan(Timestamp::now()).map_err(err)?;
+        Ok(())
+    })
+}
+
+/// Makes a calendar (Google, shared with others) a group with a new key.
+#[tauri::command]
+async fn make_group(state: State<'_, AppState>, account: String) -> Res<()> {
+    on_vault(&state, move |v| {
+        let a = account_of(v, &account)?;
+        kaboome_google::device::make_group(v, a).map_err(err)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct Invitation {
+    code: String,
+    check: String,
+}
+
+/// An invitation to show as QR code (valid five minutes).
+#[tauri::command]
+async fn group_invite(state: State<'_, AppState>, account: String) -> Res<Invitation> {
+    on_vault(&state, move |v| {
+        let a = account_of(v, &account)?;
+        let (code, check) = kaboome_google::device::group_invite(v, a, Timestamp::now()).map_err(err)?;
+        Ok(Invitation { code: code.to_string(), check })
+    })
+    .await
+}
+
+/// Joins a group with the code of an invitation; returns the check code.
+#[tauri::command]
+async fn group_join(state: State<'_, AppState>, account: String, code: String) -> Res<String> {
+    on_vault(&state, move |v| {
+        let a = account_of(v, &account)?;
+        kaboome_google::device::group_join(v, a, code.trim(), Timestamp::now()).map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn rotate_group_key(state: State<'_, AppState>, account: String) -> Res<()> {
+    on_vault(&state, move |v| {
+        let a = account_of(v, &account)?;
+        kaboome_google::device::rotate_group_key(v, a).map_err(err)
+    })
+    .await
+}
+
+/// A new personal key; returns the new recovery code (shown once).
+#[tauri::command]
+async fn rotate_own_key(state: State<'_, AppState>) -> Res<String> {
+    on_vault(&state, |v| kaboome_google::device::rotate_own_key(v).map(|c| c.to_string()).map_err(err)).await
+}
+
+/// Takes over the recovery code after the key was rotated on another device.
+#[tauri::command]
+async fn rekey(state: State<'_, AppState>, code: String) -> Res<()> {
+    on_vault(&state, move |v| kaboome_google::device::rekey(v, code.trim()).map_err(err)).await
 }
 
 /// Checks off (or unchecks) one occurrence of a Kaboome event.
@@ -1086,6 +1281,7 @@ fn span(item: &Item) -> Option<(String, String)> {
     match item {
         Item::Event(e) => Some((e.start.to_string(), e.end.to_string())),
         Item::Block(b) => Some((b.start.to_string(), b.end.to_string())),
+        Item::State(s) => Some((s.start.to_string(), s.end.unwrap_or(s.start).to_string())),
         Item::Task(_) => None,
     }
 }
@@ -1195,11 +1391,9 @@ struct SyncResult {
     calendar_written: usize,
     calendar_removed: usize,
     skipped: Vec<String>,
-    /// Tasks whose work does not fit before their deadline: name and minutes missing.
-    at_risk: Vec<(String, i64)>,
-    /// Recurring tasks with occurrences that find no free time in their window
-    /// (those lapse, by design): name and how many.
-    no_room: Vec<(String, usize)>,
+    /// Days whose committed tasks do not fit into the free time: day, calendar,
+    /// minutes of focus time missing.
+    at_risk: Vec<(String, String, i64)>,
 }
 
 #[tauri::command]
@@ -1213,8 +1407,6 @@ async fn sync(state: State<'_, AppState>) -> Res<SyncResult> {
         };
         let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
         let (r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
-        let names: std::collections::HashMap<String, String> =
-            v.snapshot().map_err(err)?.into_values().map(|i| (i.uid().to_owned(), i.summary().to_owned())).collect();
         Ok(SyncResult {
             received: r.received,
             merged: r.merged,
@@ -1227,18 +1419,8 @@ async fn sync(state: State<'_, AppState>) -> Res<SyncResult> {
             at_risk: plan
                 .at_risk
                 .iter()
-                .filter(|x| split_occurrence(&x.task_uid).is_none())
-                .map(|x| (names.get(&x.task_uid).cloned().unwrap_or_default(), x.missing.as_mins()))
+                .map(|x| (x.day.to_string(), v.account_label(x.account), x.missing.as_mins()))
                 .collect(),
-            no_room: {
-                let mut per: std::collections::BTreeMap<String, usize> = Default::default();
-                for x in &plan.at_risk {
-                    if let Some((series, _)) = split_occurrence(&x.task_uid) {
-                        *per.entry(names.get(series).cloned().unwrap_or_default()).or_default() += 1;
-                    }
-                }
-                per.into_iter().collect()
-            },
         })
     })
     .await
@@ -1371,7 +1553,7 @@ fn resolve_ref(state: State<AppState>, reference: String) -> Res<Option<RefTarge
                 continue;
             }
             let (kind, start, task_uid) = match &item {
-                Item::Block(b) => ("block", b.start, Some(b.task_uid.clone())),
+                Item::Block(b) => ("block", b.start, b.task_uid.clone()),
                 Item::Event(e) => {
                     let next = e
                         .occurrences(
@@ -1383,7 +1565,7 @@ fn resolve_ref(state: State<AppState>, reference: String) -> Res<Option<RefTarge
                         .map_or(e.start, |o| o.0);
                     ("event", next, None)
                 }
-                Item::Task(_) => ("task", now, None),
+                Item::Task(_) | Item::State(_) => ("task", now, None),
             };
             return Ok(Some(RefTarget { uid: item.uid().to_owned(), kind, start: start.to_string(), task_uid }));
         }
@@ -1482,6 +1664,20 @@ pub fn run() {
             stop_task,
             finish_task,
             confirm_block,
+            commit_task,
+            split_task,
+            log_work,
+            states,
+            save_state,
+            delete_state,
+            make_group,
+            group_invite,
+            group_join,
+            rotate_group_key,
+            rotate_own_key,
+            rekey,
+            habits::alarms,
+            habits::ack_reminder,
             set_event_done,
             set_locale,
             open_url,

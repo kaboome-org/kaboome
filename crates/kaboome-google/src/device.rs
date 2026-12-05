@@ -590,17 +590,158 @@ fn clean_up_removed(v: &mut Vault) -> Res<Vec<String>> {
     let removed: Vec<Account> = v.account_list()?.0.values().filter(|i| i.removed).map(|i| i.id).collect();
     let mut warnings = Vec::new();
     for id in removed {
-        let in_use = token_path(v, id).exists()
-            || v.snapshot_shared()?.values().any(|i| match i {
-                kaboome_core::model::Item::Event(e) => e.account == id,
-                kaboome_core::model::Item::Task(t) => t.account == id,
-                kaboome_core::model::Item::Block(b) => b.account == id,
-            });
+        let in_use = token_path(v, id).exists() || v.snapshot_shared()?.values().any(|i| i.account() == id);
         if in_use && let Some(w) = remove_account(v, id)? {
             warnings.push(w);
         }
     }
     Ok(warnings)
+}
+
+/// Groups (see `kaboome_core::group`): makes `account`, a Google calendar
+/// shared with others, a group with a new key. Its tasks are then synced
+/// through that calendar. Then invite the others with `group_invite`.
+pub fn make_group(v: &Vault, account: Account) -> Res<()> {
+    check_group_account(v, account)?;
+    if v.is_group(account)? {
+        return Err(t!("device.alreadyGroup").into());
+    }
+    let own = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    let key = MasterKeys::generate(&AwsLc)?;
+    v.set_group_key(account, Some(kaboome_core::group::seal_key(&AwsLc, &own, &ivs, account, &key)?))?;
+    Ok(())
+}
+
+fn check_group_account(v: &Vault, account: Account) -> Res<()> {
+    if account.is_private() {
+        return Err(t!("device.groupNotPrivate").into());
+    }
+    if provider(v, account)? != Provider::Google {
+        return Err(t!("device.groupGoogleOnly").into());
+    }
+    Ok(())
+}
+
+/// The group key of `account`, opened with this device's key.
+fn group_key(v: &Vault, account: Account) -> Res<MasterKeys> {
+    let sealed =
+        v.account_list()?.get(account).and_then(|i| i.group_key.clone()).ok_or_else(|| t!("device.notGroup"))?;
+    let own = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    Ok(kaboome_core::group::open_key(&AwsLc, &own, &ivs, account, &sealed)?)
+}
+
+/// An invitation to the group: the code to show as QR code (valid five
+/// minutes) and the check code both sides compare.
+pub fn group_invite(v: &Vault, account: Account, now: Timestamp) -> Res<(Zeroizing<String>, String)> {
+    let key = group_key(v, account)?;
+    let cal = match calendar(v, account)? {
+        Some(c) if !c.is_empty() => c,
+        Some(_) => return Err(t!("device.chooseCalendarFirst").into()),
+        // The login's own calendar: its id is the e-mail address.
+        None => email(v, account)?.ok_or_else(|| t!("google.notSignedIn", account = v.account_label(account)))?,
+    };
+    let inv = kaboome_core::group::invite(&AwsLc, &key, &cal, now)?;
+    let mut api = backend(v)?;
+    api.insert(Cal::Primary(account), &inv.event)?;
+    Ok((inv.code, inv.check))
+}
+
+/// Joins a group with an invitation code, as `account` (a Google calendar of
+/// this device). If the account does not use the shared calendar yet, it is
+/// switched to it. Returns the check code to compare with the inviter's.
+pub fn group_join(v: &mut Vault, account: Account, code: &str, now: Timestamp) -> Res<String> {
+    check_group_account(v, account)?;
+    let (t, cal) = kaboome_core::group::parse_code(code)?;
+    if calendar(v, account)?.as_deref() != Some(cal.as_str()) {
+        let choice = calendars(v, account)?
+            .into_iter()
+            .find(|c| c.id == cal)
+            .ok_or_else(|| t!("device.sharedCalendarMissing", calendar = cal.clone()))?;
+        set_calendar(v, account, &choice)?;
+    }
+    let mut api = backend(v)?;
+    let id = kaboome_core::group::invite_id(&AwsLc, &t);
+    let ev = match api.get(Cal::Primary(account), &id) {
+        Ok(ev) if !ev.cancelled => ev,
+        Ok(_) | Err(ApiError::NotFound) => return Err(t!("device.inviteMissing").into()),
+        Err(e) => return Err(e.into()),
+    };
+    let key = kaboome_core::group::accept(&AwsLc, &t, &ev, now)?;
+    let own = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    v.set_group_key(account, Some(kaboome_core::group::seal_key(&AwsLc, &own, &ivs, account, &key)?))?;
+    let _ = api.delete(Cal::Primary(account), &id, &ev.etag);
+    // Read the whole calendar again: what was unreadable before is readable now.
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &own, ivs: &ivs }.reseal(Cal::Primary(account))?;
+    Ok(kaboome_core::group::check_code(&AwsLc, &t))
+}
+
+/// A new key for the group: whatever is written from now on is unreadable with
+/// the old one (someone left, a device was lost). The other members need a new
+/// invitation.
+pub fn rotate_group_key(v: &mut Vault, account: Account) -> Res<()> {
+    let rotated = group_key(v, account)?.rotated(&AwsLc)?;
+    let own = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    v.set_group_key(account, Some(kaboome_core::group::seal_key(&AwsLc, &own, &ivs, account, &rotated)?))?;
+    let mut api = backend(v)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &own, ivs: &ivs }.reseal(Cal::Primary(account))?;
+    Ok(())
+}
+
+/// A new personal key (the IDs at Google stay): everything is sealed anew on
+/// the next sync. The user's other devices then need the new recovery code
+/// (`rekey`), which is returned to be shown once.
+pub fn rotate_own_key(v: &mut Vault) -> Res<Zeroizing<String>> {
+    let old = keystore(v).load(&AwsLc)?;
+    let new = old.rotated(&AwsLc)?;
+    reseal_group_keys(v, &old, &new)?;
+    keystore(v).replace(&AwsLc, &new)?;
+    let keys = new.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    let mut api = backend(v)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal(Cal::Data)?;
+    Ok(new.recovery_code(&AwsLc))
+}
+
+/// The key was rotated on another device: takes over its recovery code.
+pub fn rekey(v: &mut Vault, recovery_code: &str) -> Res<()> {
+    let old = keystore(v).load(&AwsLc)?;
+    let new = MasterKeys::from_recovery_code(&AwsLc, recovery_code)?;
+    if *new.to_bytes() == *old.to_bytes() {
+        return Ok(());
+    }
+    if new.derive(&AwsLc)?.opaque_id(&AwsLc, "member", &["v1"])
+        != old.derive(&AwsLc)?.opaque_id(&AwsLc, "member", &["v1"])
+    {
+        return Err(t!("device.otherKey").into());
+    }
+    reseal_group_keys(v, &old, &new)?;
+    keystore(v).replace(&AwsLc, &new)?;
+    let keys = new.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    let mut api = backend(v)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal(Cal::Data)?;
+    Ok(())
+}
+
+/// Group keys are kept sealed with the own key: sealed anew after a rotation.
+fn reseal_group_keys(v: &Vault, old: &MasterKeys, new: &MasterKeys) -> Res<()> {
+    let ivs = IvSequence::new(&AwsLc)?;
+    let (o, n) = (old.derive(&AwsLc)?, new.derive(&AwsLc)?);
+    for info in v.account_list()?.live() {
+        if let Some(sealed) = &info.group_key {
+            let key = match kaboome_core::group::open_key(&AwsLc, &o, &ivs, info.id, sealed) {
+                Ok(k) => k,
+                // Already sealed with the new key (synced from the device that rotated).
+                Err(_) => kaboome_core::group::open_key(&AwsLc, &n, &ivs, info.id, sealed)?,
+            };
+            v.set_group_key(info.id, Some(kaboome_core::group::seal_key(&AwsLc, &n, &ivs, info.id, &key)?))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -15,7 +15,8 @@
     start,
     days: count,
     items,
-    lateTasks,
+    tasks,
+    lateDays,
     highlight = null,
     onSelect,
     onCreate,
@@ -23,7 +24,43 @@
     onReschedule,
     onPlay,
     onCheck,
+    onCommit,
   }: ViewProps = $props();
+
+  /** The drag type of a task from the list. */
+  const TASK_DRAG = "text/x-kaboome-task";
+  const dayKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  /** Tasks committed per day: how many, and their effort in minutes. */
+  const committed = $derived.by(() => {
+    const m = new Map<string, { n: number; min: number }>();
+    for (const t of tasks) {
+      if (!t.day || t.done) continue;
+      const c = m.get(t.day) ?? { n: 0, min: 0 };
+      c.n += 1;
+      c.min += Math.max(0, t.duration_min - t.worked_min);
+      m.set(t.day, c);
+    }
+    return m;
+  });
+  let dropDay = $state<string | null>(null);
+  function dragOver(e: DragEvent, day: Date) {
+    if (!e.dataTransfer?.types.includes(TASK_DRAG)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    dropDay = dayKey(day);
+  }
+  function drop(e: DragEvent, day: Date) {
+    const uid = e.dataTransfer?.getData(TASK_DRAG);
+    dropDay = null;
+    if (!uid) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // Dropped on a focus block: committed to that one.
+    const target = (e.target as HTMLElement).closest<HTMLElement>("[data-focus]");
+    onCommit(uid, startOfDay(day), target?.dataset.focus ?? null);
+  }
+  const isFocus = (i: CalItem) => i.kind === "block" && !i.task_uid;
 
   const HOUR = 48;
   const GUTTER = 64;
@@ -193,9 +230,10 @@
 
   function classes(i: CalItem): string {
     const c = ["ev", i.kind, i.busy ? "busy" : "free"];
+    if (isFocus(i)) c.push("focus");
     if (i.status) c.push(i.status);
     if (i.done) c.push("checked");
-    if (i.task_uid && lateTasks.has(i.task_uid) && (i.status === "planned" || i.status === "running")) c.push("late");
+    if (isFocus(i) && lateDays.has(dayKey(new Date(i.start))) && i.status === "planned") c.push("late");
     if (endOf(i) < now.getTime() && i.status !== "worked" && !i.done) c.push("past");
     if (highlight && (i.uid === highlight || i.task_uid === highlight)) c.push("highlight");
     if (editable(i)) c.push("editable");
@@ -209,7 +247,7 @@
     const parts = [
       i.title || t("common.untitledPlain"),
       i.all_day ? t("strip.allDay", { day: fmtDayMonth(s) }) : fmtRange(s, e),
-      t(i.kind === "block" ? "strip.block" : i.origin === "google" ? "strip.googleEvent" : "strip.event"),
+      t(isFocus(i) ? "strip.focus" : i.kind === "block" ? "strip.block" : i.origin === "google" ? "strip.googleEvent" : "strip.event"),
       accountLabel(i.account),
       t(i.busy ? "common.busy" : "common.free"),
     ];
@@ -218,7 +256,7 @@
     if (i.pinned) parts.push(t("strip.pinned"));
     if (i.status === "missed" || i.status === "running" || i.status === "worked") parts.push(t(`strip.${i.status}`));
     if (i.done && i.kind === "event") parts.push(t("strip.checked"));
-    if (i.task_uid && lateTasks.has(i.task_uid)) parts.push(t("strip.late"));
+    if (isFocus(i) && lateDays.has(dayKey(new Date(i.start)))) parts.push(t("strip.late"));
     if (i.lines_total > 0) parts.push(t("checklist.progress", { done: i.lines_done, total: i.lines_total }));
     if (i.next_line && i.status !== "worked") parts.push(t("checklist.next", { line: i.next_line }));
     return parts.join(", ");
@@ -228,6 +266,11 @@
   /** The buttons an entry carries: ▶/⏸ for task blocks still ahead or running,
    *  ✓ to finish, confirm a missed block, or check off an own event that began. */
   function actions(i: CalItem, s: Date): { play: "start" | "pause" | null; check: "finish" | "confirm" | "check" | "uncheck" | null } {
+    if (isFocus(i)) {
+      // What to do in focus time is chosen when it begins (click it); passed
+      // focus time can be logged afterwards.
+      return { play: null, check: i.status === "missed" ? "confirm" : null };
+    }
     if (i.kind === "block") {
       if (i.status === "running") return { play: "pause", check: "finish" };
       if (i.status === "planned") return { play: "start", check: "finish" };
@@ -481,15 +524,23 @@
                Re-ordering 21 columns under the sticky header left WebKit with
                half-painted frames (empty day heads, a cut-off grid). -->
           {#each days as day, col (col)}
+            {@const c = committed.get(dayKey(day))}
             <button
               class="dayhead"
               class:today={sameDay(day, now)}
+              class:drop={dropDay === dayKey(day)}
+              class:late={lateDays.has(dayKey(day))}
               onclick={() => onCreate(startOfDay(day), true)}
-              aria-label={t("strip.dayHead", { day: fmtDayMonth(day), today: sameDay(day, now) ? t("strip.today") : "" })}
+              ondragover={(e) => dragOver(e, day)}
+              ondragleave={() => (dropDay = null)}
+              ondrop={(e) => drop(e, day)}
+              aria-label={t("strip.dayHead", { day: fmtDayMonth(day), today: sameDay(day, now) ? t("strip.today") : "" }) +
+                (c ? ", " + tn("strip.committed", c.n, { n: c.n }) : "")}
               title={t("strip.newAllDay")}
             >
               <span class="wd" aria-hidden="true">{fmtWeekday(day)}</span>
               <span class="num" aria-hidden="true">{day.getDate()}</span>
+              {#if c}<span class="committed" aria-hidden="true">{tn("strip.committed", c.n, { n: c.n })}</span>{/if}
             </button>
           {/each}
         </div>
@@ -531,6 +582,10 @@
             <div
               class="col"
               class:weekend={day.getDay() === 0 || day.getDay() === 6}
+              class:drop={dropDay === dayKey(day)}
+              ondragover={(e) => dragOver(e, day)}
+              ondragleave={() => (dropDay = null)}
+              ondrop={(e) => drop(e, day)}
               onclick={(e) => create(e, day)}
               onpointerdown={(e) => markStart(e, day)}
               role="group"
@@ -542,6 +597,7 @@
                   class={classes(p.item)}
                   class:short={p.height < SHORT_PX}
                   data-uid={p.item.uid}
+                  data-focus={isFocus(p.item) && p.item.status === "planned" ? p.item.uid : undefined}
                   style="{accountStyle(p.item.account)}; top: {p.top}px; height: {p.height}px; left: calc({p.left * 100}% + 1px); width: calc({p.width * 100}% - 4px){p.height < SHORT_PX ? `; --h: ${p.height}px` : ''}"
                   onclick={(e) => click(e, p.item)}
                   onpointerdown={(e) => pointerDown(e, p.item)}
@@ -853,6 +909,34 @@
   .ev.block.missed .t {
     text-decoration: line-through;
     font-weight: 400;
+  }
+  /* Focus time: reserved for the tasks committed to the day, for none in particular. */
+  .ev.block.focus {
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--task) 14%, var(--bg)),
+      color-mix(in srgb, var(--task) 14%, var(--bg)) 6px,
+      color-mix(in srgb, var(--task) 22%, var(--bg)) 6px,
+      color-mix(in srgb, var(--task) 22%, var(--bg)) 12px
+    );
+    color: var(--text);
+  }
+  .ev.block.focus.missed .t {
+    text-decoration: none;
+  }
+  .dayhead.drop,
+  .col.drop {
+    background: color-mix(in srgb, var(--accent, #1a73e8) 12%, transparent);
+    outline: 2px dashed color-mix(in srgb, var(--accent, #1a73e8) 60%, transparent);
+    outline-offset: -2px;
+  }
+  .dayhead.late .committed {
+    color: var(--danger, #d93025);
+    font-weight: 600;
+  }
+  .committed {
+    font-size: 10px;
+    color: var(--text-soft);
   }
   .ev.event.checked {
     filter: saturate(0.7);

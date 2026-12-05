@@ -14,6 +14,7 @@
     onDelete,
     onClose,
     onChanged,
+    categories = [],
   }: {
     task: TaskDto;
     /** The same task as the list shows it now (checklist state after clicks). */
@@ -22,6 +23,8 @@
     onDelete: (uid: string) => Promise<void>;
     onClose: () => void;
     onChanged: () => Promise<void>;
+    /** Categories already in use, to pick from. */
+    categories?: string[];
   } = $props();
 
   // Editable copy of the task as it was when the dialog opened.
@@ -45,7 +48,6 @@
     { v: 7, label: "task.p4" as Key },
     { v: 0, label: "task.pNone" as Key },
   ];
-  const chunks = [15, 30, 45, 60, 90, 120, 180, 240];
 
   // Repetition: a few common rules; anything else written elsewhere is kept as is.
   const RULES: Record<string, string> = {
@@ -165,19 +167,23 @@
     <div class="inline" role="group" aria-labelledby="task-effort">
       <input type="number" min="0" max="200" bind:value={hours} aria-label={tr("task.effortHours")} /> <span aria-hidden="true">h</span>
       <input type="number" min="0" max="59" step="15" bind:value={minutes} aria-label={tr("task.effortMinutes")} /> <span aria-hidden="true">min</span>
-      {#if !isNew}<span class="hint">{#if live.worked_min > 0}{tr("task.worked", { time: fmtMinutes(live.worked_min) })} · {/if}{tr("task.planned", { time: fmtMinutes(live.planned_min) })}</span>{/if}
+      {#if !isNew && live.worked_min > 0}<span class="hint">{tr("task.worked", { time: fmtMinutes(live.worked_min) })}</span>{/if}
     </div>
 
-    <span class="lbl" id="task-chunk">{tr("task.chunk")}</span>
-    <div class="inline" role="group" aria-labelledby="task-chunk">
-      <select bind:value={t.min_chunk_min} aria-label={tr("task.chunkMin")}>
-        {#each chunks as c (c)}<option value={c}>{fmtMinutes(c)}</option>{/each}
-      </select>
-      {tr("task.to")}
-      <select bind:value={t.max_chunk_min} aria-label={tr("task.chunkMax")}>
-        {#each chunks as c (c)}<option value={c}>{fmtMinutes(c)}</option>{/each}
-      </select>
-    </div>
+    {#if !live.group}
+      <label class="lbl" for="task-category">{tr("task.category")}</label>
+      <div class="inline">
+        <input id="task-category" list="task-categories" bind:value={t.category} placeholder={tr("task.categoryHint")} maxlength="60" />
+        <datalist id="task-categories">
+          {#each categories as c (c)}<option value={c}></option>{/each}
+        </datalist>
+      </div>
+    {/if}
+
+    {#if !isNew && !recurring}
+      <span class="lbl"></span>
+      <span class="hint">{live.day ? tr("task.committedTo", { day: new Date(live.day + "T12:00").toLocaleDateString() }) : tr("task.notCommitted")}</span>
+    {/if}
 
     {#if !isNew && !recurring}
       <label class="lbl" for="task-left">{tr("task.left")}</label>

@@ -283,6 +283,7 @@ pub(crate) fn english_layout(root: &Path, db: &mut Connection, tz: &TimeZone) ->
                     name: "Work".into(),
                     provider: Provider::Google,
                     removed: false,
+                    group_key: None,
                     hlc: "0".into(),
                 },
             );

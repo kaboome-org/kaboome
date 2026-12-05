@@ -191,6 +191,32 @@ impl MasterKeys {
         Ok(keys)
     }
 
+    /// `K ‖ K_id` (64 bytes), e.g. to seal a group key with the user's own key.
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(64));
+        out.extend_from_slice(self.k.as_ref());
+        out.extend_from_slice(self.k_id.as_ref());
+        out
+    }
+
+    pub fn from_bytes(raw: &[u8]) -> Result<Self, CryptoError> {
+        if raw.len() != 64 {
+            return Err(CryptoError::Malformed("crypto.codeLength"));
+        }
+        let mut keys = MasterKeys { k: Zeroizing::new([0; 32]), k_id: Zeroizing::new([0; 32]) };
+        keys.k.copy_from_slice(&raw[..32]);
+        keys.k_id.copy_from_slice(&raw[32..]);
+        Ok(keys)
+    }
+
+    /// A new `K` with the same `K_id`: the IDs at Google stay, the content gets
+    /// a new key. Whoever only knows the old `K` reads nothing written afterwards.
+    pub fn rotated(&self, p: &dyn CryptoProvider) -> Result<Self, CryptoError> {
+        let mut keys = MasterKeys { k: Zeroizing::new([0; 32]), k_id: self.k_id.clone() };
+        p.random(keys.k.as_mut())?;
+        Ok(keys)
+    }
+
     /// Derives the working keys. `K` itself is never used directly.
     pub fn derive(&self, p: &dyn CryptoProvider) -> Result<WorkingKeys, CryptoError> {
         let mut enc = Zeroizing::new([0u8; 32]);

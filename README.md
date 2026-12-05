@@ -2,7 +2,7 @@
 
 **A calendar that plans your tasks – and keeps quiet about them.**
 
-Kaboome schedules your tasks into free time automatically, the way [Reclaim](https://reclaim.ai) does,
+You choose which tasks you do on which day; Kaboome reserves the focus time for them in your free time
 and syncs through Google Calendar. The difference: everything you create in Kaboome is encrypted on
 your device. Google, your employer's Workspace admin and your colleagues see only when you are busy –
 as a single word: `Blocked`.
@@ -15,9 +15,16 @@ Website: <https://kaboome-org.github.io/kaboome/>
 
 ## Features
 
-- **Automatic time blocking.** Give a task an effort, a priority and optionally a deadline. Kaboome finds
-  free time, splits work into blocks, keeps a short break between pieces of the same task and replans
-  whenever something changes. When the deadline gets tight, the blocks turn from *free* to *busy*.
+- **You commit, Kaboome makes room.** The task list on the left is sorted by category. Drag a task onto a
+  day to commit to it; Kaboome reserves *focus time* on that day that adds up to what you committed to,
+  and replans whenever something changes. What you work on in it, you choose when it begins. When a
+  deadline gets tight, focus time turns from *free* to *busy*. See [docs/PRINCIPLES.md](docs/PRINCIPLES.md).
+- **Done means gone.** A finished task disappears; only the time you actually worked on it stays in the
+  calendar.
+- **Loud until acted on.** When free time begins, Kaboome keeps reminding you until you start a task (or
+  enter a break). Reminders like "drink water" repeat until you acknowledge them, on every device.
+- **Groups.** Share a calendar with your partner or household: a common task list (groceries, chores),
+  encrypted with a group key you exchange in person by QR code. Members see each other's busy times.
 - **No fixed working hours.** Any time not covered by a busy event is available. Sleep, meals or commutes
   are just recurring events ("Sleep, daily 23:00–07:00").
 - **Encrypted towards Google.** Titles, locations, notes, priorities and recurrence rules of your own
@@ -29,8 +36,9 @@ Website: <https://kaboome-org.github.io/kaboome/>
 - **A folder, not a silo.** Every event and task is an iCalendar file (vdir layout). Scripts and AI agents
   may edit the folder; nothing is taken over until you approve it in a field-by-field review.
 - **Local assistant.** A built-in chat assistant runs on [Ollama](https://ollama.com) on your machine.
-  It can read your calendar and *propose* changes – it cannot approve anything, switch off encryption
-  or reach the network.
+  "Plan my day" gathers context (calendar, states like *sick* or *away*, your notes, how often things
+  really come up), follows up on yesterday and suggests what to commit to. It only *proposes* changes –
+  it cannot approve anything, switch off encryption or reach the network.
 - **Several devices, offline.** Devices sync through Google Calendar itself. Concurrent offline edits are
   merged field by field; deletions lose against edits.
 - **Deep links.** Clicking a `Blocked` entry in Google Calendar opens Kaboome at the task behind it.
@@ -39,7 +47,7 @@ Website: <https://kaboome-org.github.io/kaboome/>
 
 | | Google sees | Google does not see |
 |---|---|---|
-| Your own events and tasks | when you are busy or have planned free task time, merged into `Blocked` entries | title, location, notes, priority, deadline, recurrence |
+| Your own events and tasks | when you are busy or have reserved focus time, merged into `Blocked` entries | title, location, notes, priority, deadline, recurrence |
 | Invitations from others | the invitation (it came from Google) | – |
 | The other account | only `Blocked` | anything else |
 

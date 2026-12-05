@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::AccountList;
 use crate::crypto::{CryptoError, CryptoProvider, IvSequence, Sealer, WorkingKeys};
 use crate::google::{ApiError, Cal, CalendarApi, RemoteEvent};
+use crate::group;
 use crate::merge::merge;
-use crate::model::{Account, Event, Item, Origin, Transp};
+use crate::model::{Account, BlockStatus, Event, Item, Origin, Transp};
 use crate::schedule::{Interval, subtract};
 use crate::vault::{Vault, VaultError};
 
@@ -68,6 +69,9 @@ pub struct Report {
     pub owned_deleted: usize,
     /// Changes that cannot be sent, with the reason.
     pub skipped: Vec<String>,
+    /// Records sealed with a key this device does not have (rotated elsewhere):
+    /// the calendar is listed again in full next time.
+    pub unreadable: usize,
 }
 
 /// What a record's ciphertext contains.
@@ -81,6 +85,8 @@ struct Payload {
 const RECORD: &str = "record";
 const BLOCKER: &str = "blocker";
 const PLAIN: &str = "plain";
+/// Private property naming whose entry it is (see `group::member_tag`).
+const OWNER: &str = "kbo";
 const MIRROR: &str = "mirror";
 /// The account list (names, providers), one record for all devices.
 const ACCOUNTS: &str = "accounts";
@@ -129,6 +135,10 @@ pub struct Syncer<'a> {
 impl Syncer<'_> {
     /// Fetches what changed at Google and takes it over (merging concurrent edits).
     pub fn pull(&mut self, report: &mut Report) -> Result<()> {
+        let tag = self.member_tag();
+        if self.vault.meta("member")?.as_deref() != Some(tag.as_bytes()) {
+            self.vault.set_meta("member", tag.as_bytes())?;
+        }
         // The data calendar first: it may bring accounts added on other devices.
         self.pull_calendar(Cal::Data, report)?;
         for account in self.accounts()? {
@@ -147,8 +157,15 @@ impl Syncer<'_> {
             other => (other?, token.is_none()),
         };
         let seen: BTreeSet<String> = page.events.iter().map(|e| e.id.clone()).collect();
+        let unreadable = report.unreadable;
         for ev in page.events {
             self.receive(cal, ev, report)?;
+        }
+        // Something was sealed with a key this device lacks (rotated on another
+        // device or by another member): keep the old position, so it is read
+        // again once the key is here.
+        if report.unreadable > unreadable {
+            return Ok(());
         }
         // A full listing is the whole truth about a calendar's native events: what
         // it lacks was deleted while this device did not hear of it (e.g. a series
@@ -193,7 +210,10 @@ impl Syncer<'_> {
         if remote && self.api.connected(account) {
             if keep_plain {
                 let page = self.api.list(cal, None)?;
-                for ev in page.events.iter().filter(|e| !e.cancelled && e.marker() == Some(BLOCKER)) {
+                let tag = self.member_tag();
+                for ev in page.events.iter().filter(|e| {
+                    !e.cancelled && e.marker() == Some(BLOCKER) && e.private.get(OWNER).is_none_or(|t| *t == tag)
+                }) {
                     self.delete_remote(cal, &ev.id, &ev.etag)?;
                 }
             } else {
@@ -225,6 +245,38 @@ impl Syncer<'_> {
             self.vault.remove_synced(&uid)?;
             self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
         }
+        Ok(())
+    }
+
+    /// After a key rotation: everything Kaboome keeps encrypted in `cal` (the
+    /// data calendar, or a group's) is sealed anew with the current key on the
+    /// next push. Merges lose their base once; nothing else changes.
+    pub fn reseal(&mut self, cal: Cal) -> Result<()> {
+        let db = self.vault.db();
+        match cal {
+            Cal::Data => {
+                db.execute("UPDATE remote SET path = NULL, ics = NULL WHERE calendar = ?1", params![cal.key()])?;
+                db.execute("DELETE FROM owned WHERE calendar LIKE 'mirror/%'", [])?;
+                // The account list: overwrite what is there, whatever key sealed it.
+                if self.api.connected(Cal::Data.account()) {
+                    let id = self.accounts_id();
+                    match self.api.get(Cal::Data, &id) {
+                        Ok(cur) => self.set_accounts_base(&cur.etag, &AccountList::default())?,
+                        Err(ApiError::NotFound) => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
+            Cal::Primary(a) => {
+                let natives = format!("{}-%", a.as_str());
+                db.execute(
+                    "UPDATE remote SET path = NULL, ics = NULL WHERE calendar = ?1 AND uid NOT LIKE ?2",
+                    params![cal.key(), natives],
+                )?;
+            }
+        }
+        // Read everything again: what was unreadable before may be readable now.
+        self.vault.db().execute("DELETE FROM sync_tokens WHERE calendar = ?1", params![cal.key()])?;
         Ok(())
     }
 
@@ -273,6 +325,9 @@ impl Syncer<'_> {
                 }
             }
             (Cal::Data, Some(RECORD)) => {
+                if self.unknown_key(&ev, None, report)? {
+                    return Ok(());
+                }
                 let (item, hlc) = self.open_record(&ev)?;
                 let uid = item.uid().to_owned();
                 self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
@@ -281,7 +336,38 @@ impl Syncer<'_> {
             (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
-            (Cal::Primary(_), Some(_)) => self.track_owned(cal, &ev)?,
+            // A group's records, written by any member.
+            (Cal::Primary(g), Some(RECORD)) if self.is_group(g)? => {
+                if ev.cancelled {
+                    if let Some(uid) = self.uid_for(cal, &ev.id)? {
+                        self.apply(&uid, None, cal, &ev, report)?;
+                    }
+                    return Ok(());
+                }
+                if self.unknown_key(&ev, Some(g), report)? {
+                    return Ok(());
+                }
+                let (item, hlc) = self.open_group_record(g, &ev)?;
+                let uid = item.uid().to_owned();
+                self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
+            }
+            (Cal::Primary(account), Some(BLOCKER | PLAIN)) => {
+                let mine = ev.private.get(OWNER).is_none_or(|t| *t == self.member_tag());
+                if mine {
+                    self.track_owned(cal, &ev)?;
+                } else if ev.marker() == Some(BLOCKER) {
+                    // Another member's busy time: shown in the group, never planned around.
+                    let uid = native_uid(account, &ev.id);
+                    let remote = (!ev.cancelled && ev.busy).then(|| {
+                        let mut e = native_event(account, &ev, &uid);
+                        (e.transp, e.editable, e.invited, e.description) = (Transp::Free, false, false, String::new());
+                        (Item::Event(e), google_clock(&ev))
+                    });
+                    self.apply(&uid, remote, cal, &ev, report)?;
+                }
+            }
+            // Records, invitations … of others in a calendar that is not a group here.
+            (Cal::Primary(_), Some(_)) => {}
             (Cal::Primary(account), None) => {
                 let uid = native_uid(account, &ev.id);
                 // A declined invitation is gone from Kaboome's point of view.
@@ -291,6 +377,68 @@ impl Syncer<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the entry was sealed with a key this device does not have (the
+    /// own key or, with `group`, the group's): counted and skipped.
+    fn unknown_key(&self, ev: &RemoteEvent, group: Option<Account>, report: &mut Report) -> Result<bool> {
+        let expected = match group {
+            None => self.keys.key_id().to_owned(),
+            Some(g) => match self.group_keys(g)? {
+                Some(k) => k.key_id().to_owned(),
+                None => {
+                    report.unreadable += 1;
+                    return Ok(true);
+                }
+            },
+        };
+        let found = ev.description.trim().strip_prefix("kaboome:v1:").and_then(|r| r.split_once(':')).map(|(k, _)| k);
+        if found.is_some_and(|k| k != expected) {
+            report.unreadable += 1;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// The member tag of this person (see `group::member_tag`).
+    fn member_tag(&self) -> String {
+        group::member_tag(self.provider, self.keys)
+    }
+
+    /// Whether `a` is a group (it has a group key).
+    fn is_group(&self, a: Account) -> Result<bool> {
+        Ok(self.vault.account_list()?.get(a).is_some_and(|i| i.group_key.is_some()))
+    }
+
+    /// The working keys of a group, if this device has its key.
+    fn group_keys(&self, a: Account) -> Result<Option<WorkingKeys>> {
+        let list = self.vault.account_list()?;
+        let Some(sealed) = list.get(a).and_then(|i| i.group_key.clone()) else { return Ok(None) };
+        let mk = group::open_key(self.provider, self.keys, self.ivs, a, &sealed)?;
+        Ok(Some(mk.derive(self.provider)?))
+    }
+
+    /// The group whose calendar holds `item`: tasks, Kaboome's own events and
+    /// worked time of a group. Focus time and states stay personal.
+    fn group_of(&self, item: &Item) -> Result<Option<Account>> {
+        let a = match item {
+            Item::Task(t) => t.account,
+            Item::Event(e) if e.origin == Origin::Local => e.account,
+            Item::Block(b) if b.status != BlockStatus::Planned => b.account,
+            _ => return Ok(None),
+        };
+        Ok(self.is_group(a)?.then_some(a))
+    }
+
+    fn open_group_record(&self, g: Account, ev: &RemoteEvent) -> Result<(Item, String)> {
+        let keys = self.group_keys(g)?.ok_or_else(|| SyncError(t!("sync.noGroupKey", account = g.as_str())))?;
+        let (item, hlc) = self.open_with(&keys, RECORD, ev)?;
+        let item = item.with_account(g);
+        // Only what belongs into a group comes from there.
+        if self.group_of(&item)? != Some(g) {
+            return Err(SyncError(t!("sync.recordId", id = ev.id)));
+        }
+        Ok((item, hlc))
     }
 
     /// A copy of another calendar's event. Taken over only if this device does not
@@ -385,8 +533,10 @@ impl Syncer<'_> {
                 report.skipped.push(t!("sync.mirrorReadOnly", uid = uid));
                 return Ok(());
             }
+            let group_row = matches!(&row, Some(r) if matches!(r.cal, Cal::Primary(g) if self.is_group(g).unwrap_or(false))
+                && r.event_id != native_event_id(g_of(r.cal), uid));
             let native = matches!(&local, Some((Item::Event(e), _)) if e.origin == Origin::Google)
-                || matches!(&row, Some(r) if r.cal != Cal::Data);
+                || (matches!(&row, Some(r) if r.cal != Cal::Data) && !group_row);
             let outcome = if native { self.push_native(uid, local, row)? } else { self.push_record(uid, local, row)? };
             match outcome {
                 Outcome::Pushed => report.pushed += 1,
@@ -409,33 +559,66 @@ impl Syncer<'_> {
         Err(SyncError(t!("sync.tooManyEdits", uid = uid)))
     }
 
-    fn push_record(&mut self, uid: &str, local: Option<(Item, String)>, row: Option<Row>) -> Result<Outcome> {
-        let id =
-            row.as_ref().map_or_else(|| self.keys.opaque_id(self.provider, RECORD, &[uid]), |r| r.event_id.clone());
+    fn push_record(&mut self, uid: &str, local: Option<(Item, String)>, mut row: Option<Row>) -> Result<Outcome> {
+        // Where the record lives: the data calendar, or a group's calendar.
+        let group = match &local {
+            Some((item, _)) => self.group_of(item)?,
+            None => row.as_ref().and_then(|r| match r.cal {
+                Cal::Primary(g) => Some(g),
+                Cal::Data => None,
+            }),
+        };
+        let cal = group.map_or(Cal::Data, Cal::Primary);
+        let group_keys = match group {
+            Some(g) => Some(self.group_keys(g)?.ok_or_else(|| SyncError(t!("sync.noGroupKey", account = g.as_str())))?),
+            None => None,
+        };
+        let keys = group_keys.as_ref().unwrap_or(self.keys);
+        if !self.api.connected(cal.account()) {
+            return Ok(Outcome::Skipped(t!("sync.groupOffline", account = cal.account().as_str())));
+        }
+        // Moved into or out of a group: the old record goes.
+        if let Some(r) = &row
+            && r.cal != cal
+        {
+            match self.api.delete(r.cal, &r.event_id, &r.etag) {
+                Ok(()) | Err(ApiError::NotFound) => {}
+                Err(ApiError::PreconditionFailed) => return Ok(Outcome::Retry(r.cal, r.event_id.clone())),
+                Err(e) => return Err(e.into()),
+            }
+            self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+            row = None;
+            if local.is_none() {
+                return Ok(Outcome::DeletedRemote);
+            }
+        }
+        let id = row.as_ref().map_or_else(|| keys.opaque_id(self.provider, RECORD, &[uid]), |r| r.event_id.clone());
         let Some((item, hlc)) = local else {
             let row = row.expect("without a local version there is a row");
-            return match self.api.delete(Cal::Data, &row.event_id, &row.etag) {
+            return match self.api.delete(cal, &row.event_id, &row.etag) {
                 Ok(()) | Err(ApiError::NotFound) => {
                     self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
                     Ok(Outcome::DeletedRemote)
                 }
-                Err(ApiError::PreconditionFailed) => Ok(Outcome::Retry(Cal::Data, row.event_id)),
+                Err(ApiError::PreconditionFailed) => Ok(Outcome::Retry(cal, row.event_id)),
                 Err(e) => Err(e.into()),
             };
         };
-        let ev = self.seal_event(RECORD, &id, &item, &hlc)?;
+        let sealed_item = match group {
+            Some(_) => item.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
+            None => item.clone(),
+        };
+        let ev = self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc)?;
         let res = match &row {
-            Some(r) => self.api.update(Cal::Data, &ev, &r.etag),
-            None => self.api.insert(Cal::Data, &ev),
+            Some(r) => self.api.update(cal, &ev, &r.etag),
+            None => self.api.insert(cal, &ev),
         };
         match res {
             Ok(saved) => {
-                self.set_row(uid, Cal::Data, &id, &saved.etag, Some(&item), &hlc)?;
+                self.set_row(uid, cal, &id, &saved.etag, Some(&item), &hlc)?;
                 Ok(Outcome::Pushed)
             }
-            Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => {
-                Ok(Outcome::Retry(Cal::Data, id))
-            }
+            Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => Ok(Outcome::Retry(cal, id)),
             Err(e) => Err(e.into()),
         }
     }
@@ -530,6 +713,7 @@ impl Syncer<'_> {
             }
         }
 
+        let tag = self.member_tag();
         let mut desired: BTreeMap<(Cal, String), RemoteEvent> = BTreeMap::new();
         for account in self.accounts()?.into_iter().filter(|a| self.api.connected(*a)) {
             let busy_here: Vec<(Interval, String)> =
@@ -559,6 +743,7 @@ impl Syncer<'_> {
                     ev.busy = is_busy;
                     ev.description = link_text(&settings.link_base, self.keys, self.provider, &first);
                     ev.private.insert("kb".into(), BLOCKER.into());
+                    ev.private.insert(OWNER.into(), tag.clone());
                     desired.insert((Cal::Primary(account), id), ev);
                 }
             }
@@ -576,6 +761,7 @@ impl Syncer<'_> {
                         (e.summary.clone(), e.description.clone(), e.location.clone());
                     (ev.all_day, ev.busy) = (e.all_day, e.transp == Transp::Busy);
                     ev.private.insert("kb".into(), PLAIN.into());
+                    ev.private.insert(OWNER.into(), tag.clone());
                     if self.api.connected(e.account) {
                         desired.insert((Cal::Primary(e.account), id), ev);
                     }
@@ -629,14 +815,29 @@ impl Syncer<'_> {
 
     /// An encrypted entry for the data calendar: a record or a mirror (`marker`).
     fn seal_event(&self, marker: &str, id: &str, item: &Item, hlc: &str) -> Result<RemoteEvent> {
+        self.seal_event_with(self.keys, marker, id, item, hlc)
+    }
+
+    fn seal_event_with(
+        &self,
+        keys: &WorkingKeys,
+        marker: &str,
+        id: &str,
+        item: &Item,
+        hlc: &str,
+    ) -> Result<RemoteEvent> {
         let payload = Payload { path: item.rel_path(), ics: item.to_ics(self.vault.tz()), hlc: hlc.to_owned() };
         let mut bytes = zeroize::Zeroizing::new(Vec::new());
         ciborium::into_writer(&payload, &mut *bytes).map_err(|e| SyncError(e.to_string()))?;
-        self.seal_bytes(marker, id, &bytes)
+        self.seal_bytes_with(keys, marker, id, &bytes)
     }
 
     fn seal_bytes(&self, marker: &str, id: &str, bytes: &[u8]) -> Result<RemoteEvent> {
-        let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
+        self.seal_bytes_with(self.keys, marker, id, bytes)
+    }
+
+    fn seal_bytes_with(&self, keys: &WorkingKeys, marker: &str, id: &str, bytes: &[u8]) -> Result<RemoteEvent> {
+        let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
         let (start, end) = dummy_day();
         let mut ev = RemoteEvent::new(id.to_owned(), start, end);
         ev.summary = "Kaboome".into();
@@ -651,14 +852,18 @@ impl Syncer<'_> {
     }
 
     fn open_sealed(&self, marker: &str, ev: &RemoteEvent) -> Result<(Item, String)> {
-        let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
+        self.open_with(self.keys, marker, ev)
+    }
+
+    fn open_with(&self, keys: &WorkingKeys, marker: &str, ev: &RemoteEvent) -> Result<(Item, String)> {
+        let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
         let bytes = sealer.open(marker, &ev.id, &ev.description)?;
         let p: Payload =
             ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
         let item = Item::from_ics(&p.ics, &p.path, self.vault.tz())
             .map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
         // The ID is bound to the UID; an entry moved under another ID is rejected.
-        if self.keys.opaque_id(self.provider, marker, &[item.uid()]) != ev.id {
+        if keys.opaque_id(self.provider, marker, &[item.uid()]) != ev.id {
             return Err(SyncError(t!("sync.recordId", id = ev.id)));
         }
         // Copies written by older versions carry German account names in native UIDs.
@@ -958,6 +1163,15 @@ fn merge_runs(mut v: Vec<(Interval, String)>, gap: SignedDuration) -> Vec<(Inter
 
 fn native_uid(account: Account, event_id: &str) -> String {
     format!("{}-{event_id}", account.as_str())
+}
+
+/// The event ID behind a native UID of `account` (empty if it is none).
+fn native_event_id(account: Account, uid: &str) -> &str {
+    uid.strip_prefix(account.as_str()).and_then(|r| r.strip_prefix('-')).unwrap_or("")
+}
+
+fn g_of(cal: Cal) -> Account {
+    cal.account()
 }
 
 fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {

@@ -17,6 +17,8 @@ export interface AccountInfo {
   needs_calendar: boolean;
   /** Signed in, but the provider rejected the login: sign in again. */
   expired: boolean;
+  /** A group: a calendar shared with others; its tasks are synced through it. */
+  group: boolean;
 }
 
 export interface Status {
@@ -55,6 +57,7 @@ export interface CalItem {
   editable: boolean;
   /** An invitation from someone else: removing it declines it. */
   invited: boolean;
+  /** Worked time: the task worked on. `null` for focus time (for no task in particular). */
   task_uid: string | null;
   /** Blocks: plan or reality ("running": `end` is now). Empty for events. */
   status: "" | "planned" | "missed" | "running" | "worked";
@@ -97,15 +100,22 @@ export interface TaskDto {
   account: AccountName;
   priority: number;
   duration_min: number;
-  min_chunk_min: number;
-  max_chunk_min: number;
   due: string | null;
   earliest: string | null;
   done: boolean;
   encrypt: boolean;
-  planned_min: number;
-  late: boolean;
-  next_block: string | null;
+  /** Category in the task list ("" = none). */
+  category: string;
+  /** The day the user committed it to (`YYYY-MM-DD`), set with `commitTask`. */
+  day: string | null;
+  /** The focus block of that day it is meant for, if one was chosen. */
+  block: string | null;
+  /** A group's task (listed under the group). */
+  group: boolean;
+  /** Someone else in the group took it on. */
+  taken_by_other: boolean;
+  /** What the list warns about. */
+  notice: "noDay" | "dayAfterDue" | "overdue" | null;
   /** Real work so far, in minutes (a running round counted up to now). */
   worked_min: number;
   /** Start of the work going on right now, if any. */
@@ -159,7 +169,7 @@ export interface Attendee {
 export interface ReviewItem {
   key: string;
   change: "added" | "modified" | "deleted" | "invalid";
-  item_kind: "event" | "task" | "block";
+  item_kind: "event" | "task" | "block" | "state";
   title: string;
   fields: { label: string; before: string; after: string }[];
   error: string | null;
@@ -179,9 +189,35 @@ export interface SyncResult {
   calendar_written: number;
   calendar_removed: number;
   skipped: string[];
-  at_risk: [string, number][];
-  /** Recurring tasks with occurrences that find no free time: name, how many. */
-  no_room: [string, number][];
+  /** Days whose committed tasks do not fit: day (`YYYY-MM-DD`), calendar, minutes missing. */
+  at_risk: [string, string, number][];
+}
+
+/** A state (sick, away …) with its rules (`pause=<uid>`, `nofocus`, `focusmax=PT2H`, `effort=<uid>/PT30M`). */
+export interface StateDto {
+  uid: string;
+  title: string;
+  notes: string;
+  start: string;
+  end: string | null;
+  rules: string[];
+  /** Read-only: the rules in words, and whether it holds now. */
+  rules_text?: string[];
+  active?: boolean;
+}
+
+export interface Alert {
+  task_uid: string;
+  task: string;
+  key: string;
+  text: string;
+  at: string;
+}
+
+/** What keeps alerting until acted on. */
+export interface Alarms {
+  reminders: Alert[];
+  free_window: [string, string] | null;
 }
 
 export interface AgentMessage {
@@ -239,7 +275,26 @@ export const api = {
   stopTask: () => change(() => invoke<number>("stop_task")),
   /** Minutes really worked on the task in total. */
   finishTask: (uid: string, block: string | null = null) => change(() => invoke<number>("finish_task", { uid, block })),
-  confirmBlock: (uid: string) => change(() => invoke<void>("confirm_block", { uid })),
+  /** Passed focus time: "I worked on this task then". */
+  confirmBlock: (uid: string, taskUid: string, done: boolean) =>
+    change(() => invoke<void>("confirm_block", { uid, taskUid, done })),
+  /** `day`: `YYYY-MM-DD`, or null to take it back to the list. */
+  commitTask: (uid: string, day: string | null, block: string | null = null) =>
+    change(() => invoke<void>("commit_task", { uid, day, block })),
+  splitTask: (uid: string, steps: [string, number][]) => change(() => invoke<string[]>("split_task", { uid, steps })),
+  logWork: (uid: string, start: Date, end: Date, done: boolean) =>
+    change(() => invoke<void>("log_work", { uid, start: start.toISOString(), end: end.toISOString(), done })),
+  states: () => invoke<StateDto[]>("states"),
+  saveState: (item: StateDto) => change(() => invoke<string>("save_state", { item })),
+  deleteState: (uid: string) => change(() => invoke<void>("delete_state", { uid })),
+  alarms: () => invoke<Alarms>("alarms"),
+  ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
+  makeGroup: (account: AccountName) => invoke<void>("make_group", { account }),
+  groupInvite: (account: AccountName) => invoke<{ code: string; check: string }>("group_invite", { account }),
+  groupJoin: (account: AccountName, code: string) => invoke<string>("group_join", { account, code }),
+  rotateGroupKey: (account: AccountName) => invoke<void>("rotate_group_key", { account }),
+  rotateOwnKey: () => invoke<string>("rotate_own_key"),
+  rekey: (code: string) => invoke<void>("rekey", { code }),
   checkEventLine: (uid: string, start: string, key: string, delta: 1 | -1) =>
     change(() => invoke<void>("check_event_line", { uid, start, key, delta })),
   setEventLineRemaining: (uid: string, start: string, key: string, minutes: number) =>
@@ -297,15 +352,16 @@ export function emptyTask(): TaskDto {
     account: "private",
     priority: 5,
     duration_min: 60,
-    min_chunk_min: 30,
-    max_chunk_min: 120,
     due: null,
     earliest: null,
     done: false,
     encrypt: true,
-    planned_min: 0,
-    late: false,
-    next_block: null,
+    category: "",
+    day: null,
+    block: null,
+    group: false,
+    taken_by_other: false,
+    notice: null,
     worked_min: 0,
     running_since: null,
     repeat: null,
@@ -318,4 +374,15 @@ export function emptyTask(): TaskDto {
 export function taskOf(tasks: TaskDto[], uid: string | null): TaskDto | undefined {
   if (!uid) return undefined;
   return tasks.find((t) => t.uid === uid || t.work_uid === uid || uid.startsWith(t.uid + "~"));
+}
+
+/** `YYYY-MM-DD` of a local day. */
+export function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** The local day of `YYYY-MM-DD`. */
+export function parseDay(s: string): Date {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
 }

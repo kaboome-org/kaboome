@@ -14,9 +14,6 @@ use crate::vault::{Result, Vault, VaultError};
 
 /// Work shorter than this was a slip of the finger and leaves no trace.
 pub const MIN_WORK: SignedDuration = SignedDuration::from_mins(1);
-/// Cutting a planned block at "now" keeps the missed part only if it is at least
-/// this long; a few minutes of lateness are not worth a "missed" entry.
-const MIN_MISSED: SignedDuration = SignedDuration::from_mins(15);
 /// How long the checklist log of a recurring task keeps an occurrence.
 const KEEP_TICKS: SignedDuration = SignedDuration::from_hours(24 * 62);
 
@@ -62,18 +59,87 @@ impl Vault {
         }
     }
 
-    /// Marks a task (or an occurrence) done or open again.
+    /// Marks a task (or an occurrence) done or open again. A plain task that is
+    /// done disappears: what remains is its worked time in the calendar. A
+    /// recurring task only checks off the occurrence.
     pub fn set_task_done(&mut self, uid: &str, done: bool) -> Result<()> {
         let (mut t, occurrence) = self.stored_task(uid)?;
         let before = t.clone();
         match occurrence {
             Some(start) => t.set_done_at(start, done),
+            None if done && !t.is_recurring() => return self.delete_user_item(&t.uid),
             None => t.done = done,
         }
         if t != before {
             self.save_user_item(&Item::Task(t), false)?;
         }
         Ok(())
+    }
+
+    /// Commits a task to a day (the user's decision), optionally to one focus
+    /// block of that day; `None` takes it back to the list.
+    pub fn commit_task(
+        &mut self,
+        uid: &str,
+        day: Option<jiff::civil::Date>,
+        block: Option<&str>,
+        now: Timestamp,
+    ) -> Result<()> {
+        let (mut t, occurrence) = self.stored_task(uid)?;
+        if occurrence.is_some() || t.is_recurring() {
+            return Err(VaultError::Invalid(t!("vault.commitRecurring")));
+        }
+        let block = match (day, block) {
+            (Some(d), Some(b)) => match self.snapshot_shared()?.get(b) {
+                Some(Item::Block(fb)) if fb.is_focus() && crate::schedule::day_of(fb.start, self.tz()) == d => {
+                    Some(b.to_owned())
+                }
+                _ => return Err(VaultError::Invalid(t!("vault.focusBlockNotOnDay"))),
+            },
+            _ => None,
+        };
+        // In a group, committing means taking it on: the others see who did.
+        let by = match day {
+            Some(_) if self.is_group(t.account)? => self.member()?,
+            _ => None,
+        };
+        if (t.day, &t.block, &t.by) != (day, &block, &by) {
+            (t.day, t.block, t.by) = (day, block, by);
+            self.save_user_item(&Item::Task(t), false)?;
+            self.replan(now)?;
+        }
+        Ok(())
+    }
+
+    /// Replaces a task by smaller steps (title, effort each). The steps keep the
+    /// task's calendar, category and deadline, but not its day: committing them
+    /// again is the user's decision. Work done so far stays on record.
+    pub fn split_task(&mut self, uid: &str, steps: &[(String, SignedDuration)], now: Timestamp) -> Result<Vec<String>> {
+        let (t, occurrence) = self.stored_task(uid)?;
+        if occurrence.is_some() || t.is_recurring() {
+            return Err(VaultError::Invalid(t!("vault.commitRecurring")));
+        }
+        if steps.is_empty() || steps.iter().any(|(s, d)| s.trim().is_empty() || *d <= SignedDuration::ZERO) {
+            return Err(VaultError::Invalid(t!("vault.splitSteps")));
+        }
+        let mut uids = Vec::new();
+        for (summary, duration) in steps {
+            let step = Task {
+                uid: Vault::new_uid(&AwsLc)?,
+                summary: summary.trim().to_owned(),
+                description: String::new(),
+                duration: *duration,
+                day: None,
+                block: None,
+                ticks: vec![],
+                ..t.clone()
+            };
+            uids.push(step.uid.clone());
+            self.save_user_item(&Item::Task(step), !t.encrypt)?;
+        }
+        self.delete_user_item(&t.uid)?;
+        self.replan(now)?;
+        Ok(uids)
     }
 
     /// Records something in the checklist of a task's notes: checked (+1),
@@ -93,6 +159,52 @@ impl Vault {
         checklist::normalize(&mut t.ticks);
         self.save_user_item(&Item::Task(t), false)?;
         Ok(())
+    }
+
+    /// Acknowledges a reminder (`alert_uid` as `reminders::Alert::task_uid`, the
+    /// line `key`): it stays quiet until it is due again. Synced, so the other
+    /// devices fall silent too.
+    pub fn ack_reminder(&mut self, alert_uid: &str, key: &str, now: Timestamp) -> Result<()> {
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(VaultError::Invalid(t!("vault.lineNotFound")));
+        }
+        let (uid, occurrence) = match split_occurrence(alert_uid) {
+            Some((u, o)) => (u.to_owned(), Some(o)),
+            None => (alert_uid.to_owned(), None),
+        };
+        let tick = Tick { at: whole_second(now), occurrence, key: key.to_owned(), op: Op::Ack };
+        match self.snapshot_shared()?.get(&uid).cloned() {
+            Some(Item::Task(mut t)) => {
+                t.ticks.push(tick);
+                checklist::normalize(&mut t.ticks);
+                self.save_user_item(&Item::Task(t), false)
+            }
+            Some(Item::Event(mut e)) if e.origin == Origin::Local => {
+                e.ticks.push(tick);
+                checklist::normalize(&mut e.ticks);
+                let plain = !e.encrypt;
+                self.save_user_item(&Item::Event(e), plain)
+            }
+            // Native events keep nothing: their reminders come once anyway.
+            _ => Ok(()),
+        }
+    }
+
+    /// A free window that has begun: no busy event now, nothing running, and the
+    /// gap ahead is long enough. Kaboome keeps alerting until a task is started.
+    /// `None` if there is nothing to do at all.
+    pub fn free_window(&self, now: Timestamp) -> Result<Option<crate::schedule::Interval>> {
+        let snap = self.snapshot_shared()?;
+        let open = snap.values().any(|i| matches!(i, Item::Task(t) if !t.done));
+        if !open {
+            return Ok(None);
+        }
+        let day = SignedDuration::from_hours(24);
+        let busy =
+            crate::schedule::BusySources::collect(snap.values(), self.tz(), now - day, now + day).for_scheduler();
+        let running = snap.values().any(|i| matches!(i, Item::Block(b) if b.status == BlockStatus::Running));
+        let min = SignedDuration::from_mins(self.settings().free_window_mins as i64);
+        Ok(crate::schedule::free_window(&busy, running, now, min))
     }
 
     /// Records something in the checklist of one of Kaboome's own events, for
@@ -142,13 +254,14 @@ impl Vault {
     /// the one worked on, since work goes top down. Best effort: a task with
     /// unreviewed edits or without such a line is left alone.
     fn book_work(&mut self, block: &Block, now: Timestamp) {
-        let Ok((t, occurrence)) = self.stored_task(&block.task_uid) else { return };
+        let Some(task_uid) = block.task_uid.clone() else { return };
+        let Ok((t, occurrence)) = self.stored_task(&task_uid) else { return };
         let Ok(entries) = checklist::parse(&t.description) else { return };
         let Some(line) = checklist::current_time_line(&entries, &t.ticks, occurrence) else { return };
         let worked = block.end.duration_since(block.start);
         if worked > SignedDuration::ZERO {
             let key = line.key.clone();
-            let _ = self.check_line(&block.task_uid, &key, Op::Worked(worked), now);
+            let _ = self.check_line(&task_uid, &key, Op::Worked(worked), now);
         }
     }
 
@@ -162,7 +275,7 @@ impl Vault {
         Ok(self
             .blocks()?
             .iter()
-            .filter(|b| b.task_uid == task_uid && b.is_actual())
+            .filter(|b| b.is_for(task_uid) && b.is_actual())
             .map(|b| {
                 let (s, e) = b.span(now);
                 e.duration_since(s)
@@ -170,14 +283,14 @@ impl Vault {
             .sum())
     }
 
-    /// Starts work on a task now. Whatever else runs stops (one at a time), a
-    /// finished task is opened again, and planned blocks under way end here: what
-    /// lay before now was missed.
+    /// Starts work on a task now. Whatever else runs stops (one at a time) and a
+    /// finished occurrence is opened again. A focus block under way stays: the
+    /// work fills it.
     pub fn start_work(&mut self, task_uid: &str, now: Timestamp) -> Result<Block> {
         let now = whole_second(now);
         let mut task = self.task(task_uid)?;
         if let Some(r) = self.running()? {
-            if r.task_uid == task_uid {
+            if r.is_for(task_uid) {
                 return Ok(r);
             }
             self.end_running(r, now)?;
@@ -186,10 +299,9 @@ impl Vault {
             self.set_task_done(task_uid, false)?;
             task.done = false;
         }
-        self.cut_planned_at(now, |_| true, None)?;
         let block = Block {
             uid: Vault::new_uid(&AwsLc)?,
-            task_uid: task.uid.clone(),
+            task_uid: Some(task.uid.clone()),
             account: task.account,
             summary: task.summary.clone(),
             start: now,
@@ -213,20 +325,20 @@ impl Vault {
         Ok(kept)
     }
 
-    /// Marks a task done. Its running work stops; `block`, a planned block of it
-    /// that is under way (the check mark in the calendar), counts as worked up to
-    /// now; its other planned blocks under way end here. Returns the real work on
-    /// the task in total.
+    /// Marks a task done. Its running work stops; `block`, a focus block under
+    /// way (the check mark in the calendar), counts as worked on it up to now.
+    /// The task then disappears (see `set_task_done`); its worked time stays.
+    /// Returns the real work on the task in total.
     pub fn finish_task(&mut self, task_uid: &str, block: Option<&str>, now: Timestamp) -> Result<SignedDuration> {
         let now = whole_second(now);
         let task = self.task(task_uid)?;
-        if let Some(r) = self.running()?.filter(|r| r.task_uid == task_uid) {
+        if let Some(r) = self.running()?.filter(|r| r.is_for(task_uid)) {
             self.end_running(r, now)?;
         }
         let done_here = block.and_then(|uid| {
             self.blocks().ok()?.into_iter().find(|b| {
                 b.uid == uid
-                    && b.task_uid == task_uid
+                    && (b.task_uid.is_none() || b.is_for(task_uid))
                     && b.status == BlockStatus::Planned
                     && b.start < now
                     && now < b.end
@@ -234,29 +346,75 @@ impl Vault {
         });
         if let Some(mut b) = done_here.clone() {
             (b.end, b.status, b.pinned) = (now, BlockStatus::Worked, false);
+            b.task_uid = Some(task_uid.to_owned());
+            b.summary = task.summary.clone();
+            b.transp = Transp::Busy;
+            // The rest of the focus block stays focus time.
             self.save_user_item(&Item::Block(b.clone()), false)?;
             self.book_work(&b, now);
         }
-        self.cut_planned_at(now, |b| b.task_uid == task_uid, done_here.as_ref().map(|b| b.uid.as_str()))?;
+        let worked = self.worked(task_uid, now)?;
         if !task.done {
             self.set_task_done(task_uid, true)?;
         }
         self.replan(now)?;
-        self.worked(task_uid, now)
+        Ok(worked)
     }
 
-    /// "Done after all": a missed block becomes worked time, as planned. For
-    /// recording afterwards what happened without pressing start.
-    pub fn confirm_block(&mut self, uid: &str, now: Timestamp) -> Result<()> {
+    /// "Done after all": missed focus time becomes worked time on `task_uid`, as
+    /// planned. For recording afterwards what happened without pressing start.
+    /// `done` also marks the task done.
+    pub fn confirm_block(&mut self, uid: &str, task_uid: &str, done: bool, now: Timestamp) -> Result<()> {
         let mut b = match self.snapshot_shared()?.get(uid) {
             Some(Item::Block(b)) if b.is_missed(now) => b.clone(),
             _ => return Err(VaultError::Invalid(t!("vault.blockNotMissed"))),
         };
-        (b.status, b.pinned) = (BlockStatus::Worked, false);
+        let task = self.task(task_uid)?;
+        (b.status, b.pinned, b.transp) = (BlockStatus::Worked, false, Transp::Busy);
+        b.task_uid = Some(task.uid.clone());
+        b.summary = task.summary.clone();
+        b.account = task.account;
         self.save_user_item(&Item::Block(b.clone()), false)?;
         self.book_work(&b, now);
+        if done {
+            self.set_task_done(task_uid, true)?;
+        }
         self.replan(now)?;
         Ok(())
+    }
+
+    /// Logs work done without Kaboome running (afterwards): `start`..`end` on a task.
+    pub fn log_work(
+        &mut self,
+        task_uid: &str,
+        start: Timestamp,
+        end: Timestamp,
+        done: bool,
+        now: Timestamp,
+    ) -> Result<Block> {
+        let (start, end) = (whole_second(start), whole_second(end));
+        if end.duration_since(start) < MIN_WORK || end > now {
+            return Err(VaultError::Invalid(t!("vault.logSpan")));
+        }
+        let task = self.task(task_uid)?;
+        let b = Block {
+            uid: Vault::new_uid(&AwsLc)?,
+            task_uid: Some(task.uid.clone()),
+            account: task.account,
+            summary: task.summary.clone(),
+            start,
+            end,
+            transp: Transp::Busy,
+            pinned: false,
+            status: BlockStatus::Worked,
+        };
+        self.save_user_item(&Item::Block(b.clone()), false)?;
+        self.book_work(&b, now);
+        if done {
+            self.set_task_done(task_uid, true)?;
+        }
+        self.replan(now)?;
+        Ok(b)
     }
 
     /// Checks off (or unchecks) the occurrence of one of Kaboome's own events
@@ -285,24 +443,6 @@ impl Vault {
         self.save_user_item(&Item::Block(r.clone()), false)?;
         self.book_work(&r, now);
         Ok(Some(r))
-    }
-
-    /// Planned blocks under way at `now` (and chosen by `which`) end at `now`:
-    /// what lay before is kept as missed, unless it is too short to matter.
-    fn cut_planned_at(&mut self, now: Timestamp, which: impl Fn(&Block) -> bool, except: Option<&str>) -> Result<()> {
-        for mut b in self.blocks()? {
-            let under_way = b.status == BlockStatus::Planned && b.start < now && now < b.end;
-            if !under_way || !which(&b) || Some(b.uid.as_str()) == except {
-                continue;
-            }
-            if now.duration_since(b.start) < MIN_MISSED {
-                self.delete_user_item(&b.uid)?;
-            } else {
-                b.end = now;
-                self.save_user_item(&Item::Block(b), false)?;
-            }
-        }
-        Ok(())
     }
 }
 
@@ -347,8 +487,10 @@ mod tests {
             description: String::new(),
             priority: 1,
             duration: SignedDuration::from_hours(hours),
-            min_chunk: SignedDuration::from_mins(30),
-            max_chunk: SignedDuration::from_hours(2),
+            day: None,
+            block: None,
+            category: String::new(),
+            by: None,
             earliest: None,
             due: None,
             done: false,
@@ -357,6 +499,7 @@ mod tests {
             done_at: vec![],
             ticks: vec![],
         };
+        let task = Task { day: Some("2026-11-02".parse().unwrap()), ..task };
         v.save_user_item(&Item::Task(task), false).unwrap();
         (dir, v)
     }
@@ -373,44 +516,44 @@ mod tests {
         v.save_user_item(&Item::Task(t), false).unwrap();
     }
 
+    /// Focus time still ahead at `now`, including the rest of blocks under way.
+    fn focus_ahead(v: &Vault, now: Timestamp) -> SignedDuration {
+        blocks(v).iter().filter(|b| b.is_focus() && b.end > now).map(|b| b.end.duration_since(b.start.max(now))).sum()
+    }
+
     #[test]
     fn start_pause_finish_leave_what_happened() {
         let (_d, mut v) = setup(3);
         v.replan(ts("2026-11-02T09:00:00")).unwrap();
         let planned = blocks(&v);
         assert_eq!(planned[0].start, ts("2026-11-02T09:00:00"));
+        assert!(planned.iter().all(Block::is_focus));
 
-        // Started 30 minutes into the first planned block: that half hour was missed.
+        // Started 30 minutes into the first focus block: the block stays, the work fills it.
         let r = v.start_work("t", ts("2026-11-02T09:30:00")).unwrap();
         assert_eq!(r.status, BlockStatus::Running);
-        let b = blocks(&v);
-        assert_eq!((b[0].uid.as_str(), b[0].end), (planned[0].uid.as_str(), ts("2026-11-02T09:30:00")));
-        assert!(b[0].is_missed(ts("2026-11-02T09:30:00")));
+        assert!(blocks(&v).iter().any(|b| b.uid == planned[0].uid && b.end == planned[0].end));
         assert_eq!(v.running().unwrap().unwrap().uid, r.uid);
 
-        // Pause after 45 minutes: worked time, and 2h15 still to plan.
+        // Pause after 45 minutes: worked time, and 2h15 of focus time still ahead.
         let w = v.stop_work(ts("2026-11-02T10:15:00")).unwrap().unwrap();
         assert_eq!(
             (w.start, w.end, w.status),
             (ts("2026-11-02T09:30:00"), ts("2026-11-02T10:15:00"), BlockStatus::Worked)
         );
         assert!(v.running().unwrap().is_none());
-        let ahead: SignedDuration = blocks(&v)
-            .iter()
-            .filter(|b| b.status == BlockStatus::Planned && b.start >= ts("2026-11-02T10:15:00"))
-            .map(|b| b.end.duration_since(b.start))
-            .sum();
-        assert_eq!(ahead, SignedDuration::from_mins(135));
+        assert_eq!(focus_ahead(&v, ts("2026-11-02T10:15:00")), SignedDuration::from_mins(135));
 
-        // Second round, then done: the future plan disappears, history stays.
+        // Second round, then done: the task disappears, its worked time stays.
         v.start_work("t", ts("2026-11-02T11:00:00")).unwrap();
         let total = v.finish_task("t", None, ts("2026-11-02T11:20:00")).unwrap();
         assert_eq!(total, SignedDuration::from_mins(65));
         let after = blocks(&v);
         assert!(after.iter().all(|b| b.end <= ts("2026-11-02T11:20:00")), "{after:?}");
-        assert_eq!(after.iter().filter(|b| b.status == BlockStatus::Worked).count(), 2);
-        let Item::Task(t) = &v.snapshot().unwrap()["t"] else { panic!() };
-        assert!(t.done);
+        let worked: Vec<_> = after.iter().filter(|b| b.status == BlockStatus::Worked).collect();
+        assert_eq!(worked.len(), 2);
+        assert!(worked.iter().all(|b| b.summary == "Report" && b.is_for("t")));
+        assert!(!v.snapshot().unwrap().contains_key("t"), "done means gone");
 
         // Everything survives a reload from the folder.
         let reread = Vault::open(&_d.0).unwrap();
@@ -426,15 +569,15 @@ mod tests {
         v.start_work("u", ts("2026-11-02T09:40:00")).unwrap();
         let actual: Vec<_> = blocks(&v).into_iter().filter(Block::is_actual).collect();
         assert_eq!(actual.len(), 2);
-        assert_eq!((actual[0].task_uid.as_str(), actual[0].status), ("t", BlockStatus::Worked));
-        assert_eq!((actual[1].task_uid.as_str(), actual[1].status), ("u", BlockStatus::Running));
+        assert_eq!((actual[0].task_uid.as_deref(), actual[0].status), (Some("t"), BlockStatus::Worked));
+        assert_eq!((actual[1].task_uid.as_deref(), actual[1].status), (Some("u"), BlockStatus::Running));
 
         v.start_work("t", ts("2026-11-02T09:40:30")).unwrap();
-        assert!(!blocks(&v).iter().any(|b| b.task_uid == "u" && b.is_actual()), "30 seconds are a mistake");
+        assert!(!blocks(&v).iter().any(|b| b.is_for("u") && b.is_actual()), "30 seconds are a mistake");
     }
 
     #[test]
-    fn checking_a_block_under_way_records_it_and_finishes_the_task() {
+    fn checking_a_focus_block_under_way_records_it_and_finishes_the_task() {
         let (_d, mut v) = setup(4);
         v.replan(ts("2026-11-02T09:00:00")).unwrap();
         let first = blocks(&v)[0].clone();
@@ -443,29 +586,49 @@ mod tests {
         let b = blocks(&v);
         assert_eq!(b.len(), 1);
         assert_eq!(
-            (b[0].uid.as_str(), b[0].status, b[0].end),
-            (first.uid.as_str(), BlockStatus::Worked, ts("2026-11-02T10:00:00"))
+            (b[0].uid.as_str(), b[0].status, b[0].end, b[0].task_uid.as_deref()),
+            (first.uid.as_str(), BlockStatus::Worked, ts("2026-11-02T10:00:00"), Some("t"))
         );
     }
 
     #[test]
-    fn missed_blocks_can_be_confirmed_afterwards() {
+    fn missed_focus_time_can_be_logged_afterwards() {
         let (_d, mut v) = setup(4);
         v.replan(ts("2026-11-02T09:00:00")).unwrap();
         let first = blocks(&v)[0].clone();
-        // Next day: the plan of yesterday was missed and the work planned anew.
+        // Next day: yesterday's focus time was missed, and nothing is planned anew
+        // by itself: committing the task again is the user's call.
         let later = ts("2026-11-03T09:00:00");
         v.replan(later).unwrap();
         assert!(blocks(&v).iter().any(|b| b.uid == first.uid && b.is_missed(later)));
-        assert!(v.confirm_block("t", later).is_err());
-        v.confirm_block(&first.uid, later).unwrap();
+        assert_eq!(focus_ahead(&v, later), SignedDuration::ZERO);
+        assert!(v.confirm_block("t", "t", false, later).is_err());
+        v.confirm_block(&first.uid, "t", false, later).unwrap();
         assert_eq!(v.worked("t", later).unwrap(), first.end.duration_since(first.start));
-        let ahead: SignedDuration = blocks(&v)
-            .iter()
-            .filter(|b| b.status == BlockStatus::Planned && b.start >= later)
-            .map(|b| b.end.duration_since(b.start))
-            .sum();
-        assert_eq!(ahead, SignedDuration::from_hours(4) - first.end.duration_since(first.start));
+
+        v.commit_task("t", Some("2026-11-03".parse().unwrap()), None, later).unwrap();
+        assert_eq!(focus_ahead(&v, later), SignedDuration::from_hours(4) - first.end.duration_since(first.start));
+        v.log_work("t", ts("2026-11-03T07:00:00"), ts("2026-11-03T08:00:00"), true, later).unwrap();
+        assert!(!v.snapshot().unwrap().contains_key("t"));
+        assert_eq!(focus_ahead(&v, later), SignedDuration::ZERO);
+    }
+
+    #[test]
+    fn a_task_can_be_split_into_smaller_steps() {
+        let (_d, mut v) = setup(4);
+        let now = ts("2026-11-02T09:00:00");
+        let uids = v
+            .split_task(
+                "t",
+                &[("Outline".into(), SignedDuration::from_hours(1)), ("Draft".into(), SignedDuration::from_hours(2))],
+                now,
+            )
+            .unwrap();
+        let snap = v.snapshot().unwrap();
+        assert!(!snap.contains_key("t"));
+        let Item::Task(step) = &snap[&uids[0]] else { panic!() };
+        assert_eq!((step.summary.as_str(), step.day), ("Outline", None));
+        assert!(v.split_task(&uids[1], &[], now).is_err());
     }
 
     #[test]
@@ -524,28 +687,30 @@ mod tests {
     }
 
     #[test]
-    fn recurring_tasks_plan_each_occurrence_and_let_missed_ones_lapse() {
+    fn routines_get_focus_time_on_their_day_and_lapse() {
         let (_d, mut v) = setup(1);
         habit(&mut v);
         v.replan(ts("2026-11-02T08:00:00")).unwrap();
         let first = blocks(&v);
-        let today = format!("h~{}", crate::model::fmt_utc(ts("2026-11-02T07:00:00")));
-        assert_eq!(first[0].task_uid, today);
-        assert_eq!(first[0].start, ts("2026-11-02T08:00:00"));
-        assert_eq!(first.iter().filter(|b| b.task_uid == today).count(), 1);
-        assert!(first.iter().any(|b| b.task_uid.ends_with(&crate::model::fmt_utc(ts("2026-11-03T07:00:00")))));
+        assert_eq!((first[0].start, first[0].end), (ts("2026-11-02T08:00:00"), ts("2026-11-02T08:30:00")));
+        assert!(first.iter().any(|b| crate::schedule::day_of(b.start, v.tz()).to_string() == "2026-11-03"));
 
-        // Done today: the series remembers the occurrence, the rest of today is free.
+        // Done today: the series remembers the occurrence and goes on.
+        let today = format!("h~{}", crate::model::fmt_utc(ts("2026-11-02T07:00:00")));
+        v.start_work(&today, ts("2026-11-02T08:00:00")).unwrap();
         v.finish_task(&today, None, ts("2026-11-02T08:10:00")).unwrap();
         let Item::Task(h) = v.snapshot().unwrap()["h"].clone() else { panic!() };
         assert_eq!(h.done_at, vec![ts("2026-11-02T07:00:00")]);
         assert!(!h.done, "the series goes on");
+        assert!(blocks(&v).iter().all(|b| !b.is_focus() || b.start >= ts("2026-11-02T09:00:00")));
 
         // Tomorrow's occurrence is missed entirely: after its window it is not made up.
         v.replan(ts("2026-11-03T22:00:00")).unwrap();
-        let tomorrow = format!("h~{}", crate::model::fmt_utc(ts("2026-11-03T07:00:00")));
-        assert!(blocks(&v).iter().filter(|b| b.task_uid == tomorrow).all(|b| b.end <= ts("2026-11-03T21:00:00")));
-        assert!(!blocks(&v).iter().any(|b| b.task_uid == tomorrow && b.start >= ts("2026-11-03T22:00:00")));
+        assert!(
+            !blocks(&v)
+                .iter()
+                .any(|b| b.is_focus() && b.start >= ts("2026-11-03T22:00:00") && b.start < ts("2026-11-04T00:00:00"))
+        );
     }
 
     #[test]

@@ -33,14 +33,28 @@ Commands:
           [--allow-plaintext]  also allow approvals that send plain text
   reject <id>… | --all         Discard changes, data/ is reset
   task add <title> --duration <duration> [--prio 1-9] [--due <time>] [--earliest <time>]
-           [--account <account>]
-           [--min-chunk <duration>] [--max-chunk <duration>] [--plaintext]
+           [--account <account>] [--category <name>] [--day <date>] [--plaintext]
                                Create a task as a pending change in data/tasks/
+  task commit <task> <date>|none
+                               Commit a task to a day (focus time is reserved for it),
+                               or take it back to the list
   task start <task>            Start working on a task now (stops whatever else is running)
   task stop                    Pause work: the time until now counts as worked
-  task done <task>             Check off a task (stops its running work)
+  task log <task> <start> <end> [--done]
+                               Log work done afterwards
+  task done <task>             Finish a task (stops its running work); it disappears,
+                               the time worked stays in the calendar
                                <task>: UID or unique start of the title
-  schedule [--now <time>]      Schedule tasks (based on the approved state)
+  schedule [--now <time>]      Reserve focus time (based on the approved state)
+
+Groups (a Google calendar shared with others, its tasks synced through it):
+  group create <account>       Make the account's calendar a group with a new key
+  group invite <account>       Show an invitation code (valid 5 minutes) for a member
+  group join <account> <code>  Join with an invitation code
+  group rotate <account>       New group key (members need a new invitation)
+  key rotate                   New personal key; prints the new recovery code once
+  key rekey                    Take over the recovery code after a rotation on another
+                               device (read from stdin)
 
 For AI harnesses (read-only, see data/AGENTS.md):
   agenda [<date>] [--days <n>] What is on that day: events (every occurrence of
@@ -236,6 +250,36 @@ fn run() -> Res<()> {
                 }
                 Ok(())
             }
+            "commit" => {
+                let mut v = Vault::open(&dir)?;
+                let task = find_task(&v, &parser.value()?.string()?)?;
+                let day = match parser.value()?.string()?.as_str() {
+                    "none" | "-" => None,
+                    d => Some(parse_day(d)?),
+                };
+                v.commit_task(&task.uid, day, None, Timestamp::now())?;
+                match day {
+                    Some(d) => println!("📌 {} committed to {d}", task.summary),
+                    None => println!("{} is back in the list", task.summary),
+                }
+                Ok(())
+            }
+            "log" => {
+                let mut v = Vault::open(&dir)?;
+                let task = find_task(&v, &parser.value()?.string()?)?;
+                let start = parse_time(&parser.value()?.string()?, v.tz())?;
+                let end = parse_time(&parser.value()?.string()?, v.tz())?;
+                let mut done = false;
+                while let Some(arg) = parser.next()? {
+                    match arg {
+                        Long("done") => done = true,
+                        other => return Err(other.unexpected().into()),
+                    }
+                }
+                let b = v.log_work(&task.uid, start, end, done, Timestamp::now())?;
+                println!("✅ {}: {} logged", task.summary, diff::dur(b.end.duration_since(b.start)));
+                Ok(())
+            }
             "done" => {
                 let mut v = Vault::open(&dir)?;
                 let task = find_task(&v, &parser.value()?.string()?)?;
@@ -245,6 +289,28 @@ fn run() -> Res<()> {
             }
             other => Err(format!("unknown command: task {other}").into()),
         },
+        "group" => group(&mut parser, &mut Vault::open(&dir)?),
+        "key" => {
+            let mut v = Vault::open(&dir)?;
+            match parser.value()?.string()?.as_str() {
+                "rotate" => {
+                    let code = kaboome_google::device::rotate_own_key(&mut v)?;
+                    println!(
+                        "New key. RECOVERY CODE – shown only once; enter it on your other devices (kb key rekey):"
+                    );
+                    println!("\n  {}\n", *code);
+                }
+                "rekey" => {
+                    eprint!("New recovery code: ");
+                    let mut code = zeroize::Zeroizing::new(String::new());
+                    std::io::stdin().lock().read_line(&mut code)?;
+                    kaboome_google::device::rekey(&mut v, &code)?;
+                    println!("Key taken over.");
+                }
+                other => return Err(format!("unknown command: key {other}").into()),
+            }
+            Ok(())
+        }
         "schedule" => {
             let now = now_arg(&mut parser, &Vault::open(&dir)?)?;
             run_schedule(&mut Vault::open(&dir)?, now)
@@ -484,15 +550,7 @@ fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
     for s in &report.skipped {
         println!("⚠ not sent: {s}");
     }
-    let names: std::collections::HashMap<String, String> =
-        v.snapshot()?.into_values().map(|i| (i.uid().to_owned(), i.summary().to_owned())).collect();
-    for r in &plan.at_risk {
-        println!(
-            "⚠ {}: {} do not fit before the deadline",
-            names.get(series_uid(&r.task_uid)).map_or("?", |s| s),
-            diff::dur(r.missing)
-        );
-    }
+    print_risks(v, &plan.at_risk);
     Ok(())
 }
 
@@ -659,10 +717,12 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
         description: String::new(),
         priority: 0,
         duration: SignedDuration::ZERO,
-        min_chunk: SignedDuration::from_mins(30),
-        max_chunk: SignedDuration::from_hours(2),
         earliest: None,
         due: None,
+        day: None,
+        block: None,
+        category: String::new(),
+        by: None,
         done: false,
         encrypt: true,
         rrule: None,
@@ -681,8 +741,8 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
                 let a = p.value()?.string()?;
                 t.account = Account::parse(&a).ok_or_else(|| format!("unknown account {a:?}"))?
             }
-            Long("min-chunk") => t.min_chunk = parse_dur(&p.value()?.string()?)?,
-            Long("max-chunk") => t.max_chunk = parse_dur(&p.value()?.string()?)?,
+            Long("category") => t.category = p.value()?.string()?.trim().to_owned(),
+            Long("day") => t.day = Some(parse_day(&p.value()?.string()?)?),
             Long("plaintext") => t.encrypt = false,
             Value(val) if title.is_none() => title = Some(val.string()?),
             other => return Err(other.unexpected().into()),
@@ -692,29 +752,64 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
     if t.duration <= SignedDuration::ZERO {
         return Err("--duration is missing".into());
     }
-    if t.min_chunk > t.max_chunk {
-        return Err("--min-chunk must not be larger than --max-chunk".into());
-    }
     let item = Item::Task(t);
     v.propose(&item)?;
     println!("Created: data/{}  (pending until you approve it)", item.rel_path());
     Ok(())
 }
 
-/// The task an occurrence of a recurring task (`<uid>~<start>`) belongs to.
-fn series_uid(uid: &str) -> &str {
-    kaboome_core::model::split_occurrence(uid).map_or(uid, |(series, _)| series)
+fn print_risks(v: &Vault, risks: &[kaboome_core::schedule::Risk]) {
+    for r in risks {
+        println!("⚠ {} ({}): {} of focus time do not fit", r.day, v.account_label(r.account), diff::dur(r.missing));
+    }
+}
+
+fn parse_day(s: &str) -> Res<jiff::civil::Date> {
+    Ok(s.get(..10).unwrap_or(s).parse().map_err(|_| format!("date like 2026-11-05, not {s}"))?)
+}
+
+fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
+    let cmd = p.value()?.string()?;
+    let account = account_arg(p)?;
+    match cmd.as_str() {
+        "create" => {
+            kaboome_google::device::make_group(v, account)?;
+            println!("{} is a group now. Invite the others: kb group invite {account}", v.account_label(account));
+        }
+        "invite" => {
+            let (code, check) = kaboome_google::device::group_invite(v, account, Timestamp::now())?;
+            println!("Invitation code (valid 5 minutes, give it in person):\n\n  {}\n", *code);
+            println!("Check code – the other side must see the same: {check}");
+        }
+        "join" => {
+            let code = p.value()?.string()?;
+            let check = kaboome_google::device::group_join(v, account, &code, Timestamp::now())?;
+            println!("Joined. Check code – compare with the inviter's: {check}");
+        }
+        "rotate" => {
+            kaboome_google::device::rotate_group_key(v, account)?;
+            println!("New group key. The other members need a new invitation.");
+        }
+        other => return Err(format!("unknown command: group {other}").into()),
+    }
+    Ok(())
 }
 
 fn run_schedule(v: &mut Vault, now: Timestamp) -> Res<()> {
     let (plan, skipped) = v.replan(now)?;
+    print_blocks(v, plan.blocks.iter().filter(|b| b.end > now));
+    print_risks(v, &plan.at_risk);
     let tasks: Vec<Task> =
         v.snapshot()?.into_values().filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None }).collect();
-
-    print_blocks(v, plan.blocks.iter().filter(|b| b.end > now));
-    for r in &plan.at_risk {
-        let name = tasks.iter().find(|t| t.uid == series_uid(&r.task_uid)).map_or("?", |t| t.summary.as_str());
-        println!("⚠ {name}: {} do not fit before the deadline", diff::dur(r.missing));
+    let me = v.member()?;
+    for n in kaboome_core::schedule::notices(&tasks, me.as_deref(), v.tz(), now) {
+        let Some(t) = tasks.iter().find(|t| t.uid == n.task_uid) else { continue };
+        let what = match n.kind {
+            kaboome_core::schedule::NoticeKind::NoDay => "has a deadline but no day: no focus time is reserved",
+            kaboome_core::schedule::NoticeKind::DayAfterDue => "is committed to a day after its deadline",
+            kaboome_core::schedule::NoticeKind::Overdue => "was committed to a day that is over: log it or rethink it",
+        };
+        println!("⚠ {}: {what}", t.summary);
     }
     if !skipped.is_empty() {
         println!("Not touched because data/ still has unreviewed changes: {}", skipped.join(", "));
@@ -766,7 +861,7 @@ fn print_blocks<'a>(v: &Vault, blocks: impl Iterator<Item = &'a kaboome_core::mo
         let state = match b.status {
             BlockStatus::Running => "running",
             BlockStatus::Worked => "✅",
-            BlockStatus::Planned if b.is_missed(now) => "missed",
+            BlockStatus::Planned if b.is_missed(now) => "passed",
             BlockStatus::Planned if b.transp == kaboome_core::model::Transp::Busy => "busy",
             BlockStatus::Planned => "free",
         };

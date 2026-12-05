@@ -26,7 +26,7 @@
     deleted: () => t("review.deleted"),
     invalid: () => t("review.invalid"),
   };
-  const kinds = { event: () => t("review.kindEvent"), task: () => t("review.kindTask"), block: () => t("review.kindBlock") };
+  const kinds = { event: () => t("review.kindEvent"), task: () => t("review.kindTask"), block: () => t("review.kindBlock"), state: () => t("review.kindState") };
 
   async function run(f: () => Promise<void>) {
     busy = true;

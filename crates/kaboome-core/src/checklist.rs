@@ -394,6 +394,10 @@ pub enum Op {
     Remaining(SignedDuration),
     /// Worked time booked onto a time line.
     Worked(SignedDuration),
+    /// A reminder of this line was acknowledged: it stays quiet until it is due
+    /// again. Keys of reminders that belong to no line (`note-0`, `start`) are
+    /// acknowledged the same way.
+    Ack,
 }
 
 impl Tick {
@@ -404,6 +408,7 @@ impl Tick {
             Op::Add(n) => format!("{n:+}"),
             Op::Remaining(d) => format!("r={}", crate::model::fmt_duration(d)),
             Op::Worked(d) => format!("w={}", crate::model::fmt_duration(d)),
+            Op::Ack => "ack".into(),
         };
         format!("{} {occ} {} {op}", crate::model::fmt_utc(self.at), self.key)
     }
@@ -420,7 +425,9 @@ impl Tick {
             return None;
         }
         let op = parts.next()?;
-        let op = if let Some(d) = op.strip_prefix("r=") {
+        let op = if op == "ack" {
+            Op::Ack
+        } else if let Some(d) = op.strip_prefix("r=") {
             Op::Remaining(crate::model::parse_duration(d)?)
         } else if let Some(d) = op.strip_prefix("w=") {
             Op::Worked(crate::model::parse_duration(d)?)
