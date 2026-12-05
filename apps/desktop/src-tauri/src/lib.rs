@@ -572,6 +572,36 @@ fn calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<CalItem
                         next_line: lines.iter().find(|l| !l.done).map(|l| l.label.clone()),
                     }
                 }),
+                // States are a calendar of their own ("states"): long or open ones
+                // in the all-day row, short ones at their time.
+                Item::State(st) => {
+                    for (s, end) in st.occurrences(&tz, from, to) {
+                        let end = end.unwrap_or(to.max(s));
+                        out.push(CalItem {
+                            uid: st.uid.clone(),
+                            kind: "state",
+                            title: st.summary.clone(),
+                            location: String::new(),
+                            start: s.to_string(),
+                            end: end.to_string(),
+                            all_day: st.end.is_none() || end.duration_since(s) >= SignedDuration::from_hours(20),
+                            busy: false,
+                            account: "states".into(),
+                            origin: "local",
+                            encrypted: true,
+                            pinned: false,
+                            recurring: st.rrule.is_some(),
+                            editable: false,
+                            invited: false,
+                            task_uid: None,
+                            status: "",
+                            done: false,
+                            lines_done: 0,
+                            lines_total: 0,
+                            next_line: None,
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -1105,6 +1135,9 @@ struct StateDto {
     notes: String,
     start: String,
     end: Option<String>,
+    /// RRULE: repeats like an event; then `end` ends the first occurrence.
+    #[serde(default)]
+    repeat: Option<String>,
     /// As stored (`pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`).
     rules: Vec<String>,
     /// Read-only: the rules in words.
@@ -1119,17 +1152,19 @@ fn states(state: State<AppState>) -> Res<Vec<StateDto>> {
     with_vault_wait(&state, |v| {
         let snap = v.snapshot_shared().map_err(err)?;
         let now = Timestamp::now();
+        let tz = v.tz().clone();
         let title = |uid: &str| snap.get(uid).map_or_else(|| uid.to_owned(), |i| i.summary().to_owned());
         let mut out: Vec<StateDto> = snap
             .values()
             .filter_map(|i| if let Item::State(s) = i { Some(s) } else { None })
-            .filter(|s| s.end.is_none_or(|e| e > now - SignedDuration::from_hours(24 * 7)))
+            .filter(|s| s.rrule.is_some() || s.end.is_none_or(|e| e > now - SignedDuration::from_hours(24 * 7)))
             .map(|s| StateDto {
                 uid: s.uid.clone(),
                 title: s.summary.clone(),
                 notes: s.description.clone(),
                 start: s.start.to_string(),
                 end: s.end.map(|e| e.to_string()),
+                repeat: s.rrule.clone(),
                 rules: s.rules.iter().map(Rule::encode).collect(),
                 rules_text: s
                     .rules
@@ -1141,7 +1176,7 @@ fn states(state: State<AppState>) -> Res<Vec<StateDto>> {
                         Rule::FocusMax(d) => t!("app.ruleFocusMax", mins = d.as_mins()),
                     })
                     .collect(),
-                active: s.covers(now),
+                active: s.covers(now, &tz),
             })
             .collect();
         out.sort_by(|a, b| a.start.cmp(&b.start));
@@ -1159,6 +1194,13 @@ fn save_state(state: State<AppState>, item: StateDto) -> Res<String> {
     if end.is_some_and(|e| e <= start) {
         return Err(t!("app.endAfterStart"));
     }
+    let repeat = item.repeat.filter(|r| !r.trim().is_empty());
+    if let Some(r) = &repeat {
+        kaboome_core::recur::parse(r).map_err(err)?;
+        if end.is_none() {
+            return Err(t!("app.stateRepeatEnd"));
+        }
+    }
     let rules = item
         .rules
         .iter()
@@ -1172,6 +1214,7 @@ fn save_state(state: State<AppState>, item: StateDto) -> Res<String> {
             description: item.notes,
             start,
             end,
+            rrule: repeat,
             rules,
         };
         v.save_user_item(&Item::State(s), false).map_err(err)?;

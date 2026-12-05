@@ -136,10 +136,12 @@ With done the task is finished afterwards and disappears from the list.",
             "Proposes a new state, or a change to one (with uid). Rules say what changes while it lasts: \
 'pause=<task uid or title>' leaves out a recurring task, 'effort=<task uid or title>/30m' gives it another effort, \
 'nofocus' reserves no focus time, 'focusmax=2h' at most this much focus time per day. Learn the rules from \
-what the user tells you (\"when I am sick I skip the workout\").",
+what the user tells you (\"when I am sick I skip the workout\"). A state can repeat like an event \
+(e.g. kids at home every Wednesday afternoon): then start and end give the first occurrence.",
             json!({ "uid": { "type": "string", "description": "Only to change an existing state" },
                   "title": { "type": "string", "description": "e.g. Sick, Away, Kids at home" },
                   "start": time, "end": { "type": "string", "description": "Local time; empty: until further notice" },
+                  "repeat": repeat,
                   "rules": { "type": "array", "items": { "type": "string" } },
                   "notes": { "type": "string" } }),
             &["title", "start"]
@@ -611,6 +613,14 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
             for r in string_list(args, "rules") {
                 rules.push(state_rule(v, &r)?);
             }
+            let rrule = if args["repeat"].is_string() {
+                repeat_rule(args)?
+            } else {
+                existing.as_ref().and_then(|s| s.rrule.clone())
+            };
+            if rrule.is_some() && end.is_none() {
+                return Err("A repeating state needs an end for its first occurrence".into());
+            }
             let s = State {
                 uid: match &existing {
                     Some(s) => s.uid.clone(),
@@ -624,6 +634,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                     .unwrap_or_default(),
                 start,
                 end,
+                rrule,
                 rules,
             };
             let item = Item::State(s);
@@ -696,13 +707,14 @@ fn list_states(v: &Vault, now: Timestamp) -> Result<String, String> {
                 })
                 .collect();
             format!(
-                "• {} | {} – {} | {} | rules: {} | uid={}{}",
+                "• {} | {} – {}{} | {} | rules: {} | uid={}{}",
                 s.summary,
                 local(s.start, &tz),
                 s.end.map_or("until further notice".into(), |e| local(e, &tz)),
-                if s.covers(now) {
+                s.rrule.as_deref().map_or(String::new(), |r| format!(", repeats {}", repeat_label(r))),
+                if s.covers(now, &tz) {
                     "now"
-                } else if s.start > now {
+                } else if s.start > now || s.overlaps(now, now + SignedDuration::from_hours(24 * 366), &tz) {
                     "coming"
                 } else {
                     "over"

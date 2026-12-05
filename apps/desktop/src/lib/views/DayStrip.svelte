@@ -247,7 +247,7 @@
     const parts = [
       i.title || t("common.untitledPlain"),
       i.all_day ? t("strip.allDay", { day: fmtDayMonth(s) }) : fmtRange(s, e),
-      t(isFocus(i) ? "strip.focus" : i.kind === "block" ? "strip.block" : i.origin === "google" ? "strip.googleEvent" : "strip.event"),
+      t(isFocus(i) ? "strip.focus" : i.kind === "state" ? "strip.state" : i.kind === "block" ? "strip.block" : i.origin === "google" ? "strip.googleEvent" : "strip.event"),
       accountLabel(i.account),
       t(i.busy ? "common.busy" : "common.free"),
     ];
@@ -277,6 +277,7 @@
       if (i.status === "missed") return { play: null, check: "confirm" };
       return { play: null, check: null };
     }
+    if (i.kind === "state") return { play: null, check: null };
     if (i.origin === "local" && s <= now) return { play: null, check: i.done ? "uncheck" : "check" };
     return { play: null, check: null };
   }
@@ -866,6 +867,13 @@
     background: var(--surface);
     color: var(--text);
     border: 1px solid var(--line);
+  }
+  /* States lie behind the day rather than taking time: pale, with a bar. */
+  .ev.state {
+    background: color-mix(in srgb, var(--acc) 22%, var(--bg));
+    color: var(--text);
+    border-left: 3px solid var(--acc);
+    cursor: pointer;
   }
   .ev.block.busy {
     background: var(--task);

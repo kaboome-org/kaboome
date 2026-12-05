@@ -234,7 +234,7 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<Alarms> {
     .for_scheduler();
     let reminders = reminders::pending(snap.values(), &tz, &busy, after, now)
         .into_iter()
-        .map(|a| AlertDto { text: a.text(), task_uid: a.task_uid, task: a.task, key: a.key, at: a.at.to_string() })
+        .map(|a| AlertDto { text: a.text_at(now), task_uid: a.task_uid, task: a.task, key: a.key, at: a.at.to_string() })
         .collect();
     let free_window = v.free_window(now).map_err(err)?.map(|(s, e)| (s.to_string(), e.to_string()));
     Ok(Alarms { reminders, free_window })

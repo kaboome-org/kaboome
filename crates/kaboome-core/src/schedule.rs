@@ -234,7 +234,7 @@ pub fn schedule(input: &Input, block_id: &dyn Fn(&str, u32) -> String) -> Result
         let from = day_start(day, &tz).max(start);
         let to = day_start(day.tomorrow().map_err(|e| e.to_string())?, &tz);
         let rules: Vec<&Rule> =
-            input.states.iter().filter(|st| st.overlaps(from, to)).flat_map(|st| &st.rules).collect();
+            input.states.iter().filter(|st| st.overlaps(from, to, &tz)).flat_map(|st| &st.rules).collect();
         if rules.iter().any(|r| matches!(r, Rule::NoFocus)) {
             if want > SignedDuration::ZERO {
                 at_risk.push(Risk { day, account, missing: want });
@@ -381,7 +381,7 @@ pub fn plannable_tasks(
         for start in starts {
             let mut o = t.occurrence(start);
             o.day = Some(day_of(start, tz));
-            let rules = states.iter().filter(|s| s.covers(start)).flat_map(|s| &s.rules);
+            let rules = states.iter().filter(|s| s.covers(start, tz)).flat_map(|s| &s.rules);
             let mut paused = false;
             for r in rules {
                 match r {
@@ -830,6 +830,7 @@ mod tests {
             description: String::new(),
             start: ts("2026-11-03T00:00:00"),
             end: Some(ts("2026-11-04T00:00:00")),
+            rrule: None,
             rules: vec![Rule::NoFocus],
         };
         let tasks = [task("a", 2, Some("2026-11-03"), None)];
@@ -839,6 +840,28 @@ mod tests {
         let tired = State { rules: vec![Rule::FocusMax(SignedDuration::from_hours(1))], ..sick };
         let plan = run_with("2026-11-02T08:00:00", &tasks, &[], &[], &[tired]);
         assert_eq!(future(&plan, "2026-11-02T08:00:00"), SignedDuration::from_hours(1));
+    }
+
+    #[test]
+    fn repeating_states_hold_on_each_occurrence() {
+        let tz = TimeZone::get("Europe/Berlin").unwrap();
+        // Kids at home every Tuesday afternoon, from 3 Nov 2026 on.
+        let kids = State {
+            uid: "k".into(),
+            summary: "kids".into(),
+            description: String::new(),
+            start: ts("2026-11-03T13:00:00"),
+            end: Some(ts("2026-11-03T18:00:00")),
+            rrule: Some("FREQ=WEEKLY".into()),
+            rules: vec![Rule::NoFocus],
+        };
+        assert!(kids.covers(ts("2026-11-10T14:00:00"), &tz));
+        assert!(!kids.covers(ts("2026-11-10T19:00:00"), &tz));
+        assert!(!kids.covers(ts("2026-11-11T14:00:00"), &tz));
+        assert!(!kids.covers(ts("2026-10-27T14:00:00"), &tz), "not before it begins");
+        assert!(kids.overlaps(ts("2026-11-17T00:00:00"), ts("2026-11-18T00:00:00"), &tz));
+        let item = Item::State(kids);
+        assert_eq!(Item::from_ics(&item.to_ics(&tz), "states/k.ics", &tz).unwrap(), item);
     }
 
     #[test]
@@ -853,6 +876,7 @@ mod tests {
             description: String::new(),
             start: ts("2026-11-03T00:00:00"),
             end: Some(ts("2026-11-05T00:00:00")),
+            rrule: None,
             rules: vec![Rule::Pause("gym".into())],
         };
         let now = ts("2026-11-02T06:00:00");

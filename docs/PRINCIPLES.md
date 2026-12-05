@@ -103,7 +103,8 @@ Settled 2026-12-05.
 8. **States**: a structured record (state, from, until) together with the **rules** that go with it: which
    recurring tasks are adjusted, paused or added while the state lasts (sick: no workout, more rest;
    childcare: shorter focus blocks …). These rules are learned from the conversations with the agent and can
-   be read and corrected by the user. States sync like other records, so every device knows them.
+   be read and corrected by the user. States sync like other records, so every device knows them. In the
+   app they are ordinary entries in a calendar of their own ("States"), which can repeat like any event.
 9. **Android**: no planning routine and no AI. Android shows the results: current states, the tasks
    committed to each day, focus blocks and the hints about yesterday. Planning with the agent happens on the
    desktop.

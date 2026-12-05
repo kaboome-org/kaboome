@@ -211,6 +211,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("reminder.starts", "starts in {time}", "beginnt in {time}"),
     ("reminder.lineBeforeStart", "{line}: before it starts, in {time}", "{line}: vor Beginn, in {time}"),
     ("reminder.startsNow", "starts now", "beginnt jetzt"),
+    ("reminder.started", "has started", "hat begonnen"),
     ("reminder.due", "{line}: due in {time}", "{line}: fällig in {time}"),
     ("checklist.error", "Notes, line {line}: {error}", "Notizen, Zeile {line}: {error}"),
     (
@@ -559,6 +560,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("app.ruleNoFocus", "no focus time", "keine Fokuszeit"),
     ("app.ruleFocusMax", "at most {mins} min focus time a day", "höchstens {mins} min Fokuszeit am Tag"),
     ("app.badRule", "unknown rule {rule}", "unbekannte Regel {rule}"),
+    ("app.stateRepeatEnd", "A repeating state needs an end for its first time", "Ein wiederholter Zustand braucht ein Ende für das erste Mal"),
     ("app.freeWindowTitle", "Free time has begun", "Freie Zeit hat begonnen"),
     (
         "app.freeWindowBody",

@@ -16,7 +16,8 @@
   import Qr from "./lib/Qr.svelte";
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
-  import { accountLabel, accountStyle, accounts } from "./lib/accounts.svelte";
+  import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
+  import { matchSuggestion, suggestions } from "./lib/rrule";
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type StateDto, type Status, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
@@ -93,12 +94,22 @@
     return list;
   });
   let states = $state<StateDto[]>([]);
+  const activeStates = $derived(states.filter((s) => s.active).map((s) => s.title));
   let alarms = $state<Alarms>({ reminders: [], free_window: null });
   /** The task whose day menu is open. */
   let commitMenu = $state<string | null>(null);
   let logging = $state<{ task: TaskDto; from: string; to: string; done: boolean } | null>(null);
   let splitting = $state<{ task: TaskDto; steps: { title: string; min: number }[] } | null>(null);
-  let stateEdit = $state<{ item: StateDto; until: string; from: string; noFocus: boolean; focusMax: string; paused: string[] } | null>(null);
+  let stateEdit = $state<{ item: StateDto; until: string; from: string; repeat: string; noFocus: boolean; focusMax: string; paused: string[] } | null>(null);
+  /** Repetition choices for the state being edited; a rule they do not cover stays as it is. */
+  const stateRepeats = $derived.by(() => {
+    if (!stateEdit) return [];
+    const from = new Date(fromLocalInput(stateEdit.from) ?? stateEdit.item.start);
+    const opts = suggestions(from).map((o) => ({ rrule: o.rrule, label: o.label }));
+    const cur = stateEdit.item.repeat;
+    if (cur && !opts.some((o) => o.rrule === cur)) opts.push({ rrule: cur, label: t("state.repeatOther") });
+    return opts;
+  });
   let groupDialog = $state<{ kind: "invite" | "join"; account: AccountName; code: string; check: string } | null>(null);
   let keyDialog = $state<{ kind: "code" | "rekey"; value: string } | null>(null);
   let planChat = $state(false);
@@ -245,6 +256,11 @@
         editing = t;
         return;
       }
+    }
+    if (item.kind === "state") {
+      const st = states.find((s) => s.uid === item.uid);
+      if (st) editState(st);
+      return;
     }
     if (item.kind === "event") {
       api
@@ -495,6 +511,13 @@
     }
   }
 
+  /** A stored rule as the suggestion it matches (same text as the choice), else as it is. */
+  function suggestedRule(rrule: string | null | undefined, start: Date): string {
+    if (!rrule) return "";
+    const id = matchSuggestion(rrule, start);
+    return suggestions(start).find((o) => o.id === id)?.rrule ?? rrule;
+  }
+
   function editState(item: StateDto | null) {
     const now = new Date();
     const it: StateDto = item ?? { uid: "", title: "", notes: "", start: startOfDay(now).toISOString(), end: null, rules: [] };
@@ -504,6 +527,7 @@
       item: { ...it },
       from: toLocalInput(it.start),
       until: toLocalInput(it.end),
+      repeat: suggestedRule(it.repeat, new Date(it.start)),
       noFocus: it.rules.includes("nofocus"),
       focusMax: mins ? String(Number(mins[1] ?? 0) * 60 + Number(mins[2] ?? 0)) : "",
       paused: it.rules.filter((r) => r.startsWith("pause=")).map((r) => r.slice(6)),
@@ -522,7 +546,7 @@
       ...(Number(e.focusMax) > 0 ? [`focusmax=PT${Math.round(Number(e.focusMax))}M`] : []),
     ];
     try {
-      await api.saveState({ ...e.item, start: fromLocalInput(e.from) ?? e.item.start, end: fromLocalInput(e.until), rules });
+      await api.saveState({ ...e.item, start: fromLocalInput(e.from) ?? e.item.start, end: fromLocalInput(e.until), repeat: e.repeat || null, rules });
       stateEdit = null;
       toast(t("toast.stateSaved"), "ok");
     } catch (err) {
@@ -1116,25 +1140,6 @@
         {/each}
       </section>
 
-      <section aria-labelledby="states-title">
-        <h3 id="states-title">{t("side.states")}</h3>
-        {#if states.length === 0}<p class="muted">{t("side.noStates")}</p>{/if}
-        <ul class="tasks">
-          {#each states as st (st.uid)}
-            <li class:running={st.active}>
-              <button class="task" onclick={() => editState(st)}>
-                <span class="tt">{st.title}{#if st.active} <span class="chip">{t("side.stateActive")}</span>{/if}</span>
-                <span class="meta">
-                  {fmtDayMonth(new Date(st.start))} – {st.end ? fmtDayMonth(new Date(st.end)) : t("side.untilFurther")}
-                  {#if st.rules_text?.length}· {st.rules_text.join(", ")}{/if}
-                </span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-        {#if status?.open}<button class="link small" onclick={() => editState(null)}>+ {t("side.addState")}</button>{/if}
-      </section>
-
       <section aria-labelledby="cal-title">
         <h3 id="cal-title">{t("side.calendars")}</h3>
         <ul class="accs">
@@ -1187,15 +1192,6 @@
                     aria-busy={loggingIn === a.account}
                   >{loggingIn === a.account ? t("side.waiting") : t("side.signIn")}</button>
                 {/if}
-                {#if !a.private && a.provider === "google" && (a.email || status?.backend === "Mock")}
-                  {#if a.group}
-                    <button class="link small" onclick={() => invite(a.account)}>{t("side.invite")}</button>
-                    <button class="link small" onclick={() => rotateGroup(a.account)}>{t("side.rotateGroup")}</button>
-                  {:else}
-                    <button class="link small" onclick={() => makeGroup(a.account)}>{t("side.makeGroup")}</button>
-                    <button class="link small" onclick={() => (groupDialog = { kind: "join", account: a.account, code: "", check: "" })}>{t("side.join")}</button>
-                  {/if}
-                {/if}
                 {#if !a.private}
                   <button
                     class="link small danger"
@@ -1205,6 +1201,18 @@
                   >✕</button>
                 {/if}
               </div>
+              {#if !a.private && a.provider === "google" && (a.email || status?.backend === "Mock")}
+                <!-- Own row under the calendar choice, so it never crowds the name. -->
+                <div class="grp" role="group" aria-label={t("side.groupFor", { account: accountName(a.account) })}>
+                  {#if a.group}
+                    <button class="link small" onclick={() => invite(a.account)}>{t("side.invite")}</button>
+                    <button class="link small" onclick={() => rotateGroup(a.account)}>{t("side.rotateGroup")}</button>
+                  {:else}
+                    <button class="link small" onclick={() => makeGroup(a.account)}>{t("side.makeGroup")}</button>
+                    <button class="link small" onclick={() => (groupDialog = { kind: "join", account: a.account, code: "", check: "" })}>{t("side.join")}</button>
+                  {/if}
+                </div>
+              {/if}
             </li>
             {#if picking?.account === a.account}
               <li class="choices" id="calendars-{a.account}">
@@ -1230,6 +1238,22 @@
               </li>
             {/if}
           {/each}
+          {#if status?.open}
+            <!-- States (sick, away, kids at home …) are a calendar of their own. -->
+            <li class="acc">
+              <input type="checkbox" id="show-{STATES}" checked={!hidden[STATES]} onchange={() => (hidden[STATES] = !hidden[STATES])} />
+              <label for="show-{STATES}">
+                <i class="dot" style={accountStyle(STATES)} aria-hidden="true"></i>
+                <span>
+                  {t("side.states")}
+                  <small>{activeStates.length ? t("side.statesNow", { names: activeStates.join(", ") }) : t("side.statesHint")}</small>
+                </span>
+              </label>
+              <div class="acts">
+                <button class="link small" onclick={() => editState(null)} aria-label={t("side.addState")} title={t("side.addState")}>+</button>
+              </div>
+            </li>
+          {/if}
         </ul>
         {#if status?.open}
           {#if newAccount}
@@ -1501,7 +1525,12 @@
       <h2 id="state-title">{t("state.title")}</h2>
       <div class="row"><input class="grow" placeholder={t("state.namePlaceholder")} aria-label={t("state.name")} bind:value={stateEdit.item.title} required /></div>
       <div class="row"><label>{t("state.from")} <input type="datetime-local" bind:value={stateEdit.from} required /></label></div>
-      <div class="row"><label>{t("state.until")} <input type="datetime-local" bind:value={stateEdit.until} /></label></div>
+      <div class="row"><label>{t("state.until")} <input type="datetime-local" bind:value={stateEdit.until} required={!!stateEdit.repeat} /></label></div>
+      <div class="row"><label>{t("event.repeat")}
+        <select bind:value={stateEdit.repeat}>
+          <option value="">{t("rrule.none")}</option>
+          {#each stateRepeats as o (o.rrule)}<option value={o.rrule}>{o.label}</option>{/each}
+        </select></label></div>
       <div class="row"><label><input type="checkbox" bind:checked={stateEdit.noFocus} /> {t("state.noFocus")}</label></div>
       <div class="row"><label>{t("state.focusMax")} <input type="number" min="0" step="15" style="width: 5em" bind:value={stateEdit.focusMax} /></label></div>
       {#if recurringTasks.length}
@@ -2002,6 +2031,14 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+  .acc > .grp {
+    grid-column: 2 / 4;
+    grid-row: 3;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    margin-left: 18px;
   }
   .calpick {
     grid-column: 2 / 4;

@@ -17,6 +17,7 @@ export const accounts = {
 /** Display name: the given one, "Personal"/"Privat" for the private calendar, else the id. */
 export function accountLabel(id: string): string {
   if (id === "private") return t("account.private");
+  if (id === STATES) return t("side.states");
   return list.find((a) => a.account === id)?.name || id;
 }
 
@@ -31,7 +32,11 @@ export function accountSlot(id: string): number {
   return 2 + (h % (SLOTS - 2));
 }
 
+/** The calendar of states (sick, away, kids at home …); not an account. */
+export const STATES = "states";
+
 /** Inline style that sets `--acc` to the account's colour. */
 export function accountStyle(id: string): string {
+  if (id === STATES) return "--acc: var(--cal-state)";
   return `--acc: var(--cal-${accountSlot(id)})`;
 }

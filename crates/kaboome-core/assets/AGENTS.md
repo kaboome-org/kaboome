@@ -46,7 +46,8 @@ The file name must be `<UID>.ics` (UIDs longer than 240 characters: shortened wi
 
 ## States (`VEVENT` in `states/`)
 
-`X-KABOOME-KIND:state`, `SUMMARY` (e.g. `Sick`), `DTSTART`, optional `DTEND` (none: until further notice), and
+`X-KABOOME-KIND:state`, `SUMMARY` (e.g. `Sick`), `DTSTART`, optional `DTEND` (none: until further notice), optional
+`RRULE` like an event (e.g. kids at home every Wednesday afternoon; needs `DTEND`, which ends the first time), and
 any number of `X-KABOOME-RULE`: `pause=<uid of a recurring task>`, `effort=<uid>/PT30M`, `nofocus`,
 `focusmax=PT2H`.
 

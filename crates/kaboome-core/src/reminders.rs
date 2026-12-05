@@ -27,6 +27,9 @@ pub struct Alert {
     pub line: String,
     pub reason: Reason,
     pub at: Timestamp,
+    /// When it stops alerting even unacknowledged: an event's reminder once the
+    /// occurrence is over (telling that it starts makes no sense then).
+    pub until: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +47,21 @@ pub enum Reason {
 }
 
 impl Alert {
+    /// Like `text`, as it reads at `now`: an event that began meanwhile says so.
+    pub fn text_at(&self, now: Timestamp) -> String {
+        match self.reason {
+            Reason::Starts(d) if self.line == self.task => {
+                let left = (self.at + d).duration_since(now);
+                if left <= SignedDuration::ZERO {
+                    t!("reminder.started")
+                } else {
+                    Alert { reason: Reason::Starts(left.max(SignedDuration::from_secs(60))), ..self.clone() }.text()
+                }
+            }
+            _ => self.text(),
+        }
+    }
+
     /// One line for a notification, in the current language.
     pub fn text(&self) -> String {
         match self.reason {
@@ -114,9 +132,11 @@ fn event_alerts(e: &crate::model::Event, tz: &TimeZone, after: Timestamp, now: T
             due: Some(s),
         };
         let uid = format!("{}{OCCURRENCE_SEP}{}", e.uid, fmt_utc(s));
+        let over = end.max(s + SignedDuration::from_mins(1));
         let mut push = |key: String, line: String, at: Timestamp, reason: Reason| {
             if after < at && at <= now {
-                out.push(Alert { task_uid: uid.clone(), task: e.summary.clone(), key, line, reason, at });
+                let until = matches!(reason, Reason::Starts(_)).then_some(over);
+                out.push(Alert { task_uid: uid.clone(), task: e.summary.clone(), key, line, reason, at, until });
             }
         };
         if !e.all_day {
@@ -160,6 +180,7 @@ pub fn pending<'a>(
     let by_uid: std::collections::HashMap<&str, &Item> = items.clone().into_iter().map(|i| (i.uid(), i)).collect();
     due(items, tz, busy, (now - PENDING_FOR).min(after), now)
         .into_iter()
+        .filter(|a| a.until.is_none_or(|u| now < u))
         .filter(|a| {
             let (uid, occurrence) = match crate::model::split_occurrence(&a.task_uid) {
                 Some((u, o)) => (u, Some(o)),
@@ -239,6 +260,7 @@ pub fn due<'a>(
                         line: t.summary.clone(),
                         reason,
                         at,
+                        until: None,
                     });
                 }
             }
@@ -258,6 +280,7 @@ pub fn due<'a>(
                             line: e.label.clone(),
                             reason,
                             at,
+                            until: None,
                         });
                     }
                 }
@@ -537,6 +560,19 @@ mod tests {
             op: checklist::Op::Add(1),
         }];
         assert!(!event_day(&e).iter().any(|(_, t)| t.contains("Insurance")));
+    }
+
+    #[test]
+    fn event_reminders_go_quiet_once_the_event_is_over() {
+        let items = [Item::Event(event("", crate::model::Origin::Local))];
+        let at = |t: &str| pending(items.iter(), &tz(), &[], ts(t) - SignedDuration::from_mins(1), ts(t));
+        let before = at("2026-12-02T14:29:30");
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].text_at(ts("2026-12-02T14:29:30")), "starts in 1 min");
+        let during = at("2026-12-02T14:40:00");
+        assert_eq!(during.len(), 1, "unacknowledged, still loud while it runs");
+        assert_eq!(during[0].text_at(ts("2026-12-02T14:40:00")), "has started");
+        assert!(at("2026-12-02T15:31:00").is_empty(), "over: quiet");
     }
 
     #[test]

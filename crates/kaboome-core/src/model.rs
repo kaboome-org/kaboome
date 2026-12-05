@@ -495,8 +495,11 @@ pub struct State {
     pub summary: String,
     pub description: String,
     pub start: Timestamp,
-    /// `None`: until further notice.
+    /// `None`: until further notice (only without repetition).
     pub end: Option<Timestamp>,
+    /// Repeats like an event (RRULE), e.g. "every Monday 18–20 at the club".
+    /// Needs `end`: it gives the length of each occurrence.
+    pub rrule: Option<String>,
     pub rules: Vec<Rule>,
 }
 
@@ -543,14 +546,26 @@ impl Rule {
 }
 
 impl State {
+    /// Every occurrence overlapping `from`..`to`; `None` as end: until further notice.
+    pub fn occurrences(&self, tz: &TimeZone, from: Timestamp, to: Timestamp) -> Vec<(Timestamp, Option<Timestamp>)> {
+        match (self.rrule.as_deref().map(crate::recur::parse), self.end) {
+            (Some(Ok(rule)), Some(end)) => crate::recur::occurrences(&rule, self.start, end, tz, from, to)
+                .into_iter()
+                .map(|(s, e)| (s, Some(e)))
+                .collect(),
+            _ if self.start < to && self.end.is_none_or(|e| e > from) => vec![(self.start, self.end)],
+            _ => vec![],
+        }
+    }
+
     /// Whether the state holds at `t`.
-    pub fn covers(&self, t: Timestamp) -> bool {
-        self.start <= t && self.end.is_none_or(|e| t < e)
+    pub fn covers(&self, t: Timestamp, tz: &TimeZone) -> bool {
+        self.occurrences(tz, t, t + SignedDuration::from_nanos(1)).iter().any(|(s, _)| *s <= t)
     }
 
     /// Whether the state holds at any time in `from`..`to`.
-    pub fn overlaps(&self, from: Timestamp, to: Timestamp) -> bool {
-        self.start < to && self.end.is_none_or(|e| e > from)
+    pub fn overlaps(&self, from: Timestamp, to: Timestamp, tz: &TimeZone) -> bool {
+        !self.occurrences(tz, from, to).is_empty()
     }
 }
 
@@ -752,6 +767,9 @@ impl Item {
                 if let Some(e) = st.end {
                     c.push(Prop::new("DTEND", fmt_utc(e)));
                 }
+                if let Some(r) = &st.rrule {
+                    c.push(Prop::new("RRULE", r));
+                }
                 c.push(Prop::new("TRANSP", "TRANSPARENT"));
                 c.push(Prop::new("X-KABOOME-KIND", "state"));
                 for r in &st.rules {
@@ -933,12 +951,23 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 if end.is_some_and(|e| e <= start) {
                     return Err(t!("item.endAfterStart"));
                 }
+                let rrule = match c.value("RRULE") {
+                    Some(r) => {
+                        crate::recur::parse(r).map_err(|e| t!("item.rrule", error = e))?;
+                        if end.is_none() {
+                            return Err(t!("item.endMissing"));
+                        }
+                        Some(r.to_owned())
+                    }
+                    None => None,
+                };
                 return Ok(Item::State(State {
                     uid,
                     summary,
                     description: c.text("DESCRIPTION").unwrap_or_default(),
                     start,
                     end,
+                    rrule,
                     rules,
                 }));
             }

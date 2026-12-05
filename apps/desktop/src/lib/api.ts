@@ -42,7 +42,7 @@ export interface CalendarChoice {
 
 export interface CalItem {
   uid: string;
-  kind: "event" | "block";
+  kind: "event" | "block" | "state";
   title: string;
   location: string;
   start: string;
@@ -200,6 +200,8 @@ export interface StateDto {
   notes: string;
   start: string;
   end: string | null;
+  /** RRULE: repeats like an event; `end` then ends the first time. */
+  repeat?: string | null;
   rules: string[];
   /** Read-only: the rules in words, and whether it holds now. */
   rules_text?: string[];
