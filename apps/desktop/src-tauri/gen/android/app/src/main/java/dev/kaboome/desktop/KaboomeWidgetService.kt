@@ -10,9 +10,11 @@ import org.json.JSONObject
 
 /** The rows of the Kaboome widget, from `widget.json` (see KaboomeWidget). */
 class KaboomeWidgetService : RemoteViewsService() {
-  override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = Rows(applicationContext)
+  override fun onGetViewFactory(intent: Intent): RemoteViewsFactory =
+    Rows(applicationContext, intent.getStringExtra(KaboomeWidget.EXTRA_LIST) ?: KaboomeWidget.LIST_AGENDA)
 
-  private class Rows(private val context: Context) : RemoteViewsFactory {
+  /** One of the widget's lists (`list`: the array in `widget.json`). */
+  private class Rows(private val context: Context, private val list: String) : RemoteViewsFactory {
     private var rows: List<JSONObject> = emptyList()
 
     override fun onCreate() {}
@@ -25,8 +27,8 @@ class KaboomeWidgetService : RemoteViewsService() {
 
     override fun onDataSetChanged() {
       rows = try {
-        val list = JSONObject(KaboomeWidget.file(context).readText()).getJSONArray("rows")
-        (0 until list.length()).map { list.getJSONObject(it) }
+        val arr = JSONObject(KaboomeWidget.file(context).readText()).optJSONArray(list)
+        if (arr == null) emptyList() else (0 until arr.length()).map { arr.getJSONObject(it) }
       } catch (_: Exception) {
         emptyList()
       }
@@ -62,7 +64,10 @@ class KaboomeWidgetService : RemoteViewsService() {
           })
           setOnClickFillInIntent(
             R.id.item_check,
-            Intent().putExtra(KaboomeWidget.EXTRA_ACTION, check.toString()).putExtra(KaboomeWidget.EXTRA_ROW, position),
+            Intent()
+              .putExtra(KaboomeWidget.EXTRA_ACTION, check.toString())
+              .putExtra(KaboomeWidget.EXTRA_ROW, position)
+              .putExtra(KaboomeWidget.EXTRA_LIST, list),
           )
         }
         if (kind == "running") setTextViewText(R.id.item_title, r.optString("text"))

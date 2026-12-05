@@ -609,6 +609,93 @@ fn calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<CalItem
     })
 }
 
+#[derive(Serialize)]
+struct EventHit {
+    uid: String,
+    title: String,
+    location: String,
+    start: String,
+    end: String,
+    all_day: bool,
+    account: String,
+    /// "event" or "state".
+    kind: &'static str,
+    recurring: bool,
+}
+
+/// Events (and states) whose title, place or notes contain every word of
+/// `query`: upcoming ones first (recurring ones at their next time), then the
+/// past, newest first.
+#[tauri::command]
+fn search_events(state: State<AppState>, query: String) -> Res<Vec<EventHit>> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Ok(vec![]);
+    }
+    with_vault(&state, |v| {
+        let tz = v.tz().clone();
+        let now = Timestamp::now();
+        let (back, ahead) = (now - SignedDuration::from_hours(24 * 366 * 2), now + SignedDuration::from_hours(24 * 366 * 2));
+        let snap = v.snapshot_shared().map_err(err)?;
+        let fits = |texts: &[&str]| {
+            let all = texts.join("\n").to_lowercase();
+            words.iter().all(|w| all.contains(w.as_str()))
+        };
+        // The next time from now on, else the last one before.
+        let pick = |occ: Vec<(Timestamp, Timestamp)>| {
+            occ.iter().find(|(_, e)| *e > now).or(occ.last()).copied()
+        };
+        let mut hits = Vec::new();
+        for item in snap.values() {
+            match item {
+                Item::Event(e) if fits(&[&e.summary, &e.location, &e.description]) => {
+                    if let Some((s, end)) = pick(e.occurrences(&tz, back, ahead)) {
+                        hits.push(EventHit {
+                            uid: e.uid.clone(),
+                            title: e.summary.clone(),
+                            location: e.location.clone(),
+                            start: s.to_string(),
+                            end: end.to_string(),
+                            all_day: e.all_day,
+                            account: e.account.to_string(),
+                            kind: "event",
+                            recurring: e.rrule.is_some(),
+                        });
+                    }
+                }
+                Item::State(st) if fits(&[&st.summary, &st.description]) => {
+                    let occ = st.occurrences(&tz, back, ahead).into_iter().map(|(s, e)| (s, e.unwrap_or(ahead))).collect();
+                    if let Some((s, end)) = pick(occ) {
+                        hits.push(EventHit {
+                            uid: st.uid.clone(),
+                            title: st.summary.clone(),
+                            location: String::new(),
+                            start: s.to_string(),
+                            end: end.to_string(),
+                            all_day: true,
+                            account: "states".into(),
+                            kind: "state",
+                            recurring: st.rrule.is_some(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let key = |h: &EventHit| h.end.parse::<Timestamp>().unwrap_or(now);
+        hits.sort_by(|a, b| {
+            let (ea, eb) = (key(a), key(b));
+            match (ea > now, eb > now) {
+                (true, true) => a.start.parse::<Timestamp>().ok().cmp(&b.start.parse::<Timestamp>().ok()),
+                (false, false) => eb.cmp(&ea),
+                (x, _) => x.cmp(&false).reverse(),
+            }
+        });
+        hits.truncate(200);
+        Ok(hits)
+    })
+}
+
 #[derive(Serialize, Deserialize)]
 struct TaskDto {
     /// Empty for a new task.
@@ -1526,24 +1613,56 @@ fn agent_set_model(state: State<AppState>, model: String) -> Res<()> {
     with_vault_wait(&state, |v| v.set_meta("agent.model", model.as_bytes()).map_err(err))
 }
 
-/// One assistant turn. Tool steps are reported live as `agent-step` events.
+#[derive(Serialize)]
+struct ChatTurn {
+    #[serde(flatten)]
+    turn: kaboome_agent::Turn,
+    /// The chat it is saved in (`data/chats/<id>.json`).
+    chat_id: String,
+}
+
+/// One assistant turn, saved with the chat. Tool steps are reported live as
+/// `agent-step` events.
 #[tauri::command]
 async fn agent_chat(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     history: Vec<kaboome_agent::Message>,
     text: String,
-) -> Res<kaboome_agent::Turn> {
+    chat_id: Option<String>,
+) -> Res<ChatTurn> {
     let model = with_vault(&state, |v| Ok(current_model(v)))?;
     let shared = Arc::clone(&state.vault);
-    tauri::async_runtime::spawn_blocking(move || {
+    let turn = tauri::async_runtime::spawn_blocking(move || {
         let ollama = kaboome_agent::Ollama::new(kaboome_agent::DEFAULT_URL)?;
         kaboome_agent::run_turn(&ollama, &model, &shared, &history, &text, &|step| {
             let _ = app.emit("agent-step", step);
         })
+        .map(|turn| (turn, history))
     })
     .await
-    .map_err(err)?
+    .map_err(err)??;
+    let (turn, mut all) = turn;
+    all.extend(turn.messages.iter().cloned());
+    let chat_id =
+        with_vault(&state, |v| kaboome_agent::chats::save(v, chat_id.as_deref(), &all, Timestamp::now()))?;
+    Ok(ChatTurn { turn, chat_id })
+}
+
+/// Earlier chats, newest first; with a query those containing all its words.
+#[tauri::command]
+fn chats(state: State<AppState>, query: String) -> Res<Vec<kaboome_agent::chats::Summary>> {
+    with_vault(&state, |v| Ok(kaboome_agent::chats::search(v, &query, 200)))
+}
+
+#[tauri::command]
+fn open_chat(state: State<AppState>, id: String) -> Res<kaboome_agent::chats::Chat> {
+    with_vault(&state, |v| kaboome_agent::chats::load(v, &id))
+}
+
+#[tauri::command]
+fn delete_chat(state: State<AppState>, id: String) -> Res<()> {
+    with_vault(&state, |v| kaboome_agent::chats::delete(v, &id))
 }
 
 /// `kaboome://open/<ref>` → `<ref>`, strictly: anything else is ignored.
@@ -1718,6 +1837,10 @@ pub fn run() {
             group_join,
             rotate_group_key,
             rotate_own_key,
+            search_events,
+            chats,
+            open_chat,
+            delete_chat,
             rekey,
             habits::alarms,
             habits::ack_reminder,

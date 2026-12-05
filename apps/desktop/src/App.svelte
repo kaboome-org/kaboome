@@ -44,7 +44,83 @@
   let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info" }[]>([]);
   let hidden = $state<Record<string, boolean>>({});
   let showDone = $state(false);
-  let showChat = $state(false);
+  // Three panels: task list, calendar, assistant. Any combination on wide
+  // screens (at least one), one at a time on phones and narrow windows.
+  type Panel = "tasks" | "calendar" | "chat";
+  const PANELS_KEY = "kaboome.panels";
+  function loadPanels(): Record<Panel, boolean> {
+    try {
+      const p = JSON.parse(localStorage.getItem(PANELS_KEY) ?? "null");
+      if (p && typeof p === "object" && (p.tasks || p.calendar || p.chat)) return { tasks: !!p.tasks, calendar: !!p.calendar, chat: !!p.chat };
+    } catch {
+      // Unreadable: the default.
+    }
+    return { tasks: true, calendar: true, chat: false };
+  }
+  let panels = $state<Record<Panel, boolean>>(loadPanels());
+  /** Phones: the one panel shown. */
+  let solo = $state<Panel>("calendar");
+  let narrow = $state(window.matchMedia("(max-width: 760px)").matches);
+  $effect(() => localStorage.setItem(PANELS_KEY, JSON.stringify(panels)));
+  const show = $derived.by(() => {
+    const want = narrow ? { tasks: solo === "tasks", calendar: solo === "calendar", chat: solo === "chat" } : { ...panels };
+    want.chat = want.chat && hasEditor;
+    if (!want.tasks && !want.chat) want.calendar = true;
+    return want;
+  });
+  const showChat = $derived(show.chat);
+  function togglePanel(p: Panel) {
+    if (narrow) {
+      solo = solo === p ? "calendar" : p;
+      return;
+    }
+    const next = { ...panels, [p]: !panels[p] };
+    if (!hasEditor) next.chat = false;
+    if (next.tasks || next.calendar || next.chat) panels = next;
+  }
+  function openPanel(p: Panel) {
+    panels = { ...panels, [p]: true };
+    solo = p;
+  }
+  function closePanel(p: Panel) {
+    panels = { ...panels, [p]: false };
+    if (solo === p) solo = "calendar";
+  }
+
+  // Event search (title, place, notes), from the header.
+  type Hit = Awaited<ReturnType<typeof api.searchEvents>>[number];
+  let searching = $state<{ query: string; hits: Hit[]; busy: boolean } | null>(null);
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  function onSearchInput() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(runSearch, 180);
+  }
+  async function runSearch() {
+    if (!searching) return;
+    const q = searching.query;
+    searching.busy = true;
+    try {
+      const hits = await api.searchEvents(q);
+      if (searching?.query === q) searching = { query: q, hits, busy: false };
+    } catch (e) {
+      toast(String(e), "error");
+      if (searching) searching.busy = false;
+    }
+  }
+  function jumpTo(hit: Hit) {
+    searching = null;
+    if (!show.calendar) {
+      if (narrow) solo = "calendar";
+      else panels = { ...panels, calendar: true };
+    }
+    start = view.startFor(new Date(hit.start));
+    highlight = hit.uid;
+    setTimeout(() => (highlight = null), 4000);
+  }
+  function hitWhen(h: Hit): string {
+    const s = new Date(h.start);
+    return h.all_day ? fmtDayMonth(s) : `${fmtDayMonth(s)} ${fmtTime(s)}`;
+  }
   let hasEditor = $state(false);
   let editorHint = $state(false);
   let loggingIn = $state<AccountName | null>(null);
@@ -57,7 +133,8 @@
   let showSide = $state(false);
   let deviceCode = $state<string | null>(null);
   /** The account whose calendar is being chosen, with its calendars. */
-  let picking = $state<{ account: AccountName; choices: CalendarChoice[] | null } | null>(null);
+  /** The calendar choice of an account; `forGroup`: which calendar the group shares (sharing as a group). */
+  let picking = $state<{ account: AccountName; choices: CalendarChoice[] | null; forGroup?: boolean } | null>(null);
   /** Set up is shown until the user finishes it, even once the folder exists
    *  (the recovery code must not vanish on the next status poll). */
   let onboarding = $state(false);
@@ -112,6 +189,18 @@
   });
   let groupDialog = $state<{ kind: "invite" | "join"; account: AccountName; code: string; check: string } | null>(null);
   let keyDialog = $state<{ kind: "code" | "rekey"; value: string } | null>(null);
+  /** Re-encrypting after a new personal key: the dialog shows it is busy. */
+  let rotating = $state(false);
+  /** Our own "are you sure?": window.confirm() does not show in the app's web view. */
+  let asking = $state<{ title: string; text: string; ok: string; danger: boolean; resolve: (yes: boolean) => void } | null>(null);
+  function ask(title: string, text: string, ok: string, danger = false): Promise<boolean> {
+    asking?.resolve(false);
+    return new Promise((resolve) => (asking = { title, text, ok, danger, resolve }));
+  }
+  function answer(yes: boolean) {
+    asking?.resolve(yes);
+    asking = null;
+  }
   let planChat = $state(false);
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
   /** The next days to commit a task to, from the menu. */
@@ -557,7 +646,7 @@
   }
 
   async function deleteState(item: StateDto) {
-    if (!confirm(t("state.deleteConfirm", { title: item.title }))) return;
+    if (!(await ask(t("state.deleteTitle"), t("state.deleteConfirm", { title: item.title }), t("common.delete"), true))) return;
     try {
       await api.deleteState(item.uid);
       stateEdit = null;
@@ -568,14 +657,25 @@
     }
   }
 
+  /** Sharing as a group: first choose the calendar shared with the group at
+   *  Google (it holds the group's data), then the group key is made for it. */
   async function makeGroup(account: AccountName) {
-    if (!confirm(t("side.makeGroupConfirm", { account: accountName(account) }))) return;
+    if (!(await ask(t("side.makeGroup"), t("side.makeGroupConfirm", { account: accountName(account) }), t("side.makeGroupNext")))) return;
+    picking = null;
+    await pickCalendar(account, true);
+  }
+
+  async function finishGroup(account: AccountName, choice: CalendarChoice) {
+    picking = null;
     try {
+      await api.setCalendar(account, choice);
       await api.makeGroup(account);
       toast(t("group.made", { account: accountName(account) }), "ok");
       await refresh();
+      await sync(true);
     } catch (e) {
       toast(String(e), "error");
+      await refresh();
     }
   }
 
@@ -601,7 +701,7 @@
   }
 
   async function rotateGroup(account: AccountName) {
-    if (!confirm(t("side.rotateGroupConfirm", { account: accountName(account) }))) return;
+    if (!(await ask(t("side.rotateGroup"), t("side.rotateGroupConfirm", { account: accountName(account) }), t("side.rotateGroup"), true))) return;
     try {
       await api.rotateGroupKey(account);
       toast(t("group.rotated"), "ok");
@@ -611,11 +711,17 @@
   }
 
   async function rotateOwnKey() {
-    if (!confirm(t("key.rotateConfirm"))) return;
+    if (!(await ask(t("key.rotateTitle"), t("key.rotateConfirm"), t("key.rotateOk"), true))) return;
+    rotating = true;
     try {
       keyDialog = { kind: "code", value: await api.rotateOwnKey() };
+      // Everything is sealed anew with the new key right away, not at some later sync.
+      await sync(true);
+      toast(t("key.rotated"), "ok");
     } catch (e) {
       toast(String(e), "error");
+    } finally {
+      rotating = false;
     }
   }
 
@@ -685,7 +791,7 @@
 
   function planDay() {
     planChat = true;
-    showChat = true;
+    openPanel("chat");
   }
 
   async function openReview() {
@@ -760,15 +866,15 @@
     }
   }
 
-  async function pickCalendar(account: AccountName) {
-    if (picking?.account === account) {
+  async function pickCalendar(account: AccountName, forGroup = false) {
+    if (picking?.account === account && !forGroup) {
       picking = null;
       return;
     }
-    picking = { account, choices: null };
+    picking = { account, choices: null, forGroup };
     try {
       const choices = await api.calendars(account);
-      if (picking?.account === account) picking = { account, choices };
+      if (picking?.account === account) picking = { account, choices, forGroup };
     } catch (e) {
       picking = null;
       toast(String(e), "error");
@@ -817,7 +923,7 @@
   }
 
   async function removeAccount(account: AccountName) {
-    if (!confirm(t("side.removeConfirm", { account: accountName(account) }))) return;
+    if (!(await ask(t("side.removeTitle"), t("side.removeConfirm", { account: accountName(account) }), t("side.removeOk"), true))) return;
     try {
       const warning = await api.removeAccount(account);
       toast(t("toast.accountRemoved", { account: accountName(account) }), "ok");
@@ -834,13 +940,18 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && asking) return answer(false);
+    if (e.key === "Escape" && searching) {
+      searching = null;
+      return;
+    }
     if (e.key === "Escape") {
       selected = null;
       showSide = false;
       deviceCode = null;
       viewingEvent = null;
     }
-    if (editing || editingEvent || viewingEvent || showReview || deviceCode || (e.target as HTMLElement).closest("input, textarea, select")) return;
+    if (asking || editing || editingEvent || viewingEvent || showReview || deviceCode || (e.target as HTMLElement).closest("input, textarea, select")) return;
     if (e.key === "t") goToday();
     if (e.key === "ArrowLeft" || e.key === "j") move(-1);
     if (e.key === "ArrowRight" || e.key === "k") move(1);
@@ -848,7 +959,11 @@
     if (e.key === "e") newEvent();
     if (e.key === "a") {
       e.preventDefault();
-      showChat = !showChat;
+      togglePanel("chat");
+    }
+    if (e.key === "/" || (e.key === "f" && (e.metaKey || e.ctrlKey))) {
+      e.preventDefault();
+      searching ??= { query: "", hits: [], busy: false };
     }
   }
 
@@ -861,7 +976,7 @@
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
   const layers = $derived(
-    [showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
+    [!!asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
       .length,
   );
   let historyDepth = 0;
@@ -879,7 +994,9 @@
   });
 
   function closeTopLayer() {
-    if (editingEvent) editingEvent = null;
+    if (asking) answer(false);
+    else if (searching) searching = null;
+    else if (editingEvent) editingEvent = null;
     else if (editing) editing = null;
     else if (viewingEvent) viewingEvent = null;
     else if (deviceCode) deviceCode = null;
@@ -900,6 +1017,9 @@
   }
 
   onMount(() => {
+    const mq = window.matchMedia("(max-width: 760px)");
+    const onNarrow = () => (narrow = mq.matches);
+    mq.addEventListener("change", onNarrow);
     api.hasEditor().then((h) => (hasEditor = h));
     // Deep links: one that started the app, and those arriving while it runs.
     api.takePendingRef().then((r) => {
@@ -921,6 +1041,7 @@
       clearInterval(tick);
       clearInterval(auto);
       window.removeEventListener("focus", focus);
+      mq.removeEventListener("change", onNarrow);
       unlisten.then((f) => f());
       unlistenAlarms.then((f) => f());
     };
@@ -948,12 +1069,23 @@
     <h1 aria-live="polite">{fmtMonthRange(start, lastShown)}</h1>
     <span class="spacer"></span>
 
+    <button class="icon-btn" class:on={!!searching} onclick={() => (searching = searching ? null : { query: "", hits: [], busy: false })} aria-label={t("search.open")} title={t("search.openKey")}>🔍</button>
+    <div class="panels" role="group" aria-label={t("panels.label")}>
+      <button class="btn" class:on={show.tasks} onclick={() => togglePanel("tasks")} aria-pressed={show.tasks} aria-label={t("panels.tasks")} title={t("panels.tasks")}>
+        <span aria-hidden="true">☑</span><span class="label" aria-hidden="true">{t("panels.tasks")}</span>
+      </button>
+      <button class="btn" class:on={show.calendar} onclick={() => togglePanel("calendar")} aria-pressed={show.calendar} aria-label={t("panels.calendar")} title={t("panels.calendar")}>
+        <span aria-hidden="true">▦</span><span class="label" aria-hidden="true">{t("panels.calendar")}</span>
+      </button>
+      {#if hasEditor}
+        <button class="btn" class:on={show.chat} onclick={() => togglePanel("chat")} aria-pressed={show.chat} aria-label={t("header.assistant")} title={t("header.assistantKey")}>
+          <span aria-hidden="true">✦</span><span class="label" aria-hidden="true">{t("header.assistant")}</span>
+        </button>
+      {/if}
+    </div>
     {#if hasEditor}
       <button class="btn wide" onclick={planDay} disabled={!status?.open} title={t("side.planDay")}>
         <span class="label">{t("side.planDay")}</span>
-      </button>
-      <button class="btn wide" class:on={showChat} onclick={() => (showChat = !showChat)} aria-pressed={showChat} aria-label={t("header.assistant")} title={t("header.assistantKey")}>
-        <span aria-hidden="true">✦</span><span class="label" aria-hidden="true">{t("header.assistant")}</span>
       </button>
       <!-- Review is for changes in the data folder (agents, VS Code): desktop only. -->
       <button
@@ -1040,13 +1172,197 @@
         </div>
       </section>
 
-      <section aria-labelledby="tasks-title">
-        <h3 id="tasks-title">{t("side.tasks")} <span class="count">{openTasks.length}</span></h3>
+      <section aria-labelledby="cal-title">
+        <h3 id="cal-title">{t("side.calendars")}</h3>
+        <ul class="accs">
+          {#each status?.accounts ?? [] as a (a.account)}
+            <li class="acc">
+              <input
+                type="checkbox"
+                id="show-{a.account}"
+                checked={!hidden[a.account]}
+                onchange={() => (hidden[a.account] = !hidden[a.account])}
+              />
+              <label for="show-{a.account}">
+                <i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>
+                <span>
+                  {accountName(a.account)}{#if a.group} <span class="chip">👥 {t("side.group")}</span>{/if}
+                  <small>{t(a.provider === "outlook" ? "side.outlook" : "side.google")} · {a.email ?? t("side.notSignedIn")}{#if a.expired}<span class="expired"> · {t("side.expired")}</span>{/if}</small>
+                </span>
+              </label>
+              {#if a.email}
+                <button
+                  class="calpick"
+                  class:needs={a.needs_calendar}
+                  onclick={() => pickCalendar(a.account)}
+                  aria-expanded={picking?.account === a.account}
+                  aria-controls="calendars-{a.account}"
+                  aria-label={t("side.calendarForChange", { account: accountName(a.account), calendar: calendarLabel(a) })}
+                >{calendarLabel(a)} <span aria-hidden="true">▾</span></button>
+              {/if}
+              <div class="acts">
+                {#if status?.backend === "Mock"}
+                  <!-- The mock needs no login. -->
+                {:else if a.email}
+                  {#if a.expired}
+                    <!-- Same login flow: keeps the calendar and Kaboome's entries in it. -->
+                    <button
+                      class="btn small primary"
+                      onclick={() => login(a.account)}
+                      disabled={loggingIn !== null}
+                      aria-label={t("side.signInAgainLabel", { account: accountName(a.account) })}
+                      aria-busy={loggingIn === a.account}
+                    >{loggingIn === a.account ? t("side.waiting") : t("side.signInAgain")}</button>
+                  {/if}
+                  <button class="link small" onclick={() => logout(a.account)} aria-label={t("side.signOutLabel", { account: accountName(a.account) })}>{t("side.signOut")}</button>
+                {:else}
+                  <button
+                    class="btn small primary"
+                    onclick={() => login(a.account)}
+                    disabled={loggingIn !== null}
+                    aria-label={t("side.signInLabel", { account: accountName(a.account) })}
+                    aria-busy={loggingIn === a.account}
+                  >{loggingIn === a.account ? t("side.waiting") : t("side.signIn")}</button>
+                {/if}
+                {#if !a.private}
+                  <button
+                    class="link small danger"
+                    onclick={() => removeAccount(a.account)}
+                    aria-label={t("side.removeLabel", { account: accountName(a.account) })}
+                    title={t("side.removeLabel", { account: accountName(a.account) })}
+                  >✕</button>
+                {/if}
+              </div>
+              {#if !a.private && a.provider === "google" && (a.email || status?.backend === "Mock")}
+                <!-- Own row under the calendar choice, so it never crowds the name. -->
+                <div class="grp" role="group" aria-label={t("side.groupFor", { account: accountName(a.account) })}>
+                  {#if a.group}
+                    <button class="link small" onclick={() => invite(a.account)}>{t("side.invite")}</button>
+                    <button class="link small" onclick={() => rotateGroup(a.account)}>{t("side.rotateGroup")}</button>
+                  {:else}
+                    <button class="link small" onclick={() => makeGroup(a.account)}>{t("side.makeGroup")}</button>
+                    <button class="link small" onclick={() => (groupDialog = { kind: "join", account: a.account, code: "", check: "" })}>{t("side.join")}</button>
+                  {/if}
+                </div>
+              {/if}
+            </li>
+            {#if picking?.account === a.account}
+              <li class="choices" id="calendars-{a.account}">
+                {#if picking.choices === null}
+                  <span class="muted" role="status">{t("side.loadingCalendars")}</span>
+                {:else if picking.forGroup}
+                  <fieldset>
+                    <legend>{t("side.groupCalendarFor", { account: accountName(a.account) })}</legend>
+                    {#each picking.choices.filter((c) => !c.primary) as c (c.id)}
+                      <label>
+                        <input type="radio" name="gcal-{a.account}" onchange={() => finishGroup(a.account, c)} />
+                        {c.name}
+                      </label>
+                    {:else}
+                      <p class="muted">{t("side.noSharedCalendar")}</p>
+                    {/each}
+                  </fieldset>
+                  <p class="muted">{t("side.groupCalendarHint")}</p>
+                  <button class="link small" onclick={() => (picking = null)}>{t("common.cancel")}</button>
+                {:else}
+                  <fieldset>
+                    <legend>{t("side.calendarFor", { account: accountName(a.account) })}</legend>
+                    {#each picking.choices as c (c.id)}
+                      <label>
+                        <input
+                          type="radio"
+                          name="cal-{a.account}"
+                          checked={!a.needs_calendar && (a.calendar === null ? c.primary : a.calendar === c.name)}
+                          onchange={() => chooseCalendar(a.account, c)}
+                        />
+                        {c.name}{c.primary ? t("side.primarySuffix") : ""}
+                      </label>
+                    {/each}
+                  </fieldset>
+                  <p class="muted">{t("side.switchHint")}</p>
+                {/if}
+              </li>
+            {/if}
+          {/each}
+          {#if status?.open}
+            <!-- States (sick, away, kids at home …) are a calendar of their own. -->
+            <li class="acc">
+              <input type="checkbox" id="show-{STATES}" checked={!hidden[STATES]} onchange={() => (hidden[STATES] = !hidden[STATES])} />
+              <label for="show-{STATES}">
+                <i class="dot" style={accountStyle(STATES)} aria-hidden="true"></i>
+                <span>
+                  {t("side.states")}
+                  <small>{activeStates.length ? t("side.statesNow", { names: activeStates.join(", ") }) : t("side.statesHint")}</small>
+                </span>
+              </label>
+              <div class="acts">
+                <button class="link small" onclick={() => editState(null)} aria-label={t("side.addState")} title={t("side.addState")}>+</button>
+              </div>
+            </li>
+          {/if}
+        </ul>
+        {#if status?.open}
+          {#if newAccount}
+            <form class="addacc" onsubmit={(e) => { e.preventDefault(); addAccount(); }}>
+              <input
+                type="text"
+                bind:value={newAccount.name}
+                placeholder={t("side.newCalendarName")}
+                aria-label={t("side.newCalendarName")}
+                maxlength="80"
+                required
+              />
+              <select bind:value={newAccount.provider} aria-label={t("side.provider")}>
+                <option value="google">{t("side.google")}</option>
+                <option value="outlook">{t("side.outlook")}</option>
+              </select>
+              <button class="btn small primary" type="submit">{t("side.add")}</button>
+              <button class="link small" type="button" onclick={() => (newAccount = null)}>{t("common.cancel")}</button>
+            </form>
+          {:else}
+            <button class="link small" onclick={() => (newAccount = { name: "", provider: "google" })}>+ {t("side.addCalendar")}</button>
+          {/if}
+        {/if}
+        <div class="legend" aria-label={t("side.legend")}>
+          <span><i class="sw block-focus" aria-hidden="true"></i>{t("side.legendFocus")}</span>
+          <span><i class="sw block-worked" aria-hidden="true"></i>✅ {t("side.taskWorked")}</span>
+          <span><i class="sw block-missed" aria-hidden="true"></i>{t("side.taskMissed")}</span>
+        </div>
+      </section>
+
+      <footer class="muted">
+        {#if status?.open}
+          <button class="link" onclick={showDeviceCode}>{t("side.addDevice")}</button>
+          <br />
+          <button class="link" onclick={rotateOwnKey} disabled={rotating}>{t("side.rotateOwn")}</button>
+          <br />
+          <button class="link" onclick={() => (keyDialog = { kind: "rekey", value: "" })}>{t("side.rekey")}</button>
+          <br />
+          {#if hasEditor}
+            <button class="link" onclick={() => openEditor()} title={t("header.vscodeTitle")}>{t("header.vscode")} …</button>
+            <br />
+          {/if}
+        {/if}
+        {#if status}
+          {status.backend === "-" ? t("side.notConnected") : status.backend} · {lastSync ? t("side.lastSync", { time: fmtTime(lastSync) }) : t("side.neverSynced")}
+          {#if hasEditor}<br /><span class="path" title={status.dir}>{status.dir}</span>{/if}
+        {/if}
+      </footer>
+    </aside>
+
+    {#if show.tasks && status?.open}
+      <section class="panel tasklist" class:fill={!show.calendar && !show.chat} aria-labelledby="tasks-title">
+        <div class="panel-head">
+          <h3 id="tasks-title">{t("side.tasks")} <span class="count">{openTasks.length}</span></h3>
+          <button class="btn small" onclick={() => (editing = emptyTask())} disabled={!status?.open} title={t("side.newTaskKey")}>＋ {t("side.newTask")}</button>
+        </div>
         {#if openTasks.length === 0}
           <p class="muted">{t("side.noTasks")} <kbd>c</kbd>.</p>
         {/if}
         <p class="muted hint-line">{t("side.dragHint")}</p>
+        <div class="cats">
         {#each taskGroups as g (g.key)}
+          <div class="catgroup">
           <h4 class="cat">{#if g.group}<span aria-hidden="true">👥 </span>{/if}{g.label} <span class="count">{g.tasks.length}</span></h4>
           <ul class="tasks">
             {#each g.tasks as task (task.uid)}
@@ -1137,173 +1453,14 @@
               </li>
             {/each}
           </ul>
+          </div>
         {/each}
-      </section>
-
-      <section aria-labelledby="cal-title">
-        <h3 id="cal-title">{t("side.calendars")}</h3>
-        <ul class="accs">
-          {#each status?.accounts ?? [] as a (a.account)}
-            <li class="acc">
-              <input
-                type="checkbox"
-                id="show-{a.account}"
-                checked={!hidden[a.account]}
-                onchange={() => (hidden[a.account] = !hidden[a.account])}
-              />
-              <label for="show-{a.account}">
-                <i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>
-                <span>
-                  {accountName(a.account)}{#if a.group} <span class="chip">👥 {t("side.group")}</span>{/if}
-                  <small>{t(a.provider === "outlook" ? "side.outlook" : "side.google")} · {a.email ?? t("side.notSignedIn")}{#if a.expired}<span class="expired"> · {t("side.expired")}</span>{/if}</small>
-                </span>
-              </label>
-              {#if a.email}
-                <button
-                  class="calpick"
-                  class:needs={a.needs_calendar}
-                  onclick={() => pickCalendar(a.account)}
-                  aria-expanded={picking?.account === a.account}
-                  aria-controls="calendars-{a.account}"
-                  aria-label={t("side.calendarForChange", { account: accountName(a.account), calendar: calendarLabel(a) })}
-                >{calendarLabel(a)} <span aria-hidden="true">▾</span></button>
-              {/if}
-              <div class="acts">
-                {#if status?.backend === "Mock"}
-                  <!-- The mock needs no login. -->
-                {:else if a.email}
-                  {#if a.expired}
-                    <!-- Same login flow: keeps the calendar and Kaboome's entries in it. -->
-                    <button
-                      class="btn small primary"
-                      onclick={() => login(a.account)}
-                      disabled={loggingIn !== null}
-                      aria-label={t("side.signInAgainLabel", { account: accountName(a.account) })}
-                      aria-busy={loggingIn === a.account}
-                    >{loggingIn === a.account ? t("side.waiting") : t("side.signInAgain")}</button>
-                  {/if}
-                  <button class="link small" onclick={() => logout(a.account)} aria-label={t("side.signOutLabel", { account: accountName(a.account) })}>{t("side.signOut")}</button>
-                {:else}
-                  <button
-                    class="btn small primary"
-                    onclick={() => login(a.account)}
-                    disabled={loggingIn !== null}
-                    aria-label={t("side.signInLabel", { account: accountName(a.account) })}
-                    aria-busy={loggingIn === a.account}
-                  >{loggingIn === a.account ? t("side.waiting") : t("side.signIn")}</button>
-                {/if}
-                {#if !a.private}
-                  <button
-                    class="link small danger"
-                    onclick={() => removeAccount(a.account)}
-                    aria-label={t("side.removeLabel", { account: accountName(a.account) })}
-                    title={t("side.removeLabel", { account: accountName(a.account) })}
-                  >✕</button>
-                {/if}
-              </div>
-              {#if !a.private && a.provider === "google" && (a.email || status?.backend === "Mock")}
-                <!-- Own row under the calendar choice, so it never crowds the name. -->
-                <div class="grp" role="group" aria-label={t("side.groupFor", { account: accountName(a.account) })}>
-                  {#if a.group}
-                    <button class="link small" onclick={() => invite(a.account)}>{t("side.invite")}</button>
-                    <button class="link small" onclick={() => rotateGroup(a.account)}>{t("side.rotateGroup")}</button>
-                  {:else}
-                    <button class="link small" onclick={() => makeGroup(a.account)}>{t("side.makeGroup")}</button>
-                    <button class="link small" onclick={() => (groupDialog = { kind: "join", account: a.account, code: "", check: "" })}>{t("side.join")}</button>
-                  {/if}
-                </div>
-              {/if}
-            </li>
-            {#if picking?.account === a.account}
-              <li class="choices" id="calendars-{a.account}">
-                {#if picking.choices === null}
-                  <span class="muted" role="status">{t("side.loadingCalendars")}</span>
-                {:else}
-                  <fieldset>
-                    <legend>{t("side.calendarFor", { account: accountName(a.account) })}</legend>
-                    {#each picking.choices as c (c.id)}
-                      <label>
-                        <input
-                          type="radio"
-                          name="cal-{a.account}"
-                          checked={!a.needs_calendar && (a.calendar === null ? c.primary : a.calendar === c.name)}
-                          onchange={() => chooseCalendar(a.account, c)}
-                        />
-                        {c.name}{c.primary ? t("side.primarySuffix") : ""}
-                      </label>
-                    {/each}
-                  </fieldset>
-                  <p class="muted">{t("side.switchHint")}</p>
-                {/if}
-              </li>
-            {/if}
-          {/each}
-          {#if status?.open}
-            <!-- States (sick, away, kids at home …) are a calendar of their own. -->
-            <li class="acc">
-              <input type="checkbox" id="show-{STATES}" checked={!hidden[STATES]} onchange={() => (hidden[STATES] = !hidden[STATES])} />
-              <label for="show-{STATES}">
-                <i class="dot" style={accountStyle(STATES)} aria-hidden="true"></i>
-                <span>
-                  {t("side.states")}
-                  <small>{activeStates.length ? t("side.statesNow", { names: activeStates.join(", ") }) : t("side.statesHint")}</small>
-                </span>
-              </label>
-              <div class="acts">
-                <button class="link small" onclick={() => editState(null)} aria-label={t("side.addState")} title={t("side.addState")}>+</button>
-              </div>
-            </li>
-          {/if}
-        </ul>
-        {#if status?.open}
-          {#if newAccount}
-            <form class="addacc" onsubmit={(e) => { e.preventDefault(); addAccount(); }}>
-              <input
-                type="text"
-                bind:value={newAccount.name}
-                placeholder={t("side.newCalendarName")}
-                aria-label={t("side.newCalendarName")}
-                maxlength="80"
-                required
-              />
-              <select bind:value={newAccount.provider} aria-label={t("side.provider")}>
-                <option value="google">{t("side.google")}</option>
-                <option value="outlook">{t("side.outlook")}</option>
-              </select>
-              <button class="btn small primary" type="submit">{t("side.add")}</button>
-              <button class="link small" type="button" onclick={() => (newAccount = null)}>{t("common.cancel")}</button>
-            </form>
-          {:else}
-            <button class="link small" onclick={() => (newAccount = { name: "", provider: "google" })}>+ {t("side.addCalendar")}</button>
-          {/if}
-        {/if}
-        <div class="legend" aria-label={t("side.legend")}>
-          <span><i class="sw block-focus" aria-hidden="true"></i>{t("side.legendFocus")}</span>
-          <span><i class="sw block-worked" aria-hidden="true"></i>✅ {t("side.taskWorked")}</span>
-          <span><i class="sw block-missed" aria-hidden="true"></i>{t("side.taskMissed")}</span>
         </div>
       </section>
 
-      <footer class="muted">
-        {#if status?.open}
-          <button class="link" onclick={showDeviceCode}>{t("side.addDevice")}</button>
-          <br />
-          <button class="link" onclick={rotateOwnKey}>{t("side.rotateOwn")}</button>
-          <br />
-          <button class="link" onclick={() => (keyDialog = { kind: "rekey", value: "" })}>{t("side.rekey")}</button>
-          <br />
-          {#if hasEditor}
-            <button class="link" onclick={() => openEditor()} title={t("header.vscodeTitle")}>{t("header.vscode")} …</button>
-            <br />
-          {/if}
-        {/if}
-        {#if status}
-          {status.backend === "-" ? t("side.notConnected") : status.backend} · {lastSync ? t("side.lastSync", { time: fmtTime(lastSync) }) : t("side.neverSynced")}
-          {#if hasEditor}<br /><span class="path" title={status.dir}>{status.dir}</span>{/if}
-        {/if}
-      </footer>
-    </aside>
+    {/if}
 
+    {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
       {#if onboarding}
         <Setup
@@ -1336,15 +1493,17 @@
         />
       {/if}
     </main>
-    {#if showChat}
+    {/if}
+    {#if show.chat}
       <ChatPanel
         plan={planChat}
         onProposals={async () => {
           await refresh();
           reviewItems = await api.review();
         }}
+        fill={!show.calendar}
         onClose={() => {
-          showChat = false;
+          closePanel("chat");
           planChat = false;
         }}
       />
@@ -1580,12 +1739,63 @@
     </div>
   {/if}
 
+  {#if searching}
+    <div class="pop-backdrop" role="presentation" onclick={() => (searching = null)}></div>
+    <div class="search" role="dialog" aria-label={t("search.title")}>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        type="search"
+        autofocus
+        placeholder={t("search.placeholder")}
+        aria-label={t("search.title")}
+        bind:value={searching.query}
+        oninput={onSearchInput}
+        onkeydown={(e) => {
+          if (e.key === "Enter" && searching?.hits[0]) jumpTo(searching.hits[0]);
+        }}
+      />
+      <ul role="listbox" aria-label={t("search.results")}>
+        {#each searching.hits as h (h.kind + h.uid)}
+          <li>
+            <button class="hit" onclick={() => jumpTo(h)}>
+              <i class="dot" style={accountStyle(h.account)} aria-hidden="true"></i>
+              <span class="tt">{#if h.recurring}↻ {/if}{h.title || t("common.untitledPlain")}</span>
+              <span class="meta">{hitWhen(h)} · {accountLabel(h.account)}{#if h.location} · {h.location}{/if}{#if new Date(h.end) < new Date(clock)} · {t("search.past")}{/if}</span>
+            </button>
+          </li>
+        {:else}
+          {#if searching.query.trim() && !searching.busy}<li class="muted">{t("search.none")}</li>{/if}
+        {/each}
+      </ul>
+    </div>
+  {/if}
+
+  {#if asking}
+    <div class="hint-backdrop" role="presentation" onclick={() => answer(false)}></div>
+    <div class="hint" role="alertdialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-text">
+      <h2 id="ask-title">{asking.title}</h2>
+      <p id="ask-text">{asking.text}</p>
+      <div class="row">
+        <span class="spacer"></span>
+        <button class="btn" onclick={() => answer(false)}>{t("common.cancel")}</button>
+        <!-- svelte-ignore a11y_autofocus -->
+        <button class="btn primary" class:danger={asking.danger} autofocus onclick={() => answer(true)}>{asking.ok}</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if rotating && !keyDialog}
+    <div class="hint-backdrop" role="presentation"></div>
+    <div class="hint" role="dialog" aria-modal="true" aria-busy="true"><p role="status">{t("key.rotating")}</p></div>
+  {/if}
+
   {#if keyDialog}
     <div class="hint-backdrop" role="presentation" onclick={() => keyDialog?.kind === "rekey" && (keyDialog = null)}></div>
     <div class="hint" role="dialog" aria-modal="true" aria-labelledby="key-title">
       {#if keyDialog.kind === "code"}
         <h2 id="key-title">{t("common.recoveryCode")}</h2>
         <p>{t("key.newCode")}</p>
+        {#if rotating}<p class="muted" role="status">{t("key.rotating")}</p>{/if}
         <Qr text={keyDialog.value} />
         <output class="code" aria-label={t("common.recoveryCode")}>{keyDialog.value}</output>
         <div class="row">
@@ -2279,6 +2489,109 @@
     display: none;
   }
 
+  /* The panels: task list, calendar, assistant side by side. */
+  .panels {
+    display: flex;
+    gap: 2px;
+  }
+  .panels .btn {
+    padding-inline: 10px;
+  }
+  .panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    border-left: 1px solid var(--line);
+  }
+  .tasklist {
+    width: 340px;
+    flex: none;
+    padding: 12px 12px 24px;
+  }
+  .tasklist.fill {
+    width: auto;
+    flex: 1;
+    padding: 16px 24px 32px;
+  }
+  /* Without the calendar the list gets the room: categories in columns. */
+  .tasklist.fill .cats {
+    columns: 340px;
+    column-gap: 28px;
+  }
+  .catgroup {
+    break-inside: avoid;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .panel-head h3 {
+    flex: 1;
+    margin: 0;
+  }
+  .search {
+    position: fixed;
+    z-index: 30;
+    top: 60px;
+    right: 16px;
+    width: min(460px, calc(100vw - 24px));
+    max-height: min(70vh, 560px);
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .search input {
+    margin: 10px;
+  }
+  .search ul {
+    list-style: none;
+    margin: 0;
+    padding: 0 6px 8px;
+    overflow-y: auto;
+  }
+  .search li.muted {
+    padding: 8px 10px;
+  }
+  .search .hit {
+    width: 100%;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: 8px;
+    align-items: center;
+    text-align: left;
+    border: 0;
+    background: none;
+    padding: 6px 8px;
+    border-radius: 10px;
+    color: var(--text);
+  }
+  .search .hit:hover,
+  .search .hit:focus-visible {
+    background: var(--bg-hover);
+  }
+  .search .hit .dot {
+    grid-row: 1 / 3;
+  }
+  .search .tt {
+    font-size: 13.5px;
+    font-weight: 500;
+  }
+  .search .meta {
+    font-size: 12px;
+    color: var(--text-soft);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* Phones and narrow windows: the sidebar becomes a drawer. */
   @media (max-width: 760px) {
     .top {
@@ -2335,6 +2648,18 @@
     }
     .cal {
       border-left: 0;
+    }
+    .panel {
+      border-left: 0;
+    }
+    .tasklist,
+    .tasklist.fill {
+      width: auto;
+      flex: 1;
+      padding: 12px 14px 24px;
+    }
+    .panels .label {
+      display: none;
     }
     .toasts {
       left: 12px;

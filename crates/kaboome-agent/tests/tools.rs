@@ -379,3 +379,71 @@ fn live_checklist_turn() {
     assert!(list.contains("Vitamin D") && !list.contains("Dehnen"), "{list}");
     assert_eq!(list.matches("• ").count(), 2, "no new task: {list}");
 }
+
+#[test]
+fn invitations_are_declined_in_bulk_only_as_proposals() {
+    let (_d, mut v) = vault("decline");
+    let invite = |uid: &str, title: &str, day: &str, rrule: Option<&str>, invited: bool| {
+        Item::Event(Event {
+            uid: format!("work-{uid}"),
+            account: Account::WORK,
+            origin: Origin::Google,
+            summary: title.into(),
+            location: String::new(),
+            description: String::new(),
+            start: ts(&format!("{day}T10:00:00")),
+            end: ts(&format!("{day}T11:00:00")),
+            all_day: false,
+            rrule: rrule.map(Into::into),
+            exdates: vec![],
+            transp: Transp::Busy,
+            encrypt: false,
+            organizer: Some("boss@example.com".into()),
+            attendees: vec![],
+            conference: None,
+            link: None,
+            editable: false,
+            invited,
+            ticks: vec![],
+            done: vec![],
+        })
+    };
+    for e in [
+        invite("a", "Review", "2026-11-10", None, true),
+        invite("b", "Retro", "2026-11-12", None, true),
+        invite("c", "Before", "2026-11-05", None, true),
+        invite("d", "Mine", "2026-11-11", None, false),
+        invite("e", "Daily", "2026-11-02", Some("FREQ=DAILY"), true),
+    ] {
+        v.put_synced(&e, "0").unwrap();
+    }
+    let out = execute(&mut v, "propose_decline_events", &json!({ "from": "2026-11-09", "to": "2026-11-13" }), now()).unwrap();
+    assert!(out.proposed);
+    assert!(out.text.contains("Review") && out.text.contains("Retro"), "{}", out.text);
+    assert!(out.text.contains("Daily") && out.text.contains("recurring"), "series are named, not declined: {}", out.text);
+    let changes = v.review().unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes.iter().all(|c| matches!(c, Change::Deleted(Item::Event(e)) if e.invited)));
+    assert_eq!(v.snapshot().unwrap().len(), 5, "nothing declined before approval");
+}
+
+#[test]
+fn earlier_chats_are_kept_and_searchable() {
+    use kaboome_agent::{Message, chats};
+    let (_d, mut v) = vault("chats");
+    let first = vec![Message::new("user", "Plan the trip to Lisbon"), Message::new("assistant", "Flights on Friday?")];
+    let id = chats::save(&v, None, &first, now()).unwrap();
+    let mut more = first.clone();
+    more.push(Message::new("user", "Yes, and book the hotel"));
+    assert_eq!(chats::save(&v, Some(&id), &more, now()).unwrap(), id, "same chat");
+    chats::save(&v, None, &[Message::new("user", "Groceries")], now()).unwrap();
+    let found = chats::search(&v, "lisbon hotel", 10);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Plan the trip to Lisbon");
+    assert_eq!(chats::search(&v, "", 10).len(), 2);
+    let out = execute(&mut v, "search_chats", &json!({ "query": "Lisbon" }), now()).unwrap();
+    assert!(out.text.contains(&id) && !out.proposed);
+    let out = execute(&mut v, "read_chat", &json!({ "id": id }), now()).unwrap();
+    assert!(out.text.contains("book the hotel"));
+    assert!(execute(&mut v, "read_chat", &json!({ "id": "../../etc/passwd" }), now()).is_err());
+}

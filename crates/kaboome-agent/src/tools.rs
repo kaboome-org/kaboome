@@ -168,6 +168,30 @@ what you learned before …).",
             &[]
         ),
         f(
+            "propose_decline_events",
+            "Proposes declining every invitation from other people from one day to another (both included), e.g. \
+\"decline everything during my vacation\": find the vacation first (list_states, list_calendar, ask if unclear). \
+Each one lands in the review; nothing is declined before the user approves. Optionally only one calendar, or \
+only invitations whose title contains some text. The user's own events are not touched (propose_delete).",
+            json!({ "from": date, "to": date, "account": account,
+                  "title_contains": { "type": "string" } }),
+            &["from", "to"]
+        ),
+        f(
+            "search_chats",
+            "Searches earlier conversations with the user (newest first): what they said, decided or asked \
+for before. Without query: the latest chats.",
+            json!({ "query": { "type": "string", "description": "Words that must all occur" },
+                  "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }),
+            &[]
+        ),
+        f(
+            "read_chat",
+            "What was said in an earlier conversation (id from search_chats).",
+            json!({ "id": { "type": "string" } }),
+            &["id"]
+        ),
+        f(
             "remember",
             "Writes something you learned about the user into data/context/learned.md (a plain file the user \
 can read and correct), e.g. 'Groceries: about every 4 days' or 'Laundry takes 2 h, not 1 h'. One fact per call; \
@@ -192,6 +216,21 @@ pub fn execute_read(v: &Vault, name: &str, args: &Value, now: Timestamp) -> Resu
         "task_history" => task_history(v, args, now),
         "review_yesterday" => review_yesterday(v, args, now),
         "read_context" => Ok(read_context(v, usize::MAX)),
+        "search_chats" => {
+            let limit = args["limit"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
+            let found = crate::chats::search(v, args["query"].as_str().unwrap_or_default(), limit);
+            let tz = v.tz().clone();
+            Ok(if found.is_empty() {
+                "No chats found.".into()
+            } else {
+                found
+                    .iter()
+                    .map(|c| format!("• {} | {} | {} | id={}", local(c.updated, &tz), c.title, c.snippet, c.id))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        }
+        "read_chat" => Ok(crate::chats::transcript(&crate::chats::load(v, &text(args, "id")?)?, 12 * 1024)),
         other => Err(format!("{other} is not a reading tool")),
     }
 }
@@ -263,7 +302,8 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join("\n")
             })
         }
-        "list_tasks" | "list_states" | "task_history" | "review_yesterday" | "read_context" => {
+        "list_tasks" | "list_states" | "task_history" | "review_yesterday" | "read_context" | "search_chats"
+        | "read_chat" => {
             read(execute_read(v, name, args, now)?)
         }
         "remember" => {
@@ -508,6 +548,56 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
             }
             v.propose_delete(&uid).map_err(|e| e.to_string())?;
             proposal(format!("Proposed: delete “{}”. Waiting for approval.", item.summary()))
+        }
+        "propose_decline_events" => {
+            let day = |k: &str| -> Result<jiff::civil::Date, String> {
+                text(args, k)?.get(..10).unwrap_or_default().parse().map_err(|_| format!("{k}: date like 2026-11-02"))
+            };
+            let (first, last) = (day("from")?, day("to")?);
+            if last < first {
+                return Err("to must not be before from".into());
+            }
+            if last.since(first).map_err(|e| e.to_string())?.get_days() > 92 {
+                return Err("At most three months at once".into());
+            }
+            let from = day_start(first, &tz);
+            let to = day_start(last.tomorrow().map_err(|e| e.to_string())?, &tz);
+            let only = args["account"].as_str().filter(|a| !a.trim().is_empty()).map(|a| a.trim().to_owned());
+            let needle = args["title_contains"].as_str().map(|t| t.trim().to_lowercase()).unwrap_or_default();
+            let (mut declined, mut series) = (Vec::new(), Vec::new());
+            for item in all_current(v)? {
+                let Item::Event(e) = &item else { continue };
+                if e.origin != Origin::Google
+                    || !e.invited
+                    || only.as_deref().is_some_and(|a| a != e.account.as_str())
+                    || !e.summary.to_lowercase().contains(&needle)
+                    || e.occurrences(&tz, from, to).is_empty()
+                {
+                    continue;
+                }
+                // Declining a series here would decline it for good, not just these days.
+                let whole = e.occurrences(&tz, Timestamp::MIN, Timestamp::MAX);
+                if e.rrule.is_some() && whole.iter().any(|(s, en)| *en <= from || *s >= to) {
+                    series.push(format!("“{}”", e.summary));
+                    continue;
+                }
+                v.propose_delete(&e.uid).map_err(|err| err.to_string())?;
+                let (s, en) = e.occurrences(&tz, from, to)[0];
+                declined.push(format!("“{}” ({})", e.summary, span(s, en, &tz)));
+            }
+            let mut out = if declined.is_empty() {
+                "No invitations from others in that time.".to_owned()
+            } else {
+                format!("Proposed: decline {} invitation(s): {}. Waiting for approval.", declined.len(), declined.join(", "))
+            };
+            if !series.is_empty() {
+                out.push_str(&format!(
+                    "\nNot declined, because they are recurring series that go on outside that time (declining \
+would end them for good): {}. The user can decline those single dates in Google.",
+                    series.join(", ")
+                ));
+            }
+            if declined.is_empty() { read(out) } else { proposal(out) }
         }
         "propose_split_task" => {
             let uid = task_uid(v, &text(args, "uid")?)?;

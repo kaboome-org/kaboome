@@ -41,6 +41,7 @@ If only one day should change, ask the human to do that in the app.
 | `blocks/<uid>.ics` | `VEVENT` with `X-KABOOME-KIND:block`: focus time (no task) or time worked on a task (`RELATED-TO`) |
 | `states/<uid>.ics` | `VEVENT` with `X-KABOOME-KIND:state`: a state of the human (sick, away …) with rules |
 | `context/` | Notes for planning (event calendars, school holidays, `learned.md`). Not calendar items: never reviewed or synced |
+| `chats/` | The app's conversations with its assistant (`<id>.json`). Not calendar items: never reviewed or synced |
 
 The file name must be `<UID>.ics` (UIDs longer than 240 characters: shortened with `~<checksum>`, as created by Kaboome; do not rename). The UID may only contain `A–Z a–z 0–9 - _ . @`. New UIDs: random UUIDs.
 

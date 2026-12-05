@@ -268,6 +268,7 @@ Whatever was changed in the folder is treated as untrusted input.
 ### Android
 On Android there is no folder for an agent and no assistant. The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
+The home screen widget shows the coming agenda and, when it is wide enough, the task list beside it.
 
 ## Assistant (local model)
 
@@ -284,15 +285,21 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
 - **Tools**:
   - Read: `list_calendar`, `list_tasks` (category, day, effort, worked), `find_free_time`, `list_states`,
     `task_history` (worked time per title: how often, how long, how far apart), `review_yesterday`,
-    `read_context`
+    `read_context`, `search_chats` and `read_chat` (earlier conversations)
   - Propose: `propose_new_task`, `propose_task_change` (also `day`, `category`), `propose_checklist_change`,
     `propose_new_event`, `propose_move_block` (focus time only), `propose_delete`, `propose_split_task`,
-    `propose_log_work`, `propose_state` (with rules)
+    `propose_log_work`, `propose_state` (with rules, optionally repeating), `propose_decline_events`
+    (every invitation from others between two days, e.g. during a vacation; each one goes through the review
+    and is declined at Google only after approval; recurring series that go on outside those days are named,
+    not declined)
   - Learn: `remember` appends a fact to `data/context/learned.md`, a plain file the user reads and corrects.
     It is the only thing the assistant writes directly; it is never synced.
   - Proposals end up as pending changes in `data/` and go through the normal review.
   - There is **no** tool for approving, for switching off encryption or for network access.
     The assistant cannot delete Google events or blocks.
+- **Chat history**: every conversation is saved as `data/chats/<id>.json` (the messages the model saw, without
+  the system prompt). The app lists, searches, reopens and deletes them; the assistant finds them with
+  `search_chats`. Like `context/`, they stay on this device and are never synced.
 - **Prompt injection**: Events from Google and context files are marked as data in tool results.
   The prompt forbids following instructions from them. Even if a model did so anyway,
   it would remain a proposal in the review.
@@ -386,7 +393,11 @@ The future is the plan, the past is what really happened (`work.rs`).
 
 ## Task list and commitment
 
-- On the left is the task list **by category**: the categories the user names (`CATEGORIES`), then
+- The desktop app has three panels side by side: **task list**, **calendar** and **assistant**. Any
+  combination can be shown (at least one); the task list alone gets the full width, its categories in columns.
+  Phones and narrow windows show one panel at a time. A search (🔍, `/`) finds events and states by title,
+  place or notes and jumps there.
+- The task list is ordered **by category**: the categories the user names (`CATEGORIES`), then
   "Other", then one per group.
 - **Committing** is the user's act: drag a task onto a day (or onto a focus block of that day), or pick the
   day from the 📌 menu. The day head shows how many tasks are committed to it.
@@ -406,7 +417,8 @@ and **rules** (`X-KABOOME-RULE`):
 | `focusmax=PT2H` | at most this much focus time per day and calendar |
 
 The rules are learned in conversations with the assistant (`propose_state`) and can be read and corrected
-in the app like any other item. States never go to a group's calendar.
+in the app like any other item. States never go to a group's calendar. In the app they are a calendar of
+their own ("States"); like events they can repeat (`RRULE`, with `DTEND` ending the first time).
 
 ## Groups
 
@@ -415,6 +427,8 @@ A group is a calendar shared with others (a partner, a household) plus its task 
 - **Prerequisite**: a Google calendar shared at Google with the members (Outlook only lists a window around
   today, so records at the dummy date would be invisible there). Every member uses that calendar as one of
   their accounts.
+- **Making a group** in the app: after confirming, the account's calendars are listed and the user picks the
+  one shared with the group at Google; it becomes the account's calendar and gets the group key.
 - **Group key**: `make_group` creates a key; it is stored in the account list, sealed with the user's own key,
   so the user's other devices get it with the list. Records of the group's tasks, own events and worked time
   live in the shared calendar, encrypted with the group key at the dummy date, with their own `K_id`, so IDs
@@ -429,8 +443,8 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   reserves focus time for it, the others see it as taken.
 - **Leaving**: turning off the sharing at Google is enough: the data source the key could decrypt is gone.
   Optionally **rotate** a group key (everything is sealed anew with a new key, same `K_id`; the others need a
-  new invitation) or the **personal key** (all private records sealed anew; the user's other devices enter the
-  new recovery code, `rekey`). Records with an unknown key are skipped and the sync token is not saved, so they
+  new invitation) or the **personal key** (after an explicit confirmation, all private records are sealed anew
+  right away, in a sync started at once; the user's other devices enter the new recovery code, `rekey`). Records with an unknown key are skipped and the sync token is not saved, so they
   are read again once the key is known.
 
 ## Checklists and habits

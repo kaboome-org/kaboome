@@ -3,18 +3,85 @@
   import { en, type Key } from "./i18n/en";
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api, type AgentMessage, type AgentStep } from "./api";
+  import { api, type AgentMessage, type AgentStep, type ChatSummary } from "./api";
+  import { fmtDayMonth, fmtTime } from "./dates";
 
   let {
     onProposals,
     onClose,
     plan = false,
+    fill = false,
   }: {
     onProposals: (n: number) => void;
     onClose: () => void;
     /** Opened with "Plan my day": the planning routine starts right away. */
     plan?: boolean;
+    /** Takes the free width (the calendar is hidden) instead of a fixed column. */
+    fill?: boolean;
   } = $props();
+
+  /** The saved chat this conversation continues (data/chats/<id>.json). */
+  let chatId = $state<string | null>(null);
+  let showHistory = $state(false);
+  let query = $state("");
+  let past = $state<ChatSummary[]>([]);
+
+  async function loadPast() {
+    try {
+      past = await api.chats(query);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  function toggleHistory() {
+    showHistory = !showHistory;
+    if (showHistory) void loadPast();
+  }
+
+  /** What is shown for a saved conversation: bubbles and the tool steps between them. */
+  function feedOf(messages: AgentMessage[]): typeof feed {
+    const out: typeof feed = [];
+    for (const m of messages) {
+      if (m.role === "user") out.push({ kind: "user", text: m.content });
+      else if (m.role === "assistant" && m.content.trim()) out.push({ kind: "assistant", text: m.content });
+      else if (m.role === "tool")
+        out.push({
+          kind: "step",
+          step: { tool: m.tool_name ?? "", args: {}, ok: !m.content.startsWith("Error:"), summary: m.content.split("\n").slice(0, 3).join(" · ") },
+        });
+    }
+    return out;
+  }
+
+  async function openPast(id: string) {
+    try {
+      const chat = await api.openChat(id);
+      history = chat.messages;
+      feed = feedOf(chat.messages);
+      chatId = chat.id;
+      showHistory = false;
+      error = "";
+      scrollDown();
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  async function deletePast(c: ChatSummary) {
+    try {
+      await api.deleteChat(c.id);
+      if (chatId === c.id) reset();
+      await loadPast();
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  function when(iso: string): string {
+    const d = new Date(iso);
+    return `${fmtDayMonth(d)} ${fmtTime(d)}`;
+  }
 
   /** What the model sees (user, assistant, tool messages). */
   let history = $state<AgentMessage[]>([]);
@@ -69,8 +136,9 @@
     feed = [...feed, { kind: "user", text }];
     scrollDown();
     try {
-      const turn = await api.agentChat(history, text);
+      const turn = await api.agentChat(history, text, chatId);
       history = [...history, ...turn.messages];
+      chatId = turn.chat_id;
       const answer = turn.messages.at(-1)?.content ?? "";
       feed = [...feed, { kind: "assistant", text: answer, proposals: turn.proposals }];
       if (turn.proposals > 0) onProposals(turn.proposals);
@@ -88,6 +156,8 @@
   }
 
   function reset() {
+    chatId = null;
+    showHistory = false;
     history = [];
     feed = [];
     error = "";
@@ -124,18 +194,44 @@
   }
 </script>
 
-<aside class="chat" aria-labelledby="chat-title">
+<aside class="chat" class:fill aria-labelledby="chat-title">
   <header>
     <strong id="chat-title">{t("chat.title")}</strong>
     <select bind:value={model} onchange={changeModel} title={t("chat.model")} aria-label={t("chat.model")}>
       {#each models as m (m)}<option value={m}>{m}</option>{/each}
       {#if !models.includes(model) && model}<option value={model}>{model}</option>{/if}
     </select>
+    <button class="icon-btn" class:on={showHistory} onclick={toggleHistory} aria-pressed={showHistory} title={t("chat.history")} aria-label={t("chat.history")}>🕘</button>
     <button class="icon-btn" onclick={reset} title={t("chat.new")} aria-label={t("chat.new")}>↺</button>
     <button class="icon-btn" onclick={onClose} title={t("common.close")} aria-label={t("chat.close")}>✕</button>
   </header>
 
-  <div class="feed" bind:this={scroller} role="log" aria-live="polite" aria-label={t("chat.log")}>
+  {#if showHistory}
+    <div class="past">
+      <input
+        type="search"
+        placeholder={t("chat.searchPlaceholder")}
+        aria-label={t("chat.search")}
+        bind:value={query}
+        oninput={loadPast}
+      />
+      <ul>
+        {#each past as c (c.id)}
+          <li class:current={c.id === chatId}>
+            <button class="open" onclick={() => openPast(c.id)}>
+              <span class="tt">{c.title || t("common.untitledPlain")}</span>
+              <span class="meta">{when(c.updated)} · {c.snippet}</span>
+            </button>
+            <button class="icon-btn" onclick={() => deletePast(c)} title={t("chat.deleteChat")} aria-label={t("chat.deleteChatLabel", { title: c.title })}>✕</button>
+          </li>
+        {:else}
+          <li class="muted">{query ? t("chat.noneFound") : t("chat.noneYet")}</li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
+
+  <div class="feed" class:gone={showHistory} bind:this={scroller} role="log" aria-live="polite" aria-label={t("chat.log")}>
     {#if feed.length === 0}
       <div class="intro">
         <p>{t("chat.intro1")}</p>
@@ -187,6 +283,75 @@
     flex-direction: column;
     background: var(--bg-soft);
     min-height: 0;
+  }
+  .chat.fill {
+    width: auto;
+    flex: 1;
+  }
+  .chat.fill .feed,
+  .chat.fill .compose,
+  .chat.fill .past {
+    width: 100%;
+    max-width: 820px;
+    align-self: center;
+  }
+  .past {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .past input {
+    width: 100%;
+  }
+  .past ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .past li {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 10px;
+  }
+  .past li.current {
+    background: var(--bg-hover);
+  }
+  .past .open {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    border: 0;
+    background: none;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    color: var(--text);
+  }
+  .past .open:hover {
+    background: var(--bg-hover);
+    border-radius: 10px;
+  }
+  .past .tt {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .past .meta {
+    font-size: 11.5px;
+    color: var(--text-soft);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .feed.gone {
+    display: none;
   }
   header {
     display: flex;

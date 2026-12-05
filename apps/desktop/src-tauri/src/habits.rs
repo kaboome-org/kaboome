@@ -344,6 +344,9 @@ struct WidgetData {
     /// When this was written (local time), shown next to the refresh button.
     updated: String,
     rows: Vec<WidgetRow>,
+    /// The task list, shown beside the agenda when the widget is wide enough:
+    /// what is committed to today, then the other open tasks by category.
+    tasks: Vec<WidgetRow>,
 }
 
 #[derive(Serialize, PartialEq, Default)]
@@ -518,7 +521,61 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
         }
         rows.push(row);
     }
-    Some(WidgetData { title: today.strftime("%-d").to_string(), updated: hm(now), rows })
+    Some(WidgetData { title: today.strftime("%-d").to_string(), updated: hm(now), rows, tasks: widget_tasks(v, &snap, today) })
+}
+
+/// The task list for the widget (one-off tasks; habits are checked off in the app).
+fn widget_tasks(
+    v: &Vault,
+    snap: &std::collections::BTreeMap<String, kaboome_core::model::Item>,
+    today: jiff::civil::Date,
+) -> Vec<WidgetRow> {
+    use kaboome_core::model::Item;
+    let mut open: Vec<&kaboome_core::model::Task> = snap
+        .values()
+        .filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None })
+        .filter(|t| !t.done && t.rrule.is_none())
+        .collect();
+    open.sort_by(|a, b| (a.priority == 0, a.priority, a.due, &a.summary).cmp(&(b.priority == 0, b.priority, b.due, &b.summary)));
+    let row = |t: &kaboome_core::model::Task| WidgetRow {
+        kind: "item",
+        text: t.summary.clone(),
+        time: match (t.day, t.due) {
+            (Some(d), _) if d != today => day_label(d, today),
+            (_, Some(due)) => format!("{} {}", if de() { "fällig" } else { "due" }, day_label(due.to_zoned_datetime(v.tz().clone()).date(), today)),
+            _ => String::new(),
+        },
+        color: account_color(t.account.as_str()).into(),
+        check: Some(WidgetAction { op: "task".into(), uid: t.uid.clone(), start: None, key: None }),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let (mine, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(|t| t.day.is_some_and(|d| d <= today));
+    if !mine.is_empty() {
+        out.push(WidgetRow { kind: "day", text: (if de() { "Heute vorgenommen" } else { "Committed to today" }).into(), ..Default::default() });
+        out.extend(mine.into_iter().map(row));
+    }
+    let label = |t: &kaboome_core::model::Task| {
+        if v.is_group(t.account).unwrap_or(false) {
+            format!("👥 {}", v.account_label(t.account))
+        } else if t.category.is_empty() {
+            (if de() { "Sonstiges" } else { "Other" }).to_owned()
+        } else {
+            t.category.clone()
+        }
+    };
+    let mut groups: std::collections::BTreeMap<(u8, String), Vec<WidgetRow>> = Default::default();
+    for t in rest {
+        let l = label(t);
+        let rank = if l.starts_with('👥') { 2 } else if t.category.is_empty() { 1 } else { 0 };
+        groups.entry((rank, l)).or_default().push(row(t));
+    }
+    for ((_, l), rows) in groups {
+        out.push(WidgetRow { kind: "day", text: l, ..Default::default() });
+        out.extend(rows);
+    }
+    out.truncate(80);
+    out
 }
 
 /// Writes the widget's agenda if it changed since the last time.

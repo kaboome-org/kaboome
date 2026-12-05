@@ -3,6 +3,7 @@
 //! The agent reads the calendar and proposes changes through narrow tools.
 //! Proposals land in `data/` as pending changes; only the user approves them.
 
+pub mod chats;
 pub mod ollama;
 pub mod tools;
 
@@ -130,6 +131,10 @@ Every gap of 15 minutes or more while awake is a free window, and Kaboome stays 
 started. Whoever wants quiet enters a \"free time\" event; suggest one when the user needs rest.
 - States (sick, away, kids at home …) last for a while and carry rules for recurring tasks and focus time \
 (list_states, propose_state). When the user tells you how a state changes their days, propose the rule.
+- Earlier conversations are kept: search_chats and read_chat find what the user said or decided before \
+(\"like last time\", \"what did we plan for the trip\").
+- Invitations from others can be declined in bulk (propose_decline_events), e.g. during a vacation: find the \
+vacation's dates first (a state or an event).
 - A task's notes can hold a checklist (sub-tasks): lines like `- [ ] Call the printer`, counters like \
 `- [0/8] Glass of water`, time estimates like `- [0/2h] Draft chapter 3`, optionally with reminders at the \
 end (`⏰90m`, `⏰18:00`, `⏰3@10:00`, `⏰-2dT09:00`). list_tasks shows each task's checklist with numbered lines \

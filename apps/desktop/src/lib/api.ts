@@ -240,6 +240,36 @@ export interface AgentTurn {
   messages: AgentMessage[];
   steps: AgentStep[];
   proposals: number;
+  /** The chat it was saved in (data/chats/<id>.json). */
+  chat_id: string;
+}
+
+export interface EventHit {
+  uid: string;
+  title: string;
+  location: string;
+  start: string;
+  end: string;
+  all_day: boolean;
+  account: string;
+  kind: "event" | "state";
+  recurring: boolean;
+}
+
+export interface ChatSummary {
+  id: string;
+  title: string;
+  started: string;
+  updated: string;
+  snippet: string;
+}
+
+export interface Chat {
+  id: string;
+  title: string;
+  started: string;
+  updated: string;
+  messages: AgentMessage[];
 }
 
 export const api = {
@@ -257,7 +287,12 @@ export const api = {
   sync: () => invoke<SyncResult>("sync"),
   agentModels: () => invoke<{ models: string[]; current: string }>("agent_models"),
   agentSetModel: (model: string) => invoke<void>("agent_set_model", { model }),
-  agentChat: (history: AgentMessage[], text: string) => invoke<AgentTurn>("agent_chat", { history, text }),
+  agentChat: (history: AgentMessage[], text: string, chatId: string | null) =>
+    invoke<AgentTurn>("agent_chat", { history, text, chatId }),
+  searchEvents: (query: string) => invoke<EventHit[]>("search_events", { query }),
+  chats: (query: string) => invoke<ChatSummary[]>("chats", { query }),
+  openChat: (id: string) => invoke<Chat>("open_chat", { id }),
+  deleteChat: (id: string) => invoke<void>("delete_chat", { id }),
   hasEditor: () => invoke<boolean>("has_editor"),
   /** `occurrence`: start of the occurrence clicked in a series. */
   getEvent: (uid: string, occurrence: string | null = null) => invoke<EventDto>("get_event", { uid, occurrence }),
