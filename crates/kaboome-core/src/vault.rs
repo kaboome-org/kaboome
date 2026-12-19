@@ -1028,6 +1028,11 @@ impl Vault {
 
     /// Parses a `data/` file, reusing the last result while its size and mtime are
     /// unchanged. Errors are not cached (the file is read again next time).
+    ///
+    /// A file changed within the last `RACY` is never taken from the cache: file
+    /// systems keep mtimes coarser than the writes (Linux in kernel ticks of a few
+    /// ms, FAT in 2 s), so a second write of the same size right after the first
+    /// (a harness edit just after the app's) can keep the very same mtime.
     fn parse_file_cached<'c>(
         &self,
         rel: &str,
@@ -1040,8 +1045,10 @@ impl Vault {
             cache.remove(rel);
             // read_file checks the file type and size itself.
             let item = self.read_file(rel).and_then(|t| Item::from_ics(&t, rel, &self.tz))?;
-            // Without an mtime the entry never counts as fresh.
-            let len = if mtime.is_some() { meta.len() } else { u64::MAX };
+            // Without an mtime, or with a recent one, the entry never counts as fresh.
+            const RACY: Duration = Duration::from_secs(3);
+            let settled = mtime.is_some_and(|m| m.elapsed().is_ok_and(|age| age >= RACY));
+            let len = if settled { meta.len() } else { u64::MAX };
             cache.insert(rel.to_owned(), (mtime.unwrap_or(SystemTime::UNIX_EPOCH), len, item));
         }
         Ok(&cache[rel].2)

@@ -240,14 +240,13 @@ jobs:
         run: |
           brew install xcodegen
           npm run tauri -- ios init --ci
-          npm run build
-          proj=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -1)
-          name=$(basename "$proj" .xcodeproj)
-          xcodebuild -project "$proj" -scheme "${name}_iOS" -configuration release -sdk iphoneos \
-            -destination generic/platform=iOS -derivedDataPath "$RUNNER_TEMP/xcode" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
-          app=$(find "$RUNNER_TEMP/xcode/Build/Products" -name '*.app' -path '*iphoneos*' | head -1)
+          # Xcode's "Build Rust Code" phase talks to the running `tauri ios build`,
+          # so a plain xcodebuild fails; build through the Tauri CLI instead.
+          npm run tauri -- ios build --ci --no-sign --archive-only
           mkdir -p "$RUNNER_TEMP/ipa/Payload" "$GITHUB_WORKSPACE/dist-out"
+          app=$(find src-tauri/gen/apple/build -name '*.app' -path '*Products/Applications*' | head -1)
+          if [ -z "$app" ]; then app=$(find src-tauri/gen/apple/build -name '*.app' | head -1); fi
+          test -n "$app" || { echo "no .app found"; find src-tauri/gen/apple/build -maxdepth 4; exit 1; }
           cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
           (cd "$RUNNER_TEMP/ipa" && zip -qr "$GITHUB_WORKSPACE/dist-out/Kaboome-ios-unsigned.ipa" Payload)
 
