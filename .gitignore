@@ -6,3 +6,4 @@ node_modules
 outlook_client*.json
 /site
 /apps/desktop/src-tauri/gen/apple
+/.claude/worktrees

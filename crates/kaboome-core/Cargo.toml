@@ -10,6 +10,6 @@ aws-lc-rs = "1.19.0"
 ciborium = "0.2.2"
 data-encoding = "2.11.1"
 jiff = { version = "1.0.3", features = ["serde"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 zeroize = "1.9.1"
