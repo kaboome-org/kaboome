@@ -173,6 +173,11 @@ jobs:
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           npm run tauri -- android build --apk --target aarch64 armv7
 
+      # Kotlin unit tests (src/test); the build above generated the Gradle settings.
+      - name: Android unit tests
+        working-directory: apps/desktop/src-tauri/gen/android
+        run: ./gradlew :app:testUniversalDebugUnitTest
+
       - name: Sign
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

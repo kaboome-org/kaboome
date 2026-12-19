@@ -362,24 +362,25 @@ pub fn plannable_tasks(
         }
         let mut starts: std::collections::BTreeSet<Timestamp> = std::collections::BTreeSet::new();
         if !t.done {
+            // Moved occurrences count where they were moved to.
             starts.extend(
-                t.windows(tz, now, to).into_iter().filter(|(s, e)| *e > now && (*e <= to || *s <= now)).map(|(s, _)| s),
+                t.planned_windows(tz, now, to)
+                    .into_iter()
+                    .filter(|(_, s, e)| *e > now && (*e <= to || *s <= now))
+                    .map(|(k, _, _)| k),
             );
         }
-        let len = match (t.earliest, t.due) {
-            (Some(s), Some(d)) => d.duration_since(s),
-            _ => SignedDuration::ZERO,
-        };
         for b in blocks {
             if let Some((series, start)) = b.task_uid.as_deref().and_then(split_occurrence)
                 && series == t.uid
-                && start + len <= now
+                && t.occurrence_window(start, tz).1 <= now
             {
                 starts.insert(start);
             }
         }
-        for start in starts {
-            let mut o = t.occurrence(start);
+        for key in starts {
+            let mut o = t.occurrence_in(key, tz);
+            let start = o.earliest.unwrap_or(key);
             o.day = Some(day_of(start, tz));
             let rules = states.iter().filter(|s| s.covers(start, tz)).flat_map(|s| &s.rules);
             let mut paused = false;
@@ -638,6 +639,7 @@ mod tests {
             encrypt: true,
             rrule: None,
             done_at: vec![],
+            moved: vec![],
             ticks: vec![],
         }
     }

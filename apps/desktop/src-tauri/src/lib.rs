@@ -1,6 +1,7 @@
 //! Kaboome app (desktop and Android): a thin command layer over `kaboome-core`.
 //! All logic lives in the core; this file only maps it to the UI.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
@@ -18,7 +19,10 @@ use tauri_plugin_opener::OpenerExt;
 
 use kaboome_core::t;
 
+mod autosync;
 mod habits;
+#[cfg(test)]
+mod tests;
 
 /// The Google client of the app (a "Desktop app" client; its secret is not
 /// confidential, see Google's docs on installed apps). Empty if the build had none.
@@ -34,16 +38,19 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 struct AppState {
-    /// Held for the whole sync; other commands do not wait but report "busy".
+    /// The app's connection to the folder. A sync works on its own one
+    /// (`autosync`), so this is only ever held for a command's moment.
     vault: Arc<Mutex<Option<Vault>>>,
     /// A deep link that arrived before the UI was listening.
     pending_ref: Mutex<Option<String>>,
+    /// Text shared to the app (Android share sheet) before the UI was listening.
+    pending_share: Mutex<Option<Shared>>,
 }
 
 fn lock(state: &AppState) -> Res<MutexGuard<'_, Option<Vault>>> {
     match state.vault.try_lock() {
         Ok(g) => Ok(g),
-        Err(TryLockError::WouldBlock) => Err(t!("app.busySync")),
+        Err(TryLockError::WouldBlock) => Err(t!("app.busy")),
         Err(TryLockError::Poisoned(_)) => Err(t!("app.internal")),
     }
 }
@@ -111,18 +118,22 @@ fn move_legacy_vault(app: &tauri::AppHandle) {
     }
 }
 
-/// Like `with_vault`, but waits for a running sync instead of giving up: for
+/// Like `with_vault`, but waits for another command instead of giving up: for
 /// changes the user made, which must not get lost. Only for commands that run
 /// off the main thread (`#[tauri::command(async)]`), so the window stays responsive.
+/// A running sync does not hold the folder; at most its current local step
+/// (a merge, the plan) is waited for.
 fn with_vault_wait<T>(state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
     let mut guard = state.vault.lock().map_err(|_| t!("app.internal"))?;
     let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
+    let _gate = v.exclusive();
     f(v)
 }
 
 fn with_vault<T>(state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
     let mut guard = lock(state)?;
     let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
+    let _gate = v.exclusive();
     f(v)
 }
 
@@ -456,8 +467,12 @@ async fn on_vault<T: Send + 'static>(
 ) -> Res<T> {
     let shared = Arc::clone(&state.vault);
     tauri::async_runtime::spawn_blocking(move || {
+        // Keys, accounts, calendars: not while a sync works with them.
+        let _sync = autosync::exclusive();
         let mut guard = shared.lock().map_err(|_| t!("app.internal"))?;
-        f(guard.as_mut().ok_or_else(|| t!("app.noFolder"))?)
+        let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
+        let _gate = v.exclusive();
+        f(v)
     })
     .await
     .map_err(err)?
@@ -500,113 +515,115 @@ struct CalItem {
 #[tauri::command]
 fn calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<CalItem>> {
     let (from, to): (Timestamp, Timestamp) = (from.parse().map_err(err)?, to.parse().map_err(err)?);
-    with_vault(&state, |v| {
-        let mut out = Vec::new();
-        let tz = v.tz().clone();
-        let now = Timestamp::now();
-        let snap = v.snapshot_shared().map_err(err)?;
-        for item in snap.values() {
-            match item {
-                // Recurring events appear once per occurrence.
-                Item::Event(e) => {
-                    for (s, end) in e.occurrences(&tz, from, to) {
-                        out.push(CalItem {
-                            uid: e.uid.clone(),
-                            kind: "event",
-                            title: e.summary.clone(),
-                            location: e.location.clone(),
-                            start: s.to_string(),
-                            end: end.to_string(),
-                            all_day: e.all_day,
-                            busy: e.transp == Transp::Busy,
-                            account: e.account.to_string(),
-                            origin: if e.origin == Origin::Google { "google" } else { "local" },
-                            encrypted: e.encrypt,
-                            pinned: false,
-                            recurring: e.rrule.is_some(),
-                            editable: e.editable && e.rrule.is_none(),
-                            invited: e.invited,
-                            task_uid: None,
-                            status: "",
-                            done: e.is_done_at(s),
-                            lines_done: 0,
-                            lines_total: 0,
-                            next_line: None,
-                        });
-                    }
+    with_vault(&state, |v| calendar_items(v, from, to, Timestamp::now()))
+}
+
+/// What the calendar view shows between `from` and `to`.
+fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> Res<Vec<CalItem>> {
+    let mut out = Vec::new();
+    let tz = v.tz().clone();
+    let snap = v.snapshot_shared().map_err(err)?;
+    for item in snap.values() {
+        match item {
+            // Recurring events appear once per occurrence.
+            Item::Event(e) => {
+                for (s, end) in e.occurrences(&tz, from, to) {
+                    out.push(CalItem {
+                        uid: e.uid.clone(),
+                        kind: "event",
+                        title: e.summary.clone(),
+                        location: e.location.clone(),
+                        start: s.to_string(),
+                        end: end.to_string(),
+                        all_day: e.all_day,
+                        busy: e.transp == Transp::Busy,
+                        account: e.account.to_string(),
+                        origin: if e.origin == Origin::Google { "google" } else { "local" },
+                        encrypted: e.encrypt,
+                        pinned: false,
+                        recurring: e.rrule.is_some(),
+                        editable: e.editable && e.rrule.is_none(),
+                        invited: e.invited,
+                        task_uid: None,
+                        status: "",
+                        done: e.is_done_at(s),
+                        lines_done: 0,
+                        lines_total: 0,
+                        next_line: None,
+                    });
                 }
-                Item::Block(b) if b.span(now).1 > from && b.start < to => out.push({
-                    let lines = b
-                        .task_uid
-                        .as_deref()
-                        .and_then(|u| habits::stored(&snap, u))
-                        .map(|(t, occ)| habits::checklist_of(t, occ).lines)
-                        .unwrap_or_default();
-                    CalItem {
-                        uid: b.uid.clone(),
-                        kind: "block",
-                        // Focus time (no task) is for whatever is chosen when it begins.
-                        title: if b.task_uid.is_none() { t!("app.focus") } else { b.summary.clone() },
+            }
+            Item::Block(b) if b.span(now).1 > from && b.start < to => out.push({
+                let lines = b
+                    .task_uid
+                    .as_deref()
+                    .and_then(|u| habits::stored(&snap, u))
+                    .map(|(t, occ)| habits::checklist_of(t, occ).lines)
+                    .unwrap_or_default();
+                CalItem {
+                    uid: b.uid.clone(),
+                    kind: "block",
+                    // Focus time (no task) is for whatever is chosen when it begins.
+                    title: if b.task_uid.is_none() { t!("app.focus") } else { b.summary.clone() },
+                    location: String::new(),
+                    start: b.start.to_string(),
+                    // Running: equal to `start`; the view stretches it to "now" itself,
+                    // so the poll does not redraw the calendar every time.
+                    end: b.end.to_string(),
+                    all_day: false,
+                    busy: b.transp == Transp::Busy,
+                    account: b.account.to_string(),
+                    origin: "local",
+                    encrypted: true,
+                    pinned: b.pinned,
+                    recurring: false,
+                    editable: true,
+                    invited: false,
+                    task_uid: b.task_uid.clone(),
+                    status: match b.status {
+                        BlockStatus::Planned if b.is_missed(now) => "missed",
+                        s => s.as_str(),
+                    },
+                    done: b.status == BlockStatus::Worked,
+                    lines_done: lines.iter().filter(|l| l.done).count(),
+                    lines_total: lines.len(),
+                    next_line: lines.iter().find(|l| !l.done).map(|l| l.label.clone()),
+                }
+            }),
+            // States are a calendar of their own ("states"): long or open ones
+            // in the all-day row, short ones at their time.
+            Item::State(st) => {
+                for (s, end) in st.occurrences(&tz, from, to) {
+                    let end = end.unwrap_or(to.max(s));
+                    out.push(CalItem {
+                        uid: st.uid.clone(),
+                        kind: "state",
+                        title: st.summary.clone(),
                         location: String::new(),
-                        start: b.start.to_string(),
-                        // Running: equal to `start`; the view stretches it to "now" itself,
-                        // so the poll does not redraw the calendar every time.
-                        end: b.end.to_string(),
-                        all_day: false,
-                        busy: b.transp == Transp::Busy,
-                        account: b.account.to_string(),
+                        start: s.to_string(),
+                        end: end.to_string(),
+                        all_day: st.end.is_none() || end.duration_since(s) >= SignedDuration::from_hours(20),
+                        busy: false,
+                        account: "states".into(),
                         origin: "local",
                         encrypted: true,
-                        pinned: b.pinned,
-                        recurring: false,
-                        editable: true,
+                        pinned: false,
+                        recurring: st.rrule.is_some(),
+                        editable: false,
                         invited: false,
-                        task_uid: b.task_uid.clone(),
-                        status: match b.status {
-                            BlockStatus::Planned if b.is_missed(now) => "missed",
-                            s => s.as_str(),
-                        },
-                        done: b.status == BlockStatus::Worked,
-                        lines_done: lines.iter().filter(|l| l.done).count(),
-                        lines_total: lines.len(),
-                        next_line: lines.iter().find(|l| !l.done).map(|l| l.label.clone()),
-                    }
-                }),
-                // States are a calendar of their own ("states"): long or open ones
-                // in the all-day row, short ones at their time.
-                Item::State(st) => {
-                    for (s, end) in st.occurrences(&tz, from, to) {
-                        let end = end.unwrap_or(to.max(s));
-                        out.push(CalItem {
-                            uid: st.uid.clone(),
-                            kind: "state",
-                            title: st.summary.clone(),
-                            location: String::new(),
-                            start: s.to_string(),
-                            end: end.to_string(),
-                            all_day: st.end.is_none() || end.duration_since(s) >= SignedDuration::from_hours(20),
-                            busy: false,
-                            account: "states".into(),
-                            origin: "local",
-                            encrypted: true,
-                            pinned: false,
-                            recurring: st.rrule.is_some(),
-                            editable: false,
-                            invited: false,
-                            task_uid: None,
-                            status: "",
-                            done: false,
-                            lines_done: 0,
-                            lines_total: 0,
-                            next_line: None,
-                        });
-                    }
+                        task_uid: None,
+                        status: "",
+                        done: false,
+                        lines_done: 0,
+                        lines_total: 0,
+                        next_line: None,
+                    });
                 }
-                _ => {}
             }
+            _ => {}
         }
-        Ok(out)
-    })
+    }
+    Ok(out)
 }
 
 #[derive(Serialize)]
@@ -632,68 +649,69 @@ fn search_events(state: State<AppState>, query: String) -> Res<Vec<EventHit>> {
     if words.is_empty() {
         return Ok(vec![]);
     }
-    with_vault(&state, |v| {
-        let tz = v.tz().clone();
-        let now = Timestamp::now();
-        let (back, ahead) = (now - SignedDuration::from_hours(24 * 366 * 2), now + SignedDuration::from_hours(24 * 366 * 2));
-        let snap = v.snapshot_shared().map_err(err)?;
-        let fits = |texts: &[&str]| {
-            let all = texts.join("\n").to_lowercase();
-            words.iter().all(|w| all.contains(w.as_str()))
-        };
-        // The next time from now on, else the last one before.
-        let pick = |occ: Vec<(Timestamp, Timestamp)>| {
-            occ.iter().find(|(_, e)| *e > now).or(occ.last()).copied()
-        };
-        let mut hits = Vec::new();
-        for item in snap.values() {
-            match item {
-                Item::Event(e) if fits(&[&e.summary, &e.location, &e.description]) => {
-                    if let Some((s, end)) = pick(e.occurrences(&tz, back, ahead)) {
-                        hits.push(EventHit {
-                            uid: e.uid.clone(),
-                            title: e.summary.clone(),
-                            location: e.location.clone(),
-                            start: s.to_string(),
-                            end: end.to_string(),
-                            all_day: e.all_day,
-                            account: e.account.to_string(),
-                            kind: "event",
-                            recurring: e.rrule.is_some(),
-                        });
-                    }
+    with_vault(&state, |v| find_events(v, &words, Timestamp::now()))
+}
+
+/// The body of `search_events`: `words` are lowercase and not empty.
+fn find_events(v: &Vault, words: &[String], now: Timestamp) -> Res<Vec<EventHit>> {
+    let tz = v.tz().clone();
+    let (back, ahead) =
+        (now - SignedDuration::from_hours(24 * 366 * 2), now + SignedDuration::from_hours(24 * 366 * 2));
+    let snap = v.snapshot_shared().map_err(err)?;
+    let fits = |texts: &[&str]| {
+        let all = texts.join("\n").to_lowercase();
+        words.iter().all(|w| all.contains(w.as_str()))
+    };
+    // The next time from now on, else the last one before.
+    let pick = |occ: Vec<(Timestamp, Timestamp)>| occ.iter().find(|(_, e)| *e > now).or(occ.last()).copied();
+    let mut hits = Vec::new();
+    for item in snap.values() {
+        match item {
+            Item::Event(e) if fits(&[&e.summary, &e.location, &e.description]) => {
+                if let Some((s, end)) = pick(e.occurrences(&tz, back, ahead)) {
+                    hits.push(EventHit {
+                        uid: e.uid.clone(),
+                        title: e.summary.clone(),
+                        location: e.location.clone(),
+                        start: s.to_string(),
+                        end: end.to_string(),
+                        all_day: e.all_day,
+                        account: e.account.to_string(),
+                        kind: "event",
+                        recurring: e.rrule.is_some(),
+                    });
                 }
-                Item::State(st) if fits(&[&st.summary, &st.description]) => {
-                    let occ = st.occurrences(&tz, back, ahead).into_iter().map(|(s, e)| (s, e.unwrap_or(ahead))).collect();
-                    if let Some((s, end)) = pick(occ) {
-                        hits.push(EventHit {
-                            uid: st.uid.clone(),
-                            title: st.summary.clone(),
-                            location: String::new(),
-                            start: s.to_string(),
-                            end: end.to_string(),
-                            all_day: true,
-                            account: "states".into(),
-                            kind: "state",
-                            recurring: st.rrule.is_some(),
-                        });
-                    }
-                }
-                _ => {}
             }
+            Item::State(st) if fits(&[&st.summary, &st.description]) => {
+                let occ = st.occurrences(&tz, back, ahead).into_iter().map(|(s, e)| (s, e.unwrap_or(ahead))).collect();
+                if let Some((s, end)) = pick(occ) {
+                    hits.push(EventHit {
+                        uid: st.uid.clone(),
+                        title: st.summary.clone(),
+                        location: String::new(),
+                        start: s.to_string(),
+                        end: end.to_string(),
+                        all_day: true,
+                        account: "states".into(),
+                        kind: "state",
+                        recurring: st.rrule.is_some(),
+                    });
+                }
+            }
+            _ => {}
         }
-        let key = |h: &EventHit| h.end.parse::<Timestamp>().unwrap_or(now);
-        hits.sort_by(|a, b| {
-            let (ea, eb) = (key(a), key(b));
-            match (ea > now, eb > now) {
-                (true, true) => a.start.parse::<Timestamp>().ok().cmp(&b.start.parse::<Timestamp>().ok()),
-                (false, false) => eb.cmp(&ea),
-                (x, _) => x.cmp(&false).reverse(),
-            }
-        });
-        hits.truncate(200);
-        Ok(hits)
-    })
+    }
+    let key = |h: &EventHit| h.end.parse::<Timestamp>().unwrap_or(now);
+    hits.sort_by(|a, b| {
+        let (ea, eb) = (key(a), key(b));
+        match (ea > now, eb > now) {
+            (true, true) => a.start.parse::<Timestamp>().ok().cmp(&b.start.parse::<Timestamp>().ok()),
+            (false, false) => eb.cmp(&ea),
+            (x, _) => x.cmp(&false).reverse(),
+        }
+    });
+    hits.truncate(200);
+    Ok(hits)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -741,80 +759,152 @@ struct TaskDto {
     /// for a recurring task its current occurrence (`<uid>~<start>`).
     #[serde(default)]
     work_uid: String,
+    /// Read-only, occurrences only: their window (start, end), on the day they
+    /// fall on, and whether the user moved them there.
+    #[serde(default, skip_deserializing)]
+    window: Option<(String, String)>,
+    #[serde(default, skip_deserializing)]
+    moved: bool,
     /// Read-only: the checklist in the notes, for the current occurrence.
     #[serde(default, skip_deserializing)]
     checklist: habits::ChecklistDto,
 }
 
+/// One row of the task list: a task, or one occurrence of a routine.
+#[allow(clippy::too_many_arguments)]
+fn task_dto(
+    t: &Task,
+    occurrence: Option<Timestamp>,
+    blocks: &[&Block],
+    notices: &[kaboome_core::schedule::Notice],
+    groups: &[Account],
+    me: Option<&str>,
+    tz: &jiff::tz::TimeZone,
+    now: Timestamp,
+) -> TaskDto {
+    let work_uid = occurrence.map_or_else(|| t.uid.clone(), |o| habits::occurrence_uid(&t.uid, o));
+    let done = t.done || occurrence.is_some_and(|o| t.done_at.binary_search(&o).is_ok());
+    let mine: Vec<&&Block> = blocks.iter().filter(|b| b.is_for(&work_uid)).collect();
+    let worked: SignedDuration = mine
+        .iter()
+        .filter(|b| b.is_actual())
+        .map(|b| {
+            let (s, e) = b.span(now);
+            e.duration_since(s)
+        })
+        .sum();
+    let running = mine.iter().find(|b| b.status == BlockStatus::Running).map(|b| b.start.to_string());
+    // An occurrence: its window (moved, if it was) and the day it falls on.
+    let window = occurrence.map(|o| t.occurrence_window(o, tz));
+    TaskDto {
+        uid: t.uid.clone(),
+        title: t.summary.clone(),
+        notes: t.description.clone(),
+        account: t.account.as_str().into(),
+        priority: t.priority,
+        duration_min: t.duration.as_mins(),
+        due: t.due.map(|d| d.to_string()),
+        earliest: t.earliest.map(|d| d.to_string()),
+        done,
+        encrypt: t.encrypt,
+        category: t.category.clone(),
+        day: match window {
+            Some((s, _)) => Some(kaboome_core::schedule::day_of(s, tz).to_string()),
+            None => t.day.map(|d| d.to_string()),
+        },
+        block: t.block.clone(),
+        group: groups.contains(&t.account),
+        taken_by_other: t.by.is_some() && t.by.as_deref() != me,
+        notice: notices.iter().find(|n| n.task_uid == t.uid).map(|n| n.kind),
+        worked_min: worked.as_mins(),
+        running_since: running,
+        repeat: t.rrule.clone(),
+        window: window.map(|(s, e)| (s.to_string(), e.to_string())),
+        moved: occurrence.is_some_and(|o| t.moved_to(o).is_some()),
+        work_uid,
+        checklist: habits::checklist_of(t, occurrence),
+    }
+}
+
 #[tauri::command]
 fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
-    with_vault(&state, |v| {
-        let snap = v.snapshot_shared().map_err(err)?;
-        let now = Timestamp::now();
-        let blocks: Vec<&Block> =
-            snap.values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).collect();
-        let all: Vec<Task> =
-            snap.values().filter_map(|i| if let Item::Task(t) = i { Some(t.clone()) } else { None }).collect();
-        let me = v.member().map_err(err)?;
-        let notices = kaboome_core::schedule::notices(&all, me.as_deref(), v.tz(), now);
-        let groups: Vec<Account> =
-            v.accounts().map_err(err)?.into_iter().filter(|i| i.group_key.is_some()).map(|i| i.id).collect();
-        let mut out: Vec<TaskDto> = snap
-            .values()
-            .filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None })
-            .map(|t| {
-                let occurrence = if t.is_recurring() { habits::current_occurrence(t, v.tz(), now) } else { None };
-                let work_uid = occurrence.map_or_else(|| t.uid.clone(), |o| habits::occurrence_uid(&t.uid, o));
-                let done = t.done || occurrence.is_some_and(|o| t.done_at.binary_search(&o).is_ok());
-                let mine: Vec<&&Block> = blocks.iter().filter(|b| b.is_for(&work_uid)).collect();
-                let worked: SignedDuration = mine
-                    .iter()
-                    .filter(|b| b.is_actual())
-                    .map(|b| {
-                        let (s, e) = b.span(now);
-                        e.duration_since(s)
+    with_vault(&state, |v| task_rows(v, Timestamp::now()))
+}
+
+/// The task list: tasks, and routines once per current occurrence.
+fn task_rows(v: &Vault, now: Timestamp) -> Res<Vec<TaskDto>> {
+    let snap = v.snapshot_shared().map_err(err)?;
+    let blocks: Vec<&Block> =
+        snap.values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).collect();
+    let all: Vec<Task> =
+        snap.values().filter_map(|i| if let Item::Task(t) = i { Some(t.clone()) } else { None }).collect();
+    let me = v.member().map_err(err)?;
+    let notices = kaboome_core::schedule::notices(&all, me.as_deref(), v.tz(), now);
+    let groups: Vec<Account> =
+        v.accounts().map_err(err)?.into_iter().filter(|i| i.group_key.is_some()).map(|i| i.id).collect();
+    let tz = v.tz().clone();
+    let today = kaboome_core::schedule::day_of(now, &tz);
+    let mut out: Vec<TaskDto> = snap
+        .values()
+        .filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None })
+        .flat_map(|t| {
+            // A routine is listed once per occurrence that is open now or
+            // falls on today or tomorrow (so tomorrow's can be planned and
+            // checked off already); with none of those, its next one.
+            let occurrences: Vec<Option<Timestamp>> = if t.is_recurring() {
+                let horizon = kaboome_core::schedule::day_start(today, &tz) + SignedDuration::from_hours(24 * 2 + 2);
+                let mut keys: Vec<(Timestamp, Timestamp)> = t
+                    .planned_windows(&tz, now - SignedDuration::from_hours(24 * 8), horizon)
+                    .into_iter()
+                    .filter(|(k, s, e)| {
+                        let day = kaboome_core::schedule::day_of(*s, &tz);
+                        let open = *s <= now && now < *e;
+                        let soon = *e > now && day <= today.tomorrow().unwrap_or(today);
+                        (open || soon) && (open || t.done_at.binary_search(k).is_err())
                     })
-                    .sum();
-                let running = mine.iter().find(|b| b.status == BlockStatus::Running).map(|b| b.start.to_string());
-                TaskDto {
-                    uid: t.uid.clone(),
-                    title: t.summary.clone(),
-                    notes: t.description.clone(),
-                    account: t.account.as_str().into(),
-                    priority: t.priority,
-                    duration_min: t.duration.as_mins(),
-                    due: t.due.map(|d| d.to_string()),
-                    earliest: t.earliest.map(|d| d.to_string()),
-                    done,
-                    encrypt: t.encrypt,
-                    category: t.category.clone(),
-                    day: t.day.map(|d| d.to_string()),
-                    block: t.block.clone(),
-                    group: groups.contains(&t.account),
-                    taken_by_other: t.by.is_some() && t.by != me,
-                    notice: notices.iter().find(|n| n.task_uid == t.uid).map(|n| n.kind),
-                    worked_min: worked.as_mins(),
-                    running_since: running,
-                    repeat: t.rrule.clone(),
-                    work_uid,
-                    checklist: habits::checklist_of(t, occurrence),
+                    .map(|(k, s, _)| (k, s))
+                    .collect();
+                keys.retain(|(k, _)| t.done_at.binary_search(k).is_err());
+                if keys.is_empty() {
+                    if let Some(next) = habits::next_open_occurrence(t, &tz, now) {
+                        keys.push((next, next));
+                    } else if let Some(c) = habits::current_occurrence(t, &tz, now) {
+                        keys.push((c, c));
+                    }
                 }
-            })
-            .collect();
-        out.sort_by(|a, b| {
-            (a.done, a.priority.max(1), a.due.clone().unwrap_or_else(|| "~".into()), &a.title).cmp(&(
-                b.done,
-                b.priority.max(1),
-                b.due.clone().unwrap_or_else(|| "~".into()),
-                &b.title,
-            ))
-        });
-        Ok(out)
-    })
+                keys.sort_by_key(|(_, s)| *s);
+                keys.into_iter().map(|(k, _)| Some(k)).collect()
+            } else {
+                vec![None]
+            };
+            occurrences
+                .into_iter()
+                .map(|occurrence| task_dto(t, occurrence, &blocks, &notices, &groups, me.as_deref(), &tz, now))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        // Without priority (0) like a medium one, as the core plans it.
+        let rank = |p: u8| if p == 0 { 5 } else { p };
+        (a.done, rank(a.priority), a.due.clone().unwrap_or_else(|| "~".into()), &a.title).cmp(&(
+            b.done,
+            rank(b.priority),
+            b.due.clone().unwrap_or_else(|| "~".into()),
+            &b.title,
+        ))
+    });
+    Ok(out)
 }
 
 #[tauri::command(async)]
 fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Res<String> {
+    let t = task_from_dto(task)?;
+    with_vault_wait(&state, |v| store_task(v, t, allow_plaintext))
+}
+
+/// A task from the dialog, checked as far as possible without the folder. A
+/// new task (empty uid) gets a new one.
+fn task_from_dto(task: TaskDto) -> Res<Task> {
     let parse = |s: &Option<String>| -> Res<Option<Timestamp>> {
         s.as_deref().filter(|s| !s.is_empty()).map(|s| s.parse().map_err(err)).transpose()
     };
@@ -835,8 +925,9 @@ fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Re
         by: None,
         done: task.done,
         encrypt: task.encrypt,
-        rrule: task.repeat.clone().filter(|r| !r.trim().is_empty()),
+        rrule: repeat_rule(task.repeat.as_deref()),
         done_at: vec![],
+        moved: vec![],
         ticks: vec![],
     };
     if t.summary.is_empty() {
@@ -850,24 +941,29 @@ fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Re
     {
         return Err(t!("app.earliestBeforeDue"));
     }
-    with_vault_wait(&state, |v| {
-        account_of(v, t.account.as_str())?;
-        let mut t = t;
-        // What was checked off stays; the dialog does not carry it.
-        if let Some(Item::Task(old)) = v.snapshot_shared().map_err(err)?.get(&t.uid) {
-            (t.done_at, t.ticks) = (old.done_at.clone(), old.ticks.clone());
-            (t.day, t.block, t.by) = (old.day, old.block.clone(), old.by.clone());
-            if t.rrule.is_none() {
-                t.done_at.clear();
-            }
+    Ok(t)
+}
+
+/// Saves a task from the dialog; returns its uid.
+fn store_task(v: &mut Vault, t: Task, allow_plaintext: bool) -> Res<String> {
+    let uid = t.uid.clone();
+    account_of(v, t.account.as_str())?;
+    let mut t = t;
+    // What was checked off stays; the dialog does not carry it.
+    if let Some(Item::Task(old)) = v.snapshot_shared().map_err(err)?.get(&t.uid) {
+        (t.done_at, t.ticks, t.moved) = (old.done_at.clone(), old.ticks.clone(), old.moved.clone());
+        (t.day, t.block, t.by) = (old.day, old.block.clone(), old.by.clone());
+        if t.rrule.is_none() {
+            t.done_at.clear();
+            t.moved.clear();
         }
-        // The same checks as for a file in the folder (window, checklist, rule).
-        let item = Item::Task(t);
-        Item::from_ics(&item.to_ics(v.tz()), &item.rel_path(), v.tz())?;
-        v.save_user_item(&item, allow_plaintext).map_err(err)?;
-        v.replan(Timestamp::now()).map_err(err)?;
-        Ok(uid)
-    })
+    }
+    // The same checks as for a file in the folder (window, checklist, rule).
+    let item = Item::Task(t);
+    Item::from_ics(&item.to_ics(v.tz()), &item.rel_path(), v.tz())?;
+    v.save_user_item(&item, allow_plaintext).map_err(err)?;
+    v.replan(Timestamp::now()).map_err(err)?;
+    Ok(uid)
 }
 
 #[tauri::command(async)]
@@ -929,43 +1025,52 @@ fn yes() -> bool {
 #[tauri::command(async)]
 fn get_event(state: State<AppState>, uid: String, occurrence: Option<String>) -> Res<EventDto> {
     let occurrence: Option<Timestamp> = occurrence.map(|o| o.parse().map_err(err)).transpose()?;
-    with_vault_wait(&state, |v| {
-        let Some(Item::Event(mut e)) = v.snapshot().map_err(err)?.remove(&uid) else {
-            return Err(t!("app.eventNotFound"));
-        };
-        // One occurrence of a series: shown with its own times.
-        let occurrence = occurrence.filter(|_| e.rrule.is_some());
-        if let Some(o) = occurrence {
-            (e.start, e.end) = (o, o + e.end.duration_since(e.start));
-        }
-        let checklist = habits::event_checklist(&e, e.start);
-        Ok(EventDto {
-            occurrence: occurrence.map(|o| o.to_string()),
-            uid: e.uid,
-            title: e.summary,
-            location: e.location,
-            notes: e.description,
-            account: e.account.as_str().into(),
-            start: e.start.to_string(),
-            end: e.end.to_string(),
-            repeat: e.rrule.clone().unwrap_or_default(),
-            busy: e.transp == Transp::Busy,
-            encrypt: e.encrypt,
-            all_day: e.all_day,
-            origin: if e.origin == Origin::Google { "google".into() } else { "local".into() },
-            organizer: e.organizer,
-            attendees: e.attendees,
-            conference: e.conference,
-            link: e.link,
-            editable: e.editable,
-            invited: e.invited,
-            checklist,
-        })
+    with_vault_wait(&state, |v| event_dto(v, &uid, occurrence))
+}
+
+/// An event for the editor; `occurrence`: opened from that occurrence of a series.
+fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDto> {
+    let Some(Item::Event(mut e)) = v.snapshot().map_err(err)?.remove(uid) else {
+        return Err(t!("app.eventNotFound"));
+    };
+    // One occurrence of a series: shown with its own times.
+    let occurrence = occurrence.filter(|_| e.rrule.is_some());
+    if let Some(o) = occurrence {
+        (e.start, e.end) = (o, o + e.end.duration_since(e.start));
+    }
+    let checklist = habits::event_checklist(&e, e.start);
+    Ok(EventDto {
+        occurrence: occurrence.map(|o| o.to_string()),
+        uid: e.uid,
+        title: e.summary,
+        location: e.location,
+        notes: e.description,
+        account: e.account.as_str().into(),
+        start: e.start.to_string(),
+        end: e.end.to_string(),
+        repeat: e.rrule.clone().unwrap_or_default(),
+        busy: e.transp == Transp::Busy,
+        encrypt: e.encrypt,
+        all_day: e.all_day,
+        origin: if e.origin == Origin::Google { "google".into() } else { "local".into() },
+        organizer: e.organizer,
+        attendees: e.attendees,
+        conference: e.conference,
+        link: e.link,
+        editable: e.editable,
+        invited: e.invited,
+        checklist,
     })
 }
 
 #[tauri::command(async)]
 fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, only_this: Option<bool>) -> Res<String> {
+    let (span, occurrence) = check_event(&event)?;
+    with_vault_wait(&state, |v| store_event(v, event, span, occurrence, allow_plaintext, only_this))
+}
+
+/// What `save_event` checks before it takes the folder: (start, end) and the occurrence.
+fn check_event(event: &EventDto) -> Res<((Timestamp, Timestamp), Option<Timestamp>)> {
     let start: Timestamp = event.start.parse().map_err(err)?;
     let end: Timestamp = event.end.parse().map_err(err)?;
     let occurrence: Option<Timestamp> = event.occurrence.as_deref().map(|o| o.parse().map_err(err)).transpose()?;
@@ -975,104 +1080,109 @@ fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, on
     if event.title.trim().is_empty() {
         return Err(t!("app.titleMissing"));
     }
-    with_vault_wait(&state, |v| {
-        let existing = if event.uid.is_empty() { None } else { v.snapshot().map_err(err)?.remove(&event.uid) };
-        let (uid, old) = match existing {
-            // Google events: what the editor shows; the next sync sends it to Google.
-            Some(Item::Event(mut old)) if old.origin == Origin::Google => {
-                if !old.editable {
-                    return Err(t!("app.editInGoogle"));
-                }
-                old.summary = event.title.trim().to_owned();
-                old.location = event.location;
-                old.description = event.notes;
-                (old.start, old.end, old.all_day) = (start, end, event.all_day);
-                old.transp = if event.busy { Transp::Busy } else { Transp::Free };
-                let uid = old.uid.clone();
-                v.save_user_item(&Item::Event(old), false).map_err(err)?;
-                v.replan(Timestamp::now()).map_err(err)?;
-                return Ok(uid);
+    Ok(((start, end), occurrence))
+}
+
+/// Saves an event from the editor (checked: `start` before `end`, a title).
+fn store_event(
+    v: &mut Vault,
+    event: EventDto,
+    (start, end): (Timestamp, Timestamp),
+    occurrence: Option<Timestamp>,
+    allow_plaintext: bool,
+    only_this: Option<bool>,
+) -> Res<String> {
+    let existing = if event.uid.is_empty() { None } else { v.snapshot().map_err(err)?.remove(&event.uid) };
+    let (uid, old) = match existing {
+        // Google events: what the editor shows; the next sync sends it to Google.
+        Some(Item::Event(mut old)) if old.origin == Origin::Google => {
+            if !old.editable {
+                return Err(t!("app.editInGoogle"));
             }
-            // Just this occurrence: it leaves the series and becomes an event of its own.
-            Some(Item::Event(mut series))
-                if series.rrule.is_some() && occurrence.is_some() && only_this == Some(true) =>
-            {
-                let mut one = series.detach(occurrence.unwrap_or(series.start), Vault::new_uid(&AwsLc).map_err(err)?);
-                one.summary = event.title.trim().to_owned();
-                (one.location, one.description) = (event.location, event.notes);
-                (one.start, one.end, one.all_day) = (start, end, event.all_day);
-                one.transp = if event.busy { Transp::Busy } else { Transp::Free };
-                one.encrypt = event.encrypt;
-                one.account = account_of(v, &event.account)?;
-                if one.is_done_at(occurrence.unwrap_or(start)) {
-                    one.done = vec![start];
-                }
-                for t in one.ticks.iter_mut() {
-                    t.occurrence = Some(start);
-                }
-                let (uid, series_plain) = (one.uid.clone(), !series.encrypt);
-                v.save_user_item(&Item::Event(series), series_plain).map_err(err)?;
-                v.save_user_item(&Item::Event(one), allow_plaintext).map_err(err)?;
-                v.replan(Timestamp::now()).map_err(err)?;
-                return Ok(uid);
+            old.summary = event.title.trim().to_owned();
+            old.location = event.location;
+            old.description = event.notes;
+            (old.start, old.end, old.all_day) = (start, end, event.all_day);
+            old.transp = if event.busy { Transp::Busy } else { Transp::Free };
+            let uid = old.uid.clone();
+            v.save_user_item(&Item::Event(old), false).map_err(err)?;
+            v.replan(Timestamp::now()).map_err(err)?;
+            return Ok(uid);
+        }
+        // Just this occurrence: it leaves the series and becomes an event of its own.
+        Some(Item::Event(mut series)) if series.rrule.is_some() && occurrence.is_some() && only_this == Some(true) => {
+            let mut one = series.detach(occurrence.unwrap_or(series.start), Vault::new_uid(&AwsLc).map_err(err)?);
+            one.summary = event.title.trim().to_owned();
+            (one.location, one.description) = (event.location, event.notes);
+            (one.start, one.end, one.all_day) = (start, end, event.all_day);
+            one.transp = if event.busy { Transp::Busy } else { Transp::Free };
+            one.encrypt = event.encrypt;
+            one.account = account_of(v, &event.account)?;
+            if one.is_done_at(occurrence.unwrap_or(start)) {
+                one.done = vec![start];
             }
-            Some(Item::Event(old)) => (old.uid.clone(), Some(old)),
-            Some(_) => return Err(t!("app.notEvent")),
-            None => (Vault::new_uid(&AwsLc).map_err(err)?, None),
-        };
-        // The whole series, edited from one occurrence: the series moves by as
-        // much as that occurrence did, its marks (left out, checked) along with it.
-        let (start, end, exdates, done, ticks) = match old {
-            Some(mut old) if old.rrule.is_some() => {
-                if let Some(o) = occurrence {
-                    old.shift(start.duration_since(o));
-                    (old.start, old.start + end.duration_since(start), old.exdates, old.done, old.ticks)
-                } else {
-                    (start, end, old.exdates, old.done, old.ticks)
-                }
+            for t in one.ticks.iter_mut() {
+                t.occurrence = Some(start);
             }
-            // A single event keeps its check marks when it moves.
-            Some(mut old) => {
-                old.shift(start.duration_since(old.start));
-                (start, end, vec![], old.done, old.ticks)
+            let (uid, series_plain) = (one.uid.clone(), !series.encrypt);
+            v.save_user_item(&Item::Event(series), series_plain).map_err(err)?;
+            v.save_user_item(&Item::Event(one), allow_plaintext).map_err(err)?;
+            v.replan(Timestamp::now()).map_err(err)?;
+            return Ok(uid);
+        }
+        Some(Item::Event(old)) => (old.uid.clone(), Some(old)),
+        Some(_) => return Err(t!("app.notEvent")),
+        None => (Vault::new_uid(&AwsLc).map_err(err)?, None),
+    };
+    // The whole series, edited from one occurrence: the series moves by as
+    // much as that occurrence did, its marks (left out, checked) along with it.
+    let (start, end, exdates, done, ticks) = match old {
+        Some(mut old) if old.rrule.is_some() => {
+            if let Some(o) = occurrence {
+                old.shift(start.duration_since(o));
+                (old.start, old.start + end.duration_since(start), old.exdates, old.done, old.ticks)
+            } else {
+                (start, end, old.exdates, old.done, old.ticks)
             }
-            None => (start, end, vec![], vec![], vec![]),
-        };
-        let rrule = match event.repeat.trim() {
-            "" => None,
-            r => {
-                // Only rules the core can expand are stored.
-                kaboome_core::recur::parse(r)?;
-                Some(r.trim_start_matches("RRULE:").to_owned())
-            }
-        };
-        let e = Event {
-            uid: uid.clone(),
-            account: account_of(v, &event.account)?,
-            origin: Origin::Local,
-            summary: event.title.trim().to_owned(),
-            location: event.location,
-            description: event.notes,
-            start,
-            end,
-            all_day: event.all_day,
-            exdates: if rrule.is_some() { exdates } else { vec![] },
-            rrule,
-            transp: if event.busy { Transp::Busy } else { Transp::Free },
-            encrypt: event.encrypt,
-            organizer: None,
-            attendees: vec![],
-            conference: None,
-            link: None,
-            editable: true,
-            invited: false,
-            done,
-            ticks,
-        };
-        v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
-        v.replan(Timestamp::now()).map_err(err)?;
-        Ok(uid)
-    })
+        }
+        // A single event keeps its check marks when it moves.
+        Some(mut old) => {
+            old.shift(start.duration_since(old.start));
+            (start, end, vec![], old.done, old.ticks)
+        }
+        None => (start, end, vec![], vec![], vec![]),
+    };
+    let rrule = repeat_rule(Some(&event.repeat));
+    // Only rules the core can expand are stored.
+    if let Some(r) = &rrule {
+        kaboome_core::recur::parse(r)?;
+    }
+    let e = Event {
+        uid: uid.clone(),
+        account: account_of(v, &event.account)?,
+        origin: Origin::Local,
+        summary: event.title.trim().to_owned(),
+        location: event.location,
+        description: event.notes,
+        start,
+        end,
+        all_day: event.all_day,
+        exdates: if rrule.is_some() { exdates } else { vec![] },
+        rrule,
+        transp: if event.busy { Transp::Busy } else { Transp::Free },
+        encrypt: event.encrypt,
+        organizer: None,
+        attendees: vec![],
+        conference: None,
+        link: None,
+        editable: true,
+        invited: false,
+        done,
+        ticks,
+    };
+    v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
+    v.replan(Timestamp::now()).map_err(err)?;
+    Ok(uid)
 }
 
 /// Removes an event. Native events (Google/Outlook) are removed at the provider
@@ -1081,25 +1191,28 @@ fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, on
 #[tauri::command(async)]
 fn delete_event(state: State<AppState>, uid: String, occurrence: Option<String>) -> Res<()> {
     let occurrence: Option<Timestamp> = occurrence.map(|o| o.parse().map_err(err)).transpose()?;
-    with_vault_wait(&state, |v| {
-        if v.is_read_only_copy(&uid).map_err(err)? {
-            return Err(t!("app.deleteOnOtherDevice"));
-        }
-        // Just one occurrence of a series: it is left out.
-        if let (Some(o), Some(Item::Event(mut e))) = (occurrence, v.snapshot().map_err(err)?.remove(&uid))
-            && e.rrule.is_some()
-            && e.origin == Origin::Local
-        {
-            e.exclude(o);
-            let plain = !e.encrypt;
-            v.save_user_item(&Item::Event(e), plain).map_err(err)?;
-            v.replan(Timestamp::now()).map_err(err)?;
-            return Ok(());
-        }
-        v.delete_user_item(&uid).map_err(err)?;
+    with_vault_wait(&state, |v| remove_event(v, &uid, occurrence))
+}
+
+/// Removes an event, or with `occurrence` just that one of a local series.
+fn remove_event(v: &mut Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<()> {
+    if v.is_read_only_copy(uid).map_err(err)? {
+        return Err(t!("app.deleteOnOtherDevice"));
+    }
+    // Just one occurrence of a series: it is left out.
+    if let (Some(o), Some(Item::Event(mut e))) = (occurrence, v.snapshot().map_err(err)?.remove(uid))
+        && e.rrule.is_some()
+        && e.origin == Origin::Local
+    {
+        e.exclude(o);
+        let plain = !e.encrypt;
+        v.save_user_item(&Item::Event(e), plain).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
-        Ok(())
-    })
+        return Ok(());
+    }
+    v.delete_user_item(uid).map_err(err)?;
+    v.replan(Timestamp::now()).map_err(err)?;
+    Ok(())
 }
 
 /// Drag and drop in the calendar: a new time for an event or a task block.
@@ -1112,54 +1225,57 @@ fn reschedule(state: State<AppState>, uid: String, start: String, end: String, o
     if end <= start {
         return Err(t!("app.endAfterStart"));
     }
-    with_vault_wait(&state, |v| {
-        let item = match v.snapshot().map_err(err)?.remove(&uid) {
-            Some(Item::Event(e)) if e.origin == Origin::Google && !e.editable => {
-                return Err(t!("app.moveInGoogle"));
+    with_vault_wait(&state, |v| move_entry(v, &uid, start, end, occurrence))
+}
+
+/// The body of `reschedule` (checked: `start` before `end`).
+fn move_entry(v: &mut Vault, uid: &str, start: Timestamp, end: Timestamp, occurrence: Option<Timestamp>) -> Res<()> {
+    let item = match v.snapshot().map_err(err)?.remove(uid) {
+        Some(Item::Event(e)) if e.origin == Origin::Google && !e.editable => {
+            return Err(t!("app.moveInGoogle"));
+        }
+        // One occurrence of a series moves alone, like "this event" in Google Calendar.
+        Some(Item::Event(mut series)) if series.rrule.is_some() => {
+            let Some(o) = occurrence else { return Err(t!("app.recurringInDialog")) };
+            let mut one = series.detach(o, Vault::new_uid(&AwsLc).map_err(err)?);
+            if one.is_done_at(o) {
+                one.done = vec![start];
             }
-            // One occurrence of a series moves alone, like "this event" in Google Calendar.
-            Some(Item::Event(mut series)) if series.rrule.is_some() => {
-                let Some(o) = occurrence else { return Err(t!("app.recurringInDialog")) };
-                let mut one = series.detach(o, Vault::new_uid(&AwsLc).map_err(err)?);
-                if one.is_done_at(o) {
-                    one.done = vec![start];
-                }
-                for t in one.ticks.iter_mut() {
-                    t.occurrence = Some(start);
-                }
-                (one.start, one.end) = (start, end);
-                let plain = !series.encrypt;
-                v.save_user_item(&Item::Event(series), plain).map_err(err)?;
-                Item::Event(one)
+            for t in one.ticks.iter_mut() {
+                t.occurrence = Some(start);
             }
-            Some(Item::Event(mut e)) => {
-                // Check marks (keyed by the start) move along.
-                e.shift(start.duration_since(e.start));
-                e.end = end;
-                Item::Event(e)
-            }
-            // Work going on: only its start can be corrected.
-            Some(Item::Block(mut b)) if b.status == BlockStatus::Running => {
-                (b.start, b.end) = (start.min(Timestamp::now()), start.min(Timestamp::now()));
-                Item::Block(b)
-            }
-            // Worked time is corrected by hand; the plan never moves it anyway.
-            Some(Item::Block(mut b)) if b.status == BlockStatus::Worked => {
-                (b.start, b.end) = (start, end);
-                Item::Block(b)
-            }
-            Some(Item::Block(mut b)) => {
-                (b.start, b.end, b.pinned) = (start, end, true);
-                Item::Block(b)
-            }
-            _ => return Err(t!("app.entryNotFound")),
-        };
-        // A copy of a plaintext series stays plaintext: no new consent needed.
-        let plain = matches!(&item, Item::Event(e) if !e.encrypt);
-        v.save_user_item(&item, plain).map_err(err)?;
-        v.replan(Timestamp::now()).map_err(err)?;
-        Ok(())
-    })
+            (one.start, one.end) = (start, end);
+            let plain = !series.encrypt;
+            v.save_user_item(&Item::Event(series), plain).map_err(err)?;
+            Item::Event(one)
+        }
+        Some(Item::Event(mut e)) => {
+            // Check marks (keyed by the start) move along.
+            e.shift(start.duration_since(e.start));
+            e.end = end;
+            Item::Event(e)
+        }
+        // Work going on: only its start can be corrected.
+        Some(Item::Block(mut b)) if b.status == BlockStatus::Running => {
+            (b.start, b.end) = (start.min(Timestamp::now()), start.min(Timestamp::now()));
+            Item::Block(b)
+        }
+        // Worked time is corrected by hand; the plan never moves it anyway.
+        Some(Item::Block(mut b)) if b.status == BlockStatus::Worked => {
+            (b.start, b.end) = (start, end);
+            Item::Block(b)
+        }
+        Some(Item::Block(mut b)) => {
+            (b.start, b.end, b.pinned) = (start, end, true);
+            Item::Block(b)
+        }
+        _ => return Err(t!("app.entryNotFound")),
+    };
+    // A copy of a plaintext series stays plaintext: no new consent needed.
+    let plain = matches!(&item, Item::Event(e) if !e.encrypt);
+    v.save_user_item(&item, plain).map_err(err)?;
+    v.replan(Timestamp::now()).map_err(err)?;
+    Ok(())
 }
 
 /// Starts work on a task now (whatever else runs stops).
@@ -1236,52 +1352,70 @@ struct StateDto {
 
 #[tauri::command(async)]
 fn states(state: State<AppState>) -> Res<Vec<StateDto>> {
-    with_vault_wait(&state, |v| {
-        let snap = v.snapshot_shared().map_err(err)?;
-        let now = Timestamp::now();
-        let tz = v.tz().clone();
-        let title = |uid: &str| snap.get(uid).map_or_else(|| uid.to_owned(), |i| i.summary().to_owned());
-        let mut out: Vec<StateDto> = snap
-            .values()
-            .filter_map(|i| if let Item::State(s) = i { Some(s) } else { None })
-            .filter(|s| s.rrule.is_some() || s.end.is_none_or(|e| e > now - SignedDuration::from_hours(24 * 7)))
-            .map(|s| StateDto {
-                uid: s.uid.clone(),
-                title: s.summary.clone(),
-                notes: s.description.clone(),
-                start: s.start.to_string(),
-                end: s.end.map(|e| e.to_string()),
-                repeat: s.rrule.clone(),
-                rules: s.rules.iter().map(Rule::encode).collect(),
-                rules_text: s
-                    .rules
-                    .iter()
-                    .map(|r| match r {
-                        Rule::Pause(u) => t!("app.rulePause", task = title(u)),
-                        Rule::Effort(u, d) => t!("app.ruleEffort", task = title(u), mins = d.as_mins()),
-                        Rule::NoFocus => t!("app.ruleNoFocus"),
-                        Rule::FocusMax(d) => t!("app.ruleFocusMax", mins = d.as_mins()),
-                    })
-                    .collect(),
-                active: s.covers(now, &tz),
-            })
-            .collect();
-        out.sort_by(|a, b| a.start.cmp(&b.start));
-        Ok(out)
-    })
+    with_vault_wait(&state, |v| state_dtos(v, Timestamp::now()))
+}
+
+/// States for the UI: repeating ones, and the others unless they ended over a week ago.
+fn state_dtos(v: &Vault, now: Timestamp) -> Res<Vec<StateDto>> {
+    let snap = v.snapshot_shared().map_err(err)?;
+    let tz = v.tz().clone();
+    let title = |uid: &str| snap.get(uid).map_or_else(|| uid.to_owned(), |i| i.summary().to_owned());
+    let mut out: Vec<StateDto> = snap
+        .values()
+        .filter_map(|i| if let Item::State(s) = i { Some(s) } else { None })
+        .filter(|s| s.rrule.is_some() || s.end.is_none_or(|e| e > now - SignedDuration::from_hours(24 * 7)))
+        .map(|s| StateDto {
+            uid: s.uid.clone(),
+            title: s.summary.clone(),
+            notes: s.description.clone(),
+            start: s.start.to_string(),
+            end: s.end.map(|e| e.to_string()),
+            repeat: s.rrule.clone(),
+            rules: s.rules.iter().map(Rule::encode).collect(),
+            rules_text: s
+                .rules
+                .iter()
+                .map(|r| match r {
+                    Rule::Pause(u) => t!("app.rulePause", task = title(u)),
+                    Rule::Effort(u, d) => t!("app.ruleEffort", task = title(u), mins = d.as_mins()),
+                    Rule::NoFocus => t!("app.ruleNoFocus"),
+                    Rule::FocusMax(d) => t!("app.ruleFocusMax", mins = d.as_mins()),
+                })
+                .collect(),
+            active: s.covers(now, &tz),
+        })
+        .collect();
+    out.sort_by(|a, b| a.start.cmp(&b.start));
+    Ok(out)
 }
 
 #[tauri::command(async)]
 fn save_state(state: State<AppState>, item: StateDto) -> Res<String> {
+    let (start, end, repeat, rules) = check_state(&item)?;
+    with_vault_wait(&state, |v| store_state(v, item, start, end, repeat, rules))
+}
+
+/// A repetition rule as the UI sends it: blank is none, an `RRULE:` prefix goes.
+fn repeat_rule(r: Option<&str>) -> Option<String> {
+    let r = r?.trim();
+    let r = r.strip_prefix("RRULE:").unwrap_or(r).trim();
+    (!r.is_empty()).then(|| r.to_owned())
+}
+
+type CheckedState = (Timestamp, Option<Timestamp>, Option<String>, Vec<Rule>);
+
+/// What `save_state` checks before it takes the folder: times, repetition, rules.
+fn check_state(item: &StateDto) -> Res<CheckedState> {
     let start: Timestamp = item.start.parse().map_err(err)?;
-    let end: Option<Timestamp> = item.end.filter(|e| !e.is_empty()).map(|e| e.parse().map_err(err)).transpose()?;
+    let end: Option<Timestamp> =
+        item.end.as_deref().filter(|e| !e.is_empty()).map(|e| e.parse().map_err(err)).transpose()?;
     if item.title.trim().is_empty() {
         return Err(t!("app.titleMissing"));
     }
     if end.is_some_and(|e| e <= start) {
         return Err(t!("app.endAfterStart"));
     }
-    let repeat = item.repeat.filter(|r| !r.trim().is_empty());
+    let repeat = repeat_rule(item.repeat.as_deref());
     if let Some(r) = &repeat {
         kaboome_core::recur::parse(r).map_err(err)?;
         if end.is_none() {
@@ -1293,21 +1427,30 @@ fn save_state(state: State<AppState>, item: StateDto) -> Res<String> {
         .iter()
         .map(|r| Rule::decode(r).ok_or_else(|| t!("app.badRule", rule = r.clone())))
         .collect::<Res<Vec<Rule>>>()?;
-    with_vault_wait(&state, |v| {
-        let uid = if item.uid.is_empty() { Vault::new_uid(&AwsLc).map_err(err)? } else { item.uid.clone() };
-        let s = kaboome_core::model::State {
-            uid: uid.clone(),
-            summary: item.title.trim().to_owned(),
-            description: item.notes,
-            start,
-            end,
-            rrule: repeat,
-            rules,
-        };
-        v.save_user_item(&Item::State(s), false).map_err(err)?;
-        v.replan(Timestamp::now()).map_err(err)?;
-        Ok(uid)
-    })
+    Ok((start, end, repeat, rules))
+}
+
+fn store_state(
+    v: &mut Vault,
+    item: StateDto,
+    start: Timestamp,
+    end: Option<Timestamp>,
+    repeat: Option<String>,
+    rules: Vec<Rule>,
+) -> Res<String> {
+    let uid = if item.uid.is_empty() { Vault::new_uid(&AwsLc).map_err(err)? } else { item.uid.clone() };
+    let s = kaboome_core::model::State {
+        uid: uid.clone(),
+        summary: item.title.trim().to_owned(),
+        description: item.notes,
+        start,
+        end,
+        rrule: repeat,
+        rules,
+    };
+    v.save_user_item(&Item::State(s), false).map_err(err)?;
+    v.replan(Timestamp::now()).map_err(err)?;
+    Ok(uid)
 }
 
 #[tauri::command(async)]
@@ -1418,83 +1561,86 @@ fn span(item: &Item) -> Option<(String, String)> {
 
 #[tauri::command(async)]
 fn review(state: State<AppState>) -> Res<Vec<ReviewItem>> {
-    with_vault_wait(&state, |v| {
-        let tz = v.tz().clone();
-        let fields = |i: &Item, after: bool| -> Vec<FieldDto> {
-            diff::fields(i, &tz)
-                .into_iter()
-                .map(|f| {
-                    let (before, after) = if after { (String::new(), f.value) } else { (f.value, String::new()) };
-                    FieldDto { label: f.label, before, after }
-                })
-                .collect()
-        };
-        Ok(v.review()
-            .map_err(err)?
+    with_vault_wait(&state, |v| review_items(v))
+}
+
+/// Pending changes in the folder, for the review list.
+fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
+    let tz = v.tz().clone();
+    let fields = |i: &Item, after: bool| -> Vec<FieldDto> {
+        diff::fields(i, &tz)
             .into_iter()
-            .map(|c| {
-                let exposes_plaintext = c.exposes_plaintext();
-                let key = c.key().to_owned();
-                match c {
-                    Change::Added(i) => ReviewItem {
-                        key,
-                        change: "added",
-                        item_kind: i.kind().as_str(),
-                        title: i.summary().into(),
-                        fields: fields(&i, true),
-                        error: None,
-                        exposes_plaintext,
-                        native: None,
-                        time_before: None,
-                        time_after: span(&i),
-                    },
-                    Change::Modified { before, after } => ReviewItem {
-                        key,
-                        change: "modified",
-                        item_kind: after.kind().as_str(),
-                        title: after.summary().into(),
-                        fields: diff::changes(&before, &after, &tz)
-                            .into_iter()
-                            .map(|f| FieldDto { label: f.label, before: f.before, after: f.after })
-                            .collect(),
-                        error: None,
-                        exposes_plaintext,
-                        native: None,
-                        time_before: span(&before),
-                        time_after: span(&after),
-                    },
-                    Change::Deleted(i) => ReviewItem {
-                        key,
-                        change: "deleted",
-                        item_kind: i.kind().as_str(),
-                        title: i.summary().into(),
-                        fields: fields(&i, false),
-                        error: None,
-                        exposes_plaintext,
-                        native: match &i {
-                            Item::Event(e) if e.origin == Origin::Google && e.invited => Some("decline"),
-                            Item::Event(e) if e.origin == Origin::Google => Some("delete"),
-                            _ => None,
-                        },
-                        time_before: span(&i),
-                        time_after: None,
-                    },
-                    Change::Invalid { path, error, before } => ReviewItem {
-                        key,
-                        change: "invalid",
-                        item_kind: before.as_ref().map_or("event", |b| b.kind().as_str()),
-                        title: path,
-                        fields: vec![],
-                        error: Some(error),
-                        exposes_plaintext,
-                        native: None,
-                        time_before: None,
-                        time_after: None,
-                    },
-                }
+            .map(|f| {
+                let (before, after) = if after { (String::new(), f.value) } else { (f.value, String::new()) };
+                FieldDto { label: f.label, before, after }
             })
-            .collect())
-    })
+            .collect()
+    };
+    Ok(v.review()
+        .map_err(err)?
+        .into_iter()
+        .map(|c| {
+            let exposes_plaintext = c.exposes_plaintext();
+            let key = c.key().to_owned();
+            match c {
+                Change::Added(i) => ReviewItem {
+                    key,
+                    change: "added",
+                    item_kind: i.kind().as_str(),
+                    title: i.summary().into(),
+                    fields: fields(&i, true),
+                    error: None,
+                    exposes_plaintext,
+                    native: None,
+                    time_before: None,
+                    time_after: span(&i),
+                },
+                Change::Modified { before, after } => ReviewItem {
+                    key,
+                    change: "modified",
+                    item_kind: after.kind().as_str(),
+                    title: after.summary().into(),
+                    fields: diff::changes(&before, &after, &tz)
+                        .into_iter()
+                        .map(|f| FieldDto { label: f.label, before: f.before, after: f.after })
+                        .collect(),
+                    error: None,
+                    exposes_plaintext,
+                    native: None,
+                    time_before: span(&before),
+                    time_after: span(&after),
+                },
+                Change::Deleted(i) => ReviewItem {
+                    key,
+                    change: "deleted",
+                    item_kind: i.kind().as_str(),
+                    title: i.summary().into(),
+                    fields: fields(&i, false),
+                    error: None,
+                    exposes_plaintext,
+                    native: match &i {
+                        Item::Event(e) if e.origin == Origin::Google && e.invited => Some("decline"),
+                        Item::Event(e) if e.origin == Origin::Google => Some("delete"),
+                        _ => None,
+                    },
+                    time_before: span(&i),
+                    time_after: None,
+                },
+                Change::Invalid { path, error, before } => ReviewItem {
+                    key,
+                    change: "invalid",
+                    item_kind: before.as_ref().map_or("event", |b| b.kind().as_str()),
+                    title: path,
+                    fields: vec![],
+                    error: Some(error),
+                    exposes_plaintext,
+                    native: None,
+                    time_before: None,
+                    time_after: None,
+                },
+            }
+        })
+        .collect())
 }
 
 #[tauri::command(async)]
@@ -1511,8 +1657,10 @@ fn reject(state: State<AppState>, keys: Vec<String>) -> Res<()> {
     with_vault_wait(&state, |v| v.reject(&keys).map(|_| ()).map_err(err))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Default)]
 struct SyncResult {
+    /// No connection: nothing happened, the next attempt follows by itself.
+    offline: bool,
     received: usize,
     merged: usize,
     removed: usize,
@@ -1526,35 +1674,52 @@ struct SyncResult {
     at_risk: Vec<(String, String, i64)>,
 }
 
-#[tauri::command]
-async fn sync(state: State<'_, AppState>) -> Res<SyncResult> {
-    let shared = Arc::clone(&state.vault);
-    // Network work runs off the UI thread and keeps the vault locked meanwhile.
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = match shared.try_lock() {
-            Ok(g) => g,
-            Err(_) => return Err(t!("app.syncAlreadyRunning")),
-        };
-        let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
-        let (r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
-        Ok(SyncResult {
-            received: r.received,
-            merged: r.merged,
-            removed: r.removed,
-            pushed: r.pushed,
-            deleted_remote: r.deleted_remote,
-            calendar_written: r.owned_written,
-            calendar_removed: r.owned_deleted,
-            skipped: r.skipped,
-            at_risk: plan
-                .at_risk
-                .iter()
-                .map(|x| (x.day.to_string(), v.account_label(x.account), x.missing.as_mins()))
-                .collect(),
-        })
+/// One sync with Google/Outlook, on the folder the caller holds (see `autosync`).
+fn sync_now(v: &mut Vault) -> Res<SyncResult> {
+    let (r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
+    // Context calendars every few hours (their errors stay with each of them).
+    if let Err(e) = kaboome_google::context::refresh(v, false) {
+        eprintln!("context calendars: {e}");
+    }
+    Ok(SyncResult {
+        offline: false,
+        received: r.received,
+        merged: r.merged,
+        removed: r.removed,
+        pushed: r.pushed,
+        deleted_remote: r.deleted_remote,
+        calendar_written: r.owned_written,
+        calendar_removed: r.owned_deleted,
+        skipped: r.skipped,
+        at_risk: plan
+            .at_risk
+            .iter()
+            .map(|x| (x.day.to_string(), v.account_label(x.account), x.missing.as_mins()))
+            .collect(),
     })
-    .await
-    .map_err(err)?
+}
+
+/// Context calendars (shared by colleagues, family …): only copied into
+/// `data/context/calendars/` for a local assistant; see `kaboome_google::context`.
+#[tauri::command(async)]
+fn context_calendars(state: State<AppState>) -> Res<Vec<kaboome_google::context::ContextCalendar>> {
+    with_vault_wait(&state, |v| kaboome_google::context::list(v).map_err(err))
+}
+
+/// Calendars an account can read that could become context calendars.
+#[tauri::command]
+async fn context_choices(state: State<'_, AppState>, account: String) -> Res<Vec<kaboome_core::google::CalendarChoice>> {
+    on_vault(&state, move |v| kaboome_google::context::choices(v, &account).map_err(err)).await
+}
+
+#[tauri::command]
+async fn add_context_calendar(state: State<'_, AppState>, account: String, calendar: String, name: String) -> Res<()> {
+    on_vault(&state, move |v| kaboome_google::context::add(v, &account, &calendar, &name).map(drop).map_err(err)).await
+}
+
+#[tauri::command(async)]
+fn remove_context_calendar(state: State<AppState>, id: String) -> Res<()> {
+    with_vault_wait(&state, |v| kaboome_google::context::remove(v, &id).map_err(err))
 }
 
 /// Expert mode: opens the data folder in VS Code. Desktop only; the command and
@@ -1674,7 +1839,82 @@ fn parse_link(url: &tauri::Url) -> Option<String> {
     (r.len() == 32 && r.chars().all(|c| c.is_ascii_digit() || ('a'..='v').contains(&c))).then(|| r.to_owned())
 }
 
+/// Something another app hands to Kaboome: text to become a new task, or an
+/// event to add to the calendar ("save in calendar").
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+struct Shared {
+    /// "task" or "event".
+    kind: &'static str,
+    title: String,
+    notes: String,
+    location: String,
+    /// Start and end of an event, in milliseconds since the epoch.
+    start: Option<i64>,
+    end: Option<i64>,
+    all_day: bool,
+}
+
+fn query(url: &tauri::Url) -> HashMap<String, String> {
+    url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect()
+}
+
+/// MainActivity turns Android's intents into these links:
+/// `kaboome://share?title=…&text=…` (share sheet) and
+/// `kaboome://event?title=…&text=…&location=…&begin=…&end=…&allday=…` (calendar insert).
+fn parse_share(url: &tauri::Url) -> Option<Shared> {
+    if url.scheme() != "kaboome" {
+        return None;
+    }
+    let q = query(url);
+    let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    match url.host_str() {
+        Some("share") => shared_task(get("title"), get("text")),
+        Some("event") => {
+            let start = get("begin").parse::<i64>().ok().filter(|&ms| ms > 0);
+            let end = get("end").parse::<i64>().ok().filter(|&e| start.is_some_and(|s| e > s));
+            let title = get("title").trim();
+            if title.is_empty() && start.is_none() {
+                return None;
+            }
+            Some(Shared {
+                kind: "event",
+                title: title.to_owned(),
+                notes: get("text").trim().to_owned(),
+                location: get("location").trim().to_owned(),
+                start,
+                end,
+                all_day: get("allday") == "true",
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The subject (or else the first line of the text) is the title; the text goes
+/// into the notes unless it says no more than the title.
+fn shared_task(subject: &str, text: &str) -> Option<Shared> {
+    const MAX_TITLE: usize = 120;
+    let (subject, text) = (subject.trim(), text.trim());
+    let first = text.lines().next().unwrap_or("").trim();
+    let source = if subject.is_empty() { first } else { subject };
+    if source.is_empty() {
+        return None;
+    }
+    let title: String = match source.char_indices().nth(MAX_TITLE) {
+        Some((i, _)) => format!("{}…", source[..i].trim_end()),
+        None => source.to_owned(),
+    };
+    let notes = if text == title { String::new() } else { text.to_owned() };
+    Some(Shared { kind: "task", title, notes, ..Default::default() })
+}
+
 fn handle_links(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
+    for s in urls.iter().filter_map(parse_share) {
+        if let Ok(mut p) = app.state::<AppState>().pending_share.lock() {
+            *p = Some(s.clone());
+        }
+        let _ = app.emit("share", s);
+    }
     for r in urls.iter().filter_map(parse_link) {
         if let Ok(mut p) = app.state::<AppState>().pending_ref.lock() {
             *p = Some(r.clone());
@@ -1687,6 +1927,11 @@ fn handle_links(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
             let _ = w.set_focus();
         }
     }
+}
+
+#[tauri::command]
+fn take_pending_share(state: State<AppState>) -> Res<Option<Shared>> {
+    Ok(state.pending_share.lock().map_err(err)?.take())
 }
 
 #[tauri::command]
@@ -1757,7 +2002,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(scanner())
-        .manage(AppState { vault: Arc::new(Mutex::new(None)), pending_ref: Mutex::new(None) })
+        .manage(AppState { vault: Arc::new(Mutex::new(None)), pending_ref: Mutex::new(None), pending_share: Mutex::new(None) })
         .setup(|app| {
             let handle = app.handle().clone();
             #[cfg(desktop)]
@@ -1776,6 +2021,7 @@ pub fn run() {
                 }
             }
             habits::start_reminders(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
+            autosync::start(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
             Ok(())
         })
         // On macOS, closing the window keeps Kaboome running (for reminders), like
@@ -1798,7 +2044,12 @@ pub fn run() {
             review,
             approve,
             reject,
-            sync,
+            autosync::sync,
+            context_calendars,
+            context_choices,
+            add_context_calendar,
+            remove_context_calendar,
+            autosync::sync_if_due,
             agent_models,
             agent_set_model,
             agent_chat,
@@ -1808,6 +2059,7 @@ pub fn run() {
             save_event,
             delete_event,
             take_pending_ref,
+            take_pending_share,
             resolve_ref,
             setup_create,
             setup_join,
@@ -1844,6 +2096,10 @@ pub fn run() {
             rekey,
             habits::alarms,
             habits::ack_reminder,
+            habits::extend_overrun,
+            habits::mute_overrun,
+            habits::device_alerts,
+            habits::set_device_alerts,
             set_event_done,
             set_locale,
             open_url,

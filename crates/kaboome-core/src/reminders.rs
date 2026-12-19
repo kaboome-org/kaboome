@@ -7,7 +7,12 @@
 //! acknowledging on one device silences the others) or checks the line off.
 //! A reminder that falls into something busy (a meeting, sleep) waits until it
 //! is over. Reminders of events from Google or Outlook cannot be acknowledged
-//! (Kaboome stores nothing on them): they come once.
+//! (Kaboome stores nothing on them): they come once, and the `Bell` keeps them
+//! until they are acknowledged on this device.
+//!
+//! The `Bell` decides when it rings: once ringing it keeps on until everything
+//! is answered, it takes along what comes within `COOLDOWN`, and after an
+//! answer nothing new rings for `COOLDOWN`.
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -181,26 +186,168 @@ pub fn pending<'a>(
     due(items, tz, busy, (now - PENDING_FOR).min(after), now)
         .into_iter()
         .filter(|a| a.until.is_none_or(|u| now < u))
-        .filter(|a| {
-            let (uid, occurrence) = match crate::model::split_occurrence(&a.task_uid) {
-                Some((u, o)) => (u, Some(o)),
-                None => (a.task_uid.as_str(), None),
-            };
-            match by_uid.get(uid) {
-                Some(Item::Task(t)) => !acknowledged(&t.ticks, occurrence, &a.key, a.at),
-                Some(Item::Event(e)) if e.origin == crate::model::Origin::Local => {
-                    !acknowledged(&e.ticks, occurrence, &a.key, a.at)
-                }
-                // Native events: once, in the interval asked for.
-                _ => after < a.at,
-            }
+        .filter(|a| match unacknowledged(&by_uid, a) {
+            Some(open) => open,
+            // Native events: once, in the interval asked for.
+            None => after < a.at,
         })
         .collect()
 }
 
-/// Whether the line `key` (of `occurrence`) was acknowledged or ticked at or after `at`.
+/// Whether an alert of one of Kaboome's own items is still unacknowledged;
+/// `None` for native events (Google, Outlook), which keep no acknowledgements.
+fn unacknowledged(by_uid: &std::collections::HashMap<&str, &Item>, a: &Alert) -> Option<bool> {
+    let (uid, occurrence) = match crate::model::split_occurrence(&a.task_uid) {
+        Some((u, o)) => (u, Some(o)),
+        None => (a.task_uid.as_str(), None),
+    };
+    match by_uid.get(uid) {
+        Some(Item::Task(t)) => Some(!acknowledged(&t.ticks, occurrence, &a.key, a.at)),
+        Some(Item::Event(e)) if e.origin == crate::model::Origin::Local => {
+            Some(!acknowledged(&e.ticks, occurrence, &a.key, a.at))
+        }
+        _ => None,
+    }
+}
+
+/// How long after an alarm was answered no new one rings, and so how far ahead
+/// a ringing alarm takes along what would come in the meantime: the
+/// acknowledgement covers those too.
+pub const COOLDOWN: SignedDuration = SignedDuration::from_mins(5);
+
+/// Whether the line `key` (of `occurrence`) was acknowledged or ticked at or
+/// after `at`, or shortly before it: an acknowledgement covers what the alarm
+/// took along, up to `COOLDOWN` ahead.
 fn acknowledged(ticks: &[checklist::Tick], occurrence: Option<Timestamp>, key: &str, at: Timestamp) -> bool {
-    ticks.iter().any(|t| t.key == key && t.occurrence == occurrence && t.at >= at)
+    ticks.iter().any(|t| t.key == key && t.occurrence == occurrence && t.at + COOLDOWN >= at)
+}
+
+/// When a reminder was last acknowledged, on any device (the `ack` ticks sync).
+pub fn last_ack<'a>(items: impl IntoIterator<Item = &'a Item>) -> Option<Timestamp> {
+    items
+        .into_iter()
+        .flat_map(|i| match i {
+            Item::Task(t) => t.ticks.as_slice(),
+            Item::Event(e) => e.ticks.as_slice(),
+            _ => &[],
+        })
+        .filter(|t| t.op == checklist::Op::Ack)
+        .map(|t| t.at)
+        .max()
+}
+
+/// What the alarm does in a round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ring {
+    /// Nothing alerts.
+    Quiet,
+    /// Something alerts, but an alarm was answered moments ago: it rings at
+    /// this time, unless it is answered meanwhile.
+    Wait(Timestamp),
+    /// It rings, and keeps ringing until everything is answered. `new` the
+    /// first round of this alarm.
+    Ring { new: bool },
+}
+
+/// The alarm across rounds of the reminder loop (principle "loud until acted
+/// on"), without the folder:
+///
+/// - Once it rings, it keeps ringing until nothing alerts any more.
+/// - It takes along what comes within `COOLDOWN`, so one answer covers it.
+/// - After an answer (here, or an `ack` from another device) nothing new rings
+///   for `COOLDOWN`; whatever came meanwhile rings together after that.
+/// - Reminders of native events come once (`pending`), and Kaboome stores
+///   nothing on them: the bell keeps them until they are acknowledged here or
+///   their event is over.
+#[derive(Debug, Default)]
+pub struct Bell {
+    ringing: bool,
+    /// When an alarm was last answered on this device.
+    answered: Option<Timestamp>,
+    /// Native reminders that came and wait to be acknowledged.
+    natives: Vec<Alert>,
+    /// Acknowledged native reminders: (task uid, key, when).
+    native_acks: Vec<(String, String, Timestamp)>,
+}
+
+impl Bell {
+    pub const fn new() -> Self {
+        Bell { ringing: false, answered: None, natives: Vec::new(), native_acks: Vec::new() }
+    }
+
+    /// The reminders alerting at `now`: those pending (see `pending`; `after`
+    /// is when the loop last asked), the native ones still waiting, and what
+    /// is due within `COOLDOWN`, earliest first, one per line.
+    pub fn reminders<'a>(
+        &mut self,
+        items: impl IntoIterator<Item = &'a Item> + Clone,
+        tz: &TimeZone,
+        busy: &[Interval],
+        after: Timestamp,
+        now: Timestamp,
+    ) -> Vec<Alert> {
+        let by_uid: std::collections::HashMap<&str, &Item> = items.clone().into_iter().map(|i| (i.uid(), i)).collect();
+        let mut out = Vec::new();
+        for a in pending(items.clone(), tz, busy, after, now) {
+            if unacknowledged(&by_uid, &a).is_some() {
+                out.push(a);
+            } else if !self.natives.iter().any(|n| n.task_uid == a.task_uid && n.key == a.key && n.at == a.at) {
+                self.natives.push(a);
+            }
+        }
+        self.native_acks.retain(|(_, _, t)| now.duration_since(*t) < PENDING_FOR);
+        let acks = &self.native_acks;
+        let native_acked = |a: &Alert| acks.iter().any(|(u, k, t)| *u == a.task_uid && *k == a.key && *t + COOLDOWN >= a.at);
+        self.natives.retain(|a| a.until.is_none_or(|u| now < u) && now.duration_since(a.at) < PENDING_FOR && !native_acked(a));
+        out.extend(self.natives.iter().cloned());
+        let soon = due(items, tz, busy, now, now + COOLDOWN)
+            .into_iter()
+            .filter(|a| a.at > now && unacknowledged(&by_uid, a).unwrap_or_else(|| !native_acked(a)));
+        out.extend(soon);
+        out.sort_by(|a, b| (&a.task_uid, &a.key, a.at).cmp(&(&b.task_uid, &b.key, b.at)));
+        out.dedup_by(|a, b| a.task_uid == b.task_uid && a.key == b.key);
+        out.sort_by(|a, b| (a.at, &a.task_uid, &a.key).cmp(&(b.at, &b.task_uid, &b.key)));
+        out
+    }
+
+    /// A reminder was acknowledged here. Own items keep that in the folder
+    /// (`Vault::ack_reminder`); for native events the bell remembers it.
+    pub fn ack(&mut self, task_uid: &str, key: &str, now: Timestamp) {
+        self.native_acks.push((task_uid.to_owned(), key.to_owned(), now));
+        self.natives.retain(|a| !(a.task_uid == task_uid && a.key == key && now + COOLDOWN >= a.at));
+        self.answered(now);
+    }
+
+    /// An alarm was answered here (a reminder acknowledged, more time for a
+    /// task past its estimate…): nothing new rings for `COOLDOWN`.
+    pub fn answered(&mut self, now: Timestamp) {
+        self.answered = Some(self.answered.map_or(now, |a| a.max(now)));
+    }
+
+    /// What the alarm does this round. `alerting`: whether anything alerts
+    /// (reminders, a free window, a task past its estimate); `last_ack`: the
+    /// latest acknowledgement in the folder (`last_ack`), from any device.
+    pub fn ring(&mut self, alerting: bool, last_ack: Option<Timestamp>, now: Timestamp) -> Ring {
+        if !alerting {
+            self.ringing = false;
+            return Ring::Quiet;
+        }
+        if self.ringing {
+            return Ring::Ring { new: false };
+        }
+        let calm = self.answered.max(last_ack).map(|t| t + COOLDOWN);
+        match calm {
+            Some(until) if now < until => Ring::Wait(until),
+            _ => {
+                self.ringing = true;
+                Ring::Ring { new: true }
+            }
+        }
+    }
+
+    pub fn is_ringing(&self) -> bool {
+        self.ringing
+    }
 }
 
 /// Where a reminder of one task (occurrence) is evaluated.
@@ -296,12 +443,12 @@ pub fn due<'a>(
 fn contexts(t: &Task, tz: &TimeZone, busy: &[Interval], now: Timestamp) -> Vec<Context> {
     if t.is_recurring() {
         return t
-            .windows(tz, now - SignedDuration::from_hours(24), now + SignedDuration::from_mins(1))
+            .planned_windows(tz, now - SignedDuration::from_hours(24), now + SignedDuration::from_mins(1))
             .into_iter()
-            .filter(|(s, e)| *s <= now && now < *e + SignedDuration::from_hours(12))
-            .filter(|(s, _)| t.done_at.binary_search(s).is_err())
-            .map(|(s, e)| Context {
-                occurrence: Some(s),
+            .filter(|(_, s, e)| *s <= now && now < *e + SignedDuration::from_hours(12))
+            .filter(|(k, _, _)| t.done_at.binary_search(k).is_err())
+            .map(|(k, s, e)| Context {
+                occurrence: Some(k),
                 window: (s, e),
                 day: Some(s.to_zoned_datetime(tz.clone()).date()),
                 anchor: first_free(s, busy).min(e),
@@ -438,6 +585,7 @@ mod tests {
             encrypt: true,
             rrule: Some("FREQ=DAILY".into()),
             done_at: vec![],
+            moved: vec![],
             ticks: vec![],
         }
     }
@@ -611,5 +759,139 @@ mod tests {
         assert_eq!(pending_at(&t, "2026-12-02T08:00:00"), 1, "due again an hour later");
         let decoded = checklist::Tick::decode(&t.ticks[0].encode()).unwrap();
         assert_eq!(decoded.op, checklist::Op::Ack);
+    }
+
+    fn ack(t: &mut Task, line: usize, at: &str) {
+        let key = checklist::parse(&t.description).unwrap()[line].key.clone();
+        t.ticks.push(checklist::Tick {
+            at: ts(at),
+            occurrence: Some(ts("2026-12-02T06:00:00")),
+            key,
+            op: checklist::Op::Ack,
+        });
+    }
+
+    /// One round of the reminder loop, 30 seconds after the last: the lines alerting.
+    fn round(bell: &mut Bell, items: &[Item], at: &str) -> Vec<String> {
+        let now = ts(at);
+        bell.reminders(items.iter(), &tz(), &[], now - SignedDuration::from_secs(30), now)
+            .into_iter()
+            .map(|a| a.line)
+            .collect()
+    }
+
+    #[test]
+    fn the_bell_keeps_ringing_until_everything_is_answered() {
+        let mut bell = Bell::new();
+        let t0 = ts("2026-12-02T18:00:00");
+        assert_eq!(bell.ring(true, None, t0), Ring::Ring { new: true });
+        // An hour of rounds without an answer: it never stops by itself.
+        for i in 1..120 {
+            assert_eq!(bell.ring(true, None, t0 + SignedDuration::from_secs(30 * i)), Ring::Ring { new: false });
+        }
+        assert!(bell.is_ringing());
+        assert_eq!(bell.ring(false, None, t0 + SignedDuration::from_hours(1)), Ring::Quiet);
+        assert!(!bell.is_ringing());
+    }
+
+    #[test]
+    fn after_an_answer_nothing_new_rings_for_five_minutes() {
+        let mut bell = Bell::new();
+        let t0 = ts("2026-12-02T18:00:00");
+        let mins = |m: i64| t0 + SignedDuration::from_mins(m);
+        assert_eq!(bell.ring(true, None, t0), Ring::Ring { new: true });
+        bell.answered(mins(1));
+        assert_eq!(bell.ring(false, None, mins(1)), Ring::Quiet);
+        // Something new two minutes later waits until five minutes after the answer…
+        assert_eq!(bell.ring(true, None, mins(3)), Ring::Wait(mins(6)));
+        assert_eq!(bell.ring(true, None, mins(5)), Ring::Wait(mins(6)));
+        // …then rings, and goes on.
+        assert_eq!(bell.ring(true, None, mins(6)), Ring::Ring { new: true });
+        assert_eq!(bell.ring(true, None, mins(7)), Ring::Ring { new: false });
+        // An acknowledgement from another device (synced) calms it the same way.
+        let mut other = Bell::new();
+        assert_eq!(other.ring(true, Some(mins(10)), mins(12)), Ring::Wait(mins(15)));
+        assert_eq!(other.ring(true, Some(mins(10)), mins(15)), Ring::Ring { new: true });
+        // Answered long ago: rings at once.
+        assert_eq!(Bell::new().ring(true, Some(mins(-10)), t0), Ring::Ring { new: true });
+    }
+
+    #[test]
+    fn an_alarm_takes_along_what_comes_within_five_minutes_and_one_answer_covers_it() {
+        let mut t = habit("- [ ] Pills ⏰18:00\n- [ ] Plants ⏰18:04\n- [ ] Call mum ⏰18:07");
+        let mut bell = Bell::new();
+        let items = |t: &Task| [Item::Task(t.clone())];
+        assert!(round(&mut bell, &items(&t), "2026-12-02T17:54:30").is_empty());
+        assert_eq!(round(&mut bell, &items(&t), "2026-12-02T17:55:00"), vec!["Pills"], "5 minutes ahead");
+        let got = round(&mut bell, &items(&t), "2026-12-02T18:00:00");
+        assert_eq!(got, vec!["Pills", "Plants"], "18:04 comes along, 18:07 is too far");
+        // "Got all" at 18:00:30: Plants is covered although it is not due yet.
+        ack(&mut t, 0, "2026-12-02T18:00:30");
+        ack(&mut t, 1, "2026-12-02T18:00:30");
+        assert!(round(&mut bell, &items(&t), "2026-12-02T18:01:00").is_empty());
+        assert_eq!(round(&mut bell, &items(&t), "2026-12-02T18:04:00"), vec!["Call mum"]);
+        // Call mum is there, but it was answered moments ago: it waits.
+        let last = last_ack(items(&t).iter());
+        assert_eq!(last, Some(ts("2026-12-02T18:00:30")));
+        assert_eq!(bell.ring(true, last, ts("2026-12-02T18:04:00")), Ring::Wait(ts("2026-12-02T18:05:30")));
+        assert_eq!(bell.ring(true, last, ts("2026-12-02T18:05:30")), Ring::Ring { new: true });
+        // Neither 18:04 nor anything else comes back after its time.
+        assert_eq!(round(&mut bell, &items(&t), "2026-12-02T18:10:00"), vec!["Call mum"]);
+        ack(&mut t, 2, "2026-12-02T18:10:30");
+        assert!(round(&mut bell, &items(&t), "2026-12-02T18:11:00").is_empty());
+    }
+
+    #[test]
+    fn an_acknowledgement_covers_only_five_minutes_ahead() {
+        let mut t = habit("- [0/8] Water ⏰60m");
+        let items = |t: &Task| [Item::Task(t.clone())];
+        let mut bell = Bell::new();
+        assert_eq!(round(&mut bell, &items(&t), "2026-12-02T07:00:00"), vec!["Water"]);
+        ack(&mut t, 0, "2026-12-02T07:00:30");
+        assert!(round(&mut bell, &items(&t), "2026-12-02T07:30:00").is_empty());
+        // The next one an hour later is not covered: due again (and shown 5 minutes ahead).
+        assert_eq!(round(&mut bell, &items(&t), "2026-12-02T07:55:00"), vec!["Water"]);
+        assert_eq!(round(&mut bell, &items(&t), "2026-12-02T08:00:00"), vec!["Water"]);
+    }
+
+    #[test]
+    fn native_reminders_stay_until_acknowledged_here() {
+        let items = [Item::Event(event("", crate::model::Origin::Google))];
+        let mut bell = Bell::new();
+        // Shown ahead, then once due it stays although `pending` brings it only once.
+        assert_eq!(round(&mut bell, &items, "2026-12-02T14:24:00").len(), 1, "5 minutes ahead");
+        assert_eq!(round(&mut bell, &items, "2026-12-02T14:29:00").len(), 1);
+        assert_eq!(round(&mut bell, &items, "2026-12-02T14:29:30").len(), 1);
+        assert_eq!(round(&mut bell, &items, "2026-12-02T14:45:00").len(), 1, "unacknowledged while it runs");
+        bell.ack("e~20261202T133000Z", "start", ts("2026-12-02T14:45:10"));
+        assert!(round(&mut bell, &items, "2026-12-02T14:45:30").is_empty());
+        // Unacknowledged it goes once the event is over.
+        let mut other = Bell::new();
+        round(&mut other, &items, "2026-12-02T14:29:00");
+        assert!(round(&mut other, &items, "2026-12-02T15:30:30").is_empty());
+    }
+
+    #[test]
+    fn acknowledging_a_native_reminder_ahead_keeps_it_quiet_when_due() {
+        let items = [Item::Event(event("", crate::model::Origin::Google))];
+        let mut bell = Bell::new();
+        let got = bell.reminders(items.iter(), &tz(), &[], ts("2026-12-02T14:24:30"), ts("2026-12-02T14:25:00"));
+        assert_eq!(got.len(), 1);
+        bell.ack(&got[0].task_uid, &got[0].key, ts("2026-12-02T14:25:00"));
+        assert!(round(&mut bell, &items, "2026-12-02T14:29:00").is_empty());
+        assert!(round(&mut bell, &items, "2026-12-02T14:29:30").is_empty());
+    }
+
+    #[test]
+    fn last_ack_is_the_latest_acknowledgement_of_any_item() {
+        let mut a = habit("- [ ] Pills ⏰18:00");
+        let mut b = Task { uid: "b".into(), ..habit("- [ ] Plants ⏰18:00") };
+        assert_eq!(last_ack([Item::Task(a.clone())].iter()), None);
+        ack(&mut a, 0, "2026-12-02T18:01:00");
+        ack(&mut b, 0, "2026-12-02T18:03:00");
+        // A check mark is no acknowledgement.
+        tick(&mut b, "2026-12-02T18:09:00");
+        let items = [Item::Task(a), Item::Task(b)];
+        assert_eq!(last_ack(items.iter()), Some(ts("2026-12-02T18:03:00")));
     }
 }

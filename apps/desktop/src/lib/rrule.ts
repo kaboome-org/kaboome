@@ -49,7 +49,8 @@ function ordinal(n: number, last: boolean): string {
 /** Canonical RRULE for a form, relative to the event's start. */
 export function build(f: RuleForm, start: Date): string {
   const parts = [`FREQ=${f.freq}`];
-  if (f.interval > 1) parts.push(`INTERVAL=${Math.floor(f.interval)}`);
+  const interval = Math.floor(f.interval);
+  if (interval > 1) parts.push(`INTERVAL=${interval}`);
   if (f.freq === "WEEKLY") {
     const days = f.byDay.length ? [...new Set(f.byDay)].sort() : [weekdayIndex(start)];
     parts.push(`BYDAY=${days.map((d) => CODES[d]).join(",")}`);
@@ -66,6 +67,8 @@ export function build(f: RuleForm, start: Date): string {
 /** A form for an RRULE, or null for rules this editor cannot show. */
 export function parse(rrule: string, start: Date): RuleForm | null {
   const f = defaultForm(start);
+  // BYDAY is checked once FREQ is known (the parts may come in any order).
+  let byDay: string | null = null;
   for (const part of rrule.replace(/^RRULE:/, "").split(";").filter(Boolean)) {
     const [k, v] = part.split("=");
     if (!v) return null;
@@ -85,16 +88,9 @@ export function parse(rrule: string, start: Date): RuleForm | null {
         f.end = "until";
         f.until = `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`;
         break;
-      case "BYDAY": {
-        const m = v.match(/^([+-]?\d)?(MO|TU|WE|TH|FR|SA|SU)$/);
-        if (m && m[1]) {
-          f.monthly = m[1] === "-1" ? "last" : "nth";
-        } else {
-          f.byDay = v.split(",").map((c) => CODES.indexOf(c));
-          if (f.byDay.includes(-1)) return null;
-        }
+      case "BYDAY":
+        byDay = v;
         break;
-      }
       case "BYMONTHDAY":
         if (Number(v) !== start.getDate()) return null;
         f.monthly = "day";
@@ -105,7 +101,25 @@ export function parse(rrule: string, start: Date): RuleForm | null {
         return null;
     }
   }
+  if (byDay !== null && !readByDay(f, byDay, start)) return null;
   return f;
+}
+
+/** Puts BYDAY into the form; false if the editor would write another rule
+ *  back: weekdays only in weekly rules, an n-th weekday only in monthly ones
+ *  and only the start's own (the form keeps no other). */
+function readByDay(f: RuleForm, v: string, start: Date): boolean {
+  if (f.freq === "WEEKLY") {
+    f.byDay = v.split(",").map((c) => CODES.indexOf(c));
+    return f.byDay.length > 0 && !f.byDay.includes(-1);
+  }
+  const m = v.match(/^([+-]?\d)(MO|TU|WE|TH|FR|SA|SU)$/);
+  if (f.freq !== "MONTHLY" || !m || CODES.indexOf(m[2]) !== weekdayIndex(start)) return false;
+  const { nth, last } = weekOfMonth(start);
+  if (m[1] === "-1" && last) f.monthly = "last";
+  else if (Number(m[1]) === nth) f.monthly = "nth";
+  else return false;
+  return true;
 }
 
 export function defaultForm(start: Date): RuleForm {

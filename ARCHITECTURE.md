@@ -523,10 +523,15 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   as in tasks, checked off per occurrence in `X-KABOOME-TICKS` (own events only; the notes of events from
   Google or Outlook are read leniently and shown read-only). Busy time does not delay event reminders.
 - In tasks, `⏰` on a plain line of the notes refers to the deadline (`⏰-1d`), like on a checklist line.
-- **Loud until acknowledged**: a reminder keeps alerting (a notification every two minutes, the bar at the top
-  of the app with a sound) until it is acknowledged. The acknowledgement is a tick (`ack`) in
-  `X-KABOOME-TICKS`, synced, so acknowledging on one device silences the others. Unacknowledged reminders stay
-  pending for 24 hours; reminders of native events come once.
+- **Loud until acknowledged**: once the alarm rings it does not stop by itself (the sound, the bar at the top
+  of the app, on phones the full-screen alarm; the notifications again every five minutes) until everything
+  alerting is acknowledged. "Silence" only pauses the sound for five minutes. The acknowledgement is a tick
+  (`ack`) in `X-KABOOME-TICKS`, synced, so acknowledging on one device silences the others. Unacknowledged
+  reminders stay pending for 24 hours. Reminders of native events come once; the app keeps them until they
+  are acknowledged on that device or their event is over.
+- **Five minutes of calm** (`reminders::Bell`, `COOLDOWN`): a ringing alarm takes along every reminder due
+  within the next five minutes, and acknowledging covers those too. After an alarm was answered (here, or an
+  `ack` from another device) nothing new rings for five minutes; what comes meanwhile rings together after that.
 - **Free window**: every gap of at least 15 minutes between busy events (sleep is one) in which nothing is
   running. While it lasts and there are open tasks, Kaboome alerts the same way, offering the tasks committed
   to today, until one is started. Whoever wants quiet enters a "free time" event ("Take a break").

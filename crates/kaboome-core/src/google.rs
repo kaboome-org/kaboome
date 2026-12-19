@@ -171,6 +171,22 @@ pub trait CalendarApi {
     fn calendars(&mut self, _account: Account) -> Result<Vec<CalendarChoice>, ApiError> {
         Ok(Vec::new())
     }
+    /// Every calendar the user can read, shared ones included (other people's,
+    /// a family calendar …): for context calendars, never written to.
+    fn readable_calendars(&mut self, _account: Account) -> Result<Vec<CalendarChoice>, ApiError> {
+        Ok(Vec::new())
+    }
+    /// Read only: the events of any readable calendar between `from` and `to`,
+    /// recurring ones as single occurrences.
+    fn read_window(
+        &mut self,
+        _account: Account,
+        _calendar: &str,
+        _from: Timestamp,
+        _to: Timestamp,
+    ) -> Result<Vec<RemoteEvent>, ApiError> {
+        Ok(Vec::new())
+    }
     /// `events.list` with `showDeleted=true`, `singleEvents=true`. Without a token:
     /// a full listing; with one: only what changed since, tombstones included.
     fn list(&mut self, cal: Cal, sync_token: Option<&str>) -> Result<Page, ApiError>;
@@ -208,6 +224,18 @@ impl CalendarApi for Router {
     }
     fn calendars(&mut self, account: Account) -> Result<Vec<CalendarChoice>, ApiError> {
         self.api(Cal::Primary(account))?.calendars(account)
+    }
+    fn readable_calendars(&mut self, account: Account) -> Result<Vec<CalendarChoice>, ApiError> {
+        self.api(Cal::Primary(account))?.readable_calendars(account)
+    }
+    fn read_window(
+        &mut self,
+        account: Account,
+        calendar: &str,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<RemoteEvent>, ApiError> {
+        self.api(Cal::Primary(account))?.read_window(account, calendar, from, to)
     }
     fn list(&mut self, cal: Cal, sync_token: Option<&str>) -> Result<Page, ApiError> {
         self.api(cal)?.list(cal, sync_token)

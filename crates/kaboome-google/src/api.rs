@@ -363,6 +363,68 @@ impl CalendarApi for GoogleCalendar {
         Ok(out)
     }
 
+    /// All calendars in the user's list, also those shared with them read-only
+    /// or as free/busy only, without Kaboome's own.
+    fn readable_calendars(&mut self, _account: Account) -> Result<Vec<CalendarChoice>, ApiError> {
+        let mut out = Vec::new();
+        let mut page_token: Option<String> = None;
+        loop {
+            let mut q = vec![("minAccessRole", "freeBusyReader".to_owned())];
+            if let Some(t) = &page_token {
+                q.push(("pageToken", t.clone()));
+            }
+            let v = self.call(Method::Get, &format!("{BASE}/users/me/calendarList"), &q, None, None)?;
+            for c in v["items"].as_array().into_iter().flatten() {
+                if c["description"].as_str() == Some(DATA_CALENDAR_MARKER) {
+                    continue;
+                }
+                let name = c["summaryOverride"].as_str().or(c["summary"].as_str()).unwrap_or_default();
+                out.push(CalendarChoice {
+                    id: c["id"].as_str().unwrap_or_default().to_owned(),
+                    name: name.to_owned(),
+                    primary: c["primary"].as_bool().unwrap_or(false),
+                });
+            }
+            match v["nextPageToken"].as_str() {
+                Some(t) => page_token = Some(t.to_owned()),
+                None => break,
+            }
+        }
+        out.sort_by_key(|c| (!c.primary, c.name.to_lowercase()));
+        Ok(out)
+    }
+
+    fn read_window(
+        &mut self,
+        _account: Account,
+        calendar: &str,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<RemoteEvent>, ApiError> {
+        let url = format!("{BASE}/calendars/{}/events", url_encode(calendar));
+        let mut events = Vec::new();
+        let mut page_token: Option<String> = None;
+        loop {
+            let mut q = vec![
+                ("singleEvents", "true".to_owned()),
+                ("orderBy", "startTime".to_owned()),
+                ("maxResults", "2500".to_owned()),
+                ("timeMin", from.to_string()),
+                ("timeMax", to.to_string()),
+            ];
+            if let Some(t) = &page_token {
+                q.push(("pageToken", t.clone()));
+            }
+            let v = self.call(Method::Get, &url, &q, None, None)?;
+            // Free/busy only: entries without details still say when someone is busy.
+            events.extend(v["items"].as_array().into_iter().flatten().filter_map(|i| self.parse_event(i).ok()));
+            match v["nextPageToken"].as_str() {
+                Some(t) => page_token = Some(t.to_owned()),
+                None => return Ok(events),
+            }
+        }
+    }
+
     fn list(&mut self, cal: Cal, sync_token: Option<&str>) -> Result<Page, ApiError> {
         let url = self.events_url(cal)?;
         let mut events = Vec::new();

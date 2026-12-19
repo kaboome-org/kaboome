@@ -17,6 +17,22 @@ pub const MIN_WORK: SignedDuration = SignedDuration::from_mins(1);
 /// How long the checklist log of a recurring task keeps an occurrence.
 const KEEP_TICKS: SignedDuration = SignedDuration::from_hours(24 * 62);
 
+/// Where the snooze or mute of an overrun is kept (per device): `<running
+/// block uid> <until>` or `<running block uid> run`.
+const OVERRUN_QUIET: &str = "overrun.quiet";
+
+/// A running task past its estimate (see `Vault::overrun`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overrun {
+    /// What start / finish act on (an occurrence `<uid>~<start>` for a recurring task).
+    pub task_uid: String,
+    pub task: String,
+    pub estimate: SignedDuration,
+    pub worked: SignedDuration,
+    /// When the estimate ran out.
+    pub since: Timestamp,
+}
+
 /// Times are kept to the second, like the files store them.
 fn whole_second(t: Timestamp) -> Timestamp {
     Timestamp::from_second(t.as_second()).expect("within the valid range")
@@ -36,7 +52,7 @@ impl Vault {
         let snap = self.snapshot_shared()?;
         if let Some((series, start)) = split_occurrence(uid) {
             return match snap.get(series) {
-                Some(Item::Task(t)) if t.is_recurring() => Ok(t.occurrence(start)),
+                Some(Item::Task(t)) if t.is_recurring() => Ok(t.occurrence_in(start, self.tz())),
                 _ => Err(VaultError::Invalid(t!("vault.taskNotFound"))),
             };
         }
@@ -86,7 +102,18 @@ impl Vault {
         now: Timestamp,
     ) -> Result<()> {
         let (mut t, occurrence) = self.stored_task(uid)?;
-        if occurrence.is_some() || t.is_recurring() {
+        // One occurrence of a routine: moved to another day (none: back to its own).
+        if let Some(start) = occurrence {
+            let before = t.moved.clone();
+            let tz = self.tz().clone();
+            t.set_moved(start, day, &tz);
+            if t.moved != before {
+                self.save_user_item(&Item::Task(t), false)?;
+                self.replan(now)?;
+            }
+            return Ok(());
+        }
+        if t.is_recurring() {
             return Err(VaultError::Invalid(t!("vault.commitRecurring")));
         }
         let block = match (day, block) {
@@ -268,6 +295,52 @@ impl Vault {
     /// The block whose work is going on right now, if any.
     pub fn running(&self) -> Result<Option<Block>> {
         Ok(self.blocks()?.into_iter().find(|b| b.status == BlockStatus::Running))
+    }
+
+    /// The running task once its estimate is used up and it is still not done:
+    /// it alerts (like a reminder) until it is finished, given more time
+    /// (`extend_overrun`) or muted for this run (`mute_overrun`). `None` while
+    /// it is within its estimate, snoozed or muted.
+    pub fn overrun(&self, now: Timestamp) -> Result<Option<Overrun>> {
+        let Some(r) = self.running()? else { return Ok(None) };
+        let Some(uid) = r.task_uid.clone() else { return Ok(None) };
+        let Ok(task) = self.task(&uid) else { return Ok(None) };
+        let worked = self.worked(&uid, now)?;
+        if task.done || worked < task.duration {
+            return Ok(None);
+        }
+        if let Some(quiet) = self.meta(OVERRUN_QUIET)? {
+            let quiet = String::from_utf8_lossy(&quiet);
+            if let Some((block, until)) = quiet.split_once(' ')
+                && block == r.uid
+                && (until == "run" || until.parse::<Timestamp>().is_ok_and(|u| now < u))
+            {
+                return Ok(None);
+            }
+        }
+        let since = r.start.max(now - (worked - task.duration));
+        Ok(Some(Overrun { task_uid: uid, task: task.summary, estimate: task.duration, worked, since }))
+    }
+
+    /// "I need N more minutes" on an overrun: a plain task's estimate becomes
+    /// the work so far plus `more` (the plan follows); a recurring one, whose
+    /// effort stays the same every time, is only snoozed. Either way it alerts
+    /// again once that time is used up.
+    pub fn extend_overrun(&mut self, task_uid: &str, more: SignedDuration, now: Timestamp) -> Result<()> {
+        let (t, occurrence) = self.stored_task(task_uid)?;
+        if occurrence.is_none() && !t.is_recurring() {
+            return self.set_remaining(task_uid, more, now);
+        }
+        let Some(r) = self.running()?.filter(|r| r.is_for(task_uid)) else { return Ok(()) };
+        self.set_meta(OVERRUN_QUIET, format!("{} {}", r.uid, whole_second(now + more)).as_bytes())
+    }
+
+    /// Quiet about the running task's overrun until it stops (this device).
+    pub fn mute_overrun(&mut self) -> Result<()> {
+        match self.running()? {
+            Some(r) => self.set_meta(OVERRUN_QUIET, format!("{} run", r.uid).as_bytes()),
+            None => Ok(()),
+        }
     }
 
     /// Real work on a task so far, a running block counted up to `now`.
@@ -497,6 +570,7 @@ mod tests {
             encrypt: true,
             rrule: None,
             done_at: vec![],
+            moved: vec![],
             ticks: vec![],
         };
         let task = Task { day: Some("2026-11-02".parse().unwrap()), ..task };
@@ -559,6 +633,33 @@ mod tests {
         let reread = Vault::open(&_d.0).unwrap();
         assert_eq!(reread.snapshot().unwrap(), v.snapshot().unwrap());
         assert!(reread.review().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_task_past_its_estimate_alerts_until_extended_muted_or_done() {
+        let (_d, mut v) = setup(1);
+        let at = |s: &str| ts(&format!("2026-11-02T{s}:00"));
+        v.start_work("t", at("09:00")).unwrap();
+        assert!(v.overrun(at("09:59")).unwrap().is_none(), "within the estimate");
+        let o = v.overrun(at("10:00")).unwrap().unwrap();
+        assert_eq!((o.task_uid.as_str(), o.since), ("t", at("10:00")));
+        assert_eq!(v.overrun(at("10:03")).unwrap(), Some(Overrun { worked: SignedDuration::from_mins(63), ..o }));
+
+        // "5 more minutes": the estimate grows to the work so far plus five.
+        v.extend_overrun("t", SignedDuration::from_mins(5), at("10:03")).unwrap();
+        let Item::Task(t) = v.snapshot().unwrap()["t"].clone() else { panic!() };
+        assert_eq!(t.duration, SignedDuration::from_mins(68));
+        assert!(v.overrun(at("10:07")).unwrap().is_none());
+        assert_eq!(v.overrun(at("10:08")).unwrap().unwrap().since, at("10:08"));
+
+        // Muted: quiet while this run goes on, back after a pause.
+        v.mute_overrun().unwrap();
+        assert!(v.overrun(at("10:30")).unwrap().is_none());
+        v.stop_work(at("10:30")).unwrap();
+        v.start_work("t", at("11:00")).unwrap();
+        assert!(v.overrun(at("11:01")).unwrap().is_some());
+        v.finish_task("t", None, at("11:02")).unwrap();
+        assert!(v.overrun(at("11:03")).unwrap().is_none());
     }
 
     #[test]

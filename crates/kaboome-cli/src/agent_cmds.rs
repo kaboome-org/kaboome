@@ -99,10 +99,11 @@ fn task_warnings(t: &Task) -> Vec<String> {
 /// it: events with every occurrence of recurring ones, focus and worked time,
 /// tasks committed to the day, tasks due.
 pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
+    let days = days.clamp(1, 31);
     let tz = v.tz().clone();
     let items = v.current_items()?;
     let start = from.to_zoned_datetime(tz.clone())?.timestamp();
-    let end = start + SignedDuration::from_hours(24 * days.clamp(1, 31));
+    let end = start + SignedDuration::from_hours(24 * days);
     let hm = |t: Timestamp| t.to_zoned_datetime(tz.clone()).strftime("%H:%M").to_string();
     // (day, sort key, line)
     let mut rows: Vec<(Date, Timestamp, String)> = Vec::new();
@@ -153,15 +154,17 @@ pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
             }
             Item::Task(t) if !t.done => {
                 if t.is_recurring() {
-                    for (s, en) in t.windows(&tz, start, end) {
+                    for (k, s, en) in t.planned_windows(&tz, start, end) {
+                        let moved = if k != s { " (moved here by the human)" } else { "" };
                         rows.push((
                             s.to_zoned_datetime(tz.clone()).date().max(from),
                             s,
                             format!(
-                                "{}–{}  task↻  {} · window of a recurring task · uid={} · {}",
+                                "{}–{}  task↻  {} · window of a recurring task{} · uid={} · {}",
                                 hm(s),
                                 hm(en),
                                 t.summary,
+                                moved,
                                 t.uid,
                                 item.rel_path()
                             ),
@@ -200,7 +203,7 @@ pub fn agenda(v: &Vault, from: Date, days: i64) -> Res<()> {
         by_day.entry(d).or_default().push(line);
     }
     let mut day = from;
-    for _ in 0..days.clamp(1, 31) {
+    for _ in 0..days {
         println!("{}", day.strftime("%a %Y-%m-%d"));
         match by_day.get(&day) {
             Some(lines) => lines.iter().for_each(|l| println!("  {l}")),
@@ -476,5 +479,117 @@ mod tests {
         assert_eq!(score(&["friseur".into()], &t, &t), 0);
         assert_eq!(score(&["zahnarzt".into(), "friseur".into()], &t, &t), 0, "every word must match");
         assert!(score(&["zahnarzt".into()], &t, &t) > score(&["zahnarzt".into()], "", &t), "title counts more");
+    }
+
+    #[test]
+    fn normalizing_lowercases_spells_out_umlauts_and_blanks_punctuation() {
+        assert_eq!(norm("Größe Ärger Übung"), "groesse aerger uebung");
+        assert_eq!(norm("Café à la crème"), "cafe a la creme");
+        assert_eq!(norm("Dr. Müller-Lüdenscheidt, 3pm!"), "dr  mueller luedenscheidt  3pm ");
+        assert_eq!(norm("STRASSE"), norm("Straße"));
+    }
+
+    #[test]
+    fn close_words_differ_by_at_most_one_letter() {
+        assert!(close("termin", "termin"));
+        assert!(close("termin", "termine"), "one letter added");
+        assert!(close("termin", "termn"), "one letter missing");
+        assert!(close("termin", "temrin"), "two letters swapped");
+        assert!(close("termin", "tormin"), "one letter wrong");
+        assert!(!close("termin", "tormun"), "two letters wrong");
+        assert!(!close("termin", "terminal"), "two letters added");
+        assert!(!close("termin", "mitren"));
+        assert!(close("müller", "muller"), "counts letters, not bytes");
+    }
+
+    #[test]
+    fn whole_words_score_more_than_parts_and_parts_more_than_typos() {
+        let hay = "zahnarzt termin";
+        assert_eq!(word_score("termin", hay), 3);
+        assert_eq!(word_score("zahn", hay), 2, "part of a word");
+        assert_eq!(word_score("zahnarztpraxis", hay), 2, "a word of the text inside the query word");
+        assert_eq!(word_score("tremin", hay), 1, "swapped letters");
+        assert_eq!(word_score("friseur", hay), 0);
+    }
+
+    #[test]
+    fn short_query_words_have_to_match_exactly() {
+        let hay = "zahnarzt termin";
+        assert_eq!(word_score("za", hay), 0, "two letters are no part match");
+        assert_eq!(word_score("termi", hay), 2);
+        assert_eq!(word_score("trmin", hay), 1, "five letters may be one off");
+        assert_eq!(word_score("term", hay), 2);
+        assert_eq!(word_score("tarm", hay), 0, "four letters may not be one off");
+    }
+
+    #[test]
+    fn the_score_adds_up_over_query_words() {
+        let title = norm("Zahnarzt");
+        let text = norm("Zahnarzt Praxis Müller");
+        let one = score(&["zahnarzt".into()], &title, &text);
+        let two = score(&["zahnarzt".into(), "praxis".into()], &title, &text);
+        assert_eq!(one, 6, "whole word in the title counts double");
+        assert_eq!(two, 9);
+        assert_eq!(score(&[], &title, &text), 0, "no words, no score");
+    }
+
+    fn task(description: &str, duration_mins: i64) -> Task {
+        Task {
+            uid: "t1".into(),
+            account: kaboome_core::model::Account::PRIVATE,
+            summary: "Write report".into(),
+            description: description.into(),
+            priority: 0,
+            duration: SignedDuration::from_mins(duration_mins),
+            earliest: None,
+            due: None,
+            day: None,
+            block: None,
+            category: String::new(),
+            by: None,
+            done: false,
+            encrypt: true,
+            rrule: None,
+            done_at: vec![],
+            moved: vec![],
+            ticks: vec![],
+        }
+    }
+
+    #[test]
+    fn a_plain_valid_task_gets_no_warnings() {
+        assert!(task_warnings(&task("", 60)).is_empty());
+        assert!(task_warnings(&task("Some notes\n- [ ] first\n- [x] second", 60)).is_empty());
+        assert!(task_warnings(&task("- [0/1h] draft", 60)).is_empty(), "time lines that fit the effort");
+    }
+
+    #[test]
+    fn time_lines_beyond_the_effort_are_flagged() {
+        let w = task_warnings(&task("- [0/1h] draft\n- [0/45m] polish", 90));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("105 min") && w[0].contains("90 min"), "{w:?}");
+    }
+
+    #[test]
+    fn time_already_worked_does_not_count_against_the_effort() {
+        assert!(task_warnings(&task("- [1h/2h] draft", 60)).is_empty());
+    }
+
+    #[test]
+    fn checked_lines_in_a_recurring_task_are_flagged() {
+        let mut t = task("- [x] water the plants", 15);
+        t.rrule = Some("FREQ=WEEKLY".into());
+        let w = task_warnings(&t);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("recurring"), "{w:?}");
+        t.description = "- [ ] water the plants".into();
+        assert!(task_warnings(&t).is_empty());
+    }
+
+    #[test]
+    fn lines_that_only_look_like_checklist_lines_are_flagged() {
+        let w = task_warnings(&task("- [maybe] something", 60));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("no checklist line"), "{w:?}");
     }
 }

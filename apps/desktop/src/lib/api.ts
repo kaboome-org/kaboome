@@ -124,6 +124,10 @@ export interface TaskDto {
   repeat: string | null;
   /** What start, finish and check marks act on (the current occurrence of a recurring task). */
   work_uid: string;
+  /** Occurrences of a routine only: their window (on the day they fall on), and
+   *  whether that day was chosen by moving it there. */
+  window?: [string, string] | null;
+  moved?: boolean;
   checklist: Checklist;
 }
 
@@ -180,7 +184,20 @@ export interface ReviewItem {
   time_after: [string, string] | null;
 }
 
+/** A calendar shared with the user (colleague, family …), read through one of their
+ * accounts and copied to data/context/calendars/<id>.ics for the assistant. */
+export interface ContextCalendar {
+  id: string;
+  name: string;
+  account: AccountName;
+  calendar: string;
+  fetched: string | null;
+  error: string | null;
+}
+
 export interface SyncResult {
+  /** No connection: nothing happened; the app tries again by itself. */
+  offline: boolean;
   received: number;
   merged: number;
   removed: number;
@@ -220,6 +237,8 @@ export interface Alert {
 export interface Alarms {
   reminders: Alert[];
   free_window: [string, string] | null;
+  /** The running task, past its estimate and not done yet. */
+  overrun: { task_uid: string; task: string; estimate_min: number; since: string } | null;
 }
 
 export interface AgentMessage {
@@ -285,6 +304,16 @@ export const api = {
     change(() => invoke<void>("approve", { keys, allowPlaintext })),
   reject: (keys: string[]) => change(() => invoke<void>("reject", { keys })),
   sync: () => invoke<SyncResult>("sync"),
+  /** Whether this device rings for reminders (else only the banner). */
+  deviceAlerts: () => invoke<boolean>("device_alerts"),
+  setDeviceAlerts: (ring: boolean) => invoke<void>("set_device_alerts", { ring }),
+  contextCalendars: () => invoke<ContextCalendar[]>("context_calendars"),
+  contextChoices: (account: AccountName) => invoke<CalendarChoice[]>("context_choices", { account }),
+  addContextCalendar: (account: AccountName, calendar: string, name: string) =>
+    invoke<void>("add_context_calendar", { account, calendar, name }),
+  removeContextCalendar: (id: string) => invoke<void>("remove_context_calendar", { id }),
+  /** The app came to the front: sync now if one is due. */
+  syncIfDue: () => invoke<void>("sync_if_due"),
   agentModels: () => invoke<{ models: string[]; current: string }>("agent_models"),
   agentSetModel: (model: string) => invoke<void>("agent_set_model", { model }),
   agentChat: (history: AgentMessage[], text: string, chatId: string | null) =>
@@ -297,6 +326,8 @@ export const api = {
   /** `occurrence`: start of the occurrence clicked in a series. */
   getEvent: (uid: string, occurrence: string | null = null) => invoke<EventDto>("get_event", { uid, occurrence }),
   takePendingRef: () => invoke<string | null>("take_pending_ref"),
+  /** Handed over by another app: shared text, or an event to add to the calendar. */
+  takePendingShare: () => invoke<Shared | null>("take_pending_share"),
   resolveRef: (reference: string) =>
     invoke<{ uid: string; kind: "block" | "event" | "task"; start: string; task_uid: string | null } | null>("resolve_ref", { reference }),
   /** `onlyThis`: of a series opened at one occurrence, change just that one. */
@@ -326,6 +357,8 @@ export const api = {
   deleteState: (uid: string) => change(() => invoke<void>("delete_state", { uid })),
   alarms: () => invoke<Alarms>("alarms"),
   ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
+  extendOverrun: (uid: string, minutes: number) => change(() => invoke<void>("extend_overrun", { uid, minutes })),
+  muteOverrun: () => change(() => invoke<void>("mute_overrun")),
   makeGroup: (account: AccountName) => invoke<void>("make_group", { account }),
   groupInvite: (account: AccountName) => invoke<{ code: string; check: string }>("group_invite", { account }),
   groupJoin: (account: AccountName, code: string) => invoke<string>("group_join", { account, code }),
@@ -362,6 +395,18 @@ export const api = {
 };
 
 /** A new event. Whole-day entries start free: they rarely block the day. */
+/** Handed over by another app (Android share sheet, "save in calendar"). */
+export interface Shared {
+  kind: "task" | "event";
+  title: string;
+  notes: string;
+  location: string;
+  /** Milliseconds since the epoch; for whole days: midnight UTC. */
+  start: number | null;
+  end: number | null;
+  all_day: boolean;
+}
+
 export function emptyEvent(start: Date, allDay = false): EventDto {
   const s = new Date(start);
   if (allDay) s.setHours(0, 0, 0, 0);

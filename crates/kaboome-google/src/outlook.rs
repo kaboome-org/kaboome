@@ -989,6 +989,51 @@ impl CalendarApi for OutlookCalendar {
         Ok(out)
     }
 
+    /// All calendars of the account, also those shared with the user, without
+    /// Kaboome's own.
+    fn readable_calendars(&mut self, account: Account) -> Result<Vec<CalendarChoice>, ApiError> {
+        if account != self.account {
+            return Ok(Vec::new());
+        }
+        let data = self.data_calendar.clone();
+        let mut out: Vec<CalendarChoice> = self
+            .all_calendars()?
+            .iter()
+            .filter(|c| !props_of_calendar(c) && c["id"].as_str() != data.as_deref())
+            .map(|c| CalendarChoice {
+                id: c["id"].as_str().unwrap_or_default().to_owned(),
+                name: c["name"].as_str().unwrap_or_default().to_owned(),
+                primary: c["isDefaultCalendar"].as_bool().unwrap_or(false),
+            })
+            .collect();
+        out.sort_by_key(|c| (!c.primary, c.name.to_lowercase()));
+        Ok(out)
+    }
+
+    fn read_window(
+        &mut self,
+        _account: Account,
+        calendar: &str,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<RemoteEvent>, ApiError> {
+        let base = format!("{GRAPH}/me/calendars/{}", url_encode(calendar));
+        let mut url = props_listing_url(&base, (from, to));
+        let mut events = Vec::new();
+        loop {
+            let v = self.call(Method::Get, &url, None, None)?;
+            for item in v["value"].as_array().into_iter().flatten() {
+                if let Ok(e) = self.parse_event(item, &Props::default()) {
+                    events.push(e);
+                }
+            }
+            match v["@odata.nextLink"].as_str() {
+                Some(next) => url = next.to_owned(),
+                None => return Ok(events),
+            }
+        }
+    }
+
     fn list(&mut self, cal: Cal, sync_token: Option<&str>) -> Result<Page, ApiError> {
         let win = window(cal, Timestamp::now());
         let (mut url, start, incremental) = match sync_token {

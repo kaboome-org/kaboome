@@ -2,6 +2,7 @@
 //! `CalendarApi` implementation. The core only sees the trait.
 
 pub mod api;
+pub mod context;
 pub mod device;
 pub mod http;
 pub mod msoauth;

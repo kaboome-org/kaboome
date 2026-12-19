@@ -18,10 +18,9 @@
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
   import { matchSuggestion, suggestions } from "./lib/rrule";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type StateDto, type Status, type TaskDto } from "./lib/api";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
-  const AUTO_SYNC_MS = 10 * 60_000;
 
   let status = $state<Status | null>(null);
   /** The calendar layout (views/index.ts); chosen per device in the side menu. */
@@ -40,6 +39,8 @@
   let highlight = $state<string | null>(null);
   let selected = $state<{ item: CalItem; x: number; y: number } | null>(null);
   let syncing = $state(false);
+  /** The background sync is running (the folder answers "busy" meanwhile). */
+  let bgSyncing = $state(false);
   let lastSync = $state<Date | null>(null);
   let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info" }[]>([]);
   let hidden = $state<Record<string, boolean>>({});
@@ -155,13 +156,22 @@
    *  recurring task's occurrence that is done drops out until the next one. */
   const openTasks = $derived(tasks.filter((t) => !t.done));
   const categories = $derived([...new Set(tasks.filter((t) => !t.group && t.category).map((t) => t.category))].sort((a, b) => a.localeCompare(b)));
+  /** How the list is split: by day (today, tomorrow, later; the default) or by category. */
+  const LIST_MODE_KEY = "kaboome.taskListMode";
+  let listMode = $state<"days" | "categories">(localStorage.getItem(LIST_MODE_KEY) === "categories" ? "categories" : "days");
+  $effect(() => localStorage.setItem(LIST_MODE_KEY, listMode));
+  type TaskGroup = { key: string; label: string; group: boolean; day: Date | null; tasks: TaskDto[] };
   /** The task list by category: own categories, then "Other", then one per group. */
-  const taskGroups = $derived.by(() => {
-    const m = new Map<string, { key: string; label: string; group: boolean; tasks: TaskDto[] }>();
+  const byCategory = $derived.by(() => {
+    const m = new Map<string, TaskGroup>();
+    const seen = new Set<string>();
     for (const task of openTasks) {
+      // A routine once, with its first open occurrence.
+      if (seen.has(task.uid)) continue;
+      seen.add(task.uid);
       const key = task.group ? `group:${task.account}` : `cat:${task.category}`;
       const label = task.group ? accountLabel(task.account) : task.category || t("side.uncategorized");
-      if (!m.has(key)) m.set(key, { key, label, group: task.group, tasks: [] });
+      if (!m.has(key)) m.set(key, { key, label, group: task.group, day: null, tasks: [] });
       m.get(key)!.tasks.push(task);
     }
     const rank = (g: { key: string; group: boolean }) => (g.group ? 2 : g.key === "cat:" ? 1 : 0);
@@ -170,9 +180,40 @@
     for (const g of list) g.tasks.sort((a, b) => (a.day ?? "~").localeCompare(b.day ?? "~"));
     return list;
   });
+  /** The task list by day: today (and what is left from earlier days or running), tomorrow, later. */
+  const byDay = $derived.by(() => {
+    const today = startOfDay(new Date(clock));
+    const tomorrow = addDays(today, 1);
+    const [todayKey, tomorrowKey] = [dayKey(today), dayKey(tomorrow)];
+    const groups: TaskGroup[] = [
+      { key: "today", label: t("side.today"), group: false, day: today, tasks: [] },
+      { key: "tomorrow", label: t("side.tomorrow"), group: false, day: tomorrow, tasks: [] },
+      { key: "later", label: t("side.later"), group: false, day: null, tasks: [] },
+    ];
+    for (const task of openTasks) {
+      const d = task.day;
+      const i = task.running_since || (d && d <= todayKey) ? 0 : d === tomorrowKey ? 1 : 2;
+      groups[i].tasks.push(task);
+    }
+    // Later: committed ones by day first, then the rest as before.
+    groups[2].tasks.sort((a, b) => (a.day ?? "~").localeCompare(b.day ?? "~"));
+    return groups;
+  });
+  const taskGroups = $derived(listMode === "days" ? byDay : byCategory);
+  /** Dropping a task on "today" or "tomorrow" in the list commits it to that day. */
+  let dropTarget = $state<string | null>(null);
+  function dropOnGroup(e: DragEvent, g: TaskGroup) {
+    dropTarget = null;
+    const uid = e.dataTransfer?.getData("text/x-kaboome-task");
+    const task = uid ? tasks.find((x) => x.work_uid === uid) : undefined;
+    if (!task) return;
+    e.preventDefault();
+    if (g.day) void commit(task, g.day);
+    else if (task.repeat ? task.moved : task.day) void commit(task, null);
+  }
   let states = $state<StateDto[]>([]);
   const activeStates = $derived(states.filter((s) => s.active).map((s) => s.title));
-  let alarms = $state<Alarms>({ reminders: [], free_window: null });
+  let alarms = $state<Alarms>({ reminders: [], free_window: null, overrun: null });
   /** The task whose day menu is open. */
   let commitMenu = $state<string | null>(null);
   let logging = $state<{ task: TaskDto; from: string; to: string; done: boolean } | null>(null);
@@ -249,7 +290,7 @@
       if (showReview || status.pending > 0) reviewItems = await api.review();
     } catch (e) {
       // "Sync is running" is expected while syncing.
-      if (!syncing) toast(String(e), "error");
+      if (!syncing && !bgSyncing) toast(String(e), "error");
     }
   }
 
@@ -262,7 +303,7 @@
       const next = await api.calendar(from, to);
       if (seq === loadSeq) setItems(next);
     } catch (e) {
-      if (!syncing) toast(String(e), "error");
+      if (!syncing && !bgSyncing) toast(String(e), "error");
     }
   }
 
@@ -294,19 +335,13 @@
     syncing = true;
     try {
       const r = await api.sync();
+      if (r.offline) {
+        // Without a connection an automatic attempt stays quiet.
+        if (!auto) toast(t("toast.offline"), "info");
+        return;
+      }
       synced(taken);
-      lastSync = new Date();
-      const parts = [
-        r.received && t("toast.received", { n: r.received }),
-        r.pushed && t("toast.pushed", { n: r.pushed }),
-        r.merged && t("toast.merged", { n: r.merged }),
-        r.calendar_written + r.calendar_removed && t("toast.calendarUpdated", { n: r.calendar_written + r.calendar_removed }),
-      ].filter(Boolean);
-      if (!auto || parts.length) toast(parts.length ? t("toast.synced", { parts: parts.join(", ") }) : t("toast.upToDate"), "ok");
-      for (const s of r.skipped) toast(t("toast.notSent", { what: s }), "error");
-      lateDays = new Set(r.at_risk.map(([day]) => day));
-      for (const [day, account, min] of r.at_risk)
-        toast(t("toast.dayAtRisk", { day: fmtDayMonth(parseDay(day)), account, time: fmtMinutes(min) }), "error");
+      report(r, auto);
     } catch (e) {
       toast(t("toast.syncFailed", { error: String(e) }), "error");
     } finally {
@@ -315,6 +350,37 @@
       // Changes made while it ran go out with the next one.
       if (changes.changed > 0 && pending === 0) syncSoon();
     }
+  }
+
+  function report(r: SyncResult, auto: boolean) {
+    lastSync = new Date();
+    const parts = [
+      r.received && t("toast.received", { n: r.received }),
+      r.pushed && t("toast.pushed", { n: r.pushed }),
+      r.merged && t("toast.merged", { n: r.merged }),
+      r.calendar_written + r.calendar_removed && t("toast.calendarUpdated", { n: r.calendar_written + r.calendar_removed }),
+    ].filter(Boolean);
+    if (!auto || parts.length) toast(parts.length ? t("toast.synced", { parts: parts.join(", ") }) : t("toast.upToDate"), "ok");
+    for (const s of r.skipped) toast(t("toast.notSent", { what: s }), "error");
+    lateDays = new Set(r.at_risk.map(([day]) => day));
+    for (const [day, account, min] of r.at_risk)
+      toast(t("toast.dayAtRisk", { day: fmtDayMonth(parseDay(day)), account, time: fmtMinutes(min) }), "error");
+  }
+
+  // The background sync (every 10 minutes, in Rust): the same report, an error
+  // only once until it changes.
+  let lastAutoError = "";
+  function onAutoSynced(s: { result: SyncResult | null; error: string | null }) {
+    void loadContext();
+    if (s.result) {
+      lastAutoError = "";
+      report(s.result, true);
+    } else if (s.error && s.error !== lastAutoError && pending === 0) {
+      // (With changes waiting for review it cannot sync; the badge says so.)
+      lastAutoError = s.error;
+      toast(t("toast.syncFailed", { error: s.error }), "error");
+    }
+    void refresh();
   }
 
   function goToday() {
@@ -336,6 +402,7 @@
 
   function selectItem(item: CalItem, rect: DOMRect) {
     if (item.kind === "block" && !item.task_uid) {
+      focusAll = false;
       selected = { item, x: Math.min(rect.right + 8, window.innerWidth - 340), y: Math.min(rect.top, window.innerHeight - 320) };
       return;
     }
@@ -387,6 +454,30 @@
       toast(String(e), "error");
     }
   }
+
+  /** Handed over by another app: a new task or event, once the folder is open. */
+  let shared = $state<Shared | null>(null);
+  $effect(() => {
+    if (!shared || !status?.open) return;
+    const s = shared;
+    shared = null;
+    if (s.kind === "task") {
+      editing = { ...emptyTask(), title: s.title, notes: s.notes };
+      return;
+    }
+    // Android gives whole days as midnight UTC; the editor wants local midnights.
+    const day = (ms: number) => {
+      const d = new Date(ms);
+      return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    };
+    const begin = s.start == null ? new Date(Math.ceil(Date.now() / 1_800_000) * 1_800_000) : s.all_day ? day(s.start) : new Date(s.start);
+    const ev = { ...emptyEvent(begin, s.all_day), title: s.title, notes: s.notes, location: s.location };
+    if (s.end != null) {
+      const end = s.all_day ? day(s.end) : new Date(s.end);
+      if (end > begin) ev.end = end.toISOString();
+    }
+    editingEvent = ev;
+  });
 
   function newEvent(at?: Date, allDay = false, end?: Date) {
     const s = at ?? new Date(Math.ceil(Date.now() / 1_800_000) * 1_800_000);
@@ -524,15 +615,83 @@
     }
   }
 
+  // ---- This device: ring or stay quiet ------------------------------------------
+  let deviceRings = $state(true);
+  async function setDeviceRings(ring: boolean) {
+    try {
+      await api.setDeviceAlerts(ring);
+      deviceRings = ring;
+      if (!ring) stopRing();
+      toast(t(ring ? "device.ringOn" : "device.ringOff"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  // ---- Context calendars -------------------------------------------------------
+  let contextCals = $state<ContextCalendar[]>([]);
+  /** Picking a shared calendar: the account it is read through, and what it offers. */
+  let newContext = $state<{ account: AccountName; choices: CalendarChoice[] | null } | null>(null);
+  let addingContext = $state<string | null>(null);
+  const contextAccounts = $derived((status?.accounts ?? []).filter((a) => a.email && !a.expired && !a.group));
+  async function loadContext() {
+    try {
+      contextCals = await api.contextCalendars();
+    } catch {
+      /* the folder is busy; next time */
+    }
+  }
+  async function pickContextAccount(account: AccountName) {
+    newContext = { account, choices: null };
+    try {
+      const choices = await api.contextChoices(account);
+      if (newContext?.account === account) newContext = { account, choices };
+    } catch (e) {
+      toast(String(e), "error");
+      newContext = null;
+    }
+  }
+  async function addContext(c: CalendarChoice) {
+    if (!newContext) return;
+    addingContext = c.id;
+    try {
+      await api.addContextCalendar(newContext.account, c.id, c.name);
+      toast(t("ctx.added", { name: c.name }), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      addingContext = null;
+      await loadContext();
+    }
+  }
+  async function removeContext(c: ContextCalendar) {
+    if (!(await ask(t("ctx.removeTitle"), t("ctx.removeText", { name: c.name }), t("common.remove"), true))) return;
+    try {
+      await api.removeContextCalendar(c.id);
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await loadContext();
+    }
+  }
+
   // ---- Committing, following up, states, groups, alarms ----------------------
 
   /** The tasks committed to the day of `d` (for a focus block). */
-  const tasksOn = (d: Date) => openTasks.filter((x) => x.day === dayKey(d) || (x.repeat && x.due && sameDay(new Date(x.due), d)));
+  const tasksOn = (d: Date) => openTasks.filter((x) => x.day === dayKey(d));
+  /** In the focus block's dialog: also the tasks not meant for its day. */
+  let focusAll = $state(false);
+  /** Picks a task for a focus block (commits it to the block's day and the block), or takes it out again. */
+  async function pickForBlock(item: CalItem, task: TaskDto, on: boolean) {
+    const day = startOfDay(new Date(item.start));
+    await commit(task, day, on ? item.uid : null);
+  }
 
   async function commit(task: TaskDto, day: Date | null, block: string | null = null) {
     commitMenu = null;
     try {
-      await api.commitTask(task.uid, day ? dayKey(day) : null, block);
+      // For a routine: only this occurrence moves.
+      await api.commitTask(task.work_uid, day ? dayKey(day) : null, block);
       toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok");
     } catch (e) {
       toast(String(e), "error");
@@ -542,8 +701,8 @@
   }
 
   function commitDrop(uid: string, day: Date, block: string | null) {
-    const task = tasks.find((x) => x.uid === uid);
-    if (task && !task.repeat) void commit(task, day, block);
+    const task = tasks.find((x) => x.work_uid === uid) ?? tasks.find((x) => x.uid === uid);
+    if (task) void commit(task, day, task.repeat ? null : block);
   }
 
   async function confirmFocus(item: CalItem, task: TaskDto, done: boolean) {
@@ -737,46 +896,86 @@
     }
   }
 
-  // Loud until acted on: a sound and the bar at the top, repeated while it lasts.
+  // Loud until acted on: like a call. Once Rust rings (and brings the window to
+  // the front), the app rings louder and louder and does not stop until every
+  // alarm is answered (Rust sends "ring" 0). "Silence" pauses the sound; Rust
+  // rings again five minutes later if nothing was answered.
   let alarmsJson = "";
-  let lastBeep = 0;
   function setAlarms(next: Alarms) {
     const json = JSON.stringify(next);
-    const fresh = json !== alarmsJson;
     [alarmsJson, alarms] = [json, next];
-    const loud = next.reminders.length > 0 || next.free_window !== null;
-    if (loud && (fresh || Date.now() - lastBeep > 120_000)) {
-      lastBeep = Date.now();
-      beep();
-    }
+    if (next.reminders.length === 0 && next.free_window === null && next.overrun === null) stopRing();
   }
 
-  function beep() {
+  /** One ring (two tones), then a pause: every `RING_EVERY_S` seconds. */
+  const RING_EVERY_S = 3;
+  let ringing = $state(false);
+  let ringCtx: AudioContext | null = null;
+  let ringTimer: ReturnType<typeof setInterval> | undefined;
+  function startRing() {
+    // Already ringing: it goes on (and keeps getting louder), no fresh start.
+    if (ringing) return;
     try {
       const ctx = new AudioContext();
-      for (const [i, f] of [880, 660, 880].entries()) {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.frequency.value = f;
-        g.gain.setValueAtTime(0.0001, ctx.currentTime + i * 0.18);
-        g.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + i * 0.18 + 0.02);
-        g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.18 + 0.16);
-        o.connect(g).connect(ctx.destination);
-        o.start(ctx.currentTime + i * 0.18);
-        o.stop(ctx.currentTime + i * 0.18 + 0.17);
-      }
-      setTimeout(() => ctx.close(), 1000);
+      ringCtx = ctx;
+      ringing = true;
+      let i = 0;
+      // Every ring a bit louder, up to a ceiling; scheduled ring by ring, endlessly.
+      const ringOnce = () => {
+        const at = ctx.currentTime + 0.05;
+        const vol = Math.min(0.9, 0.08 * Math.pow(1.35, i++));
+        for (let k = 0; k < 10; k++) {
+          const o = ctx.createOscillator();
+          const g = ctx.createGain();
+          o.type = "square";
+          o.frequency.value = k % 2 ? 988 : 784;
+          const t0 = at + k * 0.1;
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.exponentialRampToValueAtTime(vol, t0 + 0.01);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.09);
+          o.connect(g).connect(ctx.destination);
+          o.start(t0);
+          o.stop(t0 + 0.1);
+        }
+      };
+      ringOnce();
+      ringTimer = setInterval(ringOnce, RING_EVERY_S * 1000);
     } catch {
-      /* no audio: the notification and the bar remain */
+      ringing = false;
+      /* no audio: the notification, the window and the bar remain */
     }
   }
+  function stopRing() {
+    clearInterval(ringTimer);
+    ringing = false;
+    const ctx = ringCtx;
+    ringCtx = null;
+    void ctx?.close().catch(() => {});
+  }
 
-  async function ack(uid: string, key: string) {
+  /** Acknowledges reminders; it keeps ringing while anything else alerts. */
+  async function ack(...which: { task_uid: string; key: string }[]) {
     try {
-      await api.ackReminder(uid, key);
+      for (const a of which) await api.ackReminder(a.task_uid, a.key);
       setAlarms(await api.alarms());
     } catch (e) {
       toast(String(e), "error");
+    }
+  }
+
+  /** A task past its estimate: more time (the estimate follows), or quiet for this run. */
+  async function overrunMore(minutes: number | null) {
+    const o = alarms.overrun;
+    if (!o) return;
+    stopRing();
+    try {
+      if (minutes === null) await api.muteOverrun();
+      else await api.extendOverrun(o.task_uid, minutes);
+      setAlarms(await api.alarms());
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
     }
   }
 
@@ -1021,6 +1220,8 @@
     const onNarrow = () => (narrow = mq.matches);
     mq.addEventListener("change", onNarrow);
     api.hasEditor().then((h) => (hasEditor = h));
+    void loadContext();
+    api.deviceAlerts().then((r) => (deviceRings = r)).catch(() => {});
     // Deep links: one that started the app, and those arriving while it runs.
     api.takePendingRef().then((r) => {
       if (r) openRef(r);
@@ -1029,21 +1230,41 @@
       api.takePendingRef();
       openRef(e.payload);
     });
+    api.takePendingShare().then((s) => s && (shared = s));
+    const unlistenShare = listen<Shared>("share", (e) => {
+      api.takePendingShare();
+      shared = e.payload;
+    });
     const unlistenAlarms = listen<Alarms>("alarms", (e) => setAlarms(e.payload));
+    const unlistenRing = listen<number>("ring", (e) => (e.payload > 0 ? startRing() : stopRing()));
     // Folder edits by a harness only show up as a pending count; poll for them.
     const poll = setInterval(refresh, 15_000);
     const tick = setInterval(() => (clock = Date.now()), 30_000);
-    const auto = setInterval(() => sync(true), AUTO_SYNC_MS);
-    const focus = () => refresh();
+    const unlistenSynced = listen<{ result: SyncResult | null; error: string | null }>("synced", (e) => onAutoSynced(e.payload));
+    const unlistenRunning = listen<boolean>("sync-running", (e) => (bgSyncing = e.payload));
+    // Back in front (a phone waking up): sync right away if one is due.
+    const focus = () => {
+      void api.syncIfDue();
+      void refresh();
+    };
+    const visible = () => {
+      if (document.visibilityState === "visible") focus();
+    };
     window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", visible);
     return () => {
       clearInterval(poll);
       clearInterval(tick);
-      clearInterval(auto);
       window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", visible);
+      unlistenSynced.then((f) => f());
+      unlistenRunning.then((f) => f());
       mq.removeEventListener("change", onNarrow);
       unlisten.then((f) => f());
+      unlistenShare.then((f) => f());
       unlistenAlarms.then((f) => f());
+      unlistenRing.then((f) => f());
+      stopRing();
     };
   });
 </script>
@@ -1102,10 +1323,10 @@
       class="btn sync"
       onclick={() => sync(false)}
       disabled={syncing || !status?.open}
-      aria-busy={syncing}
+      aria-busy={syncing || bgSyncing}
       aria-label={syncing ? t("header.syncing") : t("header.syncLabel")}
     >
-      <span class:spin={syncing} aria-hidden="true">⟳</span>
+      <span class:spin={syncing || bgSyncing} aria-hidden="true">⟳</span>
       <span class="label" aria-hidden="true">{syncing ? t("header.syncing") : t("header.sync")}</span>
       {#if changes.changed + changes.waiting > 0}
         <span class="badge" title={tn("header.unsynced", changes.changed + changes.waiting)} aria-hidden="true">{changes.changed + changes.waiting}</span>
@@ -1113,15 +1334,21 @@
     </button>
   </header>
 
-  {#if alarms.free_window || alarms.reminders.length}
+  {#if alarms.free_window || alarms.reminders.length || alarms.overrun}
     <div class="alarms" role="alert">
+      {#if ringing}
+        <div class="alarm ringing">
+          <strong>📞 {t("alarm.ringing")}</strong>
+          <button class="btn small" onclick={stopRing}>{t("alarm.silence")}</button>
+        </div>
+      {/if}
       {#if alarms.free_window}
         {@const today = tasksOn(new Date(clock))}
         <div class="alarm free">
           <strong>⏰ {t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
           <span>{t("alarm.freeBody")}</span>
           <span class="picks">
-            {#each today.slice(0, 4) as task (task.uid)}
+            {#each today.slice(0, 4) as task (task.work_uid)}
               <button class="btn small primary" onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>▶ {task.title}</button>
             {:else}
               <span class="muted">{t("alarm.nothingToday")}</span>
@@ -1130,13 +1357,32 @@
           </span>
         </div>
       {/if}
+      {#if alarms.overrun}
+        {@const o = alarms.overrun}
+        <div class="alarm">
+          <strong>⏱ {o.task}</strong>
+          <span>{t("alarm.overrunBody", { mins: o.estimate_min })}</span>
+          <span class="picks">
+            <!-- svelte-ignore a11y_autofocus -->
+            <button class="btn small primary" autofocus onclick={() => overrunMore(5)}>{t("alarm.more5")}</button>
+            <button class="btn small" onclick={() => overrunMore(15)}>{t("alarm.more15")}</button>
+            <button class="btn small" onclick={(e) => finishTask({ uid: o.task_uid, title: o.task }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>✓ {t("alarm.overrunDone")}</button>
+            <button class="btn small" onclick={() => overrunMore(null)}>{t("alarm.mute")}</button>
+          </span>
+        </div>
+      {/if}
       {#each alarms.reminders as a (a.task_uid + a.key + a.at)}
         <div class="alarm">
           <strong>🔔 {a.task}</strong>
           <span>{a.text}</span>
-          <button class="btn small primary" onclick={() => ack(a.task_uid, a.key)} aria-label={t("alarm.ackLabel", { text: a.text })}>{t("alarm.ack")}</button>
+          <button class="btn small primary" onclick={() => ack(a)} aria-label={t("alarm.ackLabel", { text: a.text })}>{t("alarm.ack")}</button>
         </div>
       {/each}
+      {#if alarms.reminders.length > 1}
+        <div class="alarm">
+          <button class="btn small primary" onclick={() => ack(...alarms.reminders)}>{t("alarm.ackAll", { n: alarms.reminders.length })}</button>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -1323,6 +1569,48 @@
             <button class="link small" onclick={() => (newAccount = { name: "", provider: "google" })}>+ {t("side.addCalendar")}</button>
           {/if}
         {/if}
+        {#if status?.open}
+          <h4 class="cat">{t("ctx.title")}</h4>
+          <p class="muted ctx-hint">{t("ctx.hint")}</p>
+          <ul class="ctxlist">
+            {#each contextCals as c (c.id)}
+              <li>
+                <span class="ctxname" title={c.fetched ? t("ctx.fetched", { when: new Date(c.fetched).toLocaleString() }) : ""}>📎 {c.name}</span>
+                {#if c.error}<span class="warn" title={c.error}>⚠</span>{/if}
+                <button class="link small" onclick={() => removeContext(c)} aria-label={t("ctx.remove", { name: c.name })}>✕</button>
+              </li>
+            {/each}
+          </ul>
+          {#if newContext}
+            <div class="ctxpick">
+              {#if contextAccounts.length > 1}
+                <select value={newContext.account} onchange={(e) => pickContextAccount((e.currentTarget as HTMLSelectElement).value)} aria-label={t("ctx.account")}>
+                  {#each contextAccounts as a (a.account)}<option value={a.account}>{a.name}</option>{/each}
+                </select>
+              {/if}
+              {#if newContext.choices === null}
+                <p class="muted">…</p>
+              {:else if newContext.choices.length === 0}
+                <p class="muted">{t("ctx.none")}</p>
+              {:else}
+                <ul class="ctxlist">
+                  {#each newContext.choices as c (c.id)}
+                    {@const taken = contextCals.some((x) => x.account === newContext?.account && x.calendar === c.id)}
+                    <li>
+                      <span class="ctxname">{c.name}</span>
+                      {#if taken}<span class="muted">✓</span>{:else}
+                        <button class="link small" disabled={addingContext !== null} onclick={() => addContext(c)}>{addingContext === c.id ? "…" : "+ " + t("side.add")}</button>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+              <button class="link small" type="button" onclick={() => (newContext = null)}>{t("common.close")}</button>
+            </div>
+          {:else if contextAccounts.length}
+            <button class="link small" onclick={() => pickContextAccount(contextAccounts[0].account)}>+ {t("ctx.add")}</button>
+          {/if}
+        {/if}
         <div class="legend" aria-label={t("side.legend")}>
           <span><i class="sw block-focus" aria-hidden="true"></i>{t("side.legendFocus")}</span>
           <span><i class="sw block-worked" aria-hidden="true"></i>✅ {t("side.taskWorked")}</span>
@@ -1332,6 +1620,11 @@
 
       <footer class="muted">
         {#if status?.open}
+          <label class="devring" title={t("device.ringHint")}>
+            <input type="checkbox" checked={deviceRings} onchange={(e) => setDeviceRings((e.currentTarget as HTMLInputElement).checked)} />
+            {deviceRings ? "🔔" : "🔕"} {t("device.ring")}
+          </label>
+          <br />
           <button class="link" onclick={showDeviceCode}>{t("side.addDevice")}</button>
           <br />
           <button class="link" onclick={rotateOwnKey} disabled={rotating}>{t("side.rotateOwn")}</button>
@@ -1359,20 +1652,38 @@
         {#if openTasks.length === 0}
           <p class="muted">{t("side.noTasks")} <kbd>c</kbd>.</p>
         {/if}
+        <div class="listmode" role="group" aria-label={t("side.listMode")}>
+          <button class="btn small" class:primary={listMode === "days"} aria-pressed={listMode === "days"} onclick={() => (listMode = "days")}>{t("side.byDay")}</button>
+          <button class="btn small" class:primary={listMode === "categories"} aria-pressed={listMode === "categories"} onclick={() => (listMode = "categories")}>{t("side.byCategory")}</button>
+        </div>
         <p class="muted hint-line">{t("side.dragHint")}</p>
-        <div class="cats">
-        {#each taskGroups as g (g.key)}
-          <div class="catgroup">
+        <div class="cats" class:days={listMode === "days"}>
+        {#each taskGroups as g, gi (g.key)}
+          {#if listMode === "days" && gi > 0}<hr class="dayrule" />{/if}
+          <div
+            class="catgroup"
+            class:drop={dropTarget === g.key}
+            role="list"
+            aria-label={g.label}
+            ondragover={(e) => {
+              if (listMode !== "days" || !e.dataTransfer?.types.includes("text/x-kaboome-task")) return;
+              e.preventDefault();
+              dropTarget = g.key;
+            }}
+            ondragleave={() => (dropTarget = null)}
+            ondrop={(e) => listMode === "days" && dropOnGroup(e, g)}
+          >
           <h4 class="cat">{#if g.group}<span aria-hidden="true">👥 </span>{/if}{g.label} <span class="count">{g.tasks.length}</span></h4>
+          {#if listMode === "days" && g.tasks.length === 0}<p class="muted empty-day">{t("side.nothingYet")}</p>{/if}
           <ul class="tasks">
-            {#each g.tasks as task (task.uid)}
+            {#each g.tasks as task (task.work_uid)}
               <li
                 class:late={task.notice === "overdue" || task.notice === "dayAfterDue"}
                 class:running={!!task.running_since}
                 class:other={task.taken_by_other}
-                draggable={!task.repeat}
+                draggable="true"
                 ondragstart={(e) => {
-                  e.dataTransfer?.setData("text/x-kaboome-task", task.uid);
+                  e.dataTransfer?.setData("text/x-kaboome-task", task.work_uid);
                   if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
                 }}
               >
@@ -1399,16 +1710,14 @@
                     {#if task.notice === "overdue"}· <b>{t("side.noticeOverdue")}</b>{/if}
                   </span>
                 </button>
-                {#if !task.repeat}
-                  <button
-                    class="daychip"
-                    class:set={!!task.day}
-                    onclick={() => (commitMenu = commitMenu === task.uid ? null : task.uid)}
-                    aria-expanded={commitMenu === task.uid}
-                    aria-label={t("side.commit", { title: task.title })}
-                    title={t("side.commit", { title: task.title })}
-                  >📌 {task.day ? fmtDay(parseDay(task.day)) : ""}</button>
-                {/if}
+                <button
+                  class="daychip"
+                  class:set={task.repeat ? !!task.moved : !!task.day}
+                  onclick={() => (commitMenu = commitMenu === task.work_uid ? null : task.work_uid)}
+                  aria-expanded={commitMenu === task.work_uid}
+                  aria-label={t("side.commit", { title: task.title })}
+                  title={t("side.commit", { title: task.title })}
+                >📌 {task.day && (listMode === "categories" || task.moved || !["today", "tomorrow"].includes(g.key)) ? fmtDay(parseDay(task.day)) : ""}</button>
                 {#if task.running_since}
                   <button class="play pause" onclick={() => pauseTask(task.title)} title={t("work.pauseLabel", { title: task.title })} aria-label={t("work.pauseLabel", { title: task.title })}>⏸</button>
                 {:else}
@@ -1419,12 +1728,12 @@
                     aria-label={t("work.startLabel", { title: task.title })}
                   >▶</button>
                 {/if}
-                {#if commitMenu === task.uid}
+                {#if commitMenu === task.work_uid}
                   <div class="daymenu" role="group" aria-label={t("side.commit", { title: task.title })}>
                     {#each nextDays as d (d.getTime())}
                       <button class="btn small" class:primary={task.day === dayKey(d)} onclick={() => commit(task, d)}>{fmtDay(d)}</button>
                     {/each}
-                    {#if task.day}<button class="link small" onclick={() => commit(task, null)}>{t("side.uncommit")}</button>{/if}
+                    {#if task.repeat ? task.moved : task.day}<button class="link small" onclick={() => commit(task, null)}>{t(task.repeat ? "side.unmove" : "side.uncommit")}</button>{/if}
                   </div>
                 {/if}
                 {#if task.notice === "overdue"}
@@ -1519,7 +1828,7 @@
       <div class="pop-title">{t("focus.title", { range: fmtRange(new Date(item.start), new Date(item.end)) })}</div>
       {#if item.status === "missed"}
         <div class="muted">{t("focus.workedOn")}</div>
-        {#each onDay as task (task.uid)}
+        {#each focusAll ? openTasks : onDay as task (task.work_uid)}
           <div class="focusrow">
             <span>{task.title}</span>
             <button class="btn small" onclick={() => confirmFocus(item, task, false)}>{t("focus.worked")}</button>
@@ -1528,20 +1837,37 @@
         {:else}
           <div class="muted">{t("focus.none")}</div>
         {/each}
+        <button class="link small" onclick={() => (focusAll = !focusAll)}>{focusAll ? t("focus.onlyDay") : t("focus.allTasks")}</button>
       {:else}
-        <div class="muted">{onDay.length ? t("focus.tasks") : t("focus.none")}</div>
-        {#each onDay as task (task.uid)}
-          <div class="focusrow">
-            <span>{task.title} <span class="muted">{fmtMinutes(task.duration_min)}</span></span>
+        <div class="muted">{t("focus.pick")}</div>
+        {#each (focusAll ? [...onDay, ...openTasks.filter((x) => !onDay.includes(x) && (!x.repeat || !openTasks.some((y) => y.uid === x.uid && onDay.includes(y))))] : onDay) as task (task.work_uid)}
+          {@const inBlock = task.block === item.uid && task.day === dayKey(day)}
+          <div class="focusrow" class:picked={inBlock}>
+            {#if task.repeat}
+              <span class="pickbox" aria-hidden="true">↻</span>
+            {:else}
+              <input
+                type="checkbox"
+                checked={inBlock}
+                onchange={(e) => pickForBlock(item, task, (e.currentTarget as HTMLInputElement).checked)}
+                aria-label={t("focus.pickLabel", { title: task.title })}
+              />
+            {/if}
+            <span>{task.title} <span class="muted">{fmtMinutes(task.duration_min)}{#if task.day && task.day !== dayKey(day)} · {fmtDay(parseDay(task.day))}{/if}</span></span>
             <button
               class="btn small primary"
+              title={t("work.startLabel", { title: task.title })}
+              aria-label={t("work.startLabel", { title: task.title })}
               onclick={(e) => {
                 selected = null;
                 startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect());
               }}
             >▶</button>
           </div>
+        {:else}
+          <div class="muted">{t("focus.none")}</div>
         {/each}
+        <button class="link small" onclick={() => (focusAll = !focusAll)}>{focusAll ? t("focus.onlyDay") : t("focus.allTasks")}</button>
       {/if}
       <button class="btn close" onclick={() => (selected = null)}>{t("common.close")}</button>
     </div>
@@ -2084,6 +2410,14 @@
     align-items: center;
     gap: 6px;
   }
+  .focusrow.picked > span {
+    font-weight: 600;
+  }
+  .pickbox {
+    width: 16px;
+    text-align: center;
+    color: var(--text-soft);
+  }
   .focusrow > span {
     flex: 1;
     min-width: 0;
@@ -2520,8 +2854,68 @@
     columns: 340px;
     column-gap: 28px;
   }
+  .devring {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    cursor: pointer;
+  }
+  .ctx-hint {
+    margin: 0 0 4px;
+    font-size: 12px;
+  }
+  .ctxlist {
+    list-style: none;
+    margin: 0 0 4px;
+    padding: 0;
+  }
+  .ctxlist li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .ctxpick {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 4px 0;
+  }
+  .ctxpick select {
+    max-width: 100%;
+  }
+  .ctxname {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .catgroup {
     break-inside: avoid;
+    border-radius: 6px;
+  }
+  .catgroup.drop {
+    outline: 2px dashed var(--accent, #4f7cff);
+    outline-offset: 2px;
+  }
+  /* By day: today, tomorrow and later one below the other, split by a rule. */
+  .tasklist.fill .cats.days {
+    columns: auto;
+  }
+  .dayrule {
+    border: 0;
+    border-top: 1px solid var(--line);
+    margin: 12px 0 4px;
+  }
+  .empty-day {
+    margin: 2px 0 4px;
+    font-size: 12px;
+  }
+  .listmode {
+    display: flex;
+    gap: 4px;
+    margin: 2px 0 6px;
   }
   .panel-head {
     display: flex;

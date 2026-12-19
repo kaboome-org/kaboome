@@ -545,7 +545,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Dieser Kalender ist schon als {account} verbunden",
     ),
     // App commands
-    ("app.busySync", "Sync is running", "Sync läuft gerade"),
+    ("app.busy", "Busy for a moment, please try again", "Kurz beschäftigt, bitte gleich nochmal"),
     ("app.syncAlreadyRunning", "Sync is already running", "Sync läuft bereits"),
     ("app.internal", "internal error, please restart the app", "interner Fehler, bitte App neu starten"),
     ("app.noFolder", "No Kaboome folder open", "Kein Kaboome-Ordner geöffnet"),
@@ -562,6 +562,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("app.badRule", "unknown rule {rule}", "unbekannte Regel {rule}"),
     ("app.stateRepeatEnd", "A repeating state needs an end for its first time", "Ein wiederholter Zustand braucht ein Ende für das erste Mal"),
     ("app.freeWindowTitle", "Free time has begun", "Freie Zeit hat begonnen"),
+    (
+        "app.overrunBody",
+        "The {mins} min you estimated are up – done, or do you need more time?",
+        "Deine geschätzten {mins} min sind um – fertig, oder brauchst du noch etwas?",
+    ),
     (
         "app.freeWindowBody",
         "Choose a task and start it – or enter free time if you want a break.",

@@ -475,6 +475,8 @@ impl Syncer<'_> {
         ev: &RemoteEvent,
         report: &mut Report,
     ) -> Result<()> {
+        // Local edits may arrive meanwhile on another connection (the app's).
+        let _gate = self.vault.exclusive();
         let base = self.row(uid)?.and_then(|r| r.base);
         let local = self.vault.item_with_clock(uid)?;
         let Some((r, rh)) = remote else {
@@ -941,6 +943,7 @@ impl Syncer<'_> {
         for info in theirs.0.values() {
             self.vault.observe(&info.hlc)?;
         }
+        let _gate = self.vault.exclusive();
         let mut mine = self.vault.account_list()?;
         mine.merge(&theirs);
         self.vault.save_account_list(&mine)?;

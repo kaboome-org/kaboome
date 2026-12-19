@@ -169,6 +169,7 @@ fn task(uid: &str) -> Item {
         encrypt: true,
         rrule: None,
         done_at: vec![],
+        moved: vec![],
         ticks: vec![],
     })
 }

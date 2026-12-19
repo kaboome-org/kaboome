@@ -117,13 +117,22 @@ fn describe(r: &Reminder) -> String {
 /// The occurrence of a recurring task the app works with now: the one whose
 /// window is open, else the next one, else the last one.
 pub fn current_occurrence(t: &Task, tz: &TimeZone, now: Timestamp) -> Option<Timestamp> {
-    let windows = t.windows(tz, now - SignedDuration::from_hours(24 * 8), now + SignedDuration::from_hours(24 * 400));
+    let windows =
+        t.planned_windows(tz, now - SignedDuration::from_hours(24 * 8), now + SignedDuration::from_hours(24 * 400));
     windows
         .iter()
-        .find(|(s, e)| *s <= now && now < *e)
-        .or_else(|| windows.iter().find(|(s, _)| *s > now))
-        .or_else(|| windows.iter().rev().find(|(_, e)| *e <= now))
-        .map(|(s, _)| *s)
+        .find(|(_, s, e)| *s <= now && now < *e)
+        .or_else(|| windows.iter().find(|(_, s, _)| *s > now))
+        .or_else(|| windows.iter().rev().find(|(_, _, e)| *e <= now))
+        .map(|(k, _, _)| *k)
+}
+
+/// The first occurrence after `now` that is not checked off yet.
+pub fn next_open_occurrence(t: &Task, tz: &TimeZone, now: Timestamp) -> Option<Timestamp> {
+    t.planned_windows(tz, now, now + SignedDuration::from_hours(24 * 400))
+        .into_iter()
+        .find(|(k, s, _)| *s > now && t.done_at.binary_search(k).is_err())
+        .map(|(k, _, _)| k)
 }
 
 pub fn occurrence_uid(series: &str, start: Timestamp) -> String {
@@ -211,6 +220,25 @@ pub struct Alarms {
     pub reminders: Vec<AlertDto>,
     /// Start and end of the free window that has begun, if one has.
     pub free_window: Option<(String, String)>,
+    /// The running task, past its estimate and still not done.
+    pub overrun: Option<OverrunDto>,
+}
+
+/// A running task past its estimate. Stays the same from round to round (no
+/// minutes counting up), so it only rings anew when something changes.
+#[derive(Serialize, Clone, PartialEq)]
+pub struct OverrunDto {
+    pub task_uid: String,
+    pub task: String,
+    pub estimate_min: i64,
+    /// When the estimate ran out.
+    pub since: String,
+}
+
+impl Alarms {
+    fn any(&self) -> bool {
+        !self.reminders.is_empty() || self.free_window.is_some() || self.overrun.is_some()
+    }
 }
 
 #[derive(Serialize, Clone, PartialEq)]
@@ -222,7 +250,15 @@ pub struct AlertDto {
     pub at: String,
 }
 
-fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<Alarms> {
+/// The alarm across rounds: what rings, what waits, native reminders that came.
+static BELL: Mutex<reminders::Bell> = Mutex::new(reminders::Bell::new());
+
+fn bell() -> std::sync::MutexGuard<'static, reminders::Bell> {
+    BELL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What alerts at `now`, and when a reminder was last acknowledged (on any device).
+fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option<Timestamp>)> {
     let snap = v.snapshot_shared().map_err(err)?;
     let tz = v.tz().clone();
     let busy = BusySources::collect(
@@ -232,35 +268,83 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<Alarms> {
         now + SignedDuration::from_hours(24),
     )
     .for_scheduler();
-    let reminders = reminders::pending(snap.values(), &tz, &busy, after, now)
+    let reminders = bell()
+        .reminders(snap.values(), &tz, &busy, after, now)
         .into_iter()
         .map(|a| AlertDto { text: a.text_at(now), task_uid: a.task_uid, task: a.task, key: a.key, at: a.at.to_string() })
         .collect();
+    let overrun = v.overrun(now).map_err(err)?.map(|o| OverrunDto {
+        task_uid: o.task_uid,
+        task: o.task,
+        estimate_min: o.estimate.as_mins(),
+        since: o.since.to_string(),
+    });
+    // Something runs: no free window then anyway.
     let free_window = v.free_window(now).map_err(err)?.map(|(s, e)| (s.to_string(), e.to_string()));
-    Ok(Alarms { reminders, free_window })
+    Ok((Alarms { reminders, free_window, overrun }, reminders::last_ack(snap.values())))
 }
 
 /// What is alerting now, for the banner in the app.
 #[tauri::command(async)]
 pub fn alarms(state: State<AppState>) -> Res<Alarms> {
     let now = Timestamp::now();
-    with_vault_wait(&state, |v| alarms_of(v, now - SignedDuration::from_mins(1), now))
+    with_vault_wait(&state, |v| alarms_of(v, now - SignedDuration::from_mins(1), now).map(|a| a.0))
 }
 
 /// Acknowledges a reminder: it stops alerting here and, after the next sync,
 /// on the other devices.
 #[tauri::command(async)]
 pub fn ack_reminder(state: State<AppState>, uid: String, key: String) -> Res<()> {
-    with_vault_wait(&state, |v| v.ack_reminder(&uid, &key, Timestamp::now()).map_err(err))
+    let now = Timestamp::now();
+    with_vault_wait(&state, |v| v.ack_reminder(&uid, &key, now).map_err(err))?;
+    bell().ack(&uid, &key, now);
+    Ok(())
 }
 
-/// How often a notification is repeated while nothing is done about it.
-const REPEAT: SignedDuration = SignedDuration::from_mins(2);
+/// "I need N more minutes" on a task past its estimate.
+#[tauri::command(async)]
+pub fn extend_overrun(state: State<AppState>, uid: String, minutes: i64) -> Res<()> {
+    with_vault_wait(&state, |v| {
+        v.extend_overrun(&uid, SignedDuration::from_mins(minutes.max(1)), Timestamp::now()).map_err(err)
+    })?;
+    bell().answered(Timestamp::now());
+    Ok(())
+}
 
-/// Every half minute: reminders and free windows. They keep alerting (a
-/// notification every two minutes, and the banner in the app) until the
-/// reminder is acknowledged or a task is started. Skips a round while the
-/// folder is busy (sync) and catches up in the next one.
+/// Quiet about the running task's overrun until it stops.
+#[tauri::command(async)]
+pub fn mute_overrun(state: State<AppState>) -> Res<()> {
+    with_vault_wait(&state, |v| v.mute_overrun().map_err(err))?;
+    bell().answered(Timestamp::now());
+    Ok(())
+}
+
+/// Whether this device rings for reminders (setting per device, default yes).
+/// With several devices at hand, one can ring and the others stay quiet; the
+/// banner in the app shows on all of them.
+pub fn device_rings(v: &Vault) -> bool {
+    v.meta("device.alerts").ok().flatten().as_deref() != Some(b"quiet")
+}
+
+#[tauri::command(async)]
+pub fn device_alerts(state: State<AppState>) -> Res<bool> {
+    with_vault_wait(&state, |v| Ok(device_rings(v)))
+}
+
+#[tauri::command(async)]
+pub fn set_device_alerts(state: State<AppState>, ring: bool) -> Res<()> {
+    with_vault_wait(&state, |v| v.set_meta("device.alerts", if ring { b"ring" } else { b"quiet" }).map_err(err))
+}
+
+/// How often the notifications are shown again (and the window comes to the
+/// front, a silenced phone rings again) while nothing is done about them.
+const REPEAT: SignedDuration = reminders::COOLDOWN;
+
+/// Every half minute: reminders and free windows. Once the alarm rings it keeps
+/// ringing (the sound, the banner in the app, the notifications again every
+/// five minutes) until every reminder is acknowledged, a task is started… After
+/// an answer nothing new rings for five minutes (`reminders::Bell`). Skips a
+/// round while the folder is busy (sync) and catches up in the next one.
 pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) {
     std::thread::spawn(move || {
         let mut last = Timestamp::now() - SignedDuration::from_mins(1);
@@ -269,6 +353,7 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
         let mut shown: Option<Timestamp> = None;
         let mut widget: Option<String> = None;
         let mut tick: u32 = 0;
+        let mut checked = Timestamp::now();
         loop {
             if tick > 0 {
                 std::thread::sleep(Duration::from_secs(5));
@@ -284,11 +369,15 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
                 write_widget(&app, v, &mut widget);
                 let _ = app.emit("changed", ());
             }
-            if tick % 6 != 1 {
+            // By the clock, not by rounds: on a sleeping phone the loop only runs
+            // in the short moments KaboomeService wakes it.
+            let now = Timestamp::now();
+            if tick > 1 && now.duration_since(checked) < SignedDuration::from_secs(25) {
                 continue;
             }
-            let now = Timestamp::now();
-            let current = {
+            checked = now;
+            let loud: bool;
+            let (current, last_ack) = {
                 let Ok(guard) = vault.try_lock() else { continue };
                 let Some(v) = guard.as_ref() else {
                     last = now;
@@ -297,40 +386,127 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
                 if cfg!(mobile) {
                     write_widget(&app, v, &mut widget);
                 }
+                loud = device_rings(v);
                 match alarms_of(v, last, now) {
                     Ok(a) => a,
                     Err(_) => continue,
                 }
             };
             last = now;
-            let repeat = shown.is_none_or(|t| now.duration_since(t) >= REPEAT);
-            let new = current != state;
-            if (new || repeat) && (!current.reminders.is_empty() || current.free_window.is_some()) {
-                notify(&app, &current);
-                shown = Some(now);
-            }
-            if new {
-                let _ = app.emit("alarms", &current);
-                if current.reminders.is_empty() && current.free_window.is_none() {
+            let changed = current != state;
+            // A device set to quiet only shows the banner.
+            let ring = bell().ring(current.any() && loud, last_ack, now);
+            match ring {
+                reminders::Ring::Ring { new } => {
+                    let repeat = shown.is_none_or(|t| now.duration_since(t) >= REPEAT);
+                    if new || changed || repeat {
+                        notify(&app, &current);
+                        shown = Some(now);
+                    }
+                }
+                reminders::Ring::Quiet | reminders::Ring::Wait(_) => {
+                    if shown.is_some() || (changed && !current.any()) {
+                        quiet(&app);
+                    }
                     shown = None;
                 }
+            }
+            if changed {
+                let _ = app.emit("alarms", &current);
                 state = current;
             }
         }
     });
 }
 
+/// Loud like a call: on a phone a full-screen alarm that rings until it is
+/// answered (`KaboomeService.kt` reads `alarm.json`); on a computer the window
+/// comes to the front, the Dock icon bounces and the app rings (`ring` event).
+/// Plus the notifications, which stay in the list.
 fn notify(app: &tauri::AppHandle, alarms: &Alarms) {
     let mut tasks: Vec<&str> = alarms.reminders.iter().map(|a| a.task_uid.as_str()).collect();
     tasks.dedup();
+    let mut lines: Vec<(String, String)> = Vec::new();
     for uid in tasks {
         let mine: Vec<&AlertDto> = alarms.reminders.iter().filter(|a| a.task_uid == uid).collect();
         let body: Vec<String> = mine.iter().map(|a| a.text.clone()).collect();
-        let _ = app.notification().builder().title(&mine[0].task).body(body.join("\n")).show();
+        if !cfg!(mobile) {
+            let _ = app.notification().builder().title(&mine[0].task).body(body.join("\n")).show();
+        }
+        lines.push((mine[0].task.clone(), body.join(" · ")));
+    }
+    if let Some(o) = &alarms.overrun {
+        let body = t!("app.overrunBody", mins = o.estimate_min);
+        if !cfg!(mobile) {
+            let _ = app.notification().builder().title(&o.task).body(&body).show();
+        }
+        lines.insert(0, (o.task.clone(), body));
     }
     if alarms.free_window.is_some() {
-        let _ = app.notification().builder().title(t!("app.freeWindowTitle")).body(t!("app.freeWindowBody")).show();
+        if !cfg!(mobile) {
+            let _ = app.notification().builder().title(t!("app.freeWindowTitle")).body(t!("app.freeWindowBody")).show();
+        }
+        lines.push((t!("app.freeWindowTitle"), t!("app.freeWindowBody")));
     }
+    ring(app, alarms, &lines);
+}
+
+static RINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the phone's alarm screen shows and acknowledges (`alarm.json`).
+#[derive(Serialize)]
+struct Ring<'a> {
+    /// Counts up with every round that should ring.
+    ring: u64,
+    title: String,
+    lines: Vec<(String, String)>,
+    /// The reminders "done" acknowledges: (task or occurrence uid, key).
+    acks: Vec<(&'a str, &'a str)>,
+    /// The task past its estimate: the alarm screen offers more time first.
+    overrun: Option<&'a OverrunDto>,
+}
+
+fn ring(app: &tauri::AppHandle, alarms: &Alarms, lines: &[(String, String)]) {
+    let n = RINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if cfg!(mobile) {
+        use tauri::Manager;
+        let Ok(dir) = app.path().app_data_dir() else { return };
+        let data = Ring {
+            ring: n,
+            title: lines.first().map(|l| l.0.clone()).unwrap_or_default(),
+            lines: lines.to_vec(),
+            acks: alarms.reminders.iter().map(|a| (a.task_uid.as_str(), a.key.as_str())).collect(),
+            overrun: alarms.overrun.as_ref(),
+        };
+        let Ok(json) = serde_json::to_string(&data) else { return };
+        let tmp = dir.join(".alarm.json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, dir.join("alarm.json"));
+        }
+        return;
+    }
+    #[cfg(desktop)]
+    {
+        use tauri::Manager;
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+            let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+        }
+    }
+    let _ = app.emit("ring", n);
+}
+
+/// Nothing alerts any more: the phone's alarm stops ringing.
+fn quiet(app: &tauri::AppHandle) {
+    if cfg!(mobile) {
+        use tauri::Manager;
+        if let Ok(dir) = app.path().app_data_dir() {
+            let _ = std::fs::remove_file(dir.join("alarm.json"));
+        }
+    }
+    let _ = app.emit("ring", 0u64);
 }
 
 /// The agenda for the Android home screen widget: the running task with its
@@ -536,7 +712,8 @@ fn widget_tasks(
         .filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None })
         .filter(|t| !t.done && t.rrule.is_none())
         .collect();
-    open.sort_by(|a, b| (a.priority == 0, a.priority, a.due, &a.summary).cmp(&(b.priority == 0, b.priority, b.due, &b.summary)));
+    // Like the task list in the app: without priority like a medium one.
+    open.sort_by(|a, b| (a.effective_priority(), a.due, &a.summary).cmp(&(b.effective_priority(), b.due, &b.summary)));
     let row = |t: &kaboome_core::model::Task| WidgetRow {
         kind: "item",
         text: t.summary.clone(),
@@ -625,15 +802,36 @@ pub fn apply_widget_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
     let text = std::fs::read_to_string(&taken).unwrap_or_default();
     let _ = std::fs::remove_file(&taken);
     let mut any = false;
+    let _gate = v.exclusive();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(a) = serde_json::from_str::<QueuedAction>(line) else { continue };
         let at =
             Timestamp::from_millisecond(a.at).ok().filter(|t| *t <= Timestamp::now()).unwrap_or_else(Timestamp::now);
         let r = match a.action.op.as_str() {
             // The refresh button: a whole sync (Google/Outlook), like the app's Sync.
-            "sync" => kaboome_google::device::sync(v, Timestamp::now())
-                .map(drop)
-                .map_err(|e| kaboome_core::vault::VaultError::Invalid(e.to_string())),
+            // Aside, on the sync's own connection: the folder stays free.
+            "sync" => {
+                crate::autosync::request();
+                Ok(())
+            }
+            // "Done" on the phone's alarm screen.
+            "ack" => match &a.action.key {
+                Some(key) => {
+                    let now = Timestamp::now();
+                    bell().ack(&a.action.uid, key, now);
+                    v.ack_reminder(&a.action.uid, key, now)
+                }
+                None => continue,
+            },
+            // The alarm screen of a task past its estimate: more time, or quiet.
+            "extend" => {
+                bell().answered(Timestamp::now());
+                v.extend_overrun(&a.action.uid, SignedDuration::from_mins(a.delta.max(1) as i64), at)
+            }
+            "mute" => {
+                bell().answered(Timestamp::now());
+                v.mute_overrun()
+            }
             "task" if a.done => v.finish_task(&a.action.uid, None, at).map(drop),
             "task" => v.set_task_done(&a.action.uid, false).and_then(|_| v.replan(at).map(drop)),
             "event" => match a.action.start.as_deref().and_then(|s| s.parse::<Timestamp>().ok()) {
@@ -652,4 +850,294 @@ pub fn apply_widget_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
         }
     }
     any
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaboome_core::model::{Account, Event, Origin, Transp};
+
+    /// A vault in a temporary folder, removed afterwards.
+    struct TempVault(std::path::PathBuf, Vault);
+
+    impl TempVault {
+        fn new() -> Self {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "kaboome-test-habits-{}-{n}-{}",
+                std::process::id(),
+                Timestamp::now().as_nanosecond()
+            ));
+            let v = Vault::init(&dir).unwrap();
+            TempVault(dir, v)
+        }
+    }
+
+    impl Drop for TempVault {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tz() -> TimeZone {
+        TimeZone::get("Europe/Berlin").unwrap()
+    }
+
+    fn ts(s: &str) -> Timestamp {
+        format!("{s}+01:00").parse().unwrap()
+    }
+
+    fn task(uid: &str, notes: &str) -> Task {
+        Task {
+            uid: uid.into(),
+            account: Account::PRIVATE,
+            summary: "Health".into(),
+            description: notes.into(),
+            priority: 0,
+            duration: SignedDuration::from_mins(20),
+            day: None,
+            block: None,
+            category: String::new(),
+            by: None,
+            earliest: None,
+            due: None,
+            done: false,
+            encrypt: true,
+            rrule: None,
+            done_at: vec![],
+            moved: vec![],
+            ticks: vec![],
+        }
+    }
+
+    fn daily(uid: &str, notes: &str) -> Task {
+        Task {
+            earliest: Some(ts("2026-12-02T06:00:00")),
+            due: Some(ts("2026-12-02T21:00:00")),
+            rrule: Some("FREQ=DAILY".into()),
+            ..task(uid, notes)
+        }
+    }
+
+    fn event(uid: &str, origin: Origin, start: Timestamp) -> Event {
+        Event {
+            uid: uid.into(),
+            account: Account::PRIVATE,
+            origin,
+            summary: "Dentist".into(),
+            location: String::new(),
+            description: String::new(),
+            start,
+            end: start + SignedDuration::from_hours(1),
+            all_day: false,
+            rrule: None,
+            exdates: vec![],
+            transp: Transp::Busy,
+            encrypt: true,
+            organizer: None,
+            attendees: vec![],
+            conference: None,
+            link: None,
+            editable: true,
+            invited: false,
+            done: vec![],
+            ticks: vec![],
+        }
+    }
+
+    #[test]
+    fn checklist_lines_show_their_state_and_reminders_in_words() {
+        let mut t = task("t", "- [ ] Pills ⏰18:00\n- [0/8] Water ⏰90m\n- [0/2h] Copy-editing\n  - [x] Done already");
+        let water = checklist::parse(&t.description).unwrap()[1].key.clone();
+        for at in ["2026-12-02T08:00:00", "2026-12-02T09:00:00", "2026-12-02T10:00:00"] {
+            t.ticks.push(checklist::Tick { at: ts(at), occurrence: None, key: water.clone(), op: Op::Add(1) });
+        }
+        let c = checklist_of(&t, None);
+        assert_eq!(c.error, None);
+        let got: Vec<_> = c.lines.iter().map(|l| (l.label.as_str(), l.kind, l.done, l.count, l.target, l.indent)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("Pills", "check", false, 0, 1, 0),
+                ("Water", "count", false, 3, 8, 0),
+                ("Copy-editing", "time", false, 0, 1, 0),
+                ("Done already", "check", true, 1, 1, 2),
+            ]
+        );
+        assert_eq!(c.lines[0].reminders, vec!["⏰ 18:00"]);
+        assert_eq!(c.lines[1].reminders, vec!["⏰ every 1 h 30 min without a check"]);
+        assert_eq!((c.lines[2].estimate_min, c.lines[2].remaining_min), (120, 120));
+        assert_eq!(c.remaining_min, 120, "only open time lines count");
+    }
+
+    #[test]
+    fn reminders_are_described_like_the_chips_in_the_app() {
+        let d = |notes: &str| checklist::parse(notes).unwrap()[0].reminders.iter().map(describe).collect::<Vec<_>>();
+        assert_eq!(d("- [ ] A ⏰20:00/30m"), vec!["⏰ from 20:00, every 30 min"]);
+        assert_eq!(d("- [0/8] A ⏰3@+30m"), vec!["⏰ 3 by 30 min after the day starts"]);
+        assert_eq!(d("- [ ] A ⏰-2dT09:00"), vec!["⏰ 2 d before due, 09:00"]);
+        assert_eq!(d("- [ ] A ⏰-2h"), vec!["⏰ 2 h before due"]);
+        assert_eq!(d("- [ ] A ⏰2027-01-13"), vec!["⏰ 2027-01-13"]);
+        assert_eq!(d("- [ ] A ⏰2027-01-13T09:30"), vec!["⏰ 2027-01-13 09:30"]);
+    }
+
+    #[test]
+    fn broken_notes_of_own_items_are_an_error_but_native_ones_are_read_leniently() {
+        let notes = "- [ ] Pills ⏰nonsense";
+        let c = checklist_of(&task("t", notes), None);
+        assert!(c.error.is_some() && c.lines.is_empty());
+        let mut e = event("e", Origin::Google, ts("2026-12-02T14:00:00"));
+        e.description = format!("{notes}\n- [ ] Insurance card");
+        let c = event_checklist(&e, e.start);
+        assert_eq!(c.error, None);
+        assert!(c.lines.iter().any(|l| l.label == "Insurance card"));
+        e.origin = Origin::Local;
+        assert!(event_checklist(&e, e.start).error.is_some());
+    }
+
+    #[test]
+    fn the_current_occurrence_is_the_open_one_else_the_next_else_the_last() {
+        let tz = tz();
+        let t = daily("h", "");
+        // In the window of Dec 3 (06:00–21:00).
+        assert_eq!(current_occurrence(&t, &tz, ts("2026-12-03T12:00:00")), Some(ts("2026-12-03T06:00:00")));
+        // In the evening: the next morning's.
+        assert_eq!(current_occurrence(&t, &tz, ts("2026-12-03T22:00:00")), Some(ts("2026-12-04T06:00:00")));
+        // A series that ended: its last one.
+        let ended = Task { rrule: Some("FREQ=DAILY;COUNT=2".into()), ..t.clone() };
+        assert_eq!(current_occurrence(&ended, &tz, ts("2026-12-06T12:00:00")), Some(ts("2026-12-03T06:00:00")));
+        // The next open one skips occurrences already checked off.
+        let done = Task { done_at: vec![ts("2026-12-04T06:00:00")], ..t };
+        assert_eq!(next_open_occurrence(&done, &tz, ts("2026-12-03T12:00:00")), Some(ts("2026-12-05T06:00:00")));
+    }
+
+    #[test]
+    fn occurrence_uids_lead_back_to_their_series() {
+        let mut snap = std::collections::BTreeMap::new();
+        snap.insert("h".to_owned(), Item::Task(daily("h", "")));
+        snap.insert("e".to_owned(), Item::Event(event("e", Origin::Local, ts("2026-12-02T14:00:00"))));
+        let start = ts("2026-12-03T06:00:00");
+        let uid = occurrence_uid("h", start);
+        let (t, occ) = stored(&snap, &uid).unwrap();
+        assert_eq!((t.uid.as_str(), occ), ("h", Some(start)));
+        assert_eq!(stored(&snap, "h").map(|(t, o)| (t.uid.clone(), o)), Some(("h".into(), None)));
+        assert!(stored(&snap, "e").is_none(), "events are no tasks");
+        assert!(stored(&snap, "missing").is_none());
+    }
+
+    #[test]
+    fn account_colours_follow_the_rule_of_the_ui() {
+        assert_eq!(account_color("private"), "#039be5");
+        assert_eq!(account_color("work"), "#0b8043");
+        // h = h * 31 + c over the characters (wrapping), slot 2 + h % 6.
+        let slot = |id: &str| 2 + (id.chars().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32)) % 6) as usize;
+        let colors = ["#039be5", "#0b8043", "#f4511e", "#7986cb", "#e67c73", "#616161", "#c0ca33", "#3f51b5"];
+        for id in ["club", "family-calendar-with-a-long-name", "äöü", ""] {
+            assert_eq!(account_color(id), colors[slot(id)], "{id}");
+        }
+    }
+
+    #[test]
+    fn day_labels_name_today_and_tomorrow() {
+        if de() {
+            return; // another test switched the language; the English labels are checked here
+        }
+        let today: jiff::civil::Date = "2026-12-02".parse().unwrap();
+        assert_eq!(day_label(today, today), "Today · Wed Dec 2");
+        assert_eq!(day_label("2026-12-03".parse().unwrap(), today), "Tomorrow · Thu Dec 3");
+        assert_eq!(day_label("2026-12-07".parse().unwrap(), today), "Mon Dec 7");
+    }
+
+    #[test]
+    fn queued_widget_actions_read_with_defaults() {
+        let a: QueuedAction =
+            serde_json::from_str(r#"{"op":"ack","uid":"h~20261202T050000Z","key":"water","at":1764658800000}"#).unwrap();
+        assert_eq!((a.action.op.as_str(), a.action.key.as_deref(), a.done, a.delta), ("ack", Some("water"), false, 0));
+        assert_eq!(a.at, 1764658800000);
+        let a: QueuedAction = serde_json::from_str(r#"{"op":"extend","uid":"t","done":true,"delta":15}"#).unwrap();
+        assert_eq!((a.action.start, a.action.key, a.done, a.delta, a.at), (None, None, true, 15, 0));
+        assert!(serde_json::from_str::<QueuedAction>(r#"{"uid":"t"}"#).is_err(), "an action needs an op");
+    }
+
+    #[test]
+    fn the_alarm_file_has_the_shape_the_phone_reads() {
+        let alarms = Alarms {
+            reminders: vec![AlertDto {
+                task_uid: "h~20261202T050000Z".into(),
+                task: "Health".into(),
+                key: "water".into(),
+                text: "Water: nothing for 1 h 30 min".into(),
+                at: "2026-12-02T07:30:00Z".into(),
+            }],
+            free_window: None,
+            overrun: None,
+        };
+        let ring = Ring {
+            ring: 7,
+            title: "Health".into(),
+            lines: vec![("Health".into(), "Water: nothing for 1 h 30 min".into())],
+            acks: alarms.reminders.iter().map(|a| (a.task_uid.as_str(), a.key.as_str())).collect(),
+            overrun: None,
+        };
+        let json: serde_json::Value = serde_json::to_value(&ring).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "ring": 7,
+                "title": "Health",
+                "lines": [["Health", "Water: nothing for 1 h 30 min"]],
+                "acks": [["h~20261202T050000Z", "water"]],
+                "overrun": null,
+            })
+        );
+        assert!(alarms.any());
+        assert!(!Alarms::default().any());
+    }
+
+    #[test]
+    fn alarms_take_along_what_is_due_within_five_minutes() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let tz = v.tz().clone();
+        // Two lines of a task, three and seven minutes from now.
+        let now = Timestamp::now();
+        let hm = |t: Timestamp| t.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%dT%H:%M").to_string();
+        let soon = now + SignedDuration::from_mins(3);
+        let later = now + SignedDuration::from_mins(7);
+        let notes = format!("- [ ] Pills ⏰{}\n- [ ] Plants ⏰{}", hm(soon), hm(later));
+        v.save_user_item(&Item::Task(task("t", &notes)), false).unwrap();
+        let (alarms, last) = alarms_of(v, now - SignedDuration::from_secs(30), now).unwrap();
+        let texts: Vec<_> = alarms.reminders.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(texts, vec!["Pills is still open"], "{texts:?}");
+        assert_eq!(last, None);
+        // Acknowledged ahead: it does not come back when it is due.
+        let key = alarms.reminders[0].key.clone();
+        v.ack_reminder("t", &key, now).unwrap();
+        let at = soon + SignedDuration::from_secs(30);
+        let (alarms, last) = alarms_of(v, at - SignedDuration::from_secs(30), at).unwrap();
+        assert_eq!(alarms.reminders.iter().map(|a| a.text.as_str()).collect::<Vec<_>>(), vec!["Plants is still open"]);
+        assert!(last.is_some());
+    }
+
+    #[test]
+    fn the_widget_lists_today_and_the_open_tasks() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let now = Timestamp::now();
+        let start = now + SignedDuration::from_hours(1);
+        v.save_user_item(&Item::Event(event("e", Origin::Local, start)), false).unwrap();
+        let mut errand = task("t", "");
+        errand.summary = "Buy milk".into();
+        errand.category = "Errands".into();
+        v.save_user_item(&Item::Task(errand), false).unwrap();
+        let w = widget_data(v, now).unwrap();
+        let dentist = w.rows.iter().find(|r| r.text == "Dentist").expect("the event is listed");
+        assert_eq!(dentist.kind, "item");
+        assert!(dentist.check.as_ref().is_some_and(|c| c.op == "event" && c.uid == "e"), "own events can be checked off");
+        assert!(w.rows.iter().any(|r| r.kind == "day"), "under a day heading");
+        let tasks: Vec<_> = w.tasks.iter().map(|r| (r.kind, r.text.as_str())).collect();
+        assert!(tasks.contains(&("item", "Buy milk")), "{tasks:?}");
+        assert!(tasks.iter().any(|(k, t)| *k == "day" && *t == "Errands"), "grouped by category: {tasks:?}");
+    }
 }

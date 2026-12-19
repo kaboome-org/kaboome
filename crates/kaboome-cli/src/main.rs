@@ -507,7 +507,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
                 println!("── {} ── {} events, {} of them from Kaboome", cal.key(), events.len(), own.len());
                 for e in own {
                     let desc = if e.description.len() > 40 {
-                        format!("{}…", &e.description[..40])
+                        format!("{}…", cut(&e.description, 40))
                     } else {
                         e.description.clone()
                     };
@@ -570,7 +570,7 @@ fn mock(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
                 for e in events {
                     let mut desc = e.description.clone();
                     if desc.len() > 60 {
-                        desc = format!("{}… ({} characters)", &desc[..60], e.description.len());
+                        desc = format!("{}… ({} characters)", cut(&desc, 60), e.description.len());
                     }
                     println!(
                         "  {} → {}  {:<5} {:?}  {}{}",
@@ -727,6 +727,7 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
         encrypt: true,
         rrule: None,
         done_at: vec![],
+        moved: vec![],
         ticks: vec![],
     };
     while let Some(arg) = p.next()? {
@@ -739,7 +740,9 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
             Long("earliest") => t.earliest = Some(parse_time(&p.value()?.string()?, tz)?),
             Long("account") => {
                 let a = p.value()?.string()?;
-                t.account = Account::parse(&a).ok_or_else(|| format!("unknown account {a:?}"))?
+                t.account = Account::parse(&a)
+                    .filter(|id| v.accounts().is_ok_and(|list| list.iter().any(|i| i.id == *id)))
+                    .ok_or_else(|| format!("unknown account {a:?} (see kb account list)"))?
             }
             Long("category") => t.category = p.value()?.string()?.trim().to_owned(),
             Long("day") => t.day = Some(parse_day(&p.value()?.string()?)?),
@@ -756,6 +759,13 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
     v.propose(&item)?;
     println!("Created: data/{}  (pending until you approve it)", item.rel_path());
     Ok(())
+}
+
+/// At most `max` bytes of `s`, cut at a character boundary (never inside an
+/// umlaut, which byte slicing would panic on).
+fn cut(s: &str, max: usize) -> &str {
+    let end = (0..=max.min(s.len())).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+    &s[..end]
 }
 
 fn print_risks(v: &Vault, risks: &[kaboome_core::schedule::Risk]) {
@@ -934,4 +944,189 @@ fn parse_dur(s: &str) -> Res<SignedDuration> {
         return Err(format!("invalid duration {s:?} (e.g. 90m, 2h, 1h30m)").into());
     }
     Ok(SignedDuration::from_mins(mins))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh folder under the system temp dir, removed again on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let mut b = [0u8; 8];
+            kaboome_core::crypto::CryptoProvider::random(&AwsLc, &mut b).unwrap();
+            let p =
+                std::env::temp_dir().join(format!("kaboome-cli-test-{name}-{}", data_encoding::HEXLOWER.encode(&b)));
+            TempDir(p)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn task(summary: &str) -> Task {
+        Task {
+            uid: Vault::new_uid(&AwsLc).unwrap(),
+            account: Account::PRIVATE,
+            summary: summary.into(),
+            description: String::new(),
+            priority: 0,
+            duration: SignedDuration::from_hours(1),
+            earliest: None,
+            due: None,
+            day: None,
+            block: None,
+            category: String::new(),
+            by: None,
+            done: false,
+            encrypt: true,
+            rrule: None,
+            done_at: vec![],
+            moved: vec![],
+            ticks: vec![],
+        }
+    }
+
+    /// A vault in a temp dir with the given tasks approved.
+    fn vault_with(name: &str, tasks: &[Task]) -> (TempDir, Vault) {
+        let dir = TempDir::new(name);
+        let mut v = Vault::init(&dir.0).unwrap();
+        for t in tasks {
+            v.propose(&Item::Task(t.clone())).unwrap();
+        }
+        let keys = resolve_keys(&v, vec![], true).unwrap();
+        v.approve(&keys, false).unwrap();
+        (dir, v)
+    }
+
+    fn parser(args: &[&str]) -> lexopt::Parser {
+        lexopt::Parser::from_args(args.iter().copied())
+    }
+
+    fn berlin() -> jiff::tz::TimeZone {
+        jiff::tz::TimeZone::get("Europe/Berlin").unwrap()
+    }
+
+    #[test]
+    fn durations_take_minutes_hours_or_both() {
+        assert_eq!(parse_dur("90m").unwrap(), SignedDuration::from_mins(90));
+        assert_eq!(parse_dur("2h").unwrap(), SignedDuration::from_hours(2));
+        assert_eq!(parse_dur("1h30m").unwrap(), SignedDuration::from_mins(90));
+        assert_eq!(parse_dur(" 45m ").unwrap(), SignedDuration::from_mins(45), "surrounding spaces are fine");
+        assert_eq!(parse_dur("1h1h").unwrap(), SignedDuration::from_hours(2), "parts add up");
+    }
+
+    #[test]
+    fn durations_without_unit_zero_or_odd_spelling_are_refused() {
+        for bad in ["", "90", "0m", "0h0m", "h", "m30", "1h 30m", "1.5h", "2H", "1d", "-30m", "99999999999999999999m"] {
+            assert!(parse_dur(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn local_times_are_read_in_the_vault_zone_and_utc_times_as_they_are() {
+        let tz = berlin();
+        // Winter: UTC+1, summer: UTC+2.
+        assert_eq!(parse_time("2026-11-05T17:00", &tz).unwrap(), "2026-11-05T16:00:00Z".parse().unwrap());
+        assert_eq!(parse_time("2026-07-01T12:00", &tz).unwrap(), "2026-07-01T10:00:00Z".parse().unwrap());
+        assert_eq!(parse_time("2026-11-05T16:00:00Z", &tz).unwrap(), "2026-11-05T16:00:00Z".parse().unwrap());
+        assert_eq!(parse_time("2026-11-05T17:00:00+01:00", &tz).unwrap(), "2026-11-05T16:00:00Z".parse().unwrap());
+        // A date alone means midnight local time.
+        assert_eq!(parse_time("2026-11-05", &tz).unwrap(), "2026-11-04T23:00:00Z".parse().unwrap());
+    }
+
+    #[test]
+    fn garbage_times_are_refused_with_an_example() {
+        let err = parse_time("tomorrow", &berlin()).unwrap_err().to_string();
+        assert!(err.contains("2026-11-05T17:00"), "{err}");
+        assert!(parse_time("2026-13-01T10:00", &berlin()).is_err());
+    }
+
+    #[test]
+    fn days_take_the_date_part_of_a_time() {
+        let d: jiff::civil::Date = "2026-11-05".parse().unwrap();
+        assert_eq!(parse_day("2026-11-05").unwrap(), d);
+        assert_eq!(parse_day("2026-11-05T17:00").unwrap(), d);
+        for bad in ["", "05.11.2026", "2026-11-5", "2026-02-30", "next week"] {
+            assert!(parse_day(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn approve_and_reject_arguments_collect_ids_and_flags() {
+        let (keys, all, plain) = keys_args(&mut parser(&["a", "b"]), true).unwrap();
+        assert_eq!((keys, all, plain), (vec!["a".to_owned(), "b".to_owned()], false, false));
+        let (keys, all, plain) = keys_args(&mut parser(&["--all", "--allow-plaintext"]), true).unwrap();
+        assert_eq!((keys.len(), all, plain), (0, true, true));
+    }
+
+    #[test]
+    fn reject_does_not_accept_the_plaintext_flag() {
+        assert!(keys_args(&mut parser(&["--allow-plaintext"]), false).is_err());
+        assert!(keys_args(&mut parser(&["--bogus"]), true).is_err());
+    }
+
+    #[test]
+    fn resolving_changes_needs_ids_or_all() {
+        let dir = TempDir::new("resolve");
+        let v = Vault::init(&dir.0).unwrap();
+        assert!(resolve_keys(&v, vec![], false).is_err());
+        assert_eq!(resolve_keys(&v, vec!["x".into()], false).unwrap(), vec!["x".to_owned()]);
+        assert!(resolve_keys(&v, vec![], true).unwrap().is_empty(), "nothing pending");
+
+        let (a, b) = (task("A"), task("B"));
+        v.propose(&Item::Task(a.clone())).unwrap();
+        v.propose(&Item::Task(b.clone())).unwrap();
+        let mut all = resolve_keys(&v, vec![], true).unwrap();
+        all.sort();
+        let mut want = vec![a.uid, b.uid];
+        want.sort();
+        assert_eq!(all, want);
+    }
+
+    #[test]
+    fn tasks_are_found_by_uid_or_a_unique_start_of_the_title() {
+        let taxes = task("Taxes 2026");
+        let tidy = task("Tidy up the cellar");
+        let (_dir, v) = vault_with("find-task", &[taxes.clone(), tidy.clone()]);
+        assert_eq!(find_task(&v, &taxes.uid).unwrap().uid, taxes.uid);
+        assert_eq!(find_task(&v, "tax").unwrap().uid, taxes.uid, "case does not matter");
+        assert_eq!(find_task(&v, "TIDY UP").unwrap().uid, tidy.uid);
+
+        let err = find_task(&v, "t").unwrap_err().to_string();
+        assert!(err.contains("ambiguous") && err.contains("Taxes 2026") && err.contains("Tidy up"), "{err}");
+        let err = find_task(&v, "cellar").unwrap_err().to_string();
+        assert!(err.contains("no open task"), "only the start of the title counts: {err}");
+    }
+
+    #[test]
+    fn done_tasks_are_found_by_uid_only() {
+        let mut done = task("Old chore");
+        done.done = true;
+        let (_dir, v) = vault_with("find-done", &[done.clone()]);
+        assert!(find_task(&v, "old").is_err());
+        assert_eq!(find_task(&v, &done.uid).unwrap().uid, done.uid);
+    }
+
+    #[test]
+    fn pending_tasks_are_not_found_before_approval() {
+        let dir = TempDir::new("find-pending");
+        let v = Vault::init(&dir.0).unwrap();
+        v.propose(&Item::Task(task("Fresh"))).unwrap();
+        assert!(find_task(&v, "fresh").is_err());
+    }
+
+    #[test]
+    fn shortened_text_is_cut_at_a_character_boundary() {
+        assert_eq!(cut("abcdef", 3), "abc");
+        assert_eq!(cut("ab", 10), "ab");
+        assert_eq!(cut("aää", 2), "a", "byte 2 is inside the first ä");
+        assert_eq!(cut("aää", 3), "aä");
+        assert_eq!(cut("", 5), "");
+    }
 }

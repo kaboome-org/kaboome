@@ -11,8 +11,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::ThreadId;
+use std::time::{Duration, SystemTime};
 
 use jiff::SignedDuration;
 use jiff::tz::TimeZone;
@@ -101,6 +102,52 @@ impl Change {
 type DbVersion = (i64, i64);
 type Snapshot = Arc<BTreeMap<String, Item>>;
 
+/// Keeps local read-modify-write steps of several connections to one folder
+/// apart (the app's and the sync's, see `Vault::sibling`). Held only briefly,
+/// never across network calls. Re-entrant: a thread that holds it may take it again.
+#[derive(Default)]
+pub struct Gate {
+    owner: Mutex<Option<(ThreadId, usize)>>,
+    free: Condvar,
+}
+
+/// Held while it lives; see `Vault::exclusive`.
+pub struct GateGuard(Arc<Gate>);
+
+impl Gate {
+    fn enter(self: &Arc<Gate>) -> GateGuard {
+        let me = std::thread::current().id();
+        let mut owner = self.owner.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match &mut *owner {
+                None => {
+                    *owner = Some((me, 1));
+                    break;
+                }
+                Some((t, n)) if *t == me => {
+                    *n += 1;
+                    break;
+                }
+                Some(_) => owner = self.free.wait(owner).unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+        GateGuard(Arc::clone(self))
+    }
+}
+
+impl Drop for GateGuard {
+    fn drop(&mut self) {
+        let mut owner = self.0.owner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, n)) = &mut *owner {
+            *n -= 1;
+            if *n == 0 {
+                *owner = None;
+                self.0.free.notify_one();
+            }
+        }
+    }
+}
+
 pub struct Vault {
     root: PathBuf,
     data: PathBuf,
@@ -113,6 +160,8 @@ pub struct Vault {
     snap_cache: RefCell<Option<(DbVersion, Snapshot)>>,
     /// Parsed `data/` files by path, valid while size and mtime stay the same.
     file_cache: RefCell<HashMap<String, (SystemTime, u64, Item)>>,
+    /// Shared with siblings (other connections to this folder in this process).
+    gate: Arc<Gate>,
 }
 
 impl Vault {
@@ -171,7 +220,35 @@ impl Vault {
             device,
             snap_cache: RefCell::default(),
             file_cache: RefCell::default(),
+            gate: Arc::default(),
         })
+    }
+
+    /// A second connection to the same folder, for work that takes long (a sync
+    /// over the network) while this one stays usable. Both share one `Gate`:
+    /// whoever reads, changes and writes local state holds `exclusive()` meanwhile.
+    pub fn sibling(&self) -> Result<Vault> {
+        let db = open_db(&self.root.join(".kaboome/state.db"))?;
+        let raw: Vec<u8> = db.query_row("SELECT value FROM meta WHERE key = 'settings'", [], |r| r.get(0))?;
+        let settings: Settings =
+            ciborium::from_reader(raw.as_slice()).map_err(|e| VaultError::Invalid(t!("vault.settings", error = e)))?;
+        Ok(Vault {
+            root: self.root.clone(),
+            data: self.data.clone(),
+            db,
+            tz: settings.tz().map_err(VaultError::Invalid)?,
+            settings,
+            device: self.device.clone(),
+            snap_cache: RefCell::default(),
+            file_cache: RefCell::default(),
+            gate: Arc::clone(&self.gate),
+        })
+    }
+
+    /// Waits until no sibling is in the middle of a local change, and keeps them
+    /// out until the guard is dropped. Never hold it across a network call.
+    pub fn exclusive(&self) -> GateGuard {
+        self.gate.enter()
     }
 
     /// App-internal directory (`.kaboome/`), never part of `data/`.
@@ -1049,6 +1126,8 @@ pub(crate) fn upsert(tx: &rusqlite::Transaction, item: &Item, tz: &TimeZone, hlc
 
 fn open_db(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
+    // Another connection (the sync's, see `Vault::sibling`) may be writing a moment.
+    db.busy_timeout(Duration::from_secs(10))?;
     // secure_delete overwrites deleted content instead of leaving it in free pages.
     db.execute_batch(
         "PRAGMA secure_delete = ON;
@@ -1176,8 +1255,49 @@ mod tests {
             encrypt: true,
             rrule: None,
             done_at: vec![],
+            moved: vec![],
             ticks: vec![],
         })
+    }
+
+    #[test]
+    fn sibling_sees_and_makes_changes_of_the_other_connection() {
+        let dir = TempDir::new("sibling");
+        let mut app = Vault::init(&dir.0).unwrap();
+        let mut sync = app.sibling().unwrap();
+        // Cached snapshot first, so a stale cache would show.
+        assert!(sync.snapshot_shared().unwrap().is_empty());
+        app.save_user_item(&task("from-app"), false).unwrap();
+        assert!(sync.snapshot_shared().unwrap().contains_key("from-app"));
+        let mut other = task("from-sync");
+        if let Item::Task(t) = &mut other {
+            t.summary = "Synced".into();
+        }
+        sync.put_synced(&other, &sync.tick().unwrap()).unwrap();
+        assert!(app.snapshot_shared().unwrap().contains_key("from-sync"));
+        assert!(app.review().unwrap().is_empty(), "file and snapshot written together");
+    }
+
+    #[test]
+    fn gate_is_reentrant_and_keeps_siblings_out() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = TempDir::new("gate");
+        let app = Vault::init(&dir.0).unwrap();
+        let sync = app.sibling().unwrap();
+        let outer = app.exclusive();
+        let inner = app.exclusive();
+        drop(inner);
+        let entered = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&entered);
+        let t = std::thread::spawn(move || {
+            let _g = sync.exclusive();
+            flag.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!entered.load(Ordering::SeqCst), "still held after the inner guard went");
+        drop(outer);
+        t.join().unwrap();
+        assert!(entered.load(Ordering::SeqCst));
     }
 
     #[test]

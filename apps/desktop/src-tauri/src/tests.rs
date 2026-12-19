@@ -1,0 +1,985 @@
+//! Tests of the command layer: the pure helpers, and the command bodies on a
+//! vault in a temporary folder. Nothing here touches the user's folder, the
+//! app's config folder or the network.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::json;
+
+use super::*;
+
+/// A folder under the system's temp dir, removed again on drop.
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(crate) fn new(name: &str) -> TempDir {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+        let dir = std::env::temp_dir().join(format!("kaboome-desktop-test-{name}-{}-{n}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A fresh vault in a temp folder. Bind both (`let (_dir, v) = …`): the
+/// folder must outlive the vault.
+pub(crate) fn temp_vault(name: &str) -> (TempDir, Vault) {
+    let dir = TempDir::new(name);
+    let v = Vault::init(&dir.path().join("vault")).unwrap();
+    (dir, v)
+}
+
+fn ts(s: &str) -> Timestamp {
+    s.parse().unwrap()
+}
+
+pub(crate) fn event(uid: &str, title: &str, start: &str, end: &str) -> Event {
+    Event {
+        uid: uid.into(),
+        account: Account::PRIVATE,
+        origin: Origin::Local,
+        summary: title.into(),
+        location: String::new(),
+        description: String::new(),
+        start: ts(start),
+        end: ts(end),
+        all_day: false,
+        rrule: None,
+        exdates: vec![],
+        transp: Transp::Busy,
+        encrypt: true,
+        organizer: None,
+        attendees: vec![],
+        conference: None,
+        link: None,
+        editable: true,
+        invited: false,
+        done: vec![],
+        ticks: vec![],
+    }
+}
+
+fn put(v: &mut Vault, item: Item) {
+    v.save_user_item(&item, true).unwrap();
+}
+
+fn stored(v: &Vault, uid: &str) -> Option<Item> {
+    v.snapshot().unwrap().remove(uid)
+}
+
+fn stored_event(v: &Vault, uid: &str) -> Event {
+    match stored(v, uid) {
+        Some(Item::Event(e)) => e,
+        other => panic!("no event {uid}: {other:?}"),
+    }
+}
+
+fn task_json(title: &str) -> serde_json::Value {
+    json!({
+        "uid": "",
+        "title": title,
+        "notes": "",
+        "account": "private",
+        "priority": 3,
+        "duration_min": 30,
+        "due": null,
+        "earliest": null,
+        "done": false,
+        "encrypt": true,
+    })
+}
+
+fn task_from(value: serde_json::Value) -> Res<Task> {
+    task_from_dto(serde_json::from_value(value).unwrap())
+}
+
+fn event_json(title: &str, start: &str, end: &str) -> serde_json::Value {
+    json!({
+        "uid": "",
+        "title": title,
+        "location": "",
+        "notes": "",
+        "account": "private",
+        "start": start,
+        "end": end,
+        "repeat": "",
+        "busy": true,
+        "encrypt": true,
+    })
+}
+
+/// `save_event` without the app state: the same checks, then the same body.
+fn save_event_in(v: &mut Vault, value: serde_json::Value, only_this: Option<bool>) -> Res<String> {
+    let dto: EventDto = serde_json::from_value(value).unwrap();
+    let (span, occurrence) = check_event(&dto)?;
+    store_event(v, dto, span, occurrence, true, only_this)
+}
+
+fn state_json(title: &str, start: &str, end: Option<&str>) -> serde_json::Value {
+    json!({ "uid": "", "title": title, "notes": "", "start": start, "end": end, "rules": [] })
+}
+
+/// `save_state` without the app state.
+fn save_state_in(v: &mut Vault, value: serde_json::Value) -> Res<String> {
+    let dto: StateDto = serde_json::from_value(value).unwrap();
+    let (start, end, repeat, rules) = check_state(&dto)?;
+    store_state(v, dto, start, end, repeat, rules)
+}
+
+// ---------------------------------------------------------------- links
+
+#[test]
+fn https_and_app_links_may_be_opened() {
+    assert!(link_allowed("https://meet.google.com/abc-defg-hij"));
+    assert!(link_allowed("HTTPS://calendar.google.com/"));
+    assert!(link_allowed("duolingo://lesson"));
+    assert!(link_allowed("ms-teams+x.1://join"));
+}
+
+#[test]
+fn plain_http_local_files_and_scripts_are_refused() {
+    for url in [
+        "http://example.com",
+        "file:///etc/passwd",
+        "javascript://%0Aalert(1)",
+        "JavaScript://%0Aalert(1)",
+        "data://text/html,hi",
+        "vbscript://x",
+        "about://blank",
+        "blob://x",
+        "smb://server/share",
+        "ftp://server",
+        "kaboome://open/x",
+    ] {
+        assert!(!link_allowed(url), "{url}");
+    }
+}
+
+#[test]
+fn malformed_links_are_refused() {
+    for url in [
+        "",
+        "https://",
+        "://host",
+        "javascript:alert(1)",
+        "https://exa mple.com",
+        "https://example.com/\n",
+        "https://example.com/\u{7}",
+        "1abc://x",
+        "ab_c://x",
+        "ü://x",
+    ] {
+        assert!(!link_allowed(url), "{url:?}");
+    }
+}
+
+const REF: &str = "0123456789abcdefghijklmnopqrstuv";
+
+#[test]
+fn deep_links_to_an_item_yield_its_reference() {
+    let url = tauri::Url::parse(&format!("kaboome://open/{REF}")).unwrap();
+    assert_eq!(parse_link(&url).as_deref(), Some(REF));
+}
+
+#[test]
+fn other_deep_links_are_ignored() {
+    for url in [
+        format!("https://open/{REF}"),
+        format!("kaboome://other/{REF}"),
+        format!("kaboome://open/{}", &REF[1..]),
+        format!("kaboome://open/{REF}0"),
+        format!("kaboome://open/{REF}/"),
+        format!("kaboome://open/w{}", &REF[1..]),
+        format!("kaboome://open/A{}", &REF[1..]),
+        format!("kaboome://open/../{}", &REF[3..]),
+    ] {
+        assert_eq!(parse_link(&tauri::Url::parse(&url).unwrap()), None, "{url}");
+    }
+}
+
+fn task(title: &str, notes: &str) -> Shared {
+    Shared { kind: "task", title: title.into(), notes: notes.into(), ..Default::default() }
+}
+
+#[test]
+fn calendar_inserts_become_an_event() {
+    let url = tauri::Url::parse(
+        "kaboome://event?title=ICE%20599&text=Gleis%207&location=Berlin%20Hbf&begin=1797400000000&end=1797410000000&allday=false",
+    )
+    .unwrap();
+    assert_eq!(
+        parse_share(&url),
+        Some(Shared {
+            kind: "event",
+            title: "ICE 599".into(),
+            notes: "Gleis 7".into(),
+            location: "Berlin Hbf".into(),
+            start: Some(1_797_400_000_000),
+            end: Some(1_797_410_000_000),
+            all_day: false,
+        })
+    );
+    // An end before the start is dropped; without title and start there is nothing.
+    let url = tauri::Url::parse("kaboome://event?title=Zug&begin=1000&end=500").unwrap();
+    assert_eq!(parse_share(&url).and_then(|s| s.end), None);
+    assert_eq!(parse_share(&tauri::Url::parse("kaboome://event?title=%20").unwrap()), None);
+}
+
+#[test]
+fn shared_text_becomes_a_task() {
+    let url = tauri::Url::parse("kaboome://share?title=&text=Milch%20kaufen%0Aund%20Brot").unwrap();
+    assert_eq!(
+        parse_share(&url),
+        Some(task("Milch kaufen", "Milch kaufen\nund Brot"))
+    );
+    let url = tauri::Url::parse("kaboome://share?title=Artikel&text=https%3A%2F%2Fexample.org%2Fa").unwrap();
+    assert_eq!(parse_share(&url), Some(task("Artikel", "https://example.org/a")));
+    let url = tauri::Url::parse("kaboome://share?text=%20nur%20eins%20").unwrap();
+    assert_eq!(parse_share(&url), Some(task("nur eins", "")));
+}
+
+#[test]
+fn empty_or_foreign_shares_are_ignored() {
+    for url in ["kaboome://share?title=%20&text=", "kaboome://share", "kaboome://open/x?text=a", "https://share?text=a"] {
+        assert_eq!(parse_share(&tauri::Url::parse(url).unwrap()), None, "{url}");
+    }
+}
+
+#[test]
+fn long_shared_titles_are_cut() {
+    let s = shared_task("", &"ä".repeat(200)).unwrap();
+    assert_eq!(s.title.chars().count(), 121);
+    assert!(s.title.ends_with('…'));
+    assert_eq!(s.notes.chars().count(), 200);
+}
+
+// ---------------------------------------------------------------- small helpers
+
+#[test]
+fn qr_code_is_an_svg_of_the_trimmed_text() {
+    let svg = qr_svg("  ABCD-EFGH  ".into()).unwrap();
+    assert!(svg.contains("<svg"), "{svg}");
+    assert!(svg.contains("#000000") && svg.contains("#ffffff"));
+    assert_eq!(svg, qr_svg("ABCD-EFGH".into()).unwrap(), "surrounding blanks do not change the code");
+}
+
+#[test]
+fn qr_code_for_too_much_text_is_an_error() {
+    assert!(qr_svg("x".repeat(5000)).is_err());
+}
+
+#[test]
+fn providers_are_parsed_by_name() {
+    assert_eq!(provider_of("google").unwrap(), Provider::Google);
+    assert_eq!(provider_of("Outlook").unwrap(), Provider::Outlook);
+    assert_eq!(provider_of("microsoft").unwrap(), Provider::Outlook);
+    assert_eq!(provider_of("yahoo").unwrap_err(), t!("app.unknownProvider"));
+}
+
+#[test]
+fn span_of_an_open_state_ends_where_it_starts_and_tasks_have_none() {
+    let st = kaboome_core::model::State {
+        uid: "s".into(),
+        summary: "Sick".into(),
+        description: String::new(),
+        start: ts("2031-01-01T08:00:00Z"),
+        end: None,
+        rrule: None,
+        rules: vec![],
+    };
+    assert_eq!(span(&Item::State(st)), Some(("2031-01-01T08:00:00Z".into(), "2031-01-01T08:00:00Z".into())));
+    let e = event("e", "x", "2031-01-01T08:00:00Z", "2031-01-01T09:00:00Z");
+    assert_eq!(span(&Item::Event(e)), Some(("2031-01-01T08:00:00Z".into(), "2031-01-01T09:00:00Z".into())));
+    let t = task_from(task_json("Taxes")).unwrap();
+    assert_eq!(span(&Item::Task(t)), None);
+}
+
+#[test]
+fn only_live_accounts_are_accepted() {
+    let (_dir, v) = temp_vault("accounts");
+    assert_eq!(account_of(&v, "private").unwrap(), Account::PRIVATE);
+    assert_eq!(account_of(&v, "nonexistent").unwrap_err(), t!("app.unknownAccount"));
+    assert_eq!(account_of(&v, "").unwrap_err(), t!("app.unknownAccount"));
+    assert_eq!(account_of(&v, "../private").unwrap_err(), t!("app.unknownAccount"));
+}
+
+#[test]
+fn agent_model_falls_back_to_the_default_until_one_is_chosen() {
+    let (_dir, v) = temp_vault("model");
+    assert_eq!(current_model(&v), kaboome_agent::DEFAULT_MODEL);
+    v.set_meta("agent.model", b"qwen3:8b").unwrap();
+    assert_eq!(current_model(&v), "qwen3:8b");
+}
+
+// ---------------------------------------------------------------- tasks
+
+#[test]
+fn task_from_the_dialog_is_trimmed_clamped_and_gets_a_uid() {
+    let mut j = task_json("  Taxes  ");
+    j["priority"] = json!(42);
+    j["category"] = json!("  Admin ");
+    j["due"] = json!("");
+    j["earliest"] = json!("");
+    j["repeat"] = json!("   ");
+    let t = task_from(j).unwrap();
+    assert_eq!(t.summary, "Taxes");
+    assert_eq!(t.category, "Admin");
+    assert_eq!(t.priority, 9);
+    assert_eq!((t.due, t.earliest, t.rrule), (None, None, None), "blank fields mean none");
+    assert!(!t.uid.is_empty());
+    assert_ne!(t.uid, task_from(task_json("Taxes")).unwrap().uid, "every new task gets its own uid");
+}
+
+#[test]
+fn task_without_title_or_duration_is_refused() {
+    assert_eq!(task_from(task_json("   ")).unwrap_err(), t!("app.titleMissing"));
+    let mut j = task_json("Taxes");
+    j["duration_min"] = json!(0);
+    assert_eq!(task_from(j).unwrap_err(), t!("app.checkDuration"));
+    let mut j = task_json("Taxes");
+    j["duration_min"] = json!(-5);
+    assert_eq!(task_from(j).unwrap_err(), t!("app.checkDuration"));
+}
+
+#[test]
+fn task_must_be_startable_before_it_is_due() {
+    let mut j = task_json("Taxes");
+    j["earliest"] = json!("2031-01-02T00:00:00Z");
+    j["due"] = json!("2031-01-02T00:00:00Z");
+    assert_eq!(task_from(j.clone()).unwrap_err(), t!("app.earliestBeforeDue"));
+    j["earliest"] = json!("2031-01-01T00:00:00Z");
+    assert!(task_from(j).is_ok());
+}
+
+#[test]
+fn task_with_unparsable_dates_or_account_is_refused() {
+    let mut j = task_json("Taxes");
+    j["due"] = json!("next tuesday");
+    assert!(task_from(j).is_err());
+    let mut j = task_json("Taxes");
+    j["account"] = json!("not an account!");
+    assert_eq!(task_from(j).unwrap_err(), t!("app.unknownAccount"));
+}
+
+#[test]
+fn saved_task_shows_up_in_the_list() {
+    let (_dir, mut v) = temp_vault("save-task");
+    let uid = store_task(&mut v, task_from(task_json("Taxes")).unwrap(), false).unwrap();
+    let rows = task_rows(&v, Timestamp::now()).unwrap();
+    let row = rows.iter().find(|r| r.uid == uid).expect("listed");
+    assert_eq!(row.title, "Taxes");
+    assert_eq!(row.work_uid, uid, "a plain task is worked on as itself");
+    assert_eq!(row.duration_min, 30);
+    assert!(!row.done && !row.group && !row.taken_by_other);
+}
+
+#[test]
+fn task_in_an_unknown_calendar_is_not_saved() {
+    let (_dir, mut v) = temp_vault("task-account");
+    let mut j = task_json("Taxes");
+    j["account"] = json!("nowhere");
+    let t = task_from(j).unwrap();
+    assert_eq!(store_task(&mut v, t, false).unwrap_err(), t!("app.unknownAccount"));
+    assert!(v.snapshot().unwrap().is_empty());
+}
+
+#[test]
+fn recurring_task_needs_a_valid_rule_and_a_window() {
+    let (_dir, mut v) = temp_vault("task-rrule");
+    let mut j = task_json("Stretch");
+    j["repeat"] = json!("FREQ=DAILY");
+    // No window: the same check as for a file in the folder refuses it.
+    assert!(store_task(&mut v, task_from(j.clone()).unwrap(), false).is_err());
+    j["earliest"] = json!("2031-01-01T07:00:00Z");
+    j["due"] = json!("2031-01-01T09:00:00Z");
+    j["repeat"] = json!("FREQ=SOMETIMES");
+    assert!(store_task(&mut v, task_from(j.clone()).unwrap(), false).is_err());
+    assert!(v.snapshot().unwrap().is_empty());
+    j["repeat"] = json!("FREQ=DAILY");
+    let uid = store_task(&mut v, task_from(j).unwrap(), false).unwrap();
+    assert!(matches!(stored(&v, &uid), Some(Item::Task(t)) if t.rrule.as_deref() == Some("FREQ=DAILY")));
+}
+
+#[test]
+fn editing_a_routine_keeps_what_was_checked_off() {
+    let (_dir, mut v) = temp_vault("task-keep");
+    let mut j = task_json("Stretch");
+    j["earliest"] = json!("2031-01-01T07:00:00Z");
+    j["due"] = json!("2031-01-01T09:00:00Z");
+    j["repeat"] = json!("FREQ=DAILY");
+    let uid = store_task(&mut v, task_from(j.clone()).unwrap(), false).unwrap();
+    let Some(Item::Task(mut t)) = stored(&v, &uid) else { panic!() };
+    t.done_at = vec![ts("2031-01-02T07:00:00Z")];
+    put(&mut v, Item::Task(t));
+
+    // The dialog sends the task without its marks.
+    j["uid"] = json!(uid);
+    j["title"] = json!("Stretch more");
+    store_task(&mut v, task_from(j.clone()).unwrap(), false).unwrap();
+    let Some(Item::Task(t)) = stored(&v, &uid) else { panic!() };
+    assert_eq!(t.summary, "Stretch more");
+    assert_eq!(t.done_at, vec![ts("2031-01-02T07:00:00Z")]);
+
+    // No longer recurring: the occurrence marks go.
+    j["repeat"] = json!("");
+    store_task(&mut v, task_from(j).unwrap(), false).unwrap();
+    let Some(Item::Task(t)) = stored(&v, &uid) else { panic!() };
+    assert!(t.rrule.is_none() && t.done_at.is_empty());
+}
+
+#[test]
+fn task_list_puts_open_tasks_first_then_by_priority_and_due_date() {
+    let (_dir, mut v) = temp_vault("task-order");
+    let mk = |v: &mut Vault, title: &str, prio: u8, due: Option<&str>, done: bool| {
+        let mut j = task_json(title);
+        j["priority"] = json!(prio);
+        j["due"] = json!(due);
+        j["done"] = json!(done);
+        store_task(v, task_from(j).unwrap(), false).unwrap();
+    };
+    mk(&mut v, "done", 1, None, true);
+    mk(&mut v, "low", 7, None, false);
+    mk(&mut v, "urgent later", 1, Some("2031-03-01T00:00:00Z"), false);
+    mk(&mut v, "urgent soon", 1, Some("2031-02-01T00:00:00Z"), false);
+    mk(&mut v, "urgent undated", 1, None, false);
+    let titles: Vec<String> = task_rows(&v, Timestamp::now()).unwrap().into_iter().map(|r| r.title).collect();
+    assert_eq!(titles, ["urgent soon", "urgent later", "urgent undated", "low", "done"]);
+}
+
+/// A task without priority (0) is listed like a medium one, as the core plans
+/// it (`Task::effective_priority`), not with the most urgent ones.
+#[test]
+fn task_without_priority_is_listed_after_urgent_ones() {
+    let (_dir, mut v) = temp_vault("task-noprio");
+    for (title, prio) in [("none", 0u8), ("urgent", 1), ("low", 9)] {
+        let mut j = task_json(title);
+        j["priority"] = json!(prio);
+        store_task(&mut v, task_from(j).unwrap(), false).unwrap();
+    }
+    let titles: Vec<String> = task_rows(&v, Timestamp::now()).unwrap().into_iter().map(|r| r.title).collect();
+    assert_eq!(titles, ["urgent", "none", "low"]);
+}
+
+#[test]
+fn deserialized_task_ignores_read_only_fields_from_the_ui() {
+    let mut j = task_json("Taxes");
+    j["notice"] = json!("overdue");
+    j["moved"] = json!(true);
+    j["window"] = json!(["a", "b"]);
+    let dto: TaskDto = serde_json::from_value(j).unwrap();
+    assert!(dto.notice.is_none() && !dto.moved && dto.window.is_none());
+}
+
+// ---------------------------------------------------------------- calendar
+
+#[test]
+fn calendar_lists_each_occurrence_of_a_series_and_marks_it_not_draggable() {
+    let (_dir, mut v) = temp_vault("cal-series");
+    let mut e = event("yoga", "Yoga", "2031-01-06T17:00:00Z", "2031-01-06T18:00:00Z");
+    e.rrule = Some("FREQ=DAILY".into());
+    put(&mut v, Item::Event(e));
+    put(&mut v, Item::Event(event("one", "Dentist", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z")));
+    put(&mut v, Item::Event(event("later", "Later", "2031-02-07T09:00:00Z", "2031-02-07T10:00:00Z")));
+
+    let items =
+        calendar_items(&v, ts("2031-01-06T00:00:00Z"), ts("2031-01-09T00:00:00Z"), ts("2031-01-01T00:00:00Z")).unwrap();
+    let events: Vec<&CalItem> = items.iter().filter(|i| i.kind == "event").collect();
+    let yoga: Vec<&str> = events.iter().filter(|i| i.uid == "yoga").map(|i| i.start.as_str()).collect();
+    assert_eq!(yoga, ["2031-01-06T17:00:00Z", "2031-01-07T17:00:00Z", "2031-01-08T17:00:00Z"]);
+    assert!(events.iter().filter(|i| i.uid == "yoga").all(|i| i.recurring && !i.editable));
+    let one = events.iter().find(|i| i.uid == "one").unwrap();
+    assert!(!one.recurring && one.editable && one.busy && one.origin == "local");
+    assert!(!events.iter().any(|i| i.uid == "later"), "outside the range");
+}
+
+#[test]
+fn calendar_shows_states_long_or_open_ones_in_the_all_day_row() {
+    let (_dir, mut v) = temp_vault("cal-states");
+    let (from, to) = (ts("2031-01-06T00:00:00Z"), ts("2031-01-13T00:00:00Z"));
+    save_state_in(&mut v, state_json("Sick", "2031-01-07T08:00:00Z", None)).unwrap();
+    save_state_in(&mut v, state_json("Club", "2031-01-08T18:00:00Z", Some("2031-01-08T20:00:00Z"))).unwrap();
+    save_state_in(&mut v, state_json("Away", "2031-01-09T00:00:00Z", Some("2031-01-10T00:00:00Z"))).unwrap();
+    let items = calendar_items(&v, from, to, ts("2031-01-01T00:00:00Z")).unwrap();
+    let get = |title: &str| items.iter().find(|i| i.title == title && i.kind == "state").expect(title);
+    let sick = get("Sick");
+    assert!(sick.all_day && sick.end == to.to_string(), "open: shown up to the end of the range");
+    assert_eq!(sick.account, "states");
+    assert!(!get("Club").all_day);
+    assert!(get("Away").all_day);
+    assert!(items.iter().filter(|i| i.kind == "state").all(|i| !i.editable && !i.busy));
+}
+
+#[test]
+fn calendar_shows_focus_blocks_and_missed_ones() {
+    let (_dir, mut v) = temp_vault("cal-blocks");
+    let block = |uid: &str, start: &str, end: &str| Block {
+        uid: uid.into(),
+        task_uid: None,
+        account: Account::PRIVATE,
+        summary: "whatever".into(),
+        start: ts(start),
+        end: ts(end),
+        transp: Transp::Busy,
+        pinned: true,
+        status: BlockStatus::Planned,
+    };
+    put(&mut v, Item::Block(block("b1", "2031-01-06T08:00:00Z", "2031-01-06T09:00:00Z")));
+    put(&mut v, Item::Block(block("b2", "2031-01-06T10:00:00Z", "2031-01-06T11:00:00Z")));
+    let now = ts("2031-01-06T09:30:00Z");
+    let items = calendar_items(&v, ts("2031-01-06T00:00:00Z"), ts("2031-01-07T00:00:00Z"), now).unwrap();
+    let get = |uid: &str| items.iter().find(|i| i.uid == uid).expect(uid);
+    assert_eq!(get("b1").status, "missed");
+    assert_eq!(get("b2").status, "planned");
+    assert_eq!(get("b2").title, t!("app.focus"), "focus time is not named after any task");
+    assert!(get("b2").pinned && get("b2").editable);
+}
+
+// ---------------------------------------------------------------- search
+
+#[test]
+fn search_needs_every_word_in_title_place_or_notes() {
+    let (_dir, mut v) = temp_vault("search-words");
+    let mut e = event("e1", "Team Meeting", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    e.location = "Room 4.12".into();
+    e.description = "Bring the Budget".into();
+    put(&mut v, Item::Event(e));
+    put(&mut v, Item::Event(event("e2", "Team lunch", "2031-01-07T12:00:00Z", "2031-01-07T13:00:00Z")));
+    let now = ts("2031-01-01T00:00:00Z");
+    let find = |q: &str| -> Vec<String> {
+        let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+        find_events(&v, &words, now).unwrap().into_iter().map(|h| h.uid).collect()
+    };
+    assert_eq!(find("team"), ["e1", "e2"]);
+    assert_eq!(find("TEAM budget"), ["e1"]);
+    assert_eq!(find("4.12 meeting"), ["e1"]);
+    assert!(find("team dinner").is_empty());
+}
+
+#[test]
+fn search_lists_upcoming_events_first_then_the_past_newest_first() {
+    let (_dir, mut v) = temp_vault("search-order");
+    for (uid, s, e) in [
+        ("past-old", "2030-06-01T09:00:00Z", "2030-06-01T10:00:00Z"),
+        ("future-far", "2031-06-01T09:00:00Z", "2031-06-01T10:00:00Z"),
+        ("past-recent", "2030-12-01T09:00:00Z", "2030-12-01T10:00:00Z"),
+        ("future-near", "2031-01-05T09:00:00Z", "2031-01-05T10:00:00Z"),
+    ] {
+        put(&mut v, Item::Event(event(uid, "Review", s, e)));
+    }
+    let hits = find_events(&v, &["review".into()], ts("2031-01-01T00:00:00Z")).unwrap();
+    let uids: Vec<&str> = hits.iter().map(|h| h.uid.as_str()).collect();
+    assert_eq!(uids, ["future-near", "future-far", "past-recent", "past-old"]);
+}
+
+#[test]
+fn search_finds_a_series_at_its_next_occurrence() {
+    let (_dir, mut v) = temp_vault("search-series");
+    let mut e = event("weekly", "Standup", "2030-01-07T09:00:00Z", "2030-01-07T09:15:00Z");
+    e.rrule = Some("FREQ=WEEKLY".into());
+    put(&mut v, Item::Event(e));
+    let hits = find_events(&v, &["standup".into()], ts("2031-01-01T00:00:00Z")).unwrap();
+    assert_eq!(hits.len(), 1, "a series is one hit");
+    assert!(hits[0].recurring);
+    assert_eq!(hits[0].start, "2031-01-06T09:00:00Z");
+}
+
+#[test]
+fn search_finds_states_by_their_notes() {
+    let (_dir, mut v) = temp_vault("search-states");
+    let mut j = state_json("Away", "2031-01-07T00:00:00Z", Some("2031-01-09T00:00:00Z"));
+    j["notes"] = json!("Conference in Lisbon");
+    save_state_in(&mut v, j).unwrap();
+    let hits = find_events(&v, &["lisbon".into()], ts("2031-01-01T00:00:00Z")).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!((hits[0].kind, hits[0].account.as_str(), hits[0].all_day), ("state", "states", true));
+}
+
+// ---------------------------------------------------------------- events
+
+#[test]
+fn event_editor_checks_times_and_title_first() {
+    let bad_order = event_json("x", "2031-01-07T10:00:00Z", "2031-01-07T10:00:00Z");
+    let dto: EventDto = serde_json::from_value(bad_order).unwrap();
+    assert_eq!(check_event(&dto).unwrap_err(), t!("app.endAfterStart"));
+    let untitled = event_json("  ", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    let dto: EventDto = serde_json::from_value(untitled).unwrap();
+    assert_eq!(check_event(&dto).unwrap_err(), t!("app.titleMissing"));
+    let garbage = event_json("x", "tomorrow", "2031-01-07T10:00:00Z");
+    let dto: EventDto = serde_json::from_value(garbage).unwrap();
+    assert!(check_event(&dto).is_err());
+}
+
+#[test]
+fn new_event_is_saved_and_read_back_by_the_editor() {
+    let (_dir, mut v) = temp_vault("event-new");
+    let mut j = event_json(" Dentist ", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    j["location"] = json!("Main St 1");
+    j["busy"] = json!(false);
+    let uid = save_event_in(&mut v, j, None).unwrap();
+    let dto = event_dto(&v, &uid, None).unwrap();
+    assert_eq!(dto.title, "Dentist");
+    assert_eq!(dto.location, "Main St 1");
+    assert_eq!((dto.start.as_str(), dto.end.as_str()), ("2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z"));
+    assert!(!dto.busy && dto.editable && dto.origin == "local" && dto.occurrence.is_none());
+}
+
+#[test]
+fn unknown_event_is_reported_as_not_found() {
+    let (_dir, v) = temp_vault("event-missing");
+    assert_eq!(event_dto(&v, "nope", None).err(), Some(t!("app.eventNotFound")));
+}
+
+#[test]
+fn series_rule_is_stored_without_its_prefix_and_bad_rules_are_refused() {
+    let (_dir, mut v) = temp_vault("event-rrule");
+    let mut j = event_json("Yoga", "2031-01-06T17:00:00Z", "2031-01-06T18:00:00Z");
+    j["repeat"] = json!("RRULE:FREQ=WEEKLY;BYDAY=MO");
+    let uid = save_event_in(&mut v, j.clone(), None).unwrap();
+    assert_eq!(stored_event(&v, &uid).rrule.as_deref(), Some("FREQ=WEEKLY;BYDAY=MO"));
+    j["repeat"] = json!("FREQ=FORTNIGHTLY");
+    assert!(save_event_in(&mut v, j, None).is_err());
+}
+
+#[test]
+fn editor_opened_on_an_occurrence_shows_its_times() {
+    let (_dir, mut v) = temp_vault("event-occ");
+    let mut e = event("yoga", "Yoga", "2031-01-06T17:00:00Z", "2031-01-06T18:00:00Z");
+    e.rrule = Some("FREQ=DAILY".into());
+    put(&mut v, Item::Event(e));
+    put(&mut v, Item::Event(event("one", "Dentist", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z")));
+    let dto = event_dto(&v, "yoga", Some(ts("2031-01-08T17:00:00Z"))).unwrap();
+    assert_eq!((dto.start.as_str(), dto.end.as_str()), ("2031-01-08T17:00:00Z", "2031-01-08T18:00:00Z"));
+    assert_eq!(dto.occurrence.as_deref(), Some("2031-01-08T17:00:00Z"));
+    assert_eq!(dto.repeat, "FREQ=DAILY");
+    // A single event has no occurrences: the time is ignored.
+    let dto = event_dto(&v, "one", Some(ts("2031-01-08T17:00:00Z"))).unwrap();
+    assert_eq!(dto.start, "2031-01-07T09:00:00Z");
+    assert!(dto.occurrence.is_none());
+}
+
+#[test]
+fn saving_just_this_occurrence_takes_it_out_of_the_series() {
+    let (_dir, mut v) = temp_vault("event-only-this");
+    let mut e = event("yoga", "Yoga", "2031-01-06T17:00:00Z", "2031-01-06T18:00:00Z");
+    e.rrule = Some("FREQ=DAILY".into());
+    e.done = vec![ts("2031-01-08T17:00:00Z")];
+    put(&mut v, Item::Event(e));
+    let mut j = event_json("Yoga (outside)", "2031-01-08T16:00:00Z", "2031-01-08T17:30:00Z");
+    j["uid"] = json!("yoga");
+    j["repeat"] = json!("FREQ=DAILY");
+    j["occurrence"] = json!("2031-01-08T17:00:00Z");
+    let uid = save_event_in(&mut v, j, Some(true)).unwrap();
+    assert_ne!(uid, "yoga");
+
+    let series = stored_event(&v, "yoga");
+    assert_eq!(series.summary, "Yoga");
+    assert_eq!(series.exdates, vec![ts("2031-01-08T17:00:00Z")]);
+    assert!(series.done.is_empty(), "the check mark went along");
+    let one = stored_event(&v, &uid);
+    assert_eq!(one.summary, "Yoga (outside)");
+    assert!(one.rrule.is_none());
+    assert_eq!((one.start, one.end), (ts("2031-01-08T16:00:00Z"), ts("2031-01-08T17:30:00Z")));
+    assert_eq!(one.done, vec![ts("2031-01-08T16:00:00Z")], "checked off at its new time");
+}
+
+#[test]
+fn editing_the_whole_series_from_an_occurrence_moves_it_by_as_much() {
+    let (_dir, mut v) = temp_vault("event-series-shift");
+    let mut e = event("yoga", "Yoga", "2031-01-06T17:00:00Z", "2031-01-06T18:00:00Z");
+    e.rrule = Some("FREQ=DAILY".into());
+    e.exdates = vec![ts("2031-01-07T17:00:00Z")];
+    e.done = vec![ts("2031-01-09T17:00:00Z")];
+    put(&mut v, Item::Event(e));
+    // The 8th's occurrence moved one hour later and made 30 minutes longer.
+    let mut j = event_json("Yoga", "2031-01-08T18:00:00Z", "2031-01-08T19:30:00Z");
+    j["uid"] = json!("yoga");
+    j["repeat"] = json!("FREQ=DAILY");
+    j["occurrence"] = json!("2031-01-08T17:00:00Z");
+    assert_eq!(save_event_in(&mut v, j, Some(false)).unwrap(), "yoga");
+    let e = stored_event(&v, "yoga");
+    assert_eq!((e.start, e.end), (ts("2031-01-06T18:00:00Z"), ts("2031-01-06T19:30:00Z")));
+    assert_eq!(e.exdates, vec![ts("2031-01-07T18:00:00Z")]);
+    assert_eq!(e.done, vec![ts("2031-01-09T18:00:00Z")]);
+}
+
+#[test]
+fn moving_a_single_event_in_the_editor_keeps_its_check_mark() {
+    let (_dir, mut v) = temp_vault("event-move-done");
+    let mut e = event("e", "Run", "2031-01-07T07:00:00Z", "2031-01-07T08:00:00Z");
+    e.done = vec![ts("2031-01-07T07:00:00Z")];
+    put(&mut v, Item::Event(e));
+    let mut j = event_json("Run", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    j["uid"] = json!("e");
+    save_event_in(&mut v, j, None).unwrap();
+    assert_eq!(stored_event(&v, "e").done, vec![ts("2031-01-07T09:00:00Z")]);
+}
+
+#[test]
+fn provider_events_without_edit_rights_cannot_be_changed() {
+    let (_dir, mut v) = temp_vault("event-google");
+    let mut e = event("g", "Board meeting", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    (e.origin, e.editable, e.invited) = (Origin::Google, false, true);
+    put(&mut v, Item::Event(e));
+    let mut j = event_json("Renamed", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    j["uid"] = json!("g");
+    assert_eq!(save_event_in(&mut v, j, None).unwrap_err(), t!("app.editInGoogle"));
+    let err = move_entry(&mut v, "g", ts("2031-01-07T11:00:00Z"), ts("2031-01-07T12:00:00Z"), None).unwrap_err();
+    assert_eq!(err, t!("app.moveInGoogle"));
+    assert_eq!(stored_event(&v, "g").summary, "Board meeting");
+}
+
+#[test]
+fn editable_provider_event_keeps_its_origin_and_details() {
+    let (_dir, mut v) = temp_vault("event-google-edit");
+    let mut e = event("g", "Board meeting", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    e.origin = Origin::Google;
+    e.organizer = Some("mailto:me@example.com".into());
+    put(&mut v, Item::Event(e));
+    let mut j = event_json("Board meeting (moved)", "2031-01-07T11:00:00Z", "2031-01-07T12:00:00Z");
+    j["uid"] = json!("g");
+    save_event_in(&mut v, j, None).unwrap();
+    let e = stored_event(&v, "g");
+    assert_eq!(e.origin, Origin::Google);
+    assert_eq!(e.summary, "Board meeting (moved)");
+    assert_eq!(e.start, ts("2031-01-07T11:00:00Z"));
+    assert_eq!(e.organizer.as_deref(), Some("mailto:me@example.com"));
+}
+
+#[test]
+fn saving_an_event_over_a_task_uid_is_refused() {
+    let (_dir, mut v) = temp_vault("event-not-event");
+    let uid = store_task(&mut v, task_from(task_json("Taxes")).unwrap(), false).unwrap();
+    let mut j = event_json("x", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    j["uid"] = json!(uid);
+    assert_eq!(save_event_in(&mut v, j, None).unwrap_err(), t!("app.notEvent"));
+}
+
+#[test]
+fn deleting_one_occurrence_leaves_the_rest_of_the_series() {
+    let (_dir, mut v) = temp_vault("event-delete-occ");
+    let mut e = event("yoga", "Yoga", "2031-01-06T17:00:00Z", "2031-01-06T18:00:00Z");
+    e.rrule = Some("FREQ=DAILY".into());
+    put(&mut v, Item::Event(e));
+    remove_event(&mut v, "yoga", Some(ts("2031-01-07T17:00:00Z"))).unwrap();
+    assert_eq!(stored_event(&v, "yoga").exdates, vec![ts("2031-01-07T17:00:00Z")]);
+    remove_event(&mut v, "yoga", None).unwrap();
+    assert!(stored(&v, "yoga").is_none());
+}
+
+#[test]
+fn deleting_an_occurrence_of_a_single_event_deletes_the_event() {
+    let (_dir, mut v) = temp_vault("event-delete-one");
+    put(&mut v, Item::Event(event("e", "x", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z")));
+    remove_event(&mut v, "e", Some(ts("2031-01-07T09:00:00Z"))).unwrap();
+    assert!(stored(&v, "e").is_none());
+}
+
+// ---------------------------------------------------------------- drag and drop
+
+#[test]
+fn dragging_a_series_needs_the_occurrence_and_moves_only_that_one() {
+    let (_dir, mut v) = temp_vault("move-series");
+    let mut e = event("yoga", "Yoga", "2031-01-06T17:00:00Z", "2031-01-06T18:00:00Z");
+    e.rrule = Some("FREQ=DAILY".into());
+    put(&mut v, Item::Event(e));
+    let (s, end) = (ts("2031-01-07T19:00:00Z"), ts("2031-01-07T20:00:00Z"));
+    assert_eq!(move_entry(&mut v, "yoga", s, end, None).unwrap_err(), t!("app.recurringInDialog"));
+    move_entry(&mut v, "yoga", s, end, Some(ts("2031-01-07T17:00:00Z"))).unwrap();
+    assert_eq!(stored_event(&v, "yoga").exdates, vec![ts("2031-01-07T17:00:00Z")]);
+    let moved: Vec<Event> = v
+        .snapshot()
+        .unwrap()
+        .into_values()
+        .filter_map(|i| if let Item::Event(e) = i { Some(e) } else { None })
+        .filter(|e| e.uid != "yoga")
+        .collect();
+    assert_eq!(moved.len(), 1);
+    assert_eq!((moved[0].start, moved[0].end, moved[0].rrule.as_deref()), (s, end, None));
+}
+
+#[test]
+fn dragging_an_event_moves_its_check_mark_along() {
+    let (_dir, mut v) = temp_vault("move-event");
+    let mut e = event("e", "Run", "2031-01-07T07:00:00Z", "2031-01-07T08:00:00Z");
+    e.done = vec![ts("2031-01-07T07:00:00Z")];
+    put(&mut v, Item::Event(e));
+    move_entry(&mut v, "e", ts("2031-01-07T09:00:00Z"), ts("2031-01-07T09:30:00Z"), None).unwrap();
+    let e = stored_event(&v, "e");
+    assert_eq!((e.start, e.end), (ts("2031-01-07T09:00:00Z"), ts("2031-01-07T09:30:00Z")));
+    assert_eq!(e.done, vec![ts("2031-01-07T09:00:00Z")]);
+}
+
+#[test]
+fn dragged_planned_block_is_pinned_where_it_was_put() {
+    let (_dir, mut v) = temp_vault("move-block");
+    put(
+        &mut v,
+        Item::Block(Block {
+            uid: "b".into(),
+            task_uid: None,
+            account: Account::PRIVATE,
+            summary: String::new(),
+            start: ts("2031-01-07T08:00:00Z"),
+            end: ts("2031-01-07T09:00:00Z"),
+            transp: Transp::Busy,
+            pinned: false,
+            status: BlockStatus::Planned,
+        }),
+    );
+    move_entry(&mut v, "b", ts("2031-01-07T14:00:00Z"), ts("2031-01-07T15:00:00Z"), None).unwrap();
+    let Some(Item::Block(b)) = stored(&v, "b") else { panic!("the block survives the replan") };
+    assert!(b.pinned);
+    assert_eq!((b.start, b.end), (ts("2031-01-07T14:00:00Z"), ts("2031-01-07T15:00:00Z")));
+}
+
+#[test]
+fn running_work_can_only_get_an_earlier_start_not_a_future_one() {
+    let (_dir, mut v) = temp_vault("move-running");
+    let uid = store_task(&mut v, task_from(task_json("Taxes")).unwrap(), false).unwrap();
+    let block = v.start_work(&uid, Timestamp::now()).unwrap();
+    // Whole seconds: that is how times are stored.
+    let earlier = Timestamp::from_second(Timestamp::now().as_second() - 20 * 60).unwrap();
+    move_entry(&mut v, &block.uid, earlier, earlier + SignedDuration::from_mins(5), None).unwrap();
+    let Some(Item::Block(b)) = stored(&v, &block.uid) else { panic!() };
+    assert_eq!((b.start, b.end, b.status), (earlier, earlier, BlockStatus::Running));
+
+    let future = Timestamp::now() + SignedDuration::from_hours(3);
+    move_entry(&mut v, &block.uid, future, future + SignedDuration::from_hours(1), None).unwrap();
+    let Some(Item::Block(b)) = stored(&v, &block.uid) else { panic!() };
+    assert!(b.start <= Timestamp::now(), "work cannot have started in the future");
+}
+
+#[test]
+fn dragging_something_unknown_is_reported() {
+    let (_dir, mut v) = temp_vault("move-missing");
+    let err = move_entry(&mut v, "nope", ts("2031-01-07T09:00:00Z"), ts("2031-01-07T10:00:00Z"), None).unwrap_err();
+    assert_eq!(err, t!("app.entryNotFound"));
+}
+
+// ---------------------------------------------------------------- states
+
+#[test]
+fn state_needs_a_title_and_an_end_after_its_start() {
+    let dto = |j| -> StateDto { serde_json::from_value(j).unwrap() };
+    let untitled = dto(state_json(" ", "2031-01-07T08:00:00Z", None));
+    assert_eq!(check_state(&untitled).unwrap_err(), t!("app.titleMissing"));
+    let backwards = dto(state_json("Sick", "2031-01-07T08:00:00Z", Some("2031-01-07T08:00:00Z")));
+    assert_eq!(check_state(&backwards).unwrap_err(), t!("app.endAfterStart"));
+    let (_, end, repeat, rules) = check_state(&dto(state_json("Sick", "2031-01-07T08:00:00Z", Some("")))).unwrap();
+    assert_eq!((end, repeat, rules.len()), (None, None, 0), "an empty end is open");
+}
+
+#[test]
+fn repeating_state_needs_an_end_and_a_valid_rule() {
+    let mut j = state_json("Club", "2031-01-06T18:00:00Z", None);
+    j["repeat"] = json!("FREQ=WEEKLY");
+    let dto: StateDto = serde_json::from_value(j.clone()).unwrap();
+    assert_eq!(check_state(&dto).unwrap_err(), t!("app.stateRepeatEnd"));
+    j["end"] = json!("2031-01-06T20:00:00Z");
+    j["repeat"] = json!("FREQ=NEVER");
+    let dto: StateDto = serde_json::from_value(j).unwrap();
+    assert!(check_state(&dto).is_err());
+}
+
+#[test]
+fn state_rules_are_decoded_and_unknown_ones_refused() {
+    let mut j = state_json("Sick", "2031-01-07T08:00:00Z", None);
+    j["rules"] = json!(["nofocus", "focusmax=PT2H", "pause=abc"]);
+    let dto: StateDto = serde_json::from_value(j.clone()).unwrap();
+    let (_, _, _, rules) = check_state(&dto).unwrap();
+    assert_eq!(rules.len(), 3);
+    j["rules"] = json!(["nofocus", "fly=away"]);
+    let dto: StateDto = serde_json::from_value(j).unwrap();
+    assert_eq!(check_state(&dto).unwrap_err(), t!("app.badRule", rule = "fly=away".to_string()));
+}
+
+#[test]
+fn saved_state_is_listed_with_its_rules_in_words() {
+    let (_dir, mut v) = temp_vault("state-list");
+    let task = store_task(&mut v, task_from(task_json("Gym")).unwrap(), false).unwrap();
+    let mut j = state_json("Sick", "2031-01-07T08:00:00Z", Some("2031-01-10T08:00:00Z"));
+    j["rules"] = json!([format!("pause={task}"), "nofocus"]);
+    let uid = save_state_in(&mut v, j).unwrap();
+    let list = state_dtos(&v, ts("2031-01-08T00:00:00Z")).unwrap();
+    let st = list.iter().find(|s| s.uid == uid).unwrap();
+    assert!(st.active);
+    assert_eq!(st.rules, [format!("pause={task}"), "nofocus".to_string()]);
+    assert_eq!(st.rules_text, [t!("app.rulePause", task = "Gym"), t!("app.ruleNoFocus")]);
+    assert!(!state_dtos(&v, ts("2031-01-11T00:00:00Z")).unwrap()[0].active);
+}
+
+#[test]
+fn states_that_ended_over_a_week_ago_are_no_longer_listed() {
+    let (_dir, mut v) = temp_vault("state-old");
+    save_state_in(&mut v, state_json("Old", "2031-01-01T08:00:00Z", Some("2031-01-02T08:00:00Z"))).unwrap();
+    let mut j = state_json("Club", "2030-01-06T18:00:00Z", Some("2030-01-06T20:00:00Z"));
+    j["repeat"] = json!("FREQ=WEEKLY");
+    save_state_in(&mut v, j).unwrap();
+    let titles = |now: &str| -> Vec<String> { state_dtos(&v, ts(now)).unwrap().into_iter().map(|s| s.title).collect() };
+    assert_eq!(titles("2031-01-08T00:00:00Z"), ["Club", "Old"]);
+    assert_eq!(titles("2031-01-10T00:00:00Z"), ["Club"], "a series is always listed");
+}
+
+/// An `RRULE:` prefix from the UI goes, as for events (else the file would get
+/// `RRULE:RRULE:FREQ=…`).
+#[test]
+fn state_rule_is_stored_without_its_prefix_like_an_event_rule() {
+    let (_dir, mut v) = temp_vault("state-rrule");
+    let mut j = state_json("Club", "2031-01-06T18:00:00Z", Some("2031-01-06T20:00:00Z"));
+    j["repeat"] = json!("RRULE:FREQ=WEEKLY");
+    let uid = save_state_in(&mut v, j).unwrap();
+    let Some(Item::State(s)) = stored(&v, &uid) else { panic!() };
+    assert_eq!(s.rrule.as_deref(), Some("FREQ=WEEKLY"));
+}
+
+// ---------------------------------------------------------------- review
+
+#[test]
+fn review_lists_additions_changes_and_deletions_with_their_times() {
+    let (_dir, mut v) = temp_vault("review");
+    put(&mut v, Item::Event(event("e1", "Dentist", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z")));
+    let mut g = event("g", "Invite", "2031-01-08T09:00:00Z", "2031-01-08T10:00:00Z");
+    (g.origin, g.invited) = (Origin::Google, true);
+    put(&mut v, Item::Event(g));
+    let mut own = event("own", "Mine", "2031-01-09T09:00:00Z", "2031-01-09T10:00:00Z");
+    own.origin = Origin::Google;
+    put(&mut v, Item::Event(own));
+    assert!(review_items(&v).unwrap().is_empty());
+
+    // An assistant proposes: a new event, a moved one, and two removals.
+    v.propose(&Item::Event(event("e2", "Lunch", "2031-01-07T12:00:00Z", "2031-01-07T13:00:00Z"))).unwrap();
+    v.propose_update(&Item::Event(event("e1", "Dentist", "2031-01-07T11:00:00Z", "2031-01-07T12:00:00Z"))).unwrap();
+    v.propose_delete("g").unwrap();
+    v.propose_delete("own").unwrap();
+    let items = review_items(&v).unwrap();
+    let get = |key: &str| items.iter().find(|i| i.key == key).unwrap_or_else(|| panic!("{key}"));
+
+    let added = get("e2");
+    assert_eq!((added.change, added.item_kind, added.title.as_str()), ("added", "event", "Lunch"));
+    assert!(added.time_before.is_none());
+    assert_eq!(added.time_after, Some(("2031-01-07T12:00:00Z".into(), "2031-01-07T13:00:00Z".into())));
+    assert!(added.fields.iter().all(|f| f.before.is_empty()));
+
+    let modified = get("e1");
+    assert_eq!(modified.change, "modified");
+    assert_eq!(modified.time_before, Some(("2031-01-07T09:00:00Z".into(), "2031-01-07T10:00:00Z".into())));
+    assert_eq!(modified.time_after, Some(("2031-01-07T11:00:00Z".into(), "2031-01-07T12:00:00Z".into())));
+    assert!(!modified.fields.is_empty());
+
+    let declined = get("g");
+    assert_eq!((declined.change, declined.native), ("deleted", Some("decline")));
+    assert!(declined.time_after.is_none());
+    assert_eq!((get("own").change, get("own").native), ("deleted", Some("delete")));
+}

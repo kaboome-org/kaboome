@@ -368,7 +368,7 @@ pub fn finish_login(v: &Vault, client: LoginClient, account: Account, token: Zer
 }
 
 /// The provider for one account on this device, if signed in.
-fn account_api(v: &Vault, account: Account) -> Res<Option<Box<dyn CalendarApi>>> {
+pub(crate) fn account_api(v: &Vault, account: Account) -> Res<Option<Box<dyn CalendarApi>>> {
     let Ok(token) = read_secret(&token_path(v, account)) else { return Ok(None) };
     let chosen = calendar(v, account)?;
     let data = if account.is_private() { meta_str(v, "login.data_calendar")? } else { None };
@@ -578,7 +578,10 @@ pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
     let mut api = backend(v)?;
     let mut report = Report::default();
     Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.pull(&mut report)?;
-    let (plan, _) = v.replan(now)?;
+    let (plan, _) = {
+        let _gate = v.exclusive();
+        v.replan(now)?
+    };
     Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.push(now, &mut report)?;
     report.skipped.extend(clean_up_removed(v)?);
     Ok((report, plan))

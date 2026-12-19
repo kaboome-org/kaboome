@@ -28,7 +28,8 @@ export function accountSlot(id: string): number {
   if (id === "private") return 0;
   if (id === "work") return 1;
   let h = 0;
-  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  // Code points, not UTF-16 units: Rust hashes `char`s (habits.rs `account_color`).
+  for (const c of id) h = (h * 31 + c.codePointAt(0)!) >>> 0;
   return 2 + (h % (SLOTS - 2));
 }
 

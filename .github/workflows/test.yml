@@ -1,0 +1,60 @@
+# Runs the tests on every push and pull request: the Rust workspace (core,
+# sync, Google/Outlook mapping, assistant tools, CLI, the app's commands and
+# reminder loop) and the frontend (type check and unit tests). The Android
+# unit tests (Kotlin, JVM) run in build.yml after the Android build, which
+# generates the Gradle project's settings.
+#
+# Tests that need the network or a local Ollama are #[ignore]d and do not run here.
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      # The app crate embeds the built frontend (tauri.conf.json frontendDist).
+      - run: npm ci && npm run build
+        working-directory: apps/desktop
+      - run: cargo test --workspace
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm run check
+        working-directory: apps/desktop
+      - run: npm test
+        working-directory: apps/desktop

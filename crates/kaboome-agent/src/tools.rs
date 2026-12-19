@@ -371,6 +371,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 encrypt: true,
                 rrule: repeat_rule(args)?,
                 done_at: vec![],
+                moved: vec![],
                 ticks: vec![],
             };
             let item = Item::Task(t);
@@ -387,6 +388,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 t.rrule = repeat_rule(args)?;
                 if t.rrule.is_none() {
                     t.done_at.clear();
+                    t.moved.clear();
                 }
             }
             if let Some(s) = args["title"].as_str().filter(|s| !s.trim().is_empty()) {

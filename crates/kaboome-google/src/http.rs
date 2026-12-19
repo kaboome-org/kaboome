@@ -27,6 +27,9 @@ pub fn agent() -> Agent {
         .http_status_as_error(false)
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(60)))
+        // Without a network the attempt ends quickly instead of after a minute.
+        .timeout_resolve(Some(Duration::from_secs(8)))
+        .timeout_connect(Some(Duration::from_secs(8)))
         .build()
         .into()
 }

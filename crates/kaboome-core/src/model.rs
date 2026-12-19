@@ -328,6 +328,10 @@ pub struct Task {
     /// Recurring tasks: the occurrences checked off, by window start, sorted.
     /// iCalendar X-KABOOME-DONE (UTC list).
     pub done_at: Vec<Timestamp>,
+    /// Recurring tasks: occurrences the user moved to another day (by window
+    /// start; the window keeps its times of day). Sorted by start, one day each.
+    /// iCalendar X-KABOOME-MOVED (`<UTC start>=<YYYYMMDD>`, comma-separated).
+    pub moved: Vec<(Timestamp, Date)>,
     /// What was checked off in the checklist of the notes, see `checklist`.
     /// iCalendar X-KABOOME-TICKS. Sorted, no duplicates.
     pub ticks: Vec<Tick>,
@@ -359,6 +363,68 @@ impl Task {
         }
     }
 
+    /// The day the occurrence starting at `start` was moved to, if it was.
+    pub fn moved_to(&self, start: Timestamp) -> Option<Date> {
+        self.moved.iter().find(|(s, _)| *s == start).map(|(_, d)| *d)
+    }
+
+    /// Moves an occurrence to `day` (`None`, or its own day: back where it was).
+    pub fn set_moved(&mut self, start: Timestamp, day: Option<Date>, tz: &TimeZone) {
+        self.moved.retain(|(s, _)| *s != start);
+        if let Some(d) = day.filter(|d| *d != start.to_zoned_datetime(tz.clone()).date()) {
+            self.moved.push((start, d));
+            self.moved.sort();
+        }
+    }
+
+    /// The window of the occurrence starting at `start`: on the day it was moved
+    /// to, at the same times of day.
+    pub fn occurrence_window(&self, start: Timestamp, tz: &TimeZone) -> (Timestamp, Timestamp) {
+        let len = match (self.earliest, self.due) {
+            (Some(s), Some(d)) => d.duration_since(s),
+            _ => SignedDuration::from_hours(24),
+        };
+        let shifted = self.moved_to(start).and_then(|day| {
+            let z = start.to_zoned_datetime(tz.clone());
+            z.with().date(day).build().ok().map(|z| z.timestamp())
+        });
+        let s = shifted.unwrap_or(start);
+        (s, s + len)
+    }
+
+    /// Like `windows`, with moved occurrences on their new days: (start that
+    /// identifies the occurrence, window start, window end), by window start.
+    pub fn planned_windows(
+        &self,
+        tz: &TimeZone,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Vec<(Timestamp, Timestamp, Timestamp)> {
+        if self.moved.is_empty() {
+            return self.windows(tz, from, to).into_iter().map(|(s, e)| (s, s, e)).collect();
+        }
+        let margin = SignedDuration::from_hours(24 * 32);
+        let mut out: Vec<_> = self
+            .windows(tz, from - margin, to + margin)
+            .into_iter()
+            .map(|(k, _)| {
+                let (s, e) = self.occurrence_window(k, tz);
+                (k, s, e)
+            })
+            .filter(|(_, s, e)| *s < to && *e > from)
+            .collect();
+        out.sort_by_key(|(_, s, _)| *s);
+        out
+    }
+
+    /// `occurrence`, on the day it was moved to.
+    pub fn occurrence_in(&self, start: Timestamp, tz: &TimeZone) -> Task {
+        let mut o = self.occurrence(start);
+        let (s, e) = self.occurrence_window(start, tz);
+        (o.earliest, o.due) = (Some(s), Some(e));
+        o
+    }
+
     /// The occurrence of a recurring task whose window starts at `start`, as a
     /// task of its own: what the scheduler plans and the work is booked on.
     pub fn occurrence(&self, start: Timestamp) -> Task {
@@ -375,6 +441,7 @@ impl Task {
             rrule: None,
             done: self.done || self.done_at.binary_search(&start).is_ok(),
             done_at: vec![],
+            moved: vec![],
             ..self.clone()
         }
     }
@@ -736,6 +803,11 @@ impl Item {
                     let list: Vec<String> = t.ticks.iter().map(Tick::encode).collect();
                     c.push(Prop::new("X-KABOOME-TICKS", list.join(",")));
                 }
+                if !t.moved.is_empty() {
+                    let list: Vec<String> =
+                        t.moved.iter().map(|(s, d)| format!("{}={}", fmt_utc(*s), d.strftime("%Y%m%d"))).collect();
+                    c.push(Prop::new("X-KABOOME-MOVED", list.join(",")));
+                }
                 c
             }
             Item::Block(b) => {
@@ -931,6 +1003,7 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 encrypt: bool_value(c, "X-KABOOME-ENCRYPT", true)?,
                 rrule,
                 done_at: done_list(c)?,
+                moved: moved_list(c)?,
                 ticks,
             }))
         }
@@ -1088,6 +1161,27 @@ fn done_list(c: &Component) -> Result<Vec<Timestamp>, String> {
     }
     out.sort();
     out.dedup();
+    Ok(out)
+}
+
+/// X-KABOOME-MOVED: `<UTC start>=<YYYYMMDD>`, comma-separated. Merged as a set,
+/// so two devices that moved the same occurrence may both leave an entry: the
+/// later day wins, the same on every device.
+fn moved_list(c: &Component) -> Result<Vec<(Timestamp, Date)>, String> {
+    let Some(v) = c.value("X-KABOOME-MOVED") else { return Ok(vec![]) };
+    let bad = |part: &str| t!("item.time", name = "X-KABOOME-MOVED", value = format!("{part:?}"));
+    let mut out: Vec<(Timestamp, Date)> = Vec::new();
+    for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (start, day) = part.split_once('=').ok_or_else(|| bad(part))?;
+        let (start, _) =
+            parse_time(&Prop::new("X-KABOOME-MOVED", start.trim()), &TimeZone::UTC).ok_or_else(|| bad(part))?;
+        let day = Date::strptime("%Y%m%d", day.trim()).map_err(|_| bad(part))?;
+        out.push((start, day));
+    }
+    out.sort();
+    out.reverse();
+    out.dedup_by_key(|(s, _)| *s);
+    out.reverse();
     Ok(out)
 }
 
@@ -1286,6 +1380,7 @@ mod tests {
             encrypt: true,
             rrule: None,
             done_at: vec![],
+            moved: vec![],
             ticks: vec![],
         }
     }
@@ -1445,6 +1540,34 @@ mod tests {
         assert_eq!(e.start, first + SignedDuration::from_mins(30));
         assert!(e.is_done_at(e.start));
         assert_eq!(e.exdates, vec![first + SignedDuration::from_mins(24 * 60 + 30)]);
+    }
+
+    #[test]
+    fn an_occurrence_moves_to_another_day() {
+        let tz = berlin();
+        let day = |d: i8, h: i8| {
+            jiff::civil::date(2026, 12, d).at(h, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap().timestamp()
+        };
+        let mut t = Task {
+            uid: "walk".into(),
+            earliest: Some(day(2, 7)),
+            due: Some(day(2, 21)),
+            rrule: Some("FREQ=WEEKLY".into()),
+            ..task()
+        };
+        // This week's walk (Wednesday 2nd) moves to Friday the 4th.
+        t.set_moved(day(2, 7), Some(jiff::civil::date(2026, 12, 4)), &tz);
+        assert_eq!(t.moved_to(day(2, 7)), Some(jiff::civil::date(2026, 12, 4)));
+        assert_eq!(t.occurrence_window(day(2, 7), &tz), (day(4, 7), day(4, 21)));
+        assert_eq!(t.planned_windows(&tz, day(4, 0), day(5, 0)), vec![(day(2, 7), day(4, 7), day(4, 21))]);
+        assert!(t.planned_windows(&tz, day(2, 0), day(3, 0)).is_empty());
+        let item = Item::Task(t.clone());
+        let text = item.to_ics(&tz);
+        assert!(text.contains("X-KABOOME-MOVED:20261202T060000Z=20261204"), "{text}");
+        assert_eq!(Item::from_ics(&text, "tasks/walk.ics", &tz).unwrap(), item);
+        // Back to its own day: no entry left.
+        t.set_moved(day(2, 7), Some(jiff::civil::date(2026, 12, 2)), &tz);
+        assert!(t.moved.is_empty());
     }
 
     #[test]
