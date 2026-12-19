@@ -234,7 +234,7 @@
     if (i.status) c.push(i.status);
     if (i.done) c.push("checked");
     if (isFocus(i) && lateDays.has(dayKey(new Date(i.start))) && i.status === "planned") c.push("late");
-    if (endOf(i) < now.getTime() && i.status !== "worked" && !i.done) c.push("past");
+    if (endOf(i) < now.getTime()) c.push("past");
     if (highlight && (i.uid === highlight || i.task_uid === highlight)) c.push("highlight");
     if (editable(i)) c.push("editable");
     if (drag?.moved && drag.key === keyOf(i)) c.push("dragging");
@@ -1018,8 +1018,13 @@
       animation: none;
     }
   }
-  .ev.past {
-    opacity: 0.55;
+  /* Everything that is over is drawn darker, whatever its kind or state. */
+  .ev.past,
+  .ev.event.checked.past {
+    filter: brightness(0.7) saturate(0.75);
+  }
+  .ev.past:hover {
+    filter: brightness(0.8) saturate(0.75);
   }
   .ev.highlight {
     z-index: 4;
