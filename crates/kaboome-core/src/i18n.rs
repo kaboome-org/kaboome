@@ -371,6 +371,12 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Google-Termine können nicht zwischen Accounts verschoben werden",
     ),
     ("sync.record", "Record {id}: {error}", "Datensatz {id}: {error}"),
+    (
+        "sync.entry",
+        "{cal}, entry {id} ({kind}, {len} characters)",
+        "{cal}, Eintrag {id} ({kind}, {len} Zeichen)"
+    ),
+    ("sync.dataCalendar", "Kaboome data calendar", "Kaboome-Datenkalender"),
     ("sync.recordId", "Record {id} does not match its ID", "Datensatz {id} passt nicht zu seiner ID"),
     ("sync.unknownCalendar", "unknown calendar {cal}", "unbekannter Kalender {cal}"),
     // Crypto and keys

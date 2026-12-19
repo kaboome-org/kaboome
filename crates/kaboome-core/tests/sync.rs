@@ -1213,3 +1213,25 @@ fn a_group_shares_its_tasks_through_the_shared_calendar() {
     assert_eq!(r.unreadable, 0);
     assert!(b.items().iter().any(|i| i.uid() == "bins"));
 }
+
+#[test]
+fn a_record_that_cannot_be_opened_is_named_in_the_error() {
+    let w = World::new("damaged");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+
+    // Cut the end off one sealed record, as a provider limiting its length would.
+    let mut g = w.google();
+    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.marker() == Some("record")).unwrap();
+    let etag = rec.etag.clone();
+    rec.description.truncate(rec.description.len() - 8);
+    g.update(Cal::Data, &rec, &etag).unwrap();
+    let len = rec.description.chars().count();
+
+    let mut api = w.google();
+    let mut report = Report::default();
+    let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+    let err = s.pull(&mut report).unwrap_err().to_string();
+    assert!(err.contains(&rec.id) && err.contains("record") && err.contains(&format!("{len} ")), "{err}");
+}

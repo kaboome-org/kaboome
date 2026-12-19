@@ -52,6 +52,22 @@ from_err!(VaultError, ApiError, CryptoError, rusqlite::Error);
 
 type Result<T> = std::result::Result<T, SyncError>;
 
+/// "Kaboome data calendar, entry 0abc… (record, 2816 characters)": where an
+/// entry that failed stands, without anything of its content.
+fn entry_context(cal: Cal, ev: &RemoteEvent) -> String {
+    let calendar = match cal {
+        Cal::Data => t!("sync.dataCalendar"),
+        Cal::Primary(a) => a.as_str().to_owned(),
+    };
+    t!(
+        "sync.entry",
+        cal = calendar,
+        id = ev.id,
+        kind = ev.marker().unwrap_or("-"),
+        len = ev.description.chars().count()
+    )
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     /// Items taken over from Google (other devices, native events).
@@ -317,7 +333,15 @@ impl Syncer<'_> {
         }
     }
 
+    /// Takes over one entry of a calendar. An error names the entry (calendar,
+    /// ID, kind and the length of its description), so a record that cannot be
+    /// read can be found again in the calendar.
     fn receive(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<()> {
+        let context = entry_context(cal, &ev);
+        self.receive_entry(cal, ev, report).map_err(|e| SyncError(format!("{context}: {e}")))
+    }
+
+    fn receive_entry(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<()> {
         match (cal, ev.marker()) {
             (Cal::Data, Some(RECORD)) if ev.cancelled => {
                 if let Some(uid) = self.uid_for(cal, &ev.id)? {
