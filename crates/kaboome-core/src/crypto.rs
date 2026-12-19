@@ -287,8 +287,16 @@ impl IvSequence {
     }
 }
 
-const ENVELOPE_PREFIX: &str = "kaboome:v1:";
+const ENVELOPE_PREFIX: &str = "kaboome:";
+/// Plain payload.
+const V1: &str = "v1";
+/// Payload compressed with Deflate before sealing (records, which grow with their
+/// checklist log). Compression comes before padding, so the padded size still
+/// reveals almost nothing.
+const V2: &str = "v2";
 const PAD_BLOCK: usize = 1024;
+/// What a compressed payload may unpack to at most.
+const MAX_PLAIN: u64 = 16 * 1024 * 1024;
 
 /// Seals and opens the envelopes stored at Google.
 pub struct Sealer<'a> {
@@ -302,6 +310,20 @@ impl Sealer<'_> {
     /// length-prefixed and zero-padded to a multiple of 1 KiB so the size
     /// reveals almost nothing about the content.
     pub fn seal(&self, kind: &str, record_id: &str, payload: &[u8]) -> Result<String, CryptoError> {
+        self.seal_as(V1, kind, record_id, payload)
+    }
+
+    /// Like `seal`, with the payload compressed first (`kaboome:v2:…`).
+    pub fn seal_compressed(&self, kind: &str, record_id: &str, payload: &[u8]) -> Result<String, CryptoError> {
+        use std::io::Read;
+        let mut packed = Zeroizing::new(Vec::new());
+        flate2::read::DeflateEncoder::new(payload, flate2::Compression::best())
+            .read_to_end(&mut packed)
+            .map_err(|_| CryptoError::Provider("Deflate"))?;
+        self.seal_as(V2, kind, record_id, &packed)
+    }
+
+    fn seal_as(&self, version: &str, kind: &str, record_id: &str, payload: &[u8]) -> Result<String, CryptoError> {
         let len = u32::try_from(payload.len()).map_err(|_| CryptoError::Malformed("crypto.payloadTooLarge"))?;
         let padded_len = (4 + payload.len()).div_ceil(PAD_BLOCK) * PAD_BLOCK;
         let mut padded = Zeroizing::new(Vec::with_capacity(padded_len));
@@ -310,16 +332,21 @@ impl Sealer<'_> {
         padded.resize(padded_len, 0);
 
         let iv = self.ivs.next(self.provider)?;
-        let aad = aad(self.keys.key_id(), record_id, kind);
+        let aad = aad(version, self.keys.key_id(), record_id, kind);
         let sealed = self.provider.aes256gcm_seal(&self.keys.enc, &iv, &aad, &padded)?;
         let mut blob = Vec::with_capacity(12 + sealed.len());
         blob.extend_from_slice(&iv);
         blob.extend_from_slice(&sealed);
-        Ok(format!("{ENVELOPE_PREFIX}{}:{}", self.keys.key_id(), BASE64URL_NOPAD.encode(&blob)))
+        Ok(format!("{ENVELOPE_PREFIX}{version}:{}:{}", self.keys.key_id(), BASE64URL_NOPAD.encode(&blob)))
     }
 
+    /// Opens a `v1` or `v2` envelope.
     pub fn open(&self, kind: &str, record_id: &str, envelope: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         let rest = envelope.trim().strip_prefix(ENVELOPE_PREFIX).ok_or(CryptoError::Malformed("crypto.notEnvelope"))?;
+        let (version, rest) = rest.split_once(':').ok_or(CryptoError::Malformed("crypto.notEnvelope"))?;
+        if version != V1 && version != V2 {
+            return Err(CryptoError::Malformed("crypto.notEnvelope"));
+        }
         let (key_id, b64) = rest.split_once(':').ok_or(CryptoError::Malformed("crypto.keyIdMissing"))?;
         if key_id != self.keys.key_id() {
             return Err(CryptoError::UnknownKey(key_id.to_owned()));
@@ -329,19 +356,40 @@ impl Sealer<'_> {
             return Err(CryptoError::Malformed("crypto.tooShort"));
         }
         let iv: [u8; 12] = blob[..12].try_into().unwrap();
-        let padded = self.provider.aes256gcm_open(&self.keys.enc, &iv, &aad(key_id, record_id, kind), &blob[12..])?;
+        let padded =
+            self.provider.aes256gcm_open(&self.keys.enc, &iv, &aad(version, key_id, record_id, kind), &blob[12..])?;
         let len = u32::from_be_bytes(padded[..4].try_into().unwrap()) as usize;
         if 4 + len > padded.len() || padded[4 + len..].iter().any(|b| *b != 0) {
             return Err(CryptoError::Malformed("crypto.padding"));
         }
-        Ok(Zeroizing::new(padded[4..4 + len].to_vec()))
+        let payload = &padded[4..4 + len];
+        if version == V1 {
+            return Ok(Zeroizing::new(payload.to_vec()));
+        }
+        use std::io::Read;
+        let mut out = Zeroizing::new(Vec::new());
+        flate2::read::DeflateDecoder::new(payload)
+            .take(MAX_PLAIN + 1)
+            .read_to_end(&mut out)
+            .map_err(|_| CryptoError::Malformed("crypto.inflate"))?;
+        if out.len() as u64 > MAX_PLAIN {
+            return Err(CryptoError::Malformed("crypto.inflate"));
+        }
+        Ok(out)
+    }
+
+    /// The key ID an envelope names, if it is one.
+    pub fn key_id_of(envelope: &str) -> Option<&str> {
+        let rest = envelope.trim().strip_prefix(ENVELOPE_PREFIX)?;
+        let (_, rest) = rest.split_once(':')?;
+        rest.split_once(':').map(|(k, _)| k)
     }
 }
 
 /// Length-prefixed fields, so no two different contexts encode to the same AAD.
-fn aad(key_id: &str, record_id: &str, kind: &str) -> Vec<u8> {
+fn aad(version: &str, key_id: &str, record_id: &str, kind: &str) -> Vec<u8> {
     let mut out = Vec::new();
-    for field in ["v1", key_id, record_id, kind] {
+    for field in [version, key_id, record_id, kind] {
         out.extend_from_slice(&(field.len() as u32).to_be_bytes());
         out.extend_from_slice(field.as_bytes());
     }
@@ -381,6 +429,31 @@ mod tests {
         let last = tampered.len() - 5;
         tampered[last] = if tampered[last] == b'A' { b'B' } else { b'A' };
         assert!(s.open("task", "rec1", std::str::from_utf8(&tampered).unwrap()).is_err());
+    }
+
+    #[test]
+    fn compressed_envelopes_open_and_are_much_shorter_for_logs() {
+        let (_, keys, ivs) = setup();
+        let s = Sealer { provider: &AwsLc, keys: &keys, ivs: &ivs };
+        let log: String = (0..80)
+            .map(|i| format!("202612{:02}T0600{:02}Z 202612{:02}T060000Z 7c359578 +1,", 1 + i % 28, i % 60, 1 + i % 28))
+            .collect();
+        let plain = s.seal("record", "r", log.as_bytes()).unwrap();
+        let packed = s.seal_compressed("record", "r", log.as_bytes()).unwrap();
+        assert!(
+            packed.starts_with("kaboome:v2:") && packed.len() * 2 < plain.len(),
+            "{} vs {}",
+            packed.len(),
+            plain.len()
+        );
+        assert_eq!(&*s.open("record", "r", &packed).unwrap(), log.as_bytes());
+        assert_eq!(&*s.open("record", "r", &plain).unwrap(), log.as_bytes(), "v1 still opens");
+        assert_eq!(Sealer::key_id_of(&packed), Some(keys.key_id()));
+
+        // The version is bound: a v2 envelope relabelled v1 (or cut short) does not open.
+        let relabelled = packed.replacen("kaboome:v2:", "kaboome:v1:", 1);
+        assert_eq!(s.open("record", "r", &relabelled), Err(CryptoError::Decrypt));
+        assert!(s.open("record", "r", &packed[..packed.len() - 4]).is_err());
     }
 
     #[test]

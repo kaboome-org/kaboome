@@ -2005,6 +2005,7 @@ dependencies = [
  "aws-lc-rs",
  "ciborium",
  "data-encoding",
+ "flate2",
  "jiff",
  "rusqlite",
  "serde",

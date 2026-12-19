@@ -371,11 +371,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Google-Termine können nicht zwischen Accounts verschoben werden",
     ),
     ("sync.record", "Record {id}: {error}", "Datensatz {id}: {error}"),
-    (
-        "sync.entry",
-        "{cal}, entry {id} ({kind}, {len} characters)",
-        "{cal}, Eintrag {id} ({kind}, {len} Zeichen)"
-    ),
+    ("sync.entry", "{cal}, entry {id} ({kind}, {len} characters)", "{cal}, Eintrag {id} ({kind}, {len} Zeichen)"),
     ("sync.dataCalendar", "Kaboome data calendar", "Kaboome-Datenkalender"),
     ("sync.recordId", "Record {id} does not match its ID", "Datensatz {id} passt nicht zu seiner ID"),
     ("sync.unknownCalendar", "unknown calendar {cal}", "unbekannter Kalender {cal}"),
@@ -446,6 +442,22 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("crypto.base64", "Base64", "Base64"),
     ("crypto.tooShort", "too short", "zu kurz"),
     ("crypto.padding", "padding", "Padding"),
+    ("crypto.inflate", "compressed content", "komprimierter Inhalt"),
+    (
+        "sync.recordTooLarge",
+        "{what} is too large to sync ({len} characters encrypted)",
+        "{what} ist zu groß zum Synchronisieren ({len} Zeichen verschlüsselt)",
+    ),
+    (
+        "sync.damaged",
+        "{entry} cannot be read ({error}); this device's version is sent again",
+        "{entry} ist nicht lesbar ({error}); die Version dieses Geräts wird neu gesendet",
+    ),
+    (
+        "sync.damagedUnknown",
+        "{entry} cannot be read ({error}) and is skipped",
+        "{entry} ist nicht lesbar ({error}) und wird übersprungen",
+    ),
     ("keys.notFound", "Key not found ({path}): {error}", "Schlüssel nicht gefunden ({path}): {error}"),
     // Calendar API
     ("api.notFound", "404 not found", "404 nicht gefunden"),
@@ -566,7 +578,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("app.ruleNoFocus", "no focus time", "keine Fokuszeit"),
     ("app.ruleFocusMax", "at most {mins} min focus time a day", "höchstens {mins} min Fokuszeit am Tag"),
     ("app.badRule", "unknown rule {rule}", "unbekannte Regel {rule}"),
-    ("app.stateRepeatEnd", "A repeating state needs an end for its first time", "Ein wiederholter Zustand braucht ein Ende für das erste Mal"),
+    (
+        "app.stateRepeatEnd",
+        "A repeating state needs an end for its first time",
+        "Ein wiederholter Zustand braucht ein Ende für das erste Mal",
+    ),
     ("app.freeWindowTitle", "Free time has begun", "Freie Zeit hat begonnen"),
     (
         "app.overrunBody",

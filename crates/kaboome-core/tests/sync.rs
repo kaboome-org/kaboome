@@ -1215,23 +1215,49 @@ fn a_group_shares_its_tasks_through_the_shared_calendar() {
 }
 
 #[test]
-fn a_record_that_cannot_be_opened_is_named_in_the_error() {
+fn a_damaged_record_is_skipped_and_sent_again_by_a_device_that_has_it() {
     let w = World::new("damaged");
     let (mut a, mut b) = (w.device("a"), w.device("b"));
     a.add(task("t1"));
     a.sync(&w, NOW);
 
-    // Cut the end off one sealed record, as a provider limiting its length would.
+    // Cut the end off the sealed record, as an older version's oversized record was.
     let mut g = w.google();
     let mut rec = g.events(Cal::Data).into_iter().find(|e| e.marker() == Some("record")).unwrap();
     let etag = rec.etag.clone();
     rec.description.truncate(rec.description.len() - 8);
+    rec.private.retain(|k, _| k == "kb");
     g.update(Cal::Data, &rec, &etag).unwrap();
-    let len = rec.description.chars().count();
 
-    let mut api = w.google();
-    let mut report = Report::default();
-    let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
-    let err = s.pull(&mut report).unwrap_err().to_string();
-    assert!(err.contains(&rec.id) && err.contains("record") && err.contains(&format!("{len} ")), "{err}");
+    // b never had it: skipped, named, and the sync goes on.
+    let r = b.sync(&w, NOW);
+    assert!(r.skipped.iter().any(|s| s.contains(&rec.id)), "{r:?}");
+    assert!(!b.vault.snapshot().unwrap().contains_key("t1"));
+
+    // a has it: sends its version again over the damaged one.
+    let r = a.sync(&w, NOW);
+    assert!(r.skipped.iter().any(|s| s.contains(&rec.id)) && r.pushed >= 1, "{r:?}");
+    let r = b.sync(&w, NOW);
+    assert_eq!(b.task("t1").summary, SECRET, "{r:?}");
+    assert!(a.sync(&w, NOW).skipped.is_empty());
+}
+
+#[test]
+fn a_record_too_long_for_one_description_is_split_and_put_together_again() {
+    let w = World::new("split");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    // Notes that do not compress well: ~24 KB of random hex.
+    let mut noise = [0u8; 12 * 1024];
+    AwsLc.random(&mut noise).unwrap();
+    let notes = data_encoding::HEXLOWER.encode(&noise);
+    let Item::Task(mut t) = task("big") else { unreachable!() };
+    t.description = notes.clone();
+    a.add(Item::Task(t));
+    let r = a.sync(&w, NOW);
+    assert!(r.skipped.is_empty(), "{r:?}");
+    let rec = w.google().events(Cal::Data).into_iter().find(|e| e.private.contains_key("kp1")).expect("split");
+    assert!(rec.description.len() <= 8192 && rec.private.values().all(|v| v.len() <= 1024));
+
+    b.sync(&w, NOW);
+    assert_eq!(b.task("big").description, notes);
 }

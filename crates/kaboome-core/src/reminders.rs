@@ -148,6 +148,11 @@ fn event_alerts(e: &crate::model::Event, tz: &TimeZone, after: Timestamp, now: T
             let at = s - SignedDuration::from_mins(1);
             push("start".into(), e.summary.clone(), at, Reason::Starts(s.duration_since(at)));
         }
+        // Checked off: its checklist and notes have nothing left to remind of
+        // (e.g. the day entry of a habit that is done, see `history`).
+        if e.is_done_at(s) {
+            continue;
+        }
         for (i, r) in notes.iter().enumerate() {
             if let Some(at) = once_at(r, &ctx, tz) {
                 let reason = if at < s { Reason::Starts(s.duration_since(at)) } else { Reason::Open };

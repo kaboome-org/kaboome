@@ -782,6 +782,7 @@ impl Vault {
     /// Plans all tasks from the approved state and writes the resulting blocks.
     /// Returns the plan and the blocks left alone because of unreviewed edits.
     pub fn replan(&mut self, now: jiff::Timestamp) -> Result<(Plan, Vec<String>)> {
+        self.settle_history(now)?;
         let snapshot = self.snapshot()?;
         let tasks: Vec<Task> =
             snapshot.values().filter_map(|i| if let Item::Task(t) = i { Some(t.clone()) } else { None }).collect();

@@ -102,9 +102,15 @@ The QR code alone is useless without access to the Google account, and the Googl
 After 5 minutes both are worthless. Devices without a camera take `T` as text (52 characters) or the recovery code.
 
 ### Envelope
-In the Google description: `kaboome:v1:<key-id>:<base64url(iv12 ‖ ciphertext ‖ tag16)>`
+In the Google description: `kaboome:<v1|v2>:<key-id>:<base64url(iv12 ‖ ciphertext ‖ tag16)>`
 - Algorithm: AES-256-GCM with `K_enc`.
-- AAD = `"v1" ‖ key-id ‖ kb_id ‖ kind`. This prevents anyone from swapping ciphertexts between events or types.
+- AAD = `version ‖ key-id ‖ kb_id ‖ kind`. This prevents anyone from swapping ciphertexts between events or types.
+- `v2` (records, mirrors, the account list): the payload is compressed with Deflate before padding. `v1` (plain
+  payload) is still read; group keys are sealed as `v1`.
+- **Length limits.** Google cuts descriptions after 8192 characters and extended properties after 1024, without
+  an error. An envelope longer than 8000 characters is split: the rest goes into the private extended
+  properties `kp1`, `kp2` … (1000 characters each, at most 28: about 36 000 characters in all). A record that
+  does not fit even so is not sent, and the sync says which one.
 - Plaintext payload: CBOR with all content fields, the task metadata (priority, duration, deadline, constraints) and a hybrid logical clock (HLC) per field.
 - **Padding** to multiples of 1 KiB. That way the ciphertext length reveals neither how long titles and notes are, nor whether it is a task, event or block.
 
@@ -319,6 +325,9 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
    - `X-KABOOME-DONE` and `X-KABOOME-TICKS` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
+   - A record that cannot be opened as it stands at the provider (cut off, changed by hand) does not stop the
+     sync: it is reported with its calendar, ID and length. A device that has the item sends its version
+     again over it; one that does not skips it and lists it again next time.
 4. **Create** with the deterministic ID `kb_id`.
    - `409` (ID exists) means: another device was faster. Fetch and merge.
    - If the event with this ID was deleted, it is set back to `status=confirmed` via patch.
@@ -483,7 +492,15 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   `+1`/`-1` (check, uncheck, count), `r=<duration>` (estimate of what is left) and `w=<duration>` (worked
   time booked on the line). The log is merged as a set (see "Sync and merge"), so nothing is lost when two
   devices count at the same time. For recurring tasks each occurrence has its own entries, so the list starts
-  empty every day; entries older than 62 days are dropped.
+  empty every day.
+- **Finished days leave the series** (`history.rs`, on every replan), so its log and check marks do not grow
+  with every day. A day of a recurring task that is **checked off** becomes an entry in the calendar on that
+  day: all-day, free, checked off, with the task's title, checklist and that day's ticks (UID
+  `<series uid>-<utc window start>`, so devices doing this at the same time write the same entry; ticks
+  arriving late join it). Once the day's window is over the series forgets it. A day that was **not** checked
+  off leaves no entry; its ticks go when its window is over. An occurrence of one of Kaboome's own recurring
+  **events** with ticks or a check mark is taken out of the series as an event of its own once it is over.
+  A checked-off occurrence reminds of nothing from its checklist any more.
 - A line is identified by a hash of its text (plus a counter for repeated texts). Renaming a line starts its
   log afresh.
 - **Tokens** stand at the end of a line only, each without spaces. An invalid token makes the task invalid,

@@ -849,4 +849,144 @@ mod tests {
         assert_eq!(t.duration, SignedDuration::from_mins(165));
         assert!(v.set_remaining("t", SignedDuration::ZERO, ts("2026-11-02T10:00:00")).is_err());
     }
+
+    fn snap_task(v: &Vault, uid: &str) -> Task {
+        let Item::Task(t) = v.snapshot().unwrap()[uid].clone() else { panic!("{uid}") };
+        t
+    }
+
+    fn snap_event(v: &Vault, uid: &str) -> Option<Event> {
+        match v.snapshot().unwrap().get(uid) {
+            Some(Item::Event(e)) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_checked_off_day_of_a_habit_becomes_an_entry_and_leaves_the_series() {
+        let (_d, mut v) = setup(1);
+        let h = habit(&mut v);
+        let key = checklist::parse(&h.description).unwrap()[1].key.clone();
+        let day = ts("2026-11-02T07:00:00");
+        let today = format!("h~{}", crate::model::fmt_utc(day));
+        let entry_uid = crate::history::day_entry_uid("h", day);
+        v.check_line(&today, &key, Op::Add(1), ts("2026-11-02T07:40:00")).unwrap();
+        v.set_task_done(&today, true).unwrap();
+        v.replan(ts("2026-11-02T08:00:00")).unwrap();
+
+        // Checked off: the entry is there right away; the series still shows the day.
+        let e = snap_event(&v, &entry_uid).expect("entry on the day");
+        assert!(e.all_day && e.transp == Transp::Free && e.rrule.is_none() && e.origin == Origin::Local);
+        assert_eq!((e.summary.as_str(), e.description.as_str()), (h.summary.as_str(), h.description.as_str()));
+        assert_eq!(crate::schedule::day_of(e.start, v.tz()).to_string(), "2026-11-02");
+        assert!(e.is_done_at(e.start));
+        assert_eq!(e.ticks.len(), 1);
+        assert_eq!(checklist::state(&checklist::parse(&e.description).unwrap()[1], &e.ticks, Some(e.start)).count, 1);
+        let s = snap_task(&v, "h");
+        assert_eq!((s.done_at.as_slice(), s.ticks.len()), ([day].as_slice(), 1));
+
+        // A line checked later that day joins the entry.
+        let water = checklist::parse(&h.description).unwrap()[0].key.clone();
+        v.check_line(&today, &water, Op::Add(1), ts("2026-11-02T12:00:00")).unwrap();
+        v.replan(ts("2026-11-02T12:00:00")).unwrap();
+        assert_eq!(snap_event(&v, &entry_uid).unwrap().ticks.len(), 2);
+
+        // The day is over: the series forgets it, the entry keeps it.
+        v.replan(ts("2026-11-02T22:00:00")).unwrap();
+        let s = snap_task(&v, "h");
+        assert!(s.ticks.is_empty() && s.done_at.is_empty(), "{s:?}");
+        assert_eq!(snap_event(&v, &entry_uid).unwrap().ticks.len(), 2);
+        assert!(v.review().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_day_not_checked_off_leaves_no_entry_and_its_ticks_go() {
+        let (_d, mut v) = setup(1);
+        let h = habit(&mut v);
+        let key = checklist::parse(&h.description).unwrap()[1].key.clone();
+        let day = ts("2026-11-02T07:00:00");
+        let today = format!("h~{}", crate::model::fmt_utc(day));
+        v.check_line(&today, &key, Op::Add(1), ts("2026-11-02T07:40:00")).unwrap();
+        v.replan(ts("2026-11-02T08:00:00")).unwrap();
+        assert_eq!(snap_task(&v, "h").ticks.len(), 1, "kept while the day runs");
+
+        // Checked off and unchecked again on the day: no entry either.
+        v.set_task_done(&today, true).unwrap();
+        v.replan(ts("2026-11-02T09:00:00")).unwrap();
+        assert!(snap_event(&v, &crate::history::day_entry_uid("h", day)).is_some());
+        v.set_task_done(&today, false).unwrap();
+        v.replan(ts("2026-11-02T10:00:00")).unwrap();
+        assert!(snap_event(&v, &crate::history::day_entry_uid("h", day)).is_none());
+
+        v.replan(ts("2026-11-02T22:00:00")).unwrap();
+        assert!(snap_task(&v, "h").ticks.is_empty());
+        assert!(snap_event(&v, &crate::history::day_entry_uid("h", day)).is_none());
+    }
+
+    #[test]
+    fn ticks_arriving_late_for_a_finished_day_join_its_entry() {
+        let (_d, mut v) = setup(1);
+        let h = habit(&mut v);
+        let key = checklist::parse(&h.description).unwrap()[1].key.clone();
+        let day = ts("2026-11-02T07:00:00");
+        v.set_task_done(&format!("h~{}", crate::model::fmt_utc(day)), true).unwrap();
+        v.replan(ts("2026-11-03T08:00:00")).unwrap();
+        let entry_uid = crate::history::day_entry_uid("h", day);
+        assert!(snap_event(&v, &entry_uid).unwrap().ticks.is_empty());
+
+        // Another device ticked that day while offline; the merge brings it into the series.
+        let mut s = snap_task(&v, "h");
+        s.ticks.push(Tick { at: ts("2026-11-02T08:00:00"), occurrence: Some(day), key, op: Op::Add(1) });
+        s.done_at = vec![day];
+        v.save_user_item(&Item::Task(s), false).unwrap();
+        v.replan(ts("2026-11-03T08:05:00")).unwrap();
+        assert_eq!(snap_event(&v, &entry_uid).unwrap().ticks.len(), 1);
+        let s = snap_task(&v, "h");
+        assert!(s.ticks.is_empty() && s.done_at.is_empty());
+    }
+
+    #[test]
+    fn a_finished_occurrence_of_an_own_event_with_ticks_is_taken_out_of_the_series() {
+        let (_d, mut v) = setup(1);
+        let e = Event {
+            uid: "shop".into(),
+            account: Account::PRIVATE,
+            origin: Origin::Local,
+            summary: "Shopping".into(),
+            location: String::new(),
+            description: "- [ ] Bread\n- [ ] Milk".into(),
+            start: ts("2026-11-02T17:00:00"),
+            end: ts("2026-11-02T18:00:00"),
+            all_day: false,
+            rrule: Some("FREQ=WEEKLY".into()),
+            exdates: vec![],
+            transp: Transp::Busy,
+            encrypt: true,
+            organizer: None,
+            attendees: vec![],
+            conference: None,
+            link: None,
+            editable: true,
+            invited: false,
+            ticks: vec![],
+            done: vec![],
+        };
+        v.save_user_item(&Item::Event(e.clone()), false).unwrap();
+        let key = checklist::parse(&e.description).unwrap()[0].key.clone();
+        let day = ts("2026-11-02T17:00:00");
+        v.check_event_line("shop", day, &key, Op::Add(1), ts("2026-11-02T17:10:00")).unwrap();
+        v.replan(ts("2026-11-02T17:30:00")).unwrap();
+        assert_eq!(snap_event(&v, "shop").unwrap().ticks.len(), 1, "still under way");
+
+        v.replan(ts("2026-11-02T19:00:00")).unwrap();
+        let series = snap_event(&v, "shop").unwrap();
+        assert!(series.ticks.is_empty() && series.exdates == vec![day], "{series:?}");
+        let one = snap_event(&v, &crate::history::day_entry_uid("shop", day)).unwrap();
+        assert_eq!(
+            (one.start, one.end, one.rrule.as_deref(), one.ticks.len()),
+            (day, ts("2026-11-02T18:00:00"), None, 1)
+        );
+        // The next week is still part of the series.
+        assert_eq!(series.occurrences(v.tz(), ts("2026-11-09T00:00:00"), ts("2026-11-10T00:00:00")).len(), 1);
+    }
 }

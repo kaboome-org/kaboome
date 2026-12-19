@@ -257,6 +257,11 @@ impl CalendarApi for Router {
     }
 }
 
+/// Where Google cuts an event's description.
+const MOCK_DESCRIPTION_MAX: usize = 8192;
+/// Where Google cuts the value of an extended property.
+const MOCK_PROPERTY_MAX: usize = 1024;
+
 /// File-backed mock of Google Calendar.
 pub struct MockGoogle {
     path: PathBuf,
@@ -306,6 +311,15 @@ impl MockGoogle {
         if !(5..=1024).contains(&ev.id.len()) || !ev.id.chars().all(|c| c.is_ascii_digit() || ('a'..='v').contains(&c))
         {
             return Err(ApiError::Other(t!("api.badEventId", id = format!("{:?}", ev.id))));
+        }
+        // Like Google: longer descriptions and extended properties are cut without a word.
+        if let Some((i, _)) = ev.description.char_indices().nth(MOCK_DESCRIPTION_MAX) {
+            ev.description.truncate(i);
+        }
+        for v in ev.private.values_mut() {
+            if let Some((i, _)) = v.char_indices().nth(MOCK_PROPERTY_MAX) {
+                v.truncate(i);
+            }
         }
         self.state.seq += 1;
         let seq = self.state.seq;

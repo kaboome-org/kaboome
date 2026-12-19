@@ -51,6 +51,50 @@ macro_rules! from_err {
 from_err!(VaultError, ApiError, CryptoError, rusqlite::Error);
 
 type Result<T> = std::result::Result<T, SyncError>;
+/// An opened entry, or why a damaged one could not be opened.
+type Opened = std::result::Result<(Item, String), CryptoError>;
+
+/// What Google keeps of a description: it cuts longer ones without a word.
+const DESCRIPTION_MAX: usize = 8000;
+/// What Google keeps of an extended property's value (1024 characters).
+const PART_MAX: usize = 1000;
+/// Extended properties of one event may hold 32 KB together.
+const PARTS_MAX: usize = 28;
+
+/// Puts a sealed envelope into `ev`: the description, and what does not fit
+/// there into the private extended properties `kp1`, `kp2` … `None` if it does
+/// not fit at all. The envelope is ASCII (Base64), so cutting by bytes is safe.
+fn split_envelope(ev: &mut RemoteEvent, envelope: &str) -> Option<()> {
+    let head = envelope.len().min(DESCRIPTION_MAX);
+    ev.description = envelope[..head].to_owned();
+    let rest = &envelope.as_bytes()[head..];
+    let parts: Vec<&[u8]> = rest.chunks(PART_MAX).collect();
+    if parts.len() > PARTS_MAX {
+        return None;
+    }
+    for (i, part) in parts.into_iter().enumerate() {
+        ev.private.insert(format!("kp{}", i + 1), String::from_utf8_lossy(part).into_owned());
+    }
+    Some(())
+}
+
+/// The sealed envelope of `ev`, put together again (see `split_envelope`).
+fn joined_envelope(ev: &RemoteEvent) -> String {
+    let mut out = ev.description.trim().to_owned();
+    for i in 1.. {
+        match ev.private.get(&format!("kp{i}")) {
+            Some(part) => out.push_str(part),
+            None => break,
+        }
+    }
+    out
+}
+
+/// A sealed entry that cannot be opened as it stands at the provider: cut off,
+/// changed by hand, … (not: sealed with a key this device lacks).
+fn is_damaged(e: &CryptoError) -> bool {
+    matches!(e, CryptoError::Decrypt | CryptoError::Malformed(_))
+}
 
 /// "Kaboome data calendar, entry 0abc… (record, 2816 characters)": where an
 /// entry that failed stands, without anything of its content.
@@ -64,7 +108,7 @@ fn entry_context(cal: Cal, ev: &RemoteEvent) -> String {
         cal = calendar,
         id = ev.id,
         kind = ev.marker().unwrap_or("-"),
-        len = ev.description.chars().count()
+        len = joined_envelope(ev).chars().count()
     )
 }
 
@@ -352,12 +396,15 @@ impl Syncer<'_> {
                 if self.unknown_key(&ev, None, report)? {
                     return Ok(());
                 }
-                let (item, hlc) = self.open_record(&ev)?;
+                let (item, hlc) = match self.try_open_with(self.keys, RECORD, &ev)? {
+                    Ok(x) => x,
+                    Err(e) => return self.damaged_record(cal, &ev, &e, report),
+                };
                 let uid = item.uid().to_owned();
                 self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
             }
             (Cal::Data, Some(MIRROR)) => self.receive_mirror(&ev, report)?,
-            (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev)?,
+            (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
             // A group's records, written by any member.
@@ -371,7 +418,10 @@ impl Syncer<'_> {
                 if self.unknown_key(&ev, Some(g), report)? {
                     return Ok(());
                 }
-                let (item, hlc) = self.open_group_record(g, &ev)?;
+                let (item, hlc) = match self.open_group_record(g, &ev)? {
+                    Ok(x) => x,
+                    Err(e) => return self.damaged_record(cal, &ev, &e, report),
+                };
                 let uid = item.uid().to_owned();
                 self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
             }
@@ -403,6 +453,24 @@ impl Syncer<'_> {
         Ok(())
     }
 
+    /// A record that cannot be opened as it stands at the provider. If this device
+    /// has the item, its version is sent again over it (the next push); otherwise
+    /// the entry is skipped and listed again next time.
+    fn damaged_record(&mut self, cal: Cal, ev: &RemoteEvent, e: &CryptoError, report: &mut Report) -> Result<()> {
+        let entry = entry_context(cal, ev);
+        match self.uid_for(cal, &ev.id)? {
+            Some(uid) if self.vault.item_with_clock(&uid)?.is_some() => {
+                self.set_row(&uid, cal, &ev.id, &ev.etag, None, "")?;
+                report.skipped.push(t!("sync.damaged", entry = entry, error = e));
+            }
+            _ => {
+                report.unreadable += 1;
+                report.skipped.push(t!("sync.damagedUnknown", entry = entry, error = e));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the entry was sealed with a key this device does not have (the
     /// own key or, with `group`, the group's): counted and skipped.
     fn unknown_key(&self, ev: &RemoteEvent, group: Option<Account>, report: &mut Report) -> Result<bool> {
@@ -416,7 +484,7 @@ impl Syncer<'_> {
                 }
             },
         };
-        let found = ev.description.trim().strip_prefix("kaboome:v1:").and_then(|r| r.split_once(':')).map(|(k, _)| k);
+        let found = Sealer::key_id_of(&ev.description);
         if found.is_some_and(|k| k != expected) {
             report.unreadable += 1;
             return Ok(true);
@@ -454,15 +522,18 @@ impl Syncer<'_> {
         Ok(self.is_group(a)?.then_some(a))
     }
 
-    fn open_group_record(&self, g: Account, ev: &RemoteEvent) -> Result<(Item, String)> {
+    fn open_group_record(&self, g: Account, ev: &RemoteEvent) -> Result<Opened> {
         let keys = self.group_keys(g)?.ok_or_else(|| SyncError(t!("sync.noGroupKey", account = g.as_str())))?;
-        let (item, hlc) = self.open_with(&keys, RECORD, ev)?;
+        let (item, hlc) = match self.try_open_with(&keys, RECORD, ev)? {
+            Ok(x) => x,
+            Err(e) => return Ok(Err(e)),
+        };
         let item = item.with_account(g);
         // Only what belongs into a group comes from there.
         if self.group_of(&item)? != Some(g) {
             return Err(SyncError(t!("sync.recordId", id = ev.id)));
         }
-        Ok((item, hlc))
+        Ok(Ok((item, hlc)))
     }
 
     /// A copy of another calendar's event. Taken over only if this device does not
@@ -477,7 +548,18 @@ impl Syncer<'_> {
             }
             return Ok(());
         }
-        let (item, hlc) = self.open_sealed(MIRROR, ev)?;
+        let (item, hlc) = match self.try_open_with(self.keys, MIRROR, ev)? {
+            Ok(x) => x,
+            Err(e) => {
+                // Whoever reaches that calendar writes the copy again (see `reconcile_mirrors`).
+                self.vault
+                    .db()
+                    .execute("DELETE FROM owned WHERE event_id = ?1 AND calendar LIKE 'mirror/%'", params![ev.id])?;
+                report.unreadable += 1;
+                report.skipped.push(t!("sync.damagedUnknown", entry = entry_context(Cal::Data, ev), error = e));
+                return Ok(());
+            }
+        };
         let account = match &item {
             Item::Event(e) if e.origin == Origin::Google => e.account,
             _ => return Err(SyncError(t!("sync.mirrorNotEvent", id = ev.id))),
@@ -867,23 +949,24 @@ impl Syncer<'_> {
         let (start, end) = dummy_day();
         let mut ev = RemoteEvent::new(id.to_owned(), start, end);
         ev.summary = "Kaboome".into();
-        ev.description = sealer.seal(marker, id, bytes)?;
+        let envelope = sealer.seal_compressed(marker, id, bytes)?;
+        split_envelope(&mut ev, &envelope).ok_or_else(|| {
+            SyncError(t!("sync.recordTooLarge", what = format!("{marker} {id}"), len = envelope.len()))
+        })?;
         (ev.all_day, ev.busy) = (true, false);
         ev.private.insert("kb".into(), marker.into());
         Ok(ev)
     }
 
-    fn open_record(&self, ev: &RemoteEvent) -> Result<(Item, String)> {
-        self.open_sealed(RECORD, ev)
-    }
-
-    fn open_sealed(&self, marker: &str, ev: &RemoteEvent) -> Result<(Item, String)> {
-        self.open_with(self.keys, marker, ev)
-    }
-
-    fn open_with(&self, keys: &WorkingKeys, marker: &str, ev: &RemoteEvent) -> Result<(Item, String)> {
+    /// Opens a sealed entry. One that is damaged at the provider (see
+    /// `is_damaged`) comes back as the inner error instead of stopping the sync.
+    fn try_open_with(&self, keys: &WorkingKeys, marker: &str, ev: &RemoteEvent) -> Result<Opened> {
         let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
-        let bytes = sealer.open(marker, &ev.id, &ev.description)?;
+        let bytes = match sealer.open(marker, &ev.id, &joined_envelope(ev)) {
+            Ok(b) => b,
+            Err(e) if is_damaged(&e) => return Ok(Err(e)),
+            Err(e) => return Err(e.into()),
+        };
         let p: Payload =
             ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
         let item = Item::from_ics(&p.ics, &p.path, self.vault.tz())
@@ -893,7 +976,7 @@ impl Syncer<'_> {
             return Err(SyncError(t!("sync.recordId", id = ev.id)));
         }
         // Copies written by older versions carry German account names in native UIDs.
-        Ok((item.modernize(), p.hlc))
+        Ok(Ok((item.modernize(), p.hlc)))
     }
 
     /// Keeps the encrypted copies of every reachable calendar's events (except the
@@ -956,12 +1039,21 @@ impl Syncer<'_> {
     }
 
     /// The account list another device wrote: merged entry by entry.
-    fn receive_accounts(&mut self, ev: &RemoteEvent) -> Result<()> {
+    fn receive_accounts(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
         if ev.id != self.accounts_id() {
             return Err(SyncError(t!("sync.recordId", id = ev.id)));
         }
         let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
-        let bytes = sealer.open(ACCOUNTS, &ev.id, &ev.description)?;
+        let bytes = match sealer.open(ACCOUNTS, &ev.id, &joined_envelope(ev)) {
+            Ok(b) => b,
+            // Written again by the next push of the list (see `push_accounts`).
+            Err(e) if is_damaged(&e) => {
+                self.set_accounts_base(&ev.etag, &AccountList::default())?;
+                report.skipped.push(t!("sync.damaged", entry = entry_context(Cal::Data, ev), error = e));
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        };
         let theirs: AccountList =
             ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
         for info in theirs.0.values() {
@@ -1017,7 +1109,7 @@ impl Syncer<'_> {
                     if cur.cancelled {
                         self.set_accounts_base(&cur.etag, &AccountList::default())?;
                     } else {
-                        self.receive_accounts(&cur)?;
+                        self.receive_accounts(&cur, report)?;
                     }
                 }
                 Err(e) => return Err(e.into()),
