@@ -262,7 +262,7 @@
 
   <div class="compose">
     <textarea
-      rows="2"
+      rows="3"
       placeholder={t("chat.placeholder")}
       aria-label={t("chat.message")}
       bind:value={input}
@@ -270,7 +270,17 @@
       onkeydown={onKey}
       disabled={busy}
     ></textarea>
-    <button class="btn primary" onclick={() => send()} disabled={busy || !input.trim()}>{t("chat.send")}</button>
+    <button
+      class="send"
+      onclick={() => send()}
+      disabled={busy || !input.trim()}
+      title={t("chat.send")}
+      aria-label={t("chat.send")}
+    >
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+        <path fill="currentColor" d="M3.4 20.4 21.85 12.5a.55.55 0 0 0 0-1L3.4 3.6a.5.5 0 0 0-.7.6L5 11l9 1-9 1-2.3 6.8a.5.5 0 0 0 .7.6Z" />
+      </svg>
+    </button>
   </div>
 </aside>
 
@@ -491,6 +501,31 @@
   }
   .compose textarea {
     flex: 1;
+    min-width: 0;
+    min-height: 64px;
     resize: none;
+  }
+  /* Round send button with only a paper plane, so the text field gets the room. */
+  .send {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--accent);
+    color: var(--bg);
+  }
+  .send:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+  .send:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .send svg {
+    margin-left: 2px;
   }
 </style>
