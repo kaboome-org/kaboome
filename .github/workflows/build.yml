@@ -140,6 +140,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          # Keeps Gradle's downloads between runs: Maven Central answers bursts
+          # of fresh downloads from shared runners with 429 Too Many Requests.
+          cache: gradle
+          cache-dependency-path: |
+            apps/desktop/src-tauri/gen/android/**/*.gradle*
+            apps/desktop/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
