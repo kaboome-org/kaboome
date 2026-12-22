@@ -1586,6 +1586,15 @@ async fn mail_remove(state: State<'_, AppState>, source: mail::Source, link: Opt
 }
 
 #[tauri::command(async)]
+fn mail_authorize(app: tauri::AppHandle, state: State<AppState>, source: mail::Source) -> Res<()> {
+    let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
+    let open = |url: &str| app.opener().open_url(url, None::<&str>).is_ok();
+    let token = mail::authorize(&v, source, &open).map_err(err)?;
+    let _sync = autosync::exclusive();
+    mail::store_login(&v, source, token).map_err(err)
+}
+
+#[tauri::command(async)]
 fn imap_connect(state: State<AppState>, host: String, port: u16, user: String, password: String) -> Res<()> {
     let _sync = autosync::exclusive();
     let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
@@ -2093,6 +2102,7 @@ pub fn run() {
             delete_task,
             mail_status,
             mail_remove,
+            mail_authorize,
             imap_connect,
             import_invitation,
             schedule_invitation,

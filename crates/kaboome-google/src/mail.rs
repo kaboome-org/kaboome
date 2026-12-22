@@ -9,23 +9,27 @@ use kaboome_core::{
     keystore::Keystore,
     vault::Vault,
 };
+mod web;
 use serde::{Deserialize, Serialize};
 use std::{
     net::{TcpStream, ToSocketAddrs},
     time::Duration,
 };
+pub use web::authorize;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Imap,
+    Gmail,
 }
-const SOURCES: &[Source] = &[Source::Imap];
+const SOURCES: &[Source] = &[Source::Imap, Source::Gmail];
 
 impl Source {
     fn key(self) -> &'static str {
         match self {
+            Self::Gmail => "mail.gmail",
             Self::Imap => "mail.imap",
         }
     }
@@ -38,6 +42,8 @@ struct Inbox {
     user: String,
     validity: u32,
     last: u32,
+    #[serde(default)]
+    seen: Vec<String>,
     drafts: Vec<Draft>,
     #[serde(skip)]
     skipped: usize,
@@ -188,6 +194,7 @@ pub fn poll(v: &Vault) -> Vec<String> {
             if let Some(mut inbox) = load(v, source)? {
                 match source {
                     Source::Imap => inbox.imap(v)?,
+                    Source::Gmail => web::poll(v, source, &mut inbox)?,
                 }
                 if inbox.skipped > 0 {
                     warnings.push(format!("{}: {} unsupported messages", source.key(), inbox.skipped));
@@ -223,4 +230,8 @@ mod tests {
         forget(&v, Source::Imap).unwrap();
         assert!(status(&v).unwrap().is_empty());
     }
+}
+
+pub fn store_login(v: &Vault, source: Source, secret: Zeroizing<String>) -> Res<()> {
+    save(v, source, &Inbox { secret, ..Default::default() })
 }
