@@ -31,3 +31,16 @@ The local state database stores credentials, cursors and drafts in an authentica
 encrypted envelope under the device's vault keys. They are never synced or put in
 data/. The current development keystore stores the key on disk. Protect the vault
 with OS permissions and disk encryption. Reconnect after master key rotation.
+
+### Gmail
+
+Enable the Gmail API for the existing Google desktop client and add
+`https://www.googleapis.com/auth/gmail.readonly` to its consent screen.
+Choose **Gmail → Connect** in the invitation panel. This separate consent
+allows reading the entire mailbox. Check organization policies before granting
+access. Calendar sign-in does not request mail permissions. Disconnecting
+removes the local mail grant. Revoke provider access separately if needed.
+
+Web inboxes check the first 100 INBOX message IDs and read up to 25 unseen
+messages per successful desktop sync, starting with the latest 25 on connection.
+Bursts larger than the window may be missed. Import older mail as EML.

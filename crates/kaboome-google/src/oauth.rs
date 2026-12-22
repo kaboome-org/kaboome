@@ -163,6 +163,17 @@ pub fn login(
     login_hint: Option<&str>,
     open_browser: &dyn Fn(&str) -> bool,
 ) -> Result<Zeroizing<String>, OAuthError> {
+    login_scoped(agent, client, p, login_hint, open_browser, SCOPES)
+}
+
+pub(crate) fn login_scoped(
+    agent: &ureq::Agent,
+    client: &Client,
+    p: &dyn CryptoProvider,
+    login_hint: Option<&str>,
+    open_browser: &dyn Fn(&str) -> bool,
+    scopes: &[&str],
+) -> Result<Zeroizing<String>, OAuthError> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| err(t!("oauth.loopback", error = e)))?;
     let redirect = format!("http://127.0.0.1:{}", listener.local_addr().map_err(|e| err(e.to_string()))?.port());
 
@@ -176,7 +187,7 @@ pub fn login(
         client.auth_uri,
         url_encode(&client.client_id),
         url_encode(&redirect),
-        url_encode(&SCOPES.join(" ")),
+        url_encode(&scopes.join(" ")),
     );
     if let Some(hint) = login_hint {
         url.push_str(&format!("&login_hint={}", url_encode(hint)));
@@ -199,7 +210,7 @@ pub fn login(
         let resp = token_request(agent, client, &form)?;
         let granted: Vec<&str> = resp.scope.as_deref().unwrap_or_default().split(' ').collect();
         // Google lets users untick individual permissions on the consent screen.
-        let missing: Vec<&str> = SCOPES.iter().copied().filter(|s| !granted.contains(s)).collect();
+        let missing: Vec<&str> = scopes.iter().copied().filter(|s| !granted.contains(s)).collect();
         if !missing.is_empty() {
             return Err(err(t!("oauth.missingScopes", scopes = missing.join(", "))));
         }
