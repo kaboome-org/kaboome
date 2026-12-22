@@ -282,7 +282,11 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
 
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
-- **Local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the Mac.
+- **Local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
+  The address is `OLLAMA_HOST` when it names this computer (as for `ollama serve`), else `127.0.0.1:11434`;
+  if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried.
+- **Setup help**: When Ollama is missing, stopped or has no model with tool support, the chat says so and offers
+  the download link, "Start Ollama" (the Windows tray app / macOS app, else `ollama serve`) and "Try again".
 - **Own system prompt** (not taken from other products), plus `data/skills/*.md` as lower-priority instructions
   (max. 24 KiB) and the context files `data/context/*.md|txt` (max. 8 KiB, marked as data, not instructions).
 - **Planning routine** ("Plan my day" in the app): gather context first (calendar, states, context files,
