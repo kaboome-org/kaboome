@@ -161,6 +161,7 @@ pub struct Event {
     pub attendees: Vec<Attendee>,
     /// Video call link (Google Meet …), iCalendar CONFERENCE.
     pub conference: Option<String>,
+    pub dial_in: crate::meeting::Details,
     /// The event in its calendar's web UI, iCalendar URL.
     pub link: Option<String>,
     /// Native events: whether the signed-in user may change it (organizer, or
@@ -741,6 +742,12 @@ impl Item {
                 if let Some(url) = &e.conference {
                     c.push(Prop::new("CONFERENCE", url).with_param("VALUE", "URI"));
                 }
+                if let Some(id) = &e.dial_in.id {
+                    c.push_text("X-KABOOME-MEETING-ID", id);
+                }
+                for phone in &e.dial_in.phones {
+                    c.push_text("X-KABOOME-DIAL-IN", phone);
+                }
                 if let Some(url) = &e.link {
                     c.push(Prop::new("URL", url));
                 }
@@ -1108,6 +1115,11 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 encrypt: origin == Origin::Local && bool_value(c, "X-KABOOME-ENCRYPT", true)?,
                 organizer: c.value("ORGANIZER").map(str::to_owned),
                 attendees: c.props.iter().filter(|p| p.name == "ATTENDEE").map(Attendee::from_prop).collect(),
+                dial_in: crate::meeting::Details {
+                    id: c.text("X-KABOOME-MEETING-ID"),
+                    phones: c.props.iter().filter(|p| p.name == "X-KABOOME-DIAL-IN")
+                        .map(|p| ics::unescape_text(&p.value)).collect(),
+                },
                 conference: c.value("CONFERENCE").map(str::to_owned),
                 link: c.value("URL").map(str::to_owned),
                 editable: origin == Origin::Local || bool_value(c, "X-KABOOME-EDITABLE", false)?,
@@ -1451,6 +1463,7 @@ mod tests {
                 },
             ],
             conference: Some("https://meet.google.com/abc-defg-hij".into()),
+            dial_in: crate::meeting::Details { id: Some("abc-defg-hij".into()), phones: vec!["+49 30 123,,123#".into()] },
             link: Some("https://www.google.com/calendar/event?eid=xyz".into()),
             editable: false,
             invited: true,
@@ -1493,6 +1506,7 @@ mod tests {
             organizer: None,
             attendees: vec![],
             conference: None,
+            dial_in: Default::default(),
             link: None,
             editable: true,
             invited: false,

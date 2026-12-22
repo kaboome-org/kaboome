@@ -447,7 +447,7 @@ impl Syncer<'_> {
                 // Remember even declined invitations so mail cannot resurrect them.
                 if let Some(id) = &ev.ical_uid {
                     let key = self.keys.opaque_id(self.provider, "invitation", &[id]);
-                    self.vault.set_meta(&format!("native.{key}"), b"1")?;
+                    self.vault.set_meta(&format!("native.{key}"), uid.as_bytes())?;
                 }
                 // A declined invitation is gone from Kaboome's point of view.
                 let remote = (!ev.cancelled && !ev.declined)
@@ -1316,6 +1316,7 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         organizer: ev.organizer.clone(),
         attendees: ev.attendees.clone(),
         conference: ev.conference.clone(),
+        dial_in: ev.dial_in.clone(),
         link: ev.link.clone(),
         editable: ev.editable,
         invited: !ev.organizer_self,

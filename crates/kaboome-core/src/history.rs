@@ -53,6 +53,7 @@ fn task_day_entry(t: &Task, uid: String, window_start: Timestamp, tz: &TimeZone)
         organizer: None,
         attendees: vec![],
         conference: None,
+        dial_in: Default::default(),
         link: None,
         editable: true,
         invited: false,

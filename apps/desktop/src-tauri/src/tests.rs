@@ -63,6 +63,7 @@ pub(crate) fn event(uid: &str, title: &str, start: &str, end: &str) -> Event {
         organizer: None,
         attendees: vec![],
         conference: None,
+        dial_in: Default::default(),
         link: None,
         editable: true,
         invited: false,
@@ -724,6 +725,21 @@ fn moving_a_single_event_in_the_editor_keeps_its_check_mark() {
     j["uid"] = json!("e");
     save_event_in(&mut v, j, None).unwrap();
     assert_eq!(stored_event(&v, "e").done, vec![ts("2031-01-07T09:00:00Z")]);
+}
+
+#[test]
+fn editing_an_import_keeps_the_join_link() {
+    let (_dir, mut v) = temp_vault("event-import");
+    let mut e = event("import", "Call", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    e.conference = Some("https://zoom.us/j/123456789".into());
+    e.dial_in.phones.push("+4930123456".into());
+    put(&mut v, Item::Event(e));
+    let mut j = event_json("Renamed", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    j["uid"] = json!("import");
+    save_event_in(&mut v, j, None).unwrap();
+    let e = event_dto(&v, "import", None).unwrap();
+    assert_eq!(e.conference.as_deref(), Some("https://zoom.us/j/123456789"));
+    assert_eq!(e.meeting.phones, ["+4930123456"]);
 }
 
 #[test]

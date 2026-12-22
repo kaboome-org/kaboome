@@ -9,8 +9,8 @@ personal event. Kaboome sends no RSVP.
 
 Calendar sync owns native events, including declines. The importer remembers
 provider iCalendar UIDs locally and also checks time with title or join link.
-A later native entry can still overlap an already approved import. Review and
-remove the local copy in that case. Revisions use UID, SEQUENCE and DTSTAMP.
+If a native entry arrives after approval with the same iCalendar UID, the
+desktop proposes removing the imported copy once. Both remain until approval. Revisions use UID, SEQUENCE and DTSTAMP.
 Rejected versions stay dismissed on this device. Review a pending proposal
 before importing another revision. One VEVENT per calendar part is supported,
 including simple recurrence rules. Use calendar sync for individual exceptions

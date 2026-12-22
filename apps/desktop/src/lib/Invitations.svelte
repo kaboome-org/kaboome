@@ -12,8 +12,7 @@
   let user = $state("");
   let password = $state("");
   let links = $state<Draft[]>([]);
-  let start = $state("");
-  let end = $state("");
+  let times = $state<Record<string, { start?: string; end?: string }>>({});
   let message = $state("");
   let busy = $state(false);
 
@@ -52,7 +51,7 @@
     }
   }
 
-  async function schedule(draft: Draft, source?: Source) {
+  async function schedule(draft: Draft, start: string, end: string, source?: Source) {
     busy = true;
     try {
       const staged = await invoke<boolean>("schedule_invitation", {
@@ -61,7 +60,7 @@
       if (source) await remove(source, draft.link);
       message = staged ? "" : t("invite.none");
       links = links.filter((d) => d !== draft);
-      start = end = "";
+      delete times[draft.link];
       await refresh();
     } catch (e) {
       message = String(e);
@@ -98,10 +97,12 @@
     <p>{inbox.source.toUpperCase()} <button class="btn" disabled={busy} onclick={() => remove(inbox.source, null)}>{t("invite.disconnect")}</button></p>
   {/each}
   {#each [...links.map(draft => ({ draft, source: undefined })), ...inboxes.flatMap(i => i.drafts.map(draft => ({ draft, source: i.source })))] as { draft, source }}
+    {@const start = times[draft.link]?.start ?? ""}
+    {@const end = times[draft.link]?.end ?? ""}
     <p>{draft.title} · {draft.link}</p>
-    <label>{t("invite.start")} <input type="datetime-local" bind:value={start} /></label>
-    <label>{t("invite.end")} <input type="datetime-local" bind:value={end} /></label>
-    <button class="btn" disabled={busy || !start || end <= start} onclick={() => schedule(draft, source)}>{t("invite.stage")}</button>
+    <label>{t("invite.start")} <input type="datetime-local" value={start} oninput={(e) => times[draft.link] = { start: e.currentTarget.value, end }} /></label>
+    <label>{t("invite.end")} <input type="datetime-local" value={end} oninput={(e) => times[draft.link] = { start, end: e.currentTarget.value }} /></label>
+    <button class="btn" disabled={busy || !start || end <= start} onclick={() => schedule(draft, start, end, source)}>{t("invite.stage")}</button>
     {#if source}<button class="btn" disabled={busy} onclick={() => remove(source, draft.link)}>{t("common.remove")}</button>{/if}
   {/each}
   <p role="status">{message}</p>

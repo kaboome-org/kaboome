@@ -625,6 +625,11 @@ impl OutlookCalendar {
                 })
             })
             .collect();
+        let online = &v["onlineMeeting"];
+        ev.dial_in.id = online["conferenceId"].as_str().map(str::to_owned);
+        ev.dial_in.phones = online["tollNumber"].as_str().into_iter()
+            .chain(online["tollFreeNumbers"].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .map(str::to_owned).collect();
         ev.ical_uid = v["iCalUId"].as_str().map(str::to_owned);
         ev.conference = v["onlineMeeting"]["joinUrl"]
             .as_str()
@@ -1279,7 +1284,7 @@ mod tests {
             "webLink": "https://outlook.office365.com/owa/?itemid=x",
             "lastModifiedDateTime": "2026-11-01T08:00:00.1234567Z",
             "organizer": { "emailAddress": { "name": "Boss", "address": "boss@company.example" } },
-            "onlineMeeting": { "joinUrl": "https://teams.microsoft.com/l/meetup-join/x" },
+            "onlineMeeting": { "conferenceId": "123", "tollNumber": "+49123456789", "joinUrl": "https://teams.microsoft.com/l/meetup-join/x" },
             "attendees": [
                 { "type": "required", "status": { "response": "accepted" }, "emailAddress": { "name": "Me", "address": "me@company.example" } },
                 { "type": "optional", "status": { "response": "tentativelyAccepted" }, "emailAddress": { "name": "Jane Doe", "address": "jane@company.example" } },
@@ -1300,6 +1305,8 @@ mod tests {
         assert!(g.parse_event(&declined, &Props::default()).unwrap().declined);
         assert!(ev.private.is_empty());
         assert_eq!(ev.organizer.as_deref(), Some("mailto:boss@company.example"));
+        assert_eq!(ev.dial_in.id.as_deref(), Some("123"));
+        assert_eq!(ev.dial_in.phones, ["+49123456789"]);
         assert_eq!(ev.conference.as_deref(), Some("https://teams.microsoft.com/l/meetup-join/x"));
         assert_eq!(ev.link.as_deref(), Some("https://outlook.office365.com/owa/?itemid=x"));
         assert_eq!(ev.updated, "2026-11-01T08:00:00.1234567Z".parse::<Timestamp>().unwrap());
