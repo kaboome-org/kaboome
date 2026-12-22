@@ -321,7 +321,9 @@
     {/if}
   </div>
 
-  {#if google}
+  {#if !google && initial.conference}
+    <EventDetails event={{ ...initial, location: "", notes: "", checklist: undefined }} onError={(m) => (error = m)} />
+  {:else if google}
     <EventDetails event={{ ...initial, location: "" }} onError={(m) => (error = m)} />
   {/if}
 

@@ -2007,8 +2007,10 @@ dependencies = [
  "data-encoding",
  "flate2",
  "jiff",
+ "regex",
  "rusqlite",
  "serde",
+ "url",
  "zeroize",
 ]
 

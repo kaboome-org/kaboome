@@ -1003,6 +1003,8 @@ struct EventDto {
     attendees: Vec<kaboome_core::model::Attendee>,
     #[serde(default)]
     conference: Option<String>,
+    #[serde(skip_deserializing)]
+    meeting: kaboome_core::meeting::Details,
     #[serde(default)]
     link: Option<String>,
     #[serde(default = "yes")]
@@ -1039,6 +1041,14 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
         (e.start, e.end) = (o, o + e.end.duration_since(e.start));
     }
     let checklist = habits::event_checklist(&e, e.start);
+    use kaboome_core::meeting;
+    let conference = e.conference.filter(|s| s.to_ascii_lowercase().starts_with("https://"))
+        .or_else(|| meeting::find(&e.location))
+        .or_else(|| meeting::find(&e.description))
+        .or_else(|| meeting::find(&e.summary));
+    let meeting = conference.as_deref().map(|link| {
+        meeting::details(link, &format!("{}\n{}", e.location, e.description))
+    }).unwrap_or_default();
     Ok(EventDto {
         occurrence: occurrence.map(|o| o.to_string()),
         uid: e.uid,
@@ -1055,7 +1065,8 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
         origin: if e.origin == Origin::Google { "google".into() } else { "local".into() },
         organizer: e.organizer,
         attendees: e.attendees,
-        conference: e.conference,
+        conference,
+        meeting,
         link: e.link,
         editable: e.editable,
         invited: e.invited,

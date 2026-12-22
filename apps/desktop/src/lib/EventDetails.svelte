@@ -48,6 +48,10 @@
   {#if event.conference}
     <button class="btn primary join" onclick={() => open(event.conference!)}>{t("details.join")}</button>
     <span class="url">{event.conference}</span>
+    {#if event.meeting?.id}<span>ID · {event.meeting.id}</span>{/if}
+    {#each event.meeting?.phones ?? [] as number}
+      <span>☎ {number}</span>
+    {/each}
   {/if}
 
   {#if event.location}

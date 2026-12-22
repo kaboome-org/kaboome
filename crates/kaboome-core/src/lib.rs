@@ -14,6 +14,7 @@ pub mod history;
 pub mod ics;
 pub mod keystore;
 pub mod merge;
+pub mod meeting;
 mod migrate;
 pub mod model;
 pub mod recur;
