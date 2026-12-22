@@ -177,6 +177,12 @@ fn folder_open(vault: &Mutex<Option<Vault>>) -> bool {
     vault.try_lock().map(|g| g.is_some()).unwrap_or(true)
 }
 
+/// Whether the private calendar is signed in (or the mock is used). A busy
+/// folder counts as yes: the sync finds out itself.
+fn signed_in(vault: &Mutex<Option<Vault>>) -> bool {
+    vault.try_lock().map(|g| g.as_ref().is_some_and(kaboome_google::device::ready)).unwrap_or(true)
+}
+
 /// Wants a sync on the loop's next round, whether one is due or not (the
 /// widget's refresh button): the loop syncs aside, without holding the folder.
 pub fn request() {
@@ -205,8 +211,9 @@ pub fn start(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) {
                 Ok(()) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            // Nothing to sync before the folder is open (first start, pairing).
-            if !folder_open(&vault) || !due() {
+            // Nothing to sync before the folder is open (first start, pairing)
+            // and the private calendar is signed in (the app asks for that).
+            if !folder_open(&vault) || !signed_in(&vault) || !due() {
                 continue;
             }
             let _ = app.emit("sync-running", true);

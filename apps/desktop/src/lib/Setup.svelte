@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from "./i18n/index.svelte";
-  import { api } from "./api";
+  import { api, type Provider } from "./api";
   import Qr from "./Qr.svelte";
 
   /** Phones have a camera scanner (plugin); desktops type or paste the code. */
@@ -24,9 +24,78 @@
     }
   }
 
-  let { onDone }: { onDone: () => void } = $props();
+  /** `connect` alone: the folder is set up, only the sign-in is missing. */
+  let { onDone, start = "choose" }: { onDone: () => void; start?: "choose" | "connect" } = $props();
 
-  let mode = $state<"choose" | "join" | "code">("choose");
+  // svelte-ignore state_referenced_locally
+  let mode = $state<"choose" | "join" | "code" | "connect">(start);
+  /** Provider picked in the connect step; set while its client file is missing. */
+  let provider = $state<Provider | null>(null);
+  let needsClient = $state(false);
+  let dir = $state("");
+  let waiting = $state(false);
+
+  const GUIDE: Record<Provider, string> = {
+    google: "https://github.com/kaboome-org/kaboome/blob/main/docs/GOOGLE_SETUP.md",
+    outlook: "https://github.com/kaboome-org/kaboome/blob/main/docs/OUTLOOK_SETUP.md",
+  };
+
+  /** After the key: sign in the private calendar, unless that is done already. */
+  async function toConnect() {
+    try {
+      const s = await api.status();
+      if (s.ready) return onDone();
+    } catch {
+      /* ask anyway */
+    }
+    mode = "connect";
+  }
+
+  /** Sign in the private calendar with `p`; first asks for the client file if
+   *  this device has none for that provider. */
+  async function connect(p: Provider) {
+    busy = true;
+    error = "";
+    provider = p;
+    try {
+      const s = await api.status();
+      dir = s.dir;
+      const priv = s.accounts.find((a) => a.private);
+      if (priv && priv.provider !== p) await api.setAccountProvider(priv.account, p);
+      if (!s.clients[p]) {
+        needsClient = true;
+        return;
+      }
+      needsClient = false;
+      waiting = true;
+      await api.login(priv?.account ?? "private");
+      onDone();
+    } catch (e) {
+      error = t("toast.signInFailed", { error: String(e) });
+    } finally {
+      waiting = false;
+      busy = false;
+    }
+  }
+
+  async function pickClient(e: Event) {
+    const el = e.target as HTMLInputElement;
+    const file = el.files?.[0];
+    el.value = "";
+    if (!file || !provider) return;
+    error = "";
+    try {
+      await api.importClient(provider, await file.text());
+    } catch (err) {
+      error = t("clientSetup.invalid", { error: String(err) });
+      return;
+    }
+    await connect(provider);
+  }
+
+  function openGuide(p: Provider) {
+    api.openUrl(GUIDE[p]).catch((e) => (error = String(e)));
+  }
   let code = $state("");
   let input = $state("");
   let saved = $state(false);
@@ -51,7 +120,7 @@
     error = "";
     try {
       await api.setupJoin(input);
-      onDone();
+      await toConnect();
     } catch (e) {
       error = String(e);
     } finally {
@@ -94,7 +163,7 @@
       <button class="btn" onclick={() => (mode = "choose")}>{t("setup.back")}</button>
       <button class="btn primary" onclick={join} disabled={busy || !input.trim()}>{t("setup.connect")}</button>
     </div>
-  {:else}
+  {:else if mode === "code"}
     <p><strong>{t("setup.yourCodeStrong")}</strong> {t("setup.yourCode")}</p>
     <Qr text={code} />
     <output class="code" aria-label={t("common.recoveryCode")}>{code}</output>
@@ -102,8 +171,48 @@
       <button class="btn" onclick={copy}>{t("common.copy")}</button>
       <label class="check"><input type="checkbox" bind:checked={saved} /> {t("setup.saved")}</label>
       <span class="spacer"></span>
-      <button class="btn primary" onclick={onDone} disabled={!saved}>{t("setup.continue")}</button>
+      <button class="btn primary" onclick={toConnect} disabled={!saved}>{t("setup.continue")}</button>
     </div>
+  {:else if mode === "connect" && provider && needsClient}
+    {@const p = provider}
+    <h3>{t(p === "google" ? "clientSetup.titleGoogle" : "clientSetup.titleOutlook")}</h3>
+    <p>{t(p === "google" ? "clientSetup.whyGoogle" : "clientSetup.whyOutlook")}</p>
+    <ol>
+      <li>
+        {t(p === "google" ? "clientSetup.step1Google" : "clientSetup.step1Outlook")}
+        <button class="link" onclick={() => openGuide(p)}>{t("clientSetup.guide")}</button>
+      </li>
+      <li>{t(p === "google" ? "clientSetup.step2Google" : "clientSetup.step2Outlook")}</li>
+    </ol>
+    <p class="hint">{t(p === "google" ? "clientSetup.folderGoogle" : "clientSetup.folderOutlook", { dir })}</p>
+    <div class="row">
+      <button class="btn" onclick={() => ((needsClient = false), (provider = null), (error = ""))}>{t("setup.back")}</button>
+      <span class="spacer"></span>
+      <button class="btn" onclick={() => connect(p)} disabled={busy}>{t("setup.retry")}</button>
+      <label class="btn primary">
+        {t("clientSetup.pick")}
+        <input type="file" accept=".json,application/json" hidden onchange={pickClient} />
+      </label>
+    </div>
+  {:else if mode === "connect"}
+    <h3>{t("setup.connectTitle")}</h3>
+    <p>{t("setup.connectWhy")}</p>
+    <div class="choices">
+      <button class="choice" onclick={() => connect("google")} disabled={busy} aria-busy={waiting && provider === "google"}>
+        <strong>{t("setup.connectGoogle")}</strong>
+        <span>{t("setup.connectGoogleHint")}</span>
+      </button>
+      <button class="choice" onclick={() => connect("outlook")} disabled={busy} aria-busy={waiting && provider === "outlook"}>
+        <strong>{t("setup.connectOutlook")}</strong>
+        <span>{t("setup.connectOutlookHint")}</span>
+      </button>
+    </div>
+    {#if waiting}<p class="hint" role="status">{t("setup.connectWaiting")}</p>{/if}
+    <div class="row">
+      <span class="spacer"></span>
+      <button class="btn" onclick={onDone} disabled={waiting}>{t("setup.later")}</button>
+    </div>
+    <p class="hint">{t("setup.laterHint")}</p>
   {/if}
 
   {#if error}<div class="error" role="alert">{error}</div>{/if}
@@ -125,6 +234,25 @@
   }
   p {
     margin: 0;
+  }
+  h3 {
+    margin: 8px 0 0;
+    font-size: 18px;
+    font-weight: 500;
+  }
+  ol {
+    margin: 0;
+    padding-left: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .link {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--accent);
+    text-decoration: underline;
   }
   .hint {
     color: var(--text-soft);
