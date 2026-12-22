@@ -250,11 +250,43 @@ fn set_locale(locale: String) {
     kaboome_core::i18n::set_lang(kaboome_core::i18n::Lang::parse(&locale));
 }
 
-/// Opens a web link (Meet, Google Calendar) in the browser. Only https.
-#[tauri::command]
+#[cfg(target_os = "android")]
+struct MeetingPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+fn meetings() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("meetings")
+        .setup(|app, api| {
+            let handle = api.register_android_plugin("dev.kaboome.desktop", "MeetingPlugin")?;
+            app.manage(MeetingPlugin(handle));
+            Ok(())
+        })
+        .build()
+}
+
+#[tauri::command(async)]
 fn open_url(app: tauri::AppHandle, url: String) -> Res<()> {
     if !link_allowed(&url) {
         return Err(t!("app.badLink"));
+    }
+    #[cfg(target_os = "android")]
+    if let Some(provider) = kaboome_core::meeting::provider(&url) {
+        use kaboome_core::meeting::Provider::*;
+        #[derive(Serialize)]
+        struct Target<'a> {
+            url: &'a str,
+            packages: &'a [&'a str],
+        }
+        let packages: &[&str] = match provider {
+            Zoom => &["us.zoom.videomeetings"],
+            Webex => &["com.cisco.webex.meetings", "com.cisco.wx2.android"],
+            Meet => &["com.google.android.apps.tachyon", "com.google.android.apps.meetings"],
+            Teams => &["com.microsoft.teams"],
+        };
+        let target = Target { url: &url, packages };
+        if app.state::<MeetingPlugin>().0.run_mobile_plugin::<()>("join", target).is_ok() {
+            return Ok(());
+        }
     }
     app.opener().open_url(url, None::<&str>).map_err(err)
 }
@@ -2008,7 +2040,10 @@ pub fn run() {
         kaboome_google::device::set_builtin_client(GOOGLE_CLIENT);
     }
     kaboome_google::device::set_builtin_outlook_client(OUTLOOK_CLIENT);
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(meetings());
+    builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
