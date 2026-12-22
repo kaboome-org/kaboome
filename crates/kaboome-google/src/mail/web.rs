@@ -5,18 +5,30 @@ use crate::{
     device::{self, Res},
     http::{self, url_encode},
     invitations::MAX_BYTES,
-    oauth,
+    msoauth, oauth,
 };
 use kaboome_core::{crypto::AwsLc, vault::Vault};
 use serde_json::Value;
 use std::io::Read;
 use zeroize::Zeroizing;
 
+const GRAPH: &str = "https://graph.microsoft.com/v1.0/me";
+const MAIL_READ: &str = "Mail.Read";
+const GRAPH_SCOPES: &[&str] = &["offline_access", MAIL_READ];
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const READ: &str = "https://www.googleapis.com/auth/gmail.readonly";
 
 pub fn authorize(v: &Vault, source: Source, open: &dyn Fn(&str) -> bool) -> Res<Zeroizing<String>> {
     match source {
+        Source::Outlook => Ok(msoauth::login_scoped(
+            &http::agent_microsoft(),
+            &device::outlook_client(v)?,
+            &AwsLc,
+            None,
+            open,
+            GRAPH_SCOPES,
+            MAIL_READ,
+        )?),
         Source::Imap => Err("Use IMAP settings".into()),
         Source::Gmail => Ok(oauth::login_scoped(&http::agent(), &device::client(v)?, &AwsLc, None, open, &[READ])?),
     }
@@ -34,6 +46,10 @@ fn get(agent: &ureq::Agent, access: &oauth::AccessToken, url: &str, limit: usize
     response.body_mut().as_reader().take(limit as u64 + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() <= limit).then_some(bytes))
 }
+fn graph_message(escaped: &str) -> String {
+    format!("{GRAPH}/messages/{escaped}/$value")
+}
+
 fn gmail_raw(bytes: &[u8]) -> Res<Vec<u8>> {
     let json: Value = serde_json::from_slice(bytes)?;
     let encoded = json["raw"].as_str().ok_or("Missing MIME message")?;
@@ -52,9 +68,26 @@ fn unseen(page: &Value, field: &str, seen: &[String]) -> Vec<String> {
 }
 
 pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
-    let agent = http::agent();
+    let agent = match source {
+        Source::Outlook => http::agent_microsoft(),
+        _ => http::agent(),
+    };
     let (access, list, field) = match source {
         Source::Imap => return Err("Not a web inbox".into()),
+        Source::Outlook => {
+            let (access, rotated) =
+                msoauth::refresh_scoped(&agent, &device::outlook_client(v)?, &inbox.secret, GRAPH_SCOPES)?;
+            if let Some(token) = rotated {
+                inbox.secret = token;
+                // Persist rotation even when listing the inbox fails.
+                save(v, source, inbox)?;
+            }
+            (
+                access,
+                format!("{GRAPH}/mailFolders/inbox/messages?$select=id&$orderby=receivedDateTime%20desc&$top=100"),
+                "value",
+            )
+        }
         Source::Gmail => (
             oauth::refresh(&agent, &device::client(v)?, &inbox.secret)?,
             format!("{GMAIL}?labelIds=INBOX&maxResults=100"),
@@ -73,6 +106,8 @@ pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
         let escaped = url_encode(&id);
         let raw = match source {
             Source::Imap => unreachable!(),
+            Source::Outlook => get(&agent, &access, &graph_message(&escaped), MAX_BYTES)?,
+
             Source::Gmail => get(&agent, &access, &format!("{GMAIL}/{escaped}?format=raw"), 2 * MAX_BYTES)?
                 .map(|b| gmail_raw(&b))
                 .transpose()?,
@@ -94,6 +129,15 @@ pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn graph_mail_is_read_only() {
+        assert!(!msoauth::SCOPES.contains(&MAIL_READ));
+        assert_eq!(GRAPH_SCOPES, ["offline_access", "Mail.Read"]);
+        let page = serde_json::json!({"value":[{"id":"a/b+="},{"id":"old"}]});
+        let ids = unseen(&page, "value", &["old".into()]);
+        assert_eq!(ids.len(), 1);
+        assert!(graph_message(&url_encode(&ids[0])).ends_with("/messages/a%2Fb%2B%3D/$value"));
+    }
     #[test]
     fn gmail_mime_and_replay() {
         assert!(!oauth::SCOPES.contains(&READ));

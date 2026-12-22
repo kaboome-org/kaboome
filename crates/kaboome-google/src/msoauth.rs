@@ -110,6 +110,18 @@ pub fn login(
     login_hint: Option<&str>,
     open_browser: &dyn Fn(&str) -> bool,
 ) -> Result<Zeroizing<String>, OAuthError> {
+    login_scoped(agent, client, p, login_hint, open_browser, SCOPES, REQUIRED)
+}
+
+pub(crate) fn login_scoped(
+    agent: &ureq::Agent,
+    client: &MsClient,
+    p: &dyn CryptoProvider,
+    login_hint: Option<&str>,
+    open_browser: &dyn Fn(&str) -> bool,
+    scopes: &[&str],
+    required: &str,
+) -> Result<Zeroizing<String>, OAuthError> {
     // Listen on 127.0.0.1, but name `localhost` in the redirect: that is what the
     // Azure portal lets one register for desktop apps (the port is ignored).
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| err(t!("oauth.loopback", error = e)))?;
@@ -118,7 +130,7 @@ pub fn login(
     let verifier = Zeroizing::new(random_b64(p, 64)?);
     let challenge = BASE64URL_NOPAD.encode(&p.sha256(verifier.as_bytes()));
     let state = random_b64(p, 24)?;
-    let scope = SCOPES.join(" ");
+    let scope = scopes.join(" ");
 
     let mut url = format!(
         "{}?client_id={}&response_type=code&redirect_uri={}&response_mode=query&scope={}\
@@ -147,8 +159,8 @@ pub fn login(
             ("code_verifier", verifier.as_str()),
         ];
         let resp = token_request(agent, client, &form)?;
-        if !has_scope(resp.scope.as_deref().unwrap_or_default(), REQUIRED) {
-            return Err(err(t!("oauth.missingScopes", scopes = REQUIRED)));
+        if !has_scope(resp.scope.as_deref().unwrap_or_default(), required) {
+            return Err(err(t!("oauth.missingScopes", scopes = required)));
         }
         resp.refresh_token.map(Zeroizing::new).ok_or_else(|| err("Microsoft did not return a refresh token"))
     };
@@ -162,7 +174,16 @@ pub fn refresh(
     client: &MsClient,
     refresh_token: &str,
 ) -> Result<(AccessToken, Option<Zeroizing<String>>), OAuthError> {
-    let scope = SCOPES.join(" ");
+    refresh_scoped(agent, client, refresh_token, SCOPES)
+}
+
+pub(crate) fn refresh_scoped(
+    agent: &ureq::Agent,
+    client: &MsClient,
+    refresh_token: &str,
+    scopes: &[&str],
+) -> Result<(AccessToken, Option<Zeroizing<String>>), OAuthError> {
+    let scope = scopes.join(" ");
     let form = [
         ("client_id", client.client_id.as_str()),
         ("scope", scope.as_str()),

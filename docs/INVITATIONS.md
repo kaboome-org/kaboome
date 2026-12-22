@@ -44,3 +44,13 @@ removes the local mail grant. Revoke provider access separately if needed.
 Web inboxes check the first 100 INBOX message IDs and read up to 25 unseen
 messages per successful desktop sync, starting with the latest 25 on connection.
 Bursts larger than the window may be missed. Import older mail as EML.
+
+### Outlook and Microsoft 365
+
+Add delegated Microsoft Graph **Mail.Read** to the desktop app registration
+described in [Outlook setup](OUTLOOK_SETUP.md). Select **Outlook → Connect**
+in the invitation panel. Only this sign-in requests Mail.Read and offline_access.
+The permission allows reading all messages. Tenant approval may be required.
+The app reads Inbox MIME through Graph and stores rotated refresh tokens
+locally. No local Outlook installation or Windows automation is needed.
+Disconnecting the mailbox leaves the calendar connected.
