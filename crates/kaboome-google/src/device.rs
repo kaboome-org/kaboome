@@ -568,10 +568,10 @@ pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
     }
     v.reload_settings()?;
     // Event details (attendees, video link …) came with schema 2, invitations
-    // (declined ones left out) with schema 3: list everything once more.
-    if v.meta("sync.schema")?.as_deref() != Some(b"3") {
+    // (declined ones left out) with schema 3, iCalendar identities with schema 4: list everything once more.
+    if v.meta("sync.schema")?.as_deref() != Some(b"4") {
         v.reset_sync_tokens()?;
-        v.set_meta("sync.schema", b"3")?;
+        v.set_meta("sync.schema", b"4")?;
     }
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
