@@ -177,6 +177,9 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
         let Item::Event(mut event) = Item::from_ics(&ics::write(&c), &path, v.tz())? else {
             return Err("Invalid invitation".into());
         };
+        if let Some(url) = &event.conference {
+            event.dial_in = meeting::details(url, &format!("{}\n{}", event.location, event.description));
+        }
         let duplicate = v.current_items()?.values().any(|item| {
             let Item::Event(e) = item else { return false };
             if e.uid == uid || e.start != event.start {
@@ -205,6 +208,28 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
     }
     v.set_meta(&meta, version.as_bytes())?;
     Ok(changed)
+}
+
+/// A provider may add the native copy days after a reviewed import.
+/// Offer removal of the local copy once. Never modify the native event.
+pub fn reconcile(v: &Vault) -> Res<()> {
+    let _gate = v.exclusive();
+    let snapshot = v.snapshot_shared()?;
+    for (uid, item) in snapshot.iter() {
+        let Some(key) = uid.strip_prefix("invite-") else { continue };
+        let Item::Event(local) = item else { continue };
+        if local.origin != Origin::Local || !local.encrypt || !local.account.is_private() {
+            continue;
+        }
+        let Some(native) = v.meta(&format!("native.{key}"))? else { continue };
+        let Some(Item::Event(provider)) = snapshot.get(std::str::from_utf8(&native)?) else { continue };
+        let marker = format!("duplicate.{key}");
+        if provider.origin == Origin::Google && v.meta(&marker)?.is_none() && v.review()?.is_empty() {
+            v.propose_delete(uid)?;
+            v.set_meta(&marker, b"1")?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -240,6 +265,25 @@ mod tests {
         assert_eq!(import(&v, request("CANCEL", 3).as_bytes()).unwrap().staged, 1);
         v.reject(&keys).unwrap();
         assert_eq!(v.snapshot().unwrap().len(), 1);
+    }
+    #[test]
+    fn delayed_native_copy_only_proposes_removing_the_import() {
+        let mut v = vault();
+        import(&v, request("REQUEST", 1).as_bytes()).unwrap();
+        let uid = v.review().unwrap()[0].key().to_owned();
+        v.approve(std::slice::from_ref(&uid), false).unwrap();
+        let Item::Event(mut native) = v.snapshot().unwrap().remove(&uid).unwrap() else { panic!() };
+        native.uid = "private-native".into();
+        native.origin = Origin::Google;
+        native.encrypt = false;
+        v.save_user_item(&Item::Event(native), false).unwrap();
+        v.set_meta(&format!("native.{}", uid.strip_prefix("invite-").unwrap()), b"private-native").unwrap();
+        reconcile(&v).unwrap();
+        assert_eq!(v.review().unwrap()[0].key(), uid);
+        assert_eq!(v.snapshot().unwrap().len(), 2);
+        v.reject(&[uid]).unwrap();
+        reconcile(&v).unwrap();
+        assert!(v.review().unwrap().is_empty());
     }
     #[test]
     fn native_and_undated() {

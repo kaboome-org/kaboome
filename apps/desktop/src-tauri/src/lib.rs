@@ -1046,9 +1046,15 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
         .or_else(|| meeting::find(&e.location))
         .or_else(|| meeting::find(&e.description))
         .or_else(|| meeting::find(&e.summary));
-    let meeting = conference.as_deref().map(|link| {
+    let mut meeting = conference.as_deref().map(|link| {
         meeting::details(link, &format!("{}\n{}", e.location, e.description))
     }).unwrap_or_default();
+    meeting.id = meeting.id.or(e.dial_in.id);
+    for phone in e.dial_in.phones {
+        if !meeting.phones.contains(&phone) {
+            meeting.phones.push(phone);
+        }
+    }
     Ok(EventDto {
         occurrence: occurrence.map(|o| o.to_string()),
         uid: e.uid,
@@ -1145,6 +1151,9 @@ fn store_event(
         Some(_) => return Err(t!("app.notEvent")),
         None => (Vault::new_uid(&AwsLc).map_err(err)?, None),
     };
+    let conference = old.as_ref().and_then(|e| e.conference.clone());
+    let organizer = old.as_ref().and_then(|e| e.organizer.clone());
+    let dial_in = old.as_ref().map(|e| e.dial_in.clone()).unwrap_or_default();
     // The whole series, edited from one occurrence: the series moves by as
     // much as that occurrence did, its marks (left out, checked) along with it.
     let (start, end, exdates, done, ticks) = match old {
@@ -1182,9 +1191,10 @@ fn store_event(
         rrule,
         transp: if event.busy { Transp::Busy } else { Transp::Free },
         encrypt: event.encrypt,
-        organizer: None,
+        organizer,
         attendees: vec![],
-        conference: None,
+        conference,
+        dial_in,
         link: None,
         editable: true,
         invited: false,
@@ -1735,7 +1745,10 @@ struct SyncResult {
 fn sync_now(v: &mut Vault) -> Res<SyncResult> {
     let (mut r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
     #[cfg(desktop)]
-    r.skipped.extend(mail::poll(v));
+    {
+        kaboome_google::invitations::reconcile(v).map_err(err)?;
+        r.skipped.extend(mail::poll(v));
+    }
     // Context calendars every few hours (their errors stay with each of them).
     if let Err(e) = kaboome_google::context::refresh(v, false) {
         eprintln!("context calendars: {e}");

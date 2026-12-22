@@ -66,6 +66,8 @@ pub struct RemoteEvent {
     #[serde(default)]
     pub conference: Option<String>,
     #[serde(default)]
+    pub dial_in: crate::meeting::Details,
+    #[serde(default)]
     pub ical_uid: Option<String>,
     /// `htmlLink`
     #[serde(default)]
@@ -105,6 +107,7 @@ impl RemoteEvent {
             organizer: None,
             attendees: Vec::new(),
             conference: None,
+            dial_in: Default::default(),
             ical_uid: None,
             link: None,
             editable: true,

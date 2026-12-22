@@ -54,7 +54,8 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
                     .collect::<Vec<_>>()
                     .join(", "),
             );
-            push(t!("field.conference"), e.conference.clone().unwrap_or_default());
+            let details = e.conference.iter().chain(&e.dial_in.id).chain(&e.dial_in.phones).cloned().collect::<Vec<_>>();
+            push(t!("field.conference"), details.join("\n"));
             push(t!("field.checked"), e.done.iter().map(|d| local(*d, tz)).collect::<Vec<_>>().join(", "));
             push(
                 t!("field.atGoogle"),

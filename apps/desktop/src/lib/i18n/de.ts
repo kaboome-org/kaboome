@@ -343,7 +343,7 @@ export const de: Partial<Record<Key, string>> = {
   "task.plainConfirmText": "Google sieht danach Titel und Notizen dieser Aufgabe. Das lässt sich nicht zurücknehmen.",
 
   "review.title": "Änderungen prüfen",
-  "review.subtitle": "Aus dem Ordner, z. B. von einem Agent. Erst nach deiner Freigabe gehen sie zu Google.",
+  "review.subtitle": "Änderungen aus dem Ordner und aus Einladungen werden erst nach deiner Freigabe synchronisiert.",
   "review.close": "Prüfen schließen",
   "review.none": "Keine offenen Änderungen. ✓",
   "review.approveAll": "Alle gültigen freigeben ({n})",

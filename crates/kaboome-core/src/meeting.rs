@@ -11,7 +11,7 @@ pub enum Provider {
     Teams,
 }
 
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Details {
     pub id: Option<String>,
     pub phones: Vec<String>,

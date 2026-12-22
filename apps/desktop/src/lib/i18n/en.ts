@@ -357,7 +357,7 @@ export const en = {
 
   // Review
   "review.title": "Review changes",
-  "review.subtitle": "From the folder, e.g. by an agent. They reach Google only after your approval.",
+  "review.subtitle": "Folder changes and imported invitations sync only after your approval.",
   "review.close": "Close review",
   "review.none": "No pending changes. ✓",
   "review.approveAll": "Approve all valid ({n})",
