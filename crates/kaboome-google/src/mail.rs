@@ -23,12 +23,14 @@ use zeroize::Zeroizing;
 pub enum Source {
     Imap,
     Gmail,
+    Outlook,
 }
-const SOURCES: &[Source] = &[Source::Imap, Source::Gmail];
+const SOURCES: &[Source] = &[Source::Imap, Source::Gmail, Source::Outlook];
 
 impl Source {
     fn key(self) -> &'static str {
         match self {
+            Self::Outlook => "mail.outlook",
             Self::Gmail => "mail.gmail",
             Self::Imap => "mail.imap",
         }
@@ -194,7 +196,7 @@ pub fn poll(v: &Vault) -> Vec<String> {
             if let Some(mut inbox) = load(v, source)? {
                 match source {
                     Source::Imap => inbox.imap(v)?,
-                    Source::Gmail => web::poll(v, source, &mut inbox)?,
+                    Source::Gmail | Source::Outlook => web::poll(v, source, &mut inbox)?,
                 }
                 if inbox.skipped > 0 {
                     warnings.push(format!("{}: {} unsupported messages", source.key(), inbox.skipped));

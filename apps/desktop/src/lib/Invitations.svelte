@@ -4,7 +4,7 @@
 
   let { refresh }: { refresh: () => Promise<void> } = $props();
   type Draft = { title: string; link: string; details: string };
-  type Source = "imap" | "gmail";
+  type Source = "imap" | "gmail" | "outlook";
   type Inbox = { source: Source; drafts: Draft[] };
   let inboxes = $state<Inbox[]>([]);
   let host = $state("");
@@ -90,6 +90,9 @@
   {/if}
   {#if !inboxes.some((i) => i.source === "gmail")}
     <button class="btn" disabled={busy} onclick={() => update(() => invoke("mail_authorize", { source: "gmail" }))}>Gmail · {t("invite.connect")}</button>
+  {/if}
+  {#if !inboxes.some((i) => i.source === "outlook")}
+    <button class="btn" disabled={busy} onclick={() => update(() => invoke("mail_authorize", { source: "outlook" }))}>Outlook · {t("invite.connect")}</button>
   {/if}
   {#each inboxes as inbox}
     <p>{inbox.source.toUpperCase()} <button class="btn" disabled={busy} onclick={() => remove(inbox.source, null)}>{t("invite.disconnect")}</button></p>
