@@ -1570,6 +1570,28 @@ fn span(item: &Item) -> Option<(String, String)> {
     }
 }
 
+use kaboome_google::mail;
+
+#[tauri::command(async)]
+fn mail_status(state: State<AppState>) -> Res<Vec<mail::Status>> {
+    with_vault_wait(&state, |v| mail::status(v).map_err(err))
+}
+
+#[tauri::command]
+async fn mail_remove(state: State<'_, AppState>, source: mail::Source, link: Option<String>) -> Res<()> {
+    on_vault(&state, move |v| match link {
+        Some(url) => mail::dismiss(v, source, &url).map_err(err),
+        None => mail::forget(v, source).map_err(err),
+    }).await
+}
+
+#[tauri::command(async)]
+fn imap_connect(state: State<AppState>, host: String, port: u16, user: String, password: String) -> Res<()> {
+    let _sync = autosync::exclusive();
+    let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
+    mail::connect_imap(&v, host, port, user, password).map_err(err)
+}
+
 #[tauri::command(async)]
 fn import_invitation(state: State<AppState>, raw: Vec<u8>) -> Res<kaboome_google::invitations::Import> {
     with_vault_wait(&state, |v| kaboome_google::invitations::import(v, &raw).map_err(err))
@@ -1702,7 +1724,9 @@ struct SyncResult {
 
 /// One sync with Google/Outlook, on the folder the caller holds (see `autosync`).
 fn sync_now(v: &mut Vault) -> Res<SyncResult> {
-    let (r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
+    let (mut r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
+    #[cfg(desktop)]
+    r.skipped.extend(mail::poll(v));
     // Context calendars every few hours (their errors stay with each of them).
     if let Err(e) = kaboome_google::context::refresh(v, false) {
         eprintln!("context calendars: {e}");
@@ -2067,6 +2091,9 @@ pub fn run() {
             tasks,
             save_task,
             delete_task,
+            mail_status,
+            mail_remove,
+            imap_connect,
             import_invitation,
             schedule_invitation,
             review,

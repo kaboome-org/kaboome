@@ -15,3 +15,19 @@ Rejected versions stay dismissed on this device. Review a pending proposal
 before importing another revision. One VEVENT per calendar part is supported,
 including simple recurrence rules. Use calendar sync for individual exceptions
 and unsupported time zones.
+
+## Optional desktop inboxes
+
+In **Review → Import invitations**, connect an IMAP host, implicit TLS port
+(normally 993), username and app password. No cleartext or STARTTLS fallback.
+The server must support LOGIN over TLS. Use a dedicated account if possible.
+Kaboome examines INBOX read-only after a successful calendar sync. The first
+pass reads up to 25 recent messages, then up to 25 new messages per sync by
+UID. Oversized messages are skipped. Return to this panel to time or dismiss
+link-only suggestions (up to 100), or disconnect. Disconnecting forgets the
+local login and drafts. Revoke the app password separately at the provider.
+
+The local state database stores credentials, cursors and drafts in an authenticated
+encrypted envelope under the device's vault keys. They are never synced or put in
+data/. The current development keystore stores the key on disk. Protect the vault
+with OS permissions and disk encryption. Reconnect after master key rotation.
