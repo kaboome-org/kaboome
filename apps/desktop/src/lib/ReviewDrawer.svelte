@@ -1,15 +1,18 @@
 <script lang="ts">
+  import Invitations from "./Invitations.svelte";
   import { t } from "./i18n/index.svelte";
   import type { ReviewItem } from "./api";
   import { fmtDayMonth, fmtRange, fmtTime } from "./dates";
 
   let {
     items,
+    refresh,
     onApprove,
     onReject,
     onClose,
   }: {
     items: ReviewItem[];
+    refresh: () => Promise<void>;
     onApprove: (keys: string[], allowPlaintext: boolean) => Promise<void>;
     onReject: (keys: string[]) => Promise<void>;
     onClose: () => void;
@@ -73,6 +76,8 @@
     </div>
     <button class="icon-btn" onclick={onClose} aria-label={t("review.close")}>✕</button>
   </header>
+
+  <Invitations {refresh} />
 
   {#if items.length === 0}
     <div class="empty">{t("review.none")}</div>

@@ -2,6 +2,13 @@
 // `{name}` is filled in by `t()`; `_one` / `_other` pairs are used by `tn()`.
 export const en = {
   // Accounts and generic words
+  "invite.title": "Import invitations",
+  "invite.hint": "Sync first to avoid duplicates. Choose an ICS or EML file. Add times for links without a date.",
+  "invite.start": "Start",
+  "invite.end": "End",
+  "invite.stage": "Propose for review",
+  "invite.none": "No new invitation.",
+  "invite.size": "Maximum file size is 2 MB.",
   "account.private": "Personal",
   "common.cancel": "Cancel",
   "common.save": "Save",

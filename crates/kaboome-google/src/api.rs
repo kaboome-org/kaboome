@@ -285,6 +285,7 @@ impl GoogleCalendar {
                 })
             })
             .collect();
+        ev.ical_uid = v["iCalUID"].as_str().map(str::to_owned);
         ev.conference = v["hangoutLink"].as_str().map(str::to_owned).or_else(|| {
             v["conferenceData"]["entryPoints"]
                 .as_array()?

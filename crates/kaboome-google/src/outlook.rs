@@ -625,6 +625,7 @@ impl OutlookCalendar {
                 })
             })
             .collect();
+        ev.ical_uid = v["iCalUId"].as_str().map(str::to_owned);
         ev.conference = v["onlineMeeting"]["joinUrl"]
             .as_str()
             .or(v["onlineMeetingUrl"].as_str())

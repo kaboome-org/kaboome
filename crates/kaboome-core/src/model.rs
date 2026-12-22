@@ -1240,7 +1240,7 @@ fn opt_time(c: &Component, name: &str, tz: &TimeZone) -> Result<Option<Timestamp
 }
 
 /// Returns the instant and whether the value was a DATE (all-day).
-fn parse_time(p: &Prop, default_tz: &TimeZone) -> Option<(Timestamp, bool)> {
+pub fn parse_time(p: &Prop, default_tz: &TimeZone) -> Option<(Timestamp, bool)> {
     let v = p.value.trim();
     if p.param("VALUE") == Some("DATE") || v.len() == 8 {
         let d = Date::strptime("%Y%m%d", v).ok()?;

@@ -5,6 +5,7 @@ pub mod api;
 pub mod context;
 pub mod device;
 pub mod http;
+pub mod invitations;
 pub mod msoauth;
 pub mod oauth;
 pub mod outlook;

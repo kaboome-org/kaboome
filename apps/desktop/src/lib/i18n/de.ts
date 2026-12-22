@@ -2,6 +2,13 @@
 import type { Key } from "./en";
 
 export const de: Partial<Record<Key, string>> = {
+  "invite.title": "Einladungen importieren",
+  "invite.hint": "Zuerst synchronisieren, um Duplikate zu vermeiden. ICS- oder EML-Datei wählen. Bei Links ohne Datum die Zeiten ergänzen.",
+  "invite.start": "Beginn",
+  "invite.end": "Ende",
+  "invite.stage": "Zur Prüfung vorlegen",
+  "invite.none": "Keine neue Einladung.",
+  "invite.size": "Maximale Dateigröße 2 MB.",
   "account.private": "Privat",
   "common.cancel": "Abbrechen",
   "common.save": "Speichern",

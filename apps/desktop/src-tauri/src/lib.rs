@@ -1571,6 +1571,21 @@ fn span(item: &Item) -> Option<(String, String)> {
 }
 
 #[tauri::command(async)]
+fn import_invitation(state: State<AppState>, raw: Vec<u8>) -> Res<kaboome_google::invitations::Import> {
+    with_vault_wait(&state, |v| kaboome_google::invitations::import(v, &raw).map_err(err))
+}
+
+#[tauri::command(async)]
+fn schedule_invitation(
+    state: State<AppState>, draft: kaboome_google::invitations::Draft, start: String, end: String,
+) -> Res<bool> {
+    with_vault_wait(&state, |v| {
+        kaboome_google::invitations::schedule(v, draft, start.parse().map_err(err)?, end.parse().map_err(err)?)
+            .map_err(err)
+    })
+}
+
+#[tauri::command(async)]
 fn review(state: State<AppState>) -> Res<Vec<ReviewItem>> {
     with_vault_wait(&state, |v| review_items(v))
 }
@@ -2052,6 +2067,8 @@ pub fn run() {
             tasks,
             save_task,
             delete_task,
+            import_invitation,
+            schedule_invitation,
             review,
             approve,
             reject,

@@ -2159,6 +2159,7 @@
   {#if showReview}
     <ReviewDrawer
       items={reviewItems}
+      {refresh}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
         toast(tn("toast.approved", keys.length), "ok");
