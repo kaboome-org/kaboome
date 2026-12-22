@@ -2,6 +2,11 @@
 // `{name}` is filled in by `t()`; `_one` / `_other` pairs are used by `tn()`.
 export const en = {
   // Accounts and generic words
+  "invite.mail": "Optional inbox access reads messages after calendar sync. Only invitation proposals and meeting links are kept.",
+  "invite.user": "Username",
+  "invite.password": "App password",
+  "invite.connect": "Connect",
+  "invite.disconnect": "Disconnect",
   "invite.title": "Import invitations",
   "invite.hint": "Sync first to avoid duplicates. Choose an ICS or EML file. Add times for links without a date.",
   "invite.start": "Start",

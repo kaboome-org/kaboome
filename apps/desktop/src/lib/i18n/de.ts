@@ -2,6 +2,11 @@
 import type { Key } from "./en";
 
 export const de: Partial<Record<Key, string>> = {
+  "invite.mail": "Optionaler Postfachzugriff liest nach dem Kalenderabgleich Nachrichten. Nur Terminvorschläge und Meeting-Links bleiben erhalten.",
+  "invite.user": "Benutzername",
+  "invite.password": "App-Passwort",
+  "invite.connect": "Verbinden",
+  "invite.disconnect": "Trennen",
   "invite.title": "Einladungen importieren",
   "invite.hint": "Zuerst synchronisieren, um Duplikate zu vermeiden. ICS- oder EML-Datei wählen. Bei Links ohne Datum die Zeiten ergänzen.",
   "invite.start": "Beginn",
