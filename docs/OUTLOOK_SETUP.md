@@ -22,6 +22,12 @@ Many tenants require admin consent (error message "Admin approval required").
 5. **API permissions** → **Microsoft Graph** → **Delegated**: `Calendars.ReadWrite`, `User.Read`,
    `offline_access`.
 
+   **Optional**: `People.Read`, for "Suggest contacts" when inviting people (the people you work with, from
+   Microsoft's people list). Kaboome asks for it only when you tick that option for an account; signing in
+   never needs it. Kaboome uses a separate access token for it, so withdrawing it never breaks the calendar.
+   Names and addresses stay on the device and never go into a calendar. Turning the option off in Kaboome
+   forgets them; the consent itself is withdrawn at <https://myapps.microsoft.com> (or by an admin).
+
 ## 2. Client ID in Kaboome
 
 Put a file `outlook_client.json` (the name must start with `outlook_client`) in the repository root; it is

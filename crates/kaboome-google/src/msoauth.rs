@@ -33,6 +33,10 @@ pub const SCOPES: &[&str] = &[
     "User.Read",
 ];
 
+/// Optional: suggest people the user works with (Graph `/me/people`) when
+/// inviting. Requested only when the user turns it on; never required.
+pub const PEOPLE_SCOPE: &str = "People.Read";
+
 /// The scope without which nothing works (users may not untick it, but admins
 /// can restrict consent).
 const REQUIRED: &str = "Calendars.ReadWrite";
@@ -102,14 +106,16 @@ struct TokenResponse {
     scope: Option<String>,
 }
 
-/// Opens the browser for consent and returns the refresh token.
+/// Opens the browser for consent and returns the refresh token. `extra`: optional
+/// scopes (e.g. `PEOPLE_SCOPE`) asked for on top of the required ones.
 pub fn login(
     agent: &ureq::Agent,
     client: &MsClient,
     p: &dyn CryptoProvider,
     login_hint: Option<&str>,
+    extra: &[String],
     open_browser: &dyn Fn(&str) -> bool,
-) -> Result<Zeroizing<String>, OAuthError> {
+) -> Result<crate::oauth::Grant, OAuthError> {
     // Listen on 127.0.0.1, but name `localhost` in the redirect: that is what the
     // Azure portal lets one register for desktop apps (the port is ignored).
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| err(t!("oauth.loopback", error = e)))?;
@@ -118,7 +124,7 @@ pub fn login(
     let verifier = Zeroizing::new(random_b64(p, 64)?);
     let challenge = BASE64URL_NOPAD.encode(&p.sha256(verifier.as_bytes()));
     let state = random_b64(p, 24)?;
-    let scope = SCOPES.join(" ");
+    let scope = SCOPES.iter().copied().chain(extra.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
 
     let mut url = format!(
         "{}?client_id={}&response_type=code&redirect_uri={}&response_mode=query&scope={}\
@@ -147,10 +153,14 @@ pub fn login(
             ("code_verifier", verifier.as_str()),
         ];
         let resp = token_request(agent, client, &form)?;
-        if !has_scope(resp.scope.as_deref().unwrap_or_default(), REQUIRED) {
+        let granted = resp.scope.as_deref().unwrap_or_default();
+        if !has_scope(granted, REQUIRED) {
             return Err(err(t!("oauth.missingScopes", scopes = REQUIRED)));
         }
-        resp.refresh_token.map(Zeroizing::new).ok_or_else(|| err("Microsoft did not return a refresh token"))
+        let extra = extra.iter().filter(|s| has_scope(granted, s)).cloned().collect();
+        let token =
+            resp.refresh_token.map(Zeroizing::new).ok_or_else(|| err("Microsoft did not return a refresh token"))?;
+        Ok(crate::oauth::Grant { token, extra })
     };
     back.exchange(exchange)
 }
@@ -162,7 +172,18 @@ pub fn refresh(
     client: &MsClient,
     refresh_token: &str,
 ) -> Result<(AccessToken, Option<Zeroizing<String>>), OAuthError> {
-    let scope = SCOPES.join(" ");
+    refresh_for(agent, client, refresh_token, SCOPES)
+}
+
+/// Like `refresh`, for a token with exactly these scopes (e.g. `PEOPLE_SCOPE`,
+/// kept apart so a withdrawn optional consent never breaks the calendar).
+pub fn refresh_for(
+    agent: &ureq::Agent,
+    client: &MsClient,
+    refresh_token: &str,
+    scopes: &[&str],
+) -> Result<(AccessToken, Option<Zeroizing<String>>), OAuthError> {
+    let scope = scopes.join(" ");
     let form = [
         ("client_id", client.client_id.as_str()),
         ("scope", scope.as_str()),

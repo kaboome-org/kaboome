@@ -1039,6 +1039,24 @@
     }
   }
 
+  /** Address book suggestions on/off. On: the provider asks for read access (incremental consent). */
+  async function toggleContacts(account: AccountName, on: boolean) {
+    try {
+      if (on) {
+        loggingIn = account;
+        toast(t("toast.browserOpens"), "info");
+        if (!(await api.enableContacts(account))) toast(t("people.contactsDenied"), "error");
+      } else {
+        await api.disableContacts(account);
+      }
+      await refresh();
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      loggingIn = null;
+    }
+  }
+
   async function importClientFile(e: Event) {
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
@@ -1480,6 +1498,17 @@
                   >✕</button>
                 {/if}
               </div>
+              {#if a.email && status?.backend !== "Mock"}
+                <label class="contacts" title={t(a.provider === "outlook" ? "people.contactsHintOutlook" : "people.contactsHintGoogle")}>
+                  <input
+                    type="checkbox"
+                    checked={a.contacts}
+                    disabled={loggingIn !== null}
+                    onchange={(ev) => toggleContacts(a.account, (ev.target as HTMLInputElement).checked)}
+                  />
+                  {t("people.contacts")}
+                </label>
+              {/if}
               {#if !a.private && a.provider === "google" && (a.email || status?.backend === "Mock")}
                 <!-- Own row under the calendar choice, so it never crowds the name. -->
                 <div class="grp" role="group" aria-label={t("side.groupFor", { account: accountName(a.account) })}>
@@ -2576,6 +2605,16 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+  .acc > .contacts {
+    grid-column: 2 / 4;
+    grid-row: 4;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 18px;
+    font-size: 12px;
+    color: var(--text-soft);
   }
   .acc > .grp {
     grid-column: 2 / 4;

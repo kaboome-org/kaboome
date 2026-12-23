@@ -16,6 +16,7 @@ pub mod keystore;
 pub mod merge;
 mod migrate;
 pub mod model;
+pub mod people;
 pub mod recur;
 pub mod reminders;
 pub mod schedule;

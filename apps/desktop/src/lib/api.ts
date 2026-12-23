@@ -19,6 +19,8 @@ export interface AccountInfo {
   expired: boolean;
   /** A group: a calendar shared with others; its tasks are synced through it. */
   group: boolean;
+  /** People from this account's address book are suggested when inviting (opt-in). */
+  contacts: boolean;
 }
 
 export interface Status {
@@ -167,6 +169,16 @@ export interface EventDto {
 export interface AlsoDto {
   account: AccountName;
   details: boolean;
+}
+
+/** A guest suggestion (see kaboome-core `people`). */
+export interface Person {
+  /** Lower case, without mailto:. */
+  email: string;
+  name: string;
+  source: "calendar" | "group" | "contacts" | "typed";
+  /** Shares a group with the user: an encrypted invitation is possible. */
+  kaboome: boolean;
 }
 
 export interface Attendee {
@@ -393,6 +405,12 @@ export const api = {
   setupJoin: (code: string) => invoke<void>("setup_join", { code }),
   recoveryCode: () => invoke<string>("recovery_code"),
   login: (account: AccountName) => invoke<string>("login", { account }),
+  /** Suggest people from this account's address book: signs in again asking for that
+   *  permission too. Resolves to whether the provider granted it. */
+  enableContacts: (account: AccountName) => invoke<boolean>("enable_contacts", { account }),
+  disableContacts: (account: AccountName) => invoke<void>("disable_contacts", { account }),
+  /** Guest suggestions for a name or address, best first. */
+  people: (query: string) => invoke<Person[]>("people", { query }),
   logout: (account: AccountName) => invoke<string | null>("logout", { account }),
   calendars: (account: AccountName) => invoke<CalendarChoice[]>("calendars", { account }),
   setCalendar: (account: AccountName, choice: CalendarChoice) => invoke<void>("set_calendar", { account, choice }),

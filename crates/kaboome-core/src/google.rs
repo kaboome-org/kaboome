@@ -202,6 +202,11 @@ pub trait CalendarApi {
     fn decline(&mut self, _cal: Cal, _id: &str, _if_match: &str) -> Result<(), ApiError> {
         Err(ApiError::Other(t!("api.declineUnsupported")))
     }
+    /// The account's address book (Google contacts, Microsoft people). Only
+    /// called when the user turned it on; needs the optional scopes.
+    fn contacts(&mut self, _account: Account) -> Result<Vec<crate::people::Contact>, ApiError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Several providers behind one `CalendarApi`: each account has its own (Google
@@ -254,6 +259,9 @@ impl CalendarApi for Router {
     }
     fn decline(&mut self, cal: Cal, id: &str, if_match: &str) -> Result<(), ApiError> {
         self.api(cal)?.decline(cal, id, if_match)
+    }
+    fn contacts(&mut self, account: Account) -> Result<Vec<crate::people::Contact>, ApiError> {
+        self.api(Cal::Primary(account))?.contacts(account)
     }
 }
 

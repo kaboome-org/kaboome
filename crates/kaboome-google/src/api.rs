@@ -498,6 +498,49 @@ impl CalendarApi for GoogleCalendar {
         let q = [("sendUpdates", "none".to_owned())];
         self.call(Method::Patch, &url, &q, Some(if_match), Some(body)).map(|_| ())
     }
+
+    /// Google contacts and "other contacts" (People API). Needs `CONTACT_SCOPES`.
+    fn contacts(&mut self, _account: Account) -> Result<Vec<kaboome_core::people::Contact>, ApiError> {
+        let mut out = Vec::new();
+        for (url, field, mask) in [
+            (format!("{PEOPLE}/people/me/connections"), "connections", "personFields"),
+            (format!("{PEOPLE}/otherContacts"), "otherContacts", "readMask"),
+        ] {
+            let mut page: Option<String> = None;
+            for _ in 0..CONTACT_PAGES {
+                let mut q = vec![(mask, "names,emailAddresses".to_owned()), ("pageSize", "1000".to_owned())];
+                if let Some(t) = &page {
+                    q.push(("pageToken", t.clone()));
+                }
+                let v = self.call(Method::Get, &url, &q, None, None)?;
+                out.extend(people_of(&v[field]));
+                match v["nextPageToken"].as_str() {
+                    Some(t) => page = Some(t.to_owned()),
+                    None => break,
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// People API.
+const PEOPLE: &str = "https://people.googleapis.com/v1";
+/// At most this many pages of 1000 per list: enough for suggestions.
+const CONTACT_PAGES: usize = 5;
+
+/// Entries of a People API list: one contact per address, with the display name.
+fn people_of(list: &Value) -> Vec<kaboome_core::people::Contact> {
+    let mut out = Vec::new();
+    for p in list.as_array().into_iter().flatten() {
+        let name = p["names"][0]["displayName"].as_str().unwrap_or_default().to_owned();
+        for e in p["emailAddresses"].as_array().into_iter().flatten() {
+            if let Some(email) = e["value"].as_str().and_then(kaboome_core::people::normalize_email) {
+                out.push(kaboome_core::people::Contact { email, name: name.clone() });
+            }
+        }
+    }
+    out
 }
 
 /// The PATCH body that declines an invitation: all attendees as they are, the
@@ -515,6 +558,17 @@ fn decline_patch(ev: &Value) -> Result<Value, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contacts_are_read_one_per_address() {
+        let v = json!([
+            { "names": [{ "displayName": "Kim Lee" }], "emailAddresses": [{ "value": "Kim@X.de" }, { "value": "kim@work.example" }] },
+            { "emailAddresses": [{ "value": "nobody" }] },
+            { "names": [{ "displayName": "No address" }] }
+        ]);
+        let got: Vec<(String, String)> = people_of(&v).into_iter().map(|c| (c.email, c.name)).collect();
+        assert_eq!(got, vec![("kim@x.de".into(), "Kim Lee".into()), ("kim@work.example".into(), "Kim Lee".into())]);
+    }
 
     fn api() -> GoogleCalendar {
         let client = Client::for_tests();
