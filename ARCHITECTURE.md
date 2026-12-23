@@ -275,6 +275,16 @@ Whatever was changed in the folder is treated as untrusted input.
 On Android there is no folder for an agent and no assistant. The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
 The home screen widget shows the coming agenda and, when it is wide enough, the task list beside it.
+- **Agenda**: from today through the planning horizon (`horizon_days`, kept between 7 and 31 days, at most 200
+  rows), so it can be scrolled through; ended events drop out. The app writes it to `widget.json` in its private
+  data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the lists
+  only when their rows changed, the header ("updated") at most once a minute, without resetting the scroll position.
+- **Details**: tapping an event (not its check box) opens a small window over the home screen (`EventActivity`)
+  with time, calendar, location (opens the maps app), the video call (opens the meeting app if one is installed,
+  otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"
+  (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
+  only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
+- **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
 ## Assistant (local model)
 

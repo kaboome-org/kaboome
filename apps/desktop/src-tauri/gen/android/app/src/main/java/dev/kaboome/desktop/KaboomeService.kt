@@ -182,8 +182,55 @@ class KaboomeService : Service() {
   private val poll = object : Runnable {
     override fun run() {
       check()
+      watchWidget()
       handler.postDelayed(this, 2000)
     }
+  }
+
+  // ---- The widget ----------------------------------------------------------------
+
+  private var widgetStamp = 0L
+  private var widgetRows: Int? = null
+  private var widgetUpdated = ""
+  private var widgetShown = 0L
+  private var headerDue = false
+
+  /**
+   * Shows what the app writes to `widget.json` (habits.rs, every half minute when
+   * something changed) on the home screen. The lists reload only when their rows
+   * changed; a header that only says a newer "updated" is redrawn at most once a
+   * minute, unless it shows "…" (⟳ was tapped). The file is read only when it
+   * changed. So the widget stays current without costing more than that.
+   */
+  private fun watchWidget() {
+    val now = SystemClock.elapsedRealtime()
+    val f = KaboomeWidget.file(this)
+    val stamp = f.lastModified()
+    if (stamp != 0L && stamp != widgetStamp) {
+      widgetStamp = stamp
+      val data = try { JSONObject(f.readText()) } catch (_: Exception) { return }
+      val rows = listOf(
+        data.optString("title"),
+        data.optJSONArray(KaboomeWidget.LIST_AGENDA)?.toString(),
+        data.optJSONArray(KaboomeWidget.LIST_TASKS)?.toString(),
+      ).hashCode()
+      val waiting = widgetUpdated == "…"
+      widgetUpdated = data.optString("updated")
+      if (rows != widgetRows) {
+        widgetRows = rows
+        show(now, true)
+        return
+      }
+      headerDue = true
+      if (waiting) return show(now, false)
+    }
+    if (headerDue && now - widgetShown >= 60_000) show(now, false)
+  }
+
+  private fun show(now: Long, rowsChanged: Boolean) {
+    widgetShown = now
+    headerDue = false
+    try { KaboomeWidget.update(this, rowsChanged) } catch (_: Exception) {}
   }
 
   private fun alarmFile() = File(dataDir, "alarm.json")
