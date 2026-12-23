@@ -1176,13 +1176,6 @@ impl CalendarApi for OutlookCalendar {
         }
     }
 
-    /// `POST /me/events/{id}/decline`. The organizer gets the answer (Graph has
-    /// no other way to let them know); Outlook then removes the event from the
-    /// calendar, so the next delta reports it as deleted.
-    ///
-    /// Some invitations ask for no answer (webinars, large mailings): Graph then
-    /// refuses to decline ("the meeting organizer hasn't requested a response").
-    /// There is nobody to tell, so the event is just removed from the calendar.
     /// The people the user works with (`/me/people`). Needs `PEOPLE_SCOPE`.
     fn contacts(&mut self, _account: Account) -> Result<Vec<kaboome_core::people::Contact>, ApiError> {
         let people = self.people_token()?;
@@ -1197,6 +1190,13 @@ impl CalendarApi for OutlookCalendar {
         Ok(people_of(&res?["value"]))
     }
 
+    /// `POST /me/events/{id}/decline`. The organizer gets the answer (Graph has
+    /// no other way to let them know); Outlook then removes the event from the
+    /// calendar, so the next delta reports it as deleted.
+    ///
+    /// Some invitations ask for no answer (webinars, large mailings): Graph then
+    /// refuses to decline ("the meeting organizer hasn't requested a response").
+    /// There is nobody to tell, so the event is just removed from the calendar.
     fn decline(&mut self, cal: Cal, id: &str, _if_match: &str) -> Result<(), ApiError> {
         if is_own_id(id) {
             return Err(ApiError::Other(t!("api.notInvited")));
