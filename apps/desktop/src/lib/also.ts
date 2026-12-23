@@ -15,8 +15,9 @@ export function normalizeAlso(also: AlsoDto[], home: string): AlsoDto[] {
 }
 
 /** The calendars that get title, location and notes in plain text. */
-export function plaintextTargets(e: Pick<EventDto, "account" | "encrypt" | "also">): string[] {
-  const out = e.encrypt ? [] : [e.account];
+export function plaintextTargets(e: Pick<EventDto, "account" | "encrypt" | "also" | "invite">): string[] {
+  // A native invitation is readable for the home calendar's provider too.
+  const out = e.encrypt && (e.invite ?? "private") === "private" ? [] : [e.account];
   for (const a of normalizeAlso(e.also ?? [], e.account)) if (a.details) out.push(a.account);
   return out;
 }
@@ -24,11 +25,20 @@ export function plaintextTargets(e: Pick<EventDto, "account" | "encrypt" | "also
 /** Calendars that would get plaintext from saving `after` and did not before:
  *  these need an explicit confirmation naming what the provider sees. */
 export function newPlaintextTargets(
-  before: Pick<EventDto, "account" | "encrypt" | "also"> | null,
-  after: Pick<EventDto, "account" | "encrypt" | "also">,
+  before: Pick<EventDto, "account" | "encrypt" | "also" | "invite"> | null,
+  after: Pick<EventDto, "account" | "encrypt" | "also" | "invite">,
 ): string[] {
   const had = before ? plaintextTargets(before) : [];
-  return plaintextTargets(after).filter((a) => !had.includes(a));
+  const out = plaintextTargets(after).filter((a) => !had.includes(a));
+  // Same calendar, but an invitation that shows more than before (neutral → open …).
+  if (before && before.account === after.account && revealed(after.invite) > revealed(before.invite) && !out.includes(after.account))
+    out.unshift(after.account);
+  return out;
+}
+
+/** How much an invitation shows the provider and the guests. */
+export function revealed(mode: EventDto["invite"]): number {
+  return { private: 0, neutral: 1, open: 2, "open-details": 3 }[mode ?? "private"];
 }
 
 /** Toggles a further calendar: off → busy → details → off. */

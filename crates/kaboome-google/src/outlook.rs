@@ -563,7 +563,25 @@ impl OutlookCalendar {
                 { "id": prop(P_DESC), "value": format!("d:{}", ev.description) },
             ]);
         }
-        if insert {
+        if ev.invite {
+            // Graph sends the invitations (and later updates) itself.
+            let guests: Vec<Value> = ev
+                .attendees
+                .iter()
+                .map(|a| {
+                    json!({
+                        "emailAddress": { "address": a.address.trim_start_matches("mailto:"), "name": a.name },
+                        "type": if a.optional { "optional" } else { "required" },
+                    })
+                })
+                .collect();
+            v["attendees"] = json!(guests);
+            if insert {
+                v["isReminderOn"] = json!(false);
+                v["responseRequested"] = json!(true);
+                v["allowNewTimeProposals"] = json!(false);
+            }
+        } else if insert {
             // Only Kaboome's own events are ever inserted: no reminder, nothing for others to see,
             // no attendees (so no invitations).
             v["isReminderOn"] = json!(false);

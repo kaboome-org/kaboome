@@ -185,6 +185,30 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("item.rule", "invalid X-KABOOME-RULE {value}", "ungültige X-KABOOME-RULE {value}"),
     ("item.also", "invalid X-KABOOME-ALSO {value}", "ungültiges X-KABOOME-ALSO {value}"),
+    ("item.invite", "invalid X-KABOOME-INVITE {value}", "ungültiges X-KABOOME-INVITE {value}"),
+    ("item.inviteNoGuests", "an invitation needs guests", "eine Einladung braucht Gäste"),
+    (
+        "item.inviteRecurring",
+        "recurring events cannot be sent as invitations yet",
+        "Serientermine lassen sich noch nicht als Einladung verschicken",
+    ),
+    ("field.invite", "Invitation", "Einladung"),
+    ("value.invitePrivate", "nobody notified", "niemand benachrichtigt"),
+    (
+        "value.inviteOpen",
+        "OPEN: provider and guests see title, time, guests",
+        "OFFEN: Anbieter und Gäste sehen Titel, Zeit, Gäste",
+    ),
+    (
+        "value.inviteOpenDetails",
+        "OPEN: provider and guests see title, time, guests, location, notes",
+        "OFFEN: Anbieter und Gäste sehen Titel, Zeit, Gäste, Ort, Notizen",
+    ),
+    (
+        "value.inviteNeutral",
+        "NEUTRAL: provider and guests see time and guests",
+        "NEUTRAL: Anbieter und Gäste sehen Zeit und Gäste",
+    ),
     ("item.priority", "PRIORITY must be 0–9", "PRIORITY muss 0–9 sein"),
     ("item.startBeforeDue", "DTSTART must be before DUE", "DTSTART muss vor DUE liegen"),
     (

@@ -9,7 +9,9 @@ use jiff::{SignedDuration, Timestamp};
 use kaboome_core::accounts::Provider;
 use kaboome_core::crypto::AwsLc;
 use kaboome_core::diff;
-use kaboome_core::model::{Account, Attendee, Block, BlockStatus, Event, Item, Origin, Rule, Task, Transp, Visibility};
+use kaboome_core::model::{
+    Account, Attendee, Block, BlockStatus, Event, Invite, Item, Origin, Rule, Task, Transp, Visibility,
+};
 use kaboome_core::schedule::NoticeKind;
 use kaboome_core::vault::{Change, Vault};
 use serde::{Deserialize, Serialize};
@@ -1086,6 +1088,18 @@ struct EventDto {
     /// details (a plaintext copy there).
     #[serde(default)]
     also: Vec<AlsoDto>,
+    /// How guests are invited: `private` (nobody notified), `open`,
+    /// `open-details`, `neutral` (see `Invite`).
+    #[serde(default)]
+    invite: String,
+}
+
+/// The invitation mode from the editor (empty: private).
+fn invite_of(s: &str) -> Res<Invite> {
+    if s.trim().is_empty() {
+        return Ok(Invite::Private);
+    }
+    Invite::parse(s).ok_or_else(|| t!("item.invite", value = format!("{s:?}")))
 }
 
 /// One further calendar of an event (`Event::also`).
@@ -1179,6 +1193,7 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
             .iter()
             .map(|(a, v)| AlsoDto { account: a.as_str().into(), details: *v == Visibility::Details })
             .collect(),
+        invite: e.invite.as_str().to_ascii_lowercase(),
     })
 }
 
@@ -1280,6 +1295,13 @@ fn store_event(
         kaboome_core::recur::parse(r)?;
     }
     let account = account_of(v, &event.account)?;
+    let invite = invite_of(&event.invite)?;
+    if invite.is_native() && event.attendees.is_empty() {
+        return Err(t!("item.inviteNoGuests"));
+    }
+    if invite.is_native() && rrule.is_some() {
+        return Err(t!("item.inviteRecurring"));
+    }
     let e = Event {
         uid: uid.clone(),
         account,
@@ -1303,6 +1325,7 @@ fn store_event(
         done,
         ticks,
         also: also_of(v, &event.also, account)?,
+        invite,
     };
     v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
     v.replan(Timestamp::now()).map_err(err)?;

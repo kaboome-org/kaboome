@@ -37,4 +37,12 @@ describe("further calendars of an event", () => {
     expect(also).toEqual([{ account: "work", details: true }]);
     expect(cycleAlso(also, "work")).toEqual([]);
   });
+
+  test("a native invitation exposes the home calendar", () => {
+    const e = { account: "private", encrypt: true, also: [], invite: "neutral" as const };
+    expect(plaintextTargets(e)).toEqual(["private"]);
+    expect(newPlaintextTargets({ ...e, invite: "private" }, e)).toEqual(["private"]);
+    expect(newPlaintextTargets(e, { ...e, invite: "open" })).toEqual(["private"]);
+    expect(newPlaintextTargets({ ...e, invite: "open" }, e)).toEqual([]);
+  });
 });

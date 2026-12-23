@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use jiff::{SignedDuration, Timestamp};
 use kaboome_core::crypto::{AwsLc, CryptoProvider, IvSequence, MasterKeys, WorkingKeys};
 use kaboome_core::google::{Cal, CalendarApi, MockGoogle, RemoteEvent};
-use kaboome_core::model::{Account, BlockStatus, Event, Item, Origin, Task, Transp, Visibility};
+use kaboome_core::model::{Account, Attendee, BlockStatus, Event, Invite, Item, Origin, Task, Transp, Visibility};
 use kaboome_core::sync::{Report, Syncer};
 
 const PRIVATE_ONLY: &[Account] = &[Account::PRIVATE];
@@ -303,6 +303,7 @@ fn invitations_become_merged_blockers_in_the_other_account() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        invite: kaboome_core::model::Invite::Private,
     }));
     a.sync(&w, NOW);
 
@@ -394,6 +395,7 @@ fn plaintext_events_get_a_real_copy_and_native_edits_go_back() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        invite: kaboome_core::model::Invite::Private,
     }));
     w.invite(Account::WORK, "jfmeeting3", "Team sync", "2026-11-03T09:00:00", "2026-11-03T10:00:00");
     a.sync(&w, NOW);
@@ -627,6 +629,7 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        invite: kaboome_core::model::Invite::Private,
     }));
     mac.sync(&w, NOW);
     let before = live(&w, Cal::Primary(Account::WORK));
@@ -713,6 +716,7 @@ fn old_german_layout_is_migrated_without_losing_anything() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        invite: kaboome_core::model::Invite::Private,
     });
     d.add(local);
     d.add(task("t1"));
@@ -941,6 +945,7 @@ fn whatever_kaboome_put_into_a_calendar_goes_once_it_is_over() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        invite: kaboome_core::model::Invite::Private,
     }));
     w.invite(Account::PRIVATE, "meeting9", "Doctor", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
     a.sync(&w, NOW);
@@ -1014,6 +1019,7 @@ fn event(uid: &str) -> Item {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        invite: kaboome_core::model::Invite::Private,
     })
 }
 
@@ -1370,4 +1376,87 @@ fn an_event_also_shows_in_further_calendars_busy_or_with_details() {
     assert_eq!(copies(Account::WORK).len(), 1);
     a.sync_reaching(&w, "2026-11-02T17:00:00", &three);
     assert!(copies(Account::WORK).is_empty());
+}
+
+#[test]
+fn open_and_neutral_invitations_go_through_the_provider_and_answers_come_back() {
+    let w = World::new("invite");
+    let mut a = w.device("a");
+    let guest =
+        |email: &str| Attendee { address: format!("mailto:{email}"), name: String::new(), ..Default::default() };
+    let invites = |w: &World| -> Vec<RemoteEvent> {
+        live(w, Cal::Primary(Account::PRIVATE)).into_iter().filter(|e| e.marker() == Some("invite")).collect()
+    };
+    let Item::Event(mut dinner) = event("dinner") else { unreachable!() };
+    (dinner.summary, dinner.location) = ("Dinner at ours".into(), "Home address".into());
+    dinner.attendees = vec![guest("kim@x.org"), guest("lou@y.de")];
+    dinner.invite = Invite::Open;
+    a.vault.propose(&Item::Event(dinner.clone())).unwrap();
+    assert!(a.vault.approve(&["dinner".into()], false).is_err(), "an open invitation needs the confirmation");
+    a.approve_all();
+    a.sync(&w, NOW);
+
+    let sent = invites(&w);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let id = sent[0].id.clone();
+    assert!(sent[0].invite);
+    assert_eq!(sent[0].summary, "Dinner at ours");
+    assert!(sent[0].location.is_empty() && sent[0].description.is_empty(), "open: no location or notes");
+    let guests: Vec<&str> = sent[0].attendees.iter().map(|g| g.address.as_str()).collect();
+    assert_eq!(guests, vec!["mailto:kim@x.org", "mailto:lou@y.de"]);
+    assert_eq!(w.google().notices(), vec![format!("invite:{id}")]);
+    let home_blockers =
+        live(&w, Cal::Primary(Account::PRIVATE)).into_iter().filter(|e| e.marker() == Some("blocker")).count();
+    assert_eq!(home_blockers, 0, "the invitation shows the time in its own calendar");
+    assert!(live(&w, Cal::Primary(Account::WORK)).iter().any(|e| e.marker() == Some("blocker") && e.busy));
+
+    // Kim accepts at the provider: the answer comes back, and nobody is told anything.
+    w.google().answer(Cal::Primary(Account::PRIVATE), &id, "kim@x.org", "ACCEPTED").unwrap();
+    a.sync(&w, NOW);
+    let Some(Item::Event(e)) = a.vault.snapshot().unwrap().remove("dinner") else { panic!() };
+    assert_eq!(e.attendees[0].status, "ACCEPTED");
+    assert_eq!(e.attendees[1].status, "");
+    a.sync(&w, NOW);
+    assert_eq!(w.google().notices().len(), 1, "an answer does not make Kaboome write again");
+    // Another device of the user sees the answer too.
+    let mut b = w.device("b");
+    b.sync(&w, NOW);
+    let Some(Item::Event(at_b)) = b.vault.snapshot().unwrap().remove("dinner") else { panic!() };
+    assert_eq!(at_b.attendees[0].status, "ACCEPTED");
+    assert_eq!(w.google().notices().len(), 1, "the second device sends nothing");
+
+    // A change goes out as an update and keeps the answer.
+    a.edit("calendars/private/dinner.ics", |t| t.replace("Dinner at ours", "Dinner at Kim's"));
+    a.sync(&w, NOW);
+    let now_sent = w.google().get(Cal::Primary(Account::PRIVATE), &id).unwrap();
+    assert_eq!(now_sent.summary, "Dinner at Kim's");
+    assert_eq!(now_sent.attendees[0].status, "ACCEPTED");
+    assert_eq!(w.google().notices().last().unwrap(), &format!("update:{id}"));
+
+    // Neutral: only "Kaboome" and the link; the title stays encrypted.
+    a.edit("calendars/private/dinner.ics", |t| t.replace("X-KABOOME-INVITE:OPEN", "X-KABOOME-INVITE:NEUTRAL"));
+    a.sync(&w, NOW);
+    let neutral = w.google().get(Cal::Primary(Account::PRIVATE), &id).unwrap();
+    assert_eq!(neutral.summary, "Kaboome");
+    assert!(neutral.description.contains("/open/#"), "{}", neutral.description);
+    assert!(!w.google_text().contains("Kim's") && !w.google_text().contains("Home address"));
+
+    // Once it is over, the invitation stays: nobody is told it was cancelled.
+    let before = w.google().notices().len();
+    a.sync(&w, "2026-11-02T17:00:00");
+    assert_eq!(invites(&w).len(), 1);
+    assert_eq!(w.google().notices().len(), before);
+
+    // Deleting an upcoming invited event cancels it for the guests.
+    let Item::Event(mut lunch) = event("lunch") else { unreachable!() };
+    (lunch.start, lunch.end) = (ts("2026-11-04T12:00:00"), ts("2026-11-04T13:00:00"));
+    (lunch.attendees, lunch.invite) = (vec![guest("kim@x.org")], Invite::OpenDetails);
+    a.add(Item::Event(lunch));
+    a.sync(&w, NOW);
+    let lunch_id = invites(&w).into_iter().find(|e| e.id != id).expect("sent").id;
+    fs::remove_file(a.file("calendars/private/lunch.ics")).unwrap();
+    a.approve_all();
+    a.sync(&w, NOW);
+    assert_eq!(w.google().notices().last().unwrap(), &format!("cancel:{lunch_id}"));
+    assert!(w.google().get(Cal::Primary(Account::PRIVATE), &lunch_id).unwrap().cancelled);
 }
