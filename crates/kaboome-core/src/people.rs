@@ -47,6 +47,9 @@ pub struct Person {
     /// How often the person shows up in the calendar (ranking within a source).
     #[serde(skip)]
     pub seen: u32,
+    /// The user's groups this person is a member of (account ids).
+    #[serde(default)]
+    pub groups: Vec<String>,
 }
 
 /// `mailto:Jane@X.org` → `jane@x.org`; `None` if it is no plausible address.
@@ -84,6 +87,7 @@ pub fn from_calendar<'a>(items: impl IntoIterator<Item = &'a Item>, own: &[Strin
             source: Source::Calendar,
             kaboome: false,
             seen: 0,
+            groups: vec![],
         });
         p.seen += 1;
         if p.name.is_empty() && !name.trim().is_empty() {
@@ -118,6 +122,11 @@ pub fn suggest(query: &str, sources: &[Vec<Person>], own: &[String], limit: usiz
         match by.get_mut(&p.email) {
             Some(seen) => {
                 seen.kaboome |= p.kaboome;
+                for g in &p.groups {
+                    if !seen.groups.contains(g) {
+                        seen.groups.push(g.clone());
+                    }
+                }
                 if seen.name.is_empty() {
                     seen.name.clone_from(&p.name);
                 }
@@ -159,7 +168,7 @@ pub fn suggest(query: &str, sources: &[Vec<Person>], own: &[String], limit: usiz
         && !own.contains(&email)
     {
         out.truncate(limit.saturating_sub(1));
-        out.push(Person { email, name: String::new(), source: Source::Typed, kaboome: false, seen: 0 });
+        out.push(Person { email, name: String::new(), source: Source::Typed, kaboome: false, seen: 0, groups: vec![] });
     }
     out
 }
@@ -198,6 +207,7 @@ mod tests {
             ticks: vec![],
             also: vec![],
             invite: crate::model::Invite::Private,
+            host: None,
         })
     }
 
@@ -239,6 +249,7 @@ mod tests {
             source,
             kaboome,
             seen,
+            groups: if kaboome { vec!["family".into()] } else { vec![] },
         };
         let calendar = vec![
             p("kim@work.example", "", Source::Calendar, false, 3),

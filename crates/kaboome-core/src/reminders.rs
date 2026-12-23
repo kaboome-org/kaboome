@@ -673,6 +673,7 @@ mod tests {
             ticks: vec![],
             also: vec![],
             invite: crate::model::Invite::Private,
+            host: None,
         }
     }
 

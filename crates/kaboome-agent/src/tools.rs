@@ -514,6 +514,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 done: vec![],
                 also: vec![],
                 invite: kaboome_core::model::Invite::Private,
+                host: None,
             };
             let item = Item::Event(e);
             v.propose(&item).map_err(|e| e.to_string())?;

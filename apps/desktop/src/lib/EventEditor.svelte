@@ -110,6 +110,20 @@
   }
   /** A Google event the user may change: title, time, availability and location here; the rest stays Google's. */
   const google = initial.origin === "google";
+  /** A group event someone else hosts: shown, answered, not changed. */
+  const guestOnly = !!initial.host_other;
+  let answer = $state(initial.my_answer ?? "");
+  async function reply(status: "ACCEPTED" | "TENTATIVE" | "DECLINED") {
+    error = "";
+    try {
+      await api.answerEvent(initial.uid, status);
+      answer = status;
+    } catch (err) {
+      error = String(err);
+    }
+  }
+  /** The chosen calendar is a group: guests from it are invited encrypted. */
+  const inGroup = $derived(!!accounts.list.find((a) => a.account === e.account)?.group);
   // Repetition like Google Calendar: suggestions follow the start date.
   const FREQS: Freq[] = ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"];
   const startDate = $derived(allDay ? fromDateInput(firstDay) : new Date(start || initial.start));
@@ -165,7 +179,8 @@
     out.repeat = currentRule();
     out.also = google ? [] : normalizeAlso(e.also, out.account);
     // Without guests (or for a series) there is nobody to send an invitation to.
-    if (!out.attendees?.length || out.repeat) out.invite = "private";
+    // In a group, guests are invited encrypted (no native invitation).
+    if (!out.attendees?.length || out.repeat || inGroup) out.invite = "private";
     // A changed repetition always concerns the whole series.
     if (isOccurrence && onlyThis === null && out.repeat === initial.repeat) {
       scopeAsk = "save";
@@ -223,6 +238,16 @@
 <div class="backdrop" role="presentation" onclick={onClose}></div>
 <div class="dialog" role="dialog" aria-modal="true" aria-label={google ? t("event.googleTitle") : isNew ? t("event.new") : t("event.edit")}>
   {#if google}<p class="hint">{t("event.fromGoogle")}</p>{/if}
+  {#if guestOnly}
+    <div class="answer" role="group" aria-label={t("event.answer")}>
+      <span>{t("event.guestOnly")}</span>
+      <div class="seg" role="radiogroup" aria-label={t("event.answer")}>
+        {#each [["ACCEPTED", "event.answerYes"], ["TENTATIVE", "event.answerMaybe"], ["DECLINED", "event.answerNo"]] as [st, key] (st)}
+          <button role="radio" aria-checked={answer === st} class:on={answer === st} onclick={() => reply(st as "ACCEPTED")}>{t(key as "event.answerYes")}</button>
+        {/each}
+      </div>
+    </div>
+  {/if}
   <input class="title" placeholder={t("event.titlePlaceholder")} aria-label={t("event.title")} bind:value={e.title} bind:this={titleInput} />
 
   <div class="rows">
@@ -351,7 +376,9 @@
         <PeoplePicker guests={e.attendees} onChange={(next) => (e.attendees = next)} labelledby="ev-guests" />
         {#if e.attendees.length && e.invite === "private"}<span class="hint">{t("event.guestsHint")}</span>{/if}
       </div>
-      {#if e.attendees.length}
+      {#if e.attendees.length && inGroup}
+        <span></span><span class="hint">{t("event.inviteGroup")}</span>
+      {:else if e.attendees.length}
         <span class="lbl" id="ev-invite">{t("event.invite")}</span>
         <div class="guests">
           <div class="seg" role="radiogroup" aria-labelledby="ev-invite" aria-describedby="ev-invite-hint">
@@ -434,11 +461,11 @@
   {#if error}<div class="error" role="alert">{error}</div>{/if}
 
   <div class="actions">
-    {#if !isNew && !google}<button class="btn danger" onclick={remove} disabled={busy}>{t("common.delete")}</button>{/if}
+    {#if !isNew && !google && !guestOnly}<button class="btn danger" onclick={remove} disabled={busy}>{t("common.delete")}</button>{/if}
     {#if google}<NativeRemove event={initial} {busy} onRemove={remove} />{/if}
     <span class="spacer"></span>
     <button class="btn" onclick={onClose}>{t("common.cancel")}</button>
-    <button class="btn primary" onclick={save} disabled={busy || !e.title.trim()}>{t("common.save")}</button>
+    <button class="btn primary" onclick={save} disabled={busy || !e.title.trim() || guestOnly}>{t("common.save")}</button>
   </div>
 </div>
 
@@ -531,6 +558,16 @@
   }
   .dot {
     background: var(--acc, var(--cal-0));
+  }
+  .answer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    background: var(--accent-soft);
+    border-radius: var(--radius);
+    padding: 8px 12px;
+    font-size: 13px;
   }
   .guests {
     display: flex;

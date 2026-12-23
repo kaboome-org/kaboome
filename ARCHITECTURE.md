@@ -465,6 +465,16 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   other. Both sides then show a check code to compare.
 - **Busy times**: each member's busy blockers in the shared calendar carry a member tag; the others import
   them as read-only free events, so shared chores can be planned around them.
+- **Member records**: each member's devices keep one record in the group calendar (`kb=member`, sealed with
+  the group key, ID `HMAC(K_id_group, "member" ‖ member tag)`) with the address they use the group calendar
+  with, so the others can pick them as guests (people picker, "Kaboome" badge).
+- **Inviting some members** (encrypted invitation): an event in the group calendar whose guests are members
+  carries the guests' member tags (`ATTENDEE;X-KABOOME-TAG=…`) and its host (`X-KABOOME-HOST`, the member tag of
+  whoever created it). Members who are not invited skip the record and see only the host's busy time (their
+  blockers). Only the host's devices change the event; a guest's edit is not sent (the app offers answers
+  only) and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
+  ID `HMAC(K_id_group, "rsvp" ‖ uid ‖ member tag)`); the host's devices put the answer into `PARTSTAT` and send
+  the event again. The provider sees only the encrypted records and "Blocked".
 - **Taking a task on**: committing a group task to a day records who did (`X-KABOOME-BY`); only that member
   reserves focus time for it, the others see it as taken.
 - **Leaving**: turning off the sharing at Google is enough: the data source the key could decrypt is gone.

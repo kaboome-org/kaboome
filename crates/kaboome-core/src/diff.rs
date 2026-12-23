@@ -216,6 +216,7 @@ mod tests {
             status: status.into(),
             resource: false,
             optional,
+            tag: String::new(),
         };
         assert_eq!(attendee(&a("", false)), "Jane <jane@x.org>");
         assert_eq!(attendee(&a("ACCEPTED", false)), "Jane <jane@x.org> (accepted)");

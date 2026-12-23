@@ -70,6 +70,7 @@ pub(crate) fn event(uid: &str, title: &str, start: &str, end: &str) -> Event {
         ticks: vec![],
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
+        host: None,
     }
 }
 
@@ -1070,4 +1071,24 @@ fn an_invitation_needs_guests_no_repetition_and_a_confirmation() {
     let uid = save_event_in(&mut v, j, None).unwrap();
     assert_eq!(stored_event(&v, &uid).invite, Invite::Open);
     assert_eq!(event_dto(&v, &uid, None).unwrap().invite, "open");
+}
+
+#[test]
+fn guests_in_a_group_must_be_members_and_get_their_tags() {
+    let (_dir, mut v) = temp_vault("group-guests");
+    let g = Account::new("family").unwrap();
+    v.update_account(g, Some("Family"), None).unwrap();
+    v.set_group_key(g, Some("sealed".into())).unwrap();
+    v.set_meta("member", b"me-tag").unwrap();
+    let mut j = event_json("Cinema", "2026-11-02T18:00:00Z", "2026-11-02T20:00:00Z");
+    j["account"] = json!("family");
+    j["attendees"] =
+        json!([{ "address": "sam@y.org", "name": "", "status": "", "resource": false, "optional": false }]);
+    assert!(save_event_in(&mut v, j.clone(), None).is_err(), "Sam is no known member yet");
+    let sam = kaboome_core::vault::Member { tag: "sam-tag".into(), email: "sam@y.org".into(), name: String::new() };
+    v.set_member(g, "x", &sam).unwrap();
+    let uid = save_event_in(&mut v, j, None).unwrap();
+    let e = stored_event(&v, &uid);
+    assert_eq!((e.host.as_deref(), e.attendees[0].tag.as_str()), (Some("me-tag"), "sam-tag"));
+    assert!(answer(&v, &uid, "ACCEPTED").is_err(), "the host does not answer their own event");
 }

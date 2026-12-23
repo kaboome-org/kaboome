@@ -107,6 +107,16 @@ impl Change {
     }
 }
 
+/// A member of a group as their member record says (see `sync.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Member {
+    /// Their member tag (see `group::member_tag`).
+    pub tag: String,
+    /// The address they use the group calendar with.
+    pub email: String,
+    pub name: String,
+}
+
 /// See `Vault::db_version`.
 type DbVersion = (i64, i64);
 type Snapshot = Arc<BTreeMap<String, Item>>;
@@ -314,6 +324,44 @@ impl Vault {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The members of group `g` known from their member records (not this person).
+    pub fn members(&self, g: Account) -> Result<Vec<Member>> {
+        let mut stmt = self.db.prepare("SELECT tag, email, name FROM members WHERE account = ?1 ORDER BY email")?;
+        let rows =
+            stmt.query_map(params![g.as_str()], |r| Ok(Member { tag: r.get(0)?, email: r.get(1)?, name: r.get(2)? }))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn set_member(&self, g: Account, event_id: &str, m: &Member) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO members (account, tag, event_id, email, name) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(account, tag) DO UPDATE SET event_id = excluded.event_id, email = excluded.email,
+                 name = excluded.name",
+            params![g.as_str(), m.tag, event_id, m.email, m.name],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn remove_member(&self, g: Account, event_id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM members WHERE account = ?1 AND event_id = ?2", params![g.as_str(), event_id])?;
+        Ok(())
+    }
+
+    /// This person's answer to a group event someone else hosts (`ACCEPTED`,
+    /// `DECLINED`, `TENTATIVE`); sent as an RSVP record on the next sync.
+    pub fn set_rsvp(&self, uid: &str, status: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO rsvp (uid, status) VALUES (?1, ?2) ON CONFLICT(uid) DO UPDATE SET status = excluded.status",
+            params![uid, status],
+        )?;
+        Ok(())
+    }
+
+    pub fn rsvp(&self, uid: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.db.query_row("SELECT status FROM rsvp WHERE uid = ?1", params![uid], |r| r.get(0)).optional()?)
     }
 
     /// Every cached address book entry, of all accounts.
@@ -530,6 +578,7 @@ impl Vault {
                 self.remove_synced(&uid)?;
                 self.db.execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
             }
+            self.db.execute("DELETE FROM members WHERE account = ?1", params![id.as_str()])?;
             return self.tombstone_account(id);
         }
         let moved: Vec<(Item, Item)> = snapshot
@@ -1193,7 +1242,13 @@ fn open_db(path: &Path) -> Result<Connection> {
          -- Never synced, never written to a calendar.
          CREATE TABLE IF NOT EXISTS contacts (
              account TEXT NOT NULL, email TEXT NOT NULL, name TEXT NOT NULL,
-             PRIMARY KEY (account, email));",
+             PRIMARY KEY (account, email));
+         -- Members of the user's groups, from their member records (see sync.rs).
+         CREATE TABLE IF NOT EXISTS members (
+             account TEXT NOT NULL, tag TEXT NOT NULL, event_id TEXT NOT NULL,
+             email TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (account, tag));
+         -- This person's answers to group events others host.
+         CREATE TABLE IF NOT EXISTS rsvp (uid TEXT PRIMARY KEY, status TEXT NOT NULL);",
     )?;
     restrict_permissions(path)?;
     Ok(db)
@@ -1453,6 +1508,7 @@ mod tests {
             done: vec![],
             also: vec![],
             invite: crate::model::Invite::Private,
+            host: None,
         });
         v.propose(&ev).unwrap();
         v.approve(&["e1".into()], false).unwrap();

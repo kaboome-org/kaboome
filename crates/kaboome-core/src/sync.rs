@@ -150,6 +150,26 @@ const OWNER: &str = "kbo";
 const MIRROR: &str = "mirror";
 /// A native event that invites the guests of an own event (`Invite::is_native`).
 const INVITE: &str = "invite";
+/// A group member's record in the group calendar: tag, address, name (sealed with the group key).
+const MEMBER: &str = "member";
+/// A guest's answer to a group event someone else hosts (sealed with the group key).
+const RSVP: &str = "rsvp";
+
+/// What a member record holds.
+#[derive(Serialize, Deserialize)]
+struct MemberPayload {
+    tag: String,
+    email: String,
+    name: String,
+}
+
+/// What an RSVP record holds.
+#[derive(Serialize, Deserialize)]
+struct RsvpPayload {
+    uid: String,
+    tag: String,
+    status: String,
+}
 /// The account list (names, providers), one record for all devices.
 const ACCOUNTS: &str = "accounts";
 /// Mirrors reach this far back, so the recent past also shows on other devices.
@@ -261,7 +281,8 @@ impl Syncer<'_> {
         }
         self.reconcile_owned(now, report)?;
         self.reconcile_mirrors(now, report)?;
-        self.reconcile_invites(now, report)
+        self.reconcile_invites(now, report)?;
+        self.reconcile_group_records(report)
     }
 
     /// Before an account is signed out or bound to another calendar: removes
@@ -418,6 +439,8 @@ impl Syncer<'_> {
             (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
+            (Cal::Primary(g), Some(MEMBER)) if self.is_group(g)? => self.receive_member(g, &ev, report)?,
+            (Cal::Primary(g), Some(RSVP)) if self.is_group(g)? => self.receive_rsvp(g, &ev, report)?,
             // A group's records, written by any member.
             (Cal::Primary(g), Some(RECORD)) if self.is_group(g)? => {
                 if ev.cancelled {
@@ -434,6 +457,13 @@ impl Syncer<'_> {
                     Err(e) => return self.damaged_record(cal, &ev, &e, report),
                 };
                 let uid = item.uid().to_owned();
+                // An event some members are invited to: the others only see the
+                // host's busy time (their blockers), not the event.
+                if let Item::Event(e) = &item
+                    && !e.concerns(&self.member_tag())
+                {
+                    return self.apply(&uid, None, cal, &ev, report);
+                }
                 self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
             }
             (Cal::Primary(account), Some(INVITE)) => {
@@ -684,6 +714,20 @@ impl Syncer<'_> {
     }
 
     fn push_record(&mut self, uid: &str, local: Option<(Item, String)>, mut row: Option<Row>) -> Result<Outcome> {
+        // A group event someone else hosts: only the host's devices change it.
+        // This person answers with an RSVP record instead; a removal here only
+        // forgets it on this device.
+        let me = self.member_tag();
+        let other_host = |i: Option<&Item>| matches!(i, Some(Item::Event(e)) if e.hosted_by_other(&me));
+        if other_host(local.as_ref().map(|(i, _)| i))
+            || (local.is_none() && other_host(row.as_ref().and_then(|r| r.base.as_ref())))
+        {
+            if local.is_none() {
+                self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+                return Ok(Outcome::DeletedRemote);
+            }
+            return Ok(Outcome::Skipped(t!("sync.notHost")));
+        }
         // Where the record lives: the data calendar, or a group's calendar.
         let group = match &local {
             Some((item, _)) => self.group_of(item)?,
@@ -1213,6 +1257,148 @@ impl Syncer<'_> {
         Ok(())
     }
 
+    /// Per group: this person's member record (address and name, so others can
+    /// invite them) and their answers to events others host (RSVP records).
+    fn reconcile_group_records(&mut self, report: &mut Report) -> Result<()> {
+        let me = self.member_tag();
+        let snapshot = self.vault.snapshot()?;
+        for g in self.accounts()? {
+            if !self.is_group(g)? || !self.api.connected(g) {
+                continue;
+            }
+            let Some(keys) = self.group_keys(g)? else { continue };
+            let cal = Cal::Primary(g);
+            // (key, id) → (fingerprint, payload)
+            let mut desired: Vec<(String, String, String, Vec<u8>)> = Vec::new();
+            let email = self.vault.meta(&format!("login.email.{g}"))?.map(|v| String::from_utf8_lossy(&v).into_owned());
+            if let Some(email) = email.filter(|e| !e.is_empty()) {
+                let m = MemberPayload { tag: me.clone(), email, name: String::new() };
+                let mut bytes = Vec::new();
+                ciborium::into_writer(&m, &mut bytes).map_err(|e| SyncError(e.to_string()))?;
+                let id = keys.opaque_id(self.provider, MEMBER, &[&me]);
+                desired.push((format!("{MEMBER}/{g}"), id, format!("{}\0{}", m.email, m.name), bytes));
+            }
+            for item in snapshot.values() {
+                let Item::Event(e) = item else { continue };
+                if e.account != g || !e.hosted_by_other(&me) || !e.attendees.iter().any(|a| a.tag == me) {
+                    continue;
+                }
+                let Some(status) = self.vault.rsvp(&e.uid)? else { continue };
+                let r = RsvpPayload { uid: e.uid.clone(), tag: me.clone(), status: status.clone() };
+                let mut bytes = Vec::new();
+                ciborium::into_writer(&r, &mut bytes).map_err(|e| SyncError(e.to_string()))?;
+                let id = keys.opaque_id(self.provider, RSVP, &[&e.uid, &me]);
+                desired.push((format!("{RSVP}/{g}"), id, status, bytes));
+            }
+            for (key, id, fp, bytes) in desired {
+                let owned = self.owned_by(&key)?;
+                let saved = match owned.get(&id) {
+                    Some((_, f)) if *f == fp => continue,
+                    Some((etag, _)) => {
+                        let ev = self.seal_bytes_with(&keys, key.split('/').next().unwrap_or(RSVP), &id, &bytes)?;
+                        match self.api.update(cal, &ev, etag) {
+                            Err(ApiError::PreconditionFailed | ApiError::NotFound) => self.upsert(cal, &ev)?,
+                            other => other?,
+                        }
+                    }
+                    None => {
+                        let ev = self.seal_bytes_with(&keys, key.split('/').next().unwrap_or(RSVP), &id, &bytes)?;
+                        self.upsert(cal, &ev)?
+                    }
+                };
+                self.set_owned_key(&key, &id, &saved.etag, &fp)?;
+                report.owned_written += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens a member or RSVP record of group `g`; `None` (counted) if this
+    /// device lacks the key or the entry is damaged.
+    fn open_group_bytes(
+        &self,
+        g: Account,
+        marker: &str,
+        ev: &RemoteEvent,
+        report: &mut Report,
+    ) -> Result<Option<Vec<u8>>> {
+        if self.unknown_key(ev, Some(g), report)? {
+            return Ok(None);
+        }
+        let Some(keys) = self.group_keys(g)? else { return Ok(None) };
+        let sealer = Sealer { provider: self.provider, keys: &keys, ivs: self.ivs };
+        match sealer.open(marker, &ev.id, &joined_envelope(ev)) {
+            Ok(b) => Ok(Some(b.to_vec())),
+            Err(e) if is_damaged(&e) => {
+                report.skipped.push(t!("sync.damagedUnknown", entry = entry_context(Cal::Primary(g), ev), error = e));
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// A member record: who is in the group, with which address.
+    fn receive_member(&mut self, g: Account, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        let key = format!("{MEMBER}/{g}");
+        if ev.cancelled {
+            self.vault.remove_member(g, &ev.id)?;
+            self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, ev.id])?;
+            return Ok(());
+        }
+        let Some(bytes) = self.open_group_bytes(g, MEMBER, ev, report)? else { return Ok(()) };
+        let m: MemberPayload =
+            ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
+        let keys = self.group_keys(g)?.expect("opened with it");
+        // The ID is bound to the tag: nobody files a record under someone else's.
+        if keys.opaque_id(self.provider, MEMBER, &[&m.tag]) != ev.id {
+            return Err(SyncError(t!("sync.recordId", id = ev.id)));
+        }
+        if m.tag == self.member_tag() {
+            return self.set_owned_key(&key, &ev.id, &ev.etag, &format!("{}\0{}", m.email, m.name));
+        }
+        let email = crate::people::normalize_email(&m.email).unwrap_or_default();
+        self.vault.set_member(g, &ev.id, &crate::vault::Member { tag: m.tag, email, name: m.name })?;
+        Ok(())
+    }
+
+    /// A guest's answer. On the host's devices it goes into the event, which is
+    /// then sent to everyone with the next push.
+    fn receive_rsvp(&mut self, g: Account, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        if ev.cancelled {
+            return Ok(());
+        }
+        let Some(bytes) = self.open_group_bytes(g, RSVP, ev, report)? else { return Ok(()) };
+        let r: RsvpPayload =
+            ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
+        let keys = self.group_keys(g)?.expect("opened with it");
+        if keys.opaque_id(self.provider, RSVP, &[&r.uid, &r.tag]) != ev.id {
+            return Err(SyncError(t!("sync.recordId", id = ev.id)));
+        }
+        let me = self.member_tag();
+        if r.tag == me {
+            return self.set_owned_key(&format!("{RSVP}/{g}"), &ev.id, &ev.etag, &r.status);
+        }
+        let status = match r.status.as_str() {
+            "ACCEPTED" | "DECLINED" | "TENTATIVE" | "NEEDS-ACTION" => r.status.clone(),
+            _ => return Ok(()),
+        };
+        let _gate = self.vault.exclusive();
+        let Some((Item::Event(mut e), _)) = self.vault.item_with_clock(&r.uid)? else { return Ok(()) };
+        if e.account != g || e.host.as_deref() != Some(me.as_str()) {
+            return Ok(());
+        }
+        let mut changed = false;
+        for a in e.attendees.iter_mut().filter(|a| a.tag == r.tag && a.status != status) {
+            a.status.clone_from(&status);
+            changed = true;
+        }
+        if changed && !self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+            let hlc = self.vault.tick()?;
+            self.vault.put_synced(&Item::Event(e), &hlc)?;
+        }
+        Ok(())
+    }
+
     /// Known accounts: the list (synced) plus any found in the data.
     fn accounts(&self) -> Result<Vec<Account>> {
         Ok(self.vault.accounts()?.into_iter().map(|a| a.id).collect())
@@ -1508,6 +1694,7 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         done: vec![],
         also: vec![],
         invite: crate::model::Invite::Private,
+        host: None,
     }
 }
 
