@@ -654,6 +654,7 @@ impl OutlookCalendar {
                     .to_owned(),
                     resource: a["type"].as_str() == Some("resource"),
                     optional: a["type"].as_str() == Some("optional"),
+                    tag: String::new(),
                 })
             })
             .collect();

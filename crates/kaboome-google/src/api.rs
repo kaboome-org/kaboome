@@ -311,6 +311,7 @@ impl GoogleCalendar {
                     .to_owned(),
                     resource: a["resource"].as_bool().unwrap_or(false),
                     optional: a["optional"].as_bool().unwrap_or(false),
+                    tag: String::new(),
                 })
             })
             .collect();

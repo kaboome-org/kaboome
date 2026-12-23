@@ -417,9 +417,72 @@ fn people_for(v: &Vault, query: &str) -> Res<Vec<kaboome_core::people::Person>> 
         .contacts()
         .map_err(err)?
         .into_iter()
-        .map(|c| Person { email: c.email, name: c.name, source: Source::Contacts, kaboome: false, seen: 0 })
+        .map(|c| Person {
+            email: c.email,
+            name: c.name,
+            source: Source::Contacts,
+            kaboome: false,
+            seen: 0,
+            groups: vec![],
+        })
         .collect();
-    Ok(suggest(query, &[calendar, contacts], &own, 12))
+    // Members of the user's groups: they can be invited encrypted.
+    let mut members: Vec<Person> = Vec::new();
+    for info in v.account_list().map_err(err)?.live().into_iter().filter(|i| i.group_key.is_some()) {
+        for m in v.members(info.id).map_err(err)?.into_iter().filter(|m| !m.email.is_empty()) {
+            members.push(Person {
+                email: m.email,
+                name: m.name,
+                source: Source::Group,
+                kaboome: true,
+                seen: 0,
+                groups: vec![info.id.as_str().to_owned()],
+            });
+        }
+    }
+    Ok(suggest(query, &[calendar, members, contacts], &own, 12))
+}
+
+/// Answers a group event someone else hosts (`ACCEPTED`, `TENTATIVE`,
+/// `DECLINED`): sent encrypted to the group with the next sync.
+#[tauri::command(async)]
+fn answer_event(state: State<AppState>, uid: String, status: String) -> Res<()> {
+    with_vault_wait(&state, |v| answer(v, &uid, &status))
+}
+
+fn answer(v: &Vault, uid: &str, status: &str) -> Res<()> {
+    let status = status.to_ascii_uppercase();
+    if !["ACCEPTED", "TENTATIVE", "DECLINED"].contains(&status.as_str()) {
+        return Err(t!("app.badAnswer"));
+    }
+    let me = v.member().map_err(err)?.unwrap_or_default();
+    match v.snapshot_shared().map_err(err)?.get(uid) {
+        Some(Item::Event(e)) if e.hosted_by_other(&me) && e.attendees.iter().any(|a| a.tag == me) => {
+            v.set_rsvp(uid, &status).map_err(err)
+        }
+        _ => Err(t!("app.notInvited")),
+    }
+}
+
+/// The guests of an event in a group calendar: each must be a member of that
+/// group (their member tag is stored with them). Returns the host: whoever
+/// organized it first, else this person.
+fn group_guests(v: &Vault, account: Account, old_host: Option<String>, guests: &mut [Attendee]) -> Res<Option<String>> {
+    let is_group = v.account_list().map_err(err)?.get(account).is_some_and(|i| i.group_key.is_some());
+    if !is_group || guests.is_empty() {
+        return Ok(None);
+    }
+    let me = v.member().map_err(err)?.ok_or_else(|| t!("app.syncGroupFirst"))?;
+    let members = v.members(account).map_err(err)?;
+    for g in guests.iter_mut() {
+        let email = kaboome_core::people::normalize_email(&g.address).unwrap_or_default();
+        let m = members
+            .iter()
+            .find(|m| m.email == email)
+            .ok_or_else(|| t!("app.notGroupMember", address = email, group = v.account_label(account)))?;
+        g.tag.clone_from(&m.tag);
+    }
+    Ok(Some(old_host.unwrap_or(me)))
 }
 
 /// Appends an error to `login.log` in the app's log folder, for diagnosing
@@ -1092,6 +1155,12 @@ struct EventDto {
     /// `open-details`, `neutral` (see `Invite`).
     #[serde(default)]
     invite: String,
+    /// A group event someone else hosts: read-only here, answered instead.
+    #[serde(default, skip_deserializing)]
+    host_other: bool,
+    /// This person's answer to such an event, if given on this device.
+    #[serde(default, skip_deserializing)]
+    my_answer: Option<String>,
 }
 
 /// The invitation mode from the editor (empty: private).
@@ -1127,6 +1196,7 @@ fn attendees_of(list: &[Attendee], old: &[Attendee]) -> Res<Vec<Attendee>> {
             status: known.map(|k| k.status.clone()).unwrap_or_default(),
             resource: false,
             optional: a.optional,
+            tag: String::new(),
         });
     }
     Ok(out)
@@ -1161,6 +1231,7 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
     let Some(Item::Event(mut e)) = v.snapshot().map_err(err)?.remove(uid) else {
         return Err(t!("app.eventNotFound"));
     };
+    let me = v.member().map_err(err)?.unwrap_or_default();
     // One occurrence of a series: shown with its own times.
     let occurrence = occurrence.filter(|_| e.rrule.is_some());
     if let Some(o) = occurrence {
@@ -1194,6 +1265,8 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
             .map(|(a, v)| AlsoDto { account: a.as_str().into(), details: *v == Visibility::Details })
             .collect(),
         invite: e.invite.as_str().to_ascii_lowercase(),
+        host_other: e.hosted_by_other(&me),
+        my_answer: v.rsvp(&e.uid).map_err(err)?,
     })
 }
 
@@ -1227,6 +1300,11 @@ fn store_event(
     only_this: Option<bool>,
 ) -> Res<String> {
     let existing = if event.uid.is_empty() { None } else { v.snapshot().map_err(err)?.remove(&event.uid) };
+    // A group event someone else hosts is answered, not changed.
+    let me = v.member().map_err(err)?.unwrap_or_default();
+    if matches!(&existing, Some(Item::Event(old)) if old.hosted_by_other(&me)) {
+        return Err(t!("sync.notHost"));
+    }
     let (uid, old) = match existing {
         // Google events: what the editor shows; the next sync sends it to Google.
         Some(Item::Event(mut old)) if old.origin == Origin::Google => {
@@ -1273,6 +1351,7 @@ fn store_event(
     // The whole series, edited from one occurrence: the series moves by as
     // much as that occurrence did, its marks (left out, checked) along with it.
     let old_attendees = old.as_ref().map(|o| o.attendees.clone()).unwrap_or_default();
+    let old_host = old.as_ref().and_then(|o| o.host.clone());
     let (start, end, exdates, done, ticks) = match old {
         Some(mut old) if old.rrule.is_some() => {
             if let Some(o) = occurrence {
@@ -1296,6 +1375,11 @@ fn store_event(
     }
     let account = account_of(v, &event.account)?;
     let invite = invite_of(&event.invite)?;
+    let mut attendees = attendees_of(&event.attendees, &old_attendees)?;
+    let host = group_guests(v, account, old_host, &mut attendees)?;
+    if host.is_some() && invite.is_native() {
+        return Err(t!("app.groupInviteEncrypted"));
+    }
     if invite.is_native() && event.attendees.is_empty() {
         return Err(t!("item.inviteNoGuests"));
     }
@@ -1317,7 +1401,7 @@ fn store_event(
         transp: if event.busy { Transp::Busy } else { Transp::Free },
         encrypt: event.encrypt,
         organizer: None,
-        attendees: attendees_of(&event.attendees, &old_attendees)?,
+        attendees,
         conference: None,
         link: None,
         editable: true,
@@ -1326,6 +1410,7 @@ fn store_event(
         ticks,
         also: also_of(v, &event.also, account)?,
         invite,
+        host,
     };
     v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
     v.replan(Timestamp::now()).map_err(err)?;
@@ -1345,6 +1430,13 @@ fn delete_event(state: State<AppState>, uid: String, occurrence: Option<String>)
 fn remove_event(v: &mut Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<()> {
     if v.is_read_only_copy(uid).map_err(err)? {
         return Err(t!("app.deleteOnOtherDevice"));
+    }
+    // A group event someone else hosts: removing it here means declining.
+    let me = v.member().map_err(err)?.unwrap_or_default();
+    if let Some(Item::Event(e)) = v.snapshot_shared().map_err(err)?.get(uid)
+        && e.hosted_by_other(&me)
+    {
+        return answer(v, uid, "DECLINED");
     }
     // Just one occurrence of a series: it is left out.
     if let (Some(o), Some(Item::Event(mut e))) = (occurrence, v.snapshot().map_err(err)?.remove(uid))
@@ -2215,6 +2307,7 @@ pub fn run() {
             enable_contacts,
             disable_contacts,
             people,
+            answer_event,
             import_client,
             logout,
             calendars,

@@ -267,6 +267,10 @@ pub struct Event {
     /// `Private` needs guests and no repetition, and puts a native event with
     /// the guests into the home calendar.
     pub invite: Invite,
+    /// An event shared in a group with some of its members (`attendees` with
+    /// member tags): the member tag of whoever organizes it (X-KABOOME-HOST).
+    /// Only the host's devices change it; guests answer with an RSVP record.
+    pub host: Option<String>,
 }
 
 /// Someone (or a room) invited to an event, as iCalendar ATTENDEE with parameters.
@@ -281,6 +285,10 @@ pub struct Attendee {
     pub resource: bool,
     /// ROLE=OPT-PARTICIPANT
     pub optional: bool,
+    /// A member of the group the event is shared in: their member tag
+    /// (parameter X-KABOOME-TAG, see `group::member_tag`). Empty otherwise.
+    #[serde(default)]
+    pub tag: String,
 }
 
 impl Attendee {
@@ -298,6 +306,9 @@ impl Attendee {
         if self.optional {
             p = p.with_param("ROLE", "OPT-PARTICIPANT");
         }
+        if !self.tag.is_empty() {
+            p = p.with_param("X-KABOOME-TAG", &self.tag);
+        }
         p
     }
 
@@ -310,11 +321,27 @@ impl Attendee {
                 .param("CUTYPE")
                 .is_some_and(|c| c.eq_ignore_ascii_case("RESOURCE") || c.eq_ignore_ascii_case("ROOM")),
             optional: p.param("ROLE").is_some_and(|r| r.eq_ignore_ascii_case("OPT-PARTICIPANT")),
+            tag: p.param("X-KABOOME-TAG").unwrap_or_default().to_owned(),
         }
     }
 }
 
 impl Event {
+    /// A group event organized by someone else (`host` is not `me`): changed only
+    /// by the host's devices; this person answers instead.
+    pub fn hosted_by_other(&self, me: &str) -> bool {
+        self.host.as_deref().is_some_and(|h| h != me)
+    }
+
+    /// A group event this person (`me`) is a guest of or hosts. Group events
+    /// without a host are the whole group's.
+    pub fn concerns(&self, me: &str) -> bool {
+        match &self.host {
+            None => true,
+            Some(h) => h == me || self.attendees.iter().any(|a| a.tag == me),
+        }
+    }
+
     /// How the event shows in `account`: its own calendar is not asked here.
     pub fn visibility_in(&self, account: Account) -> Option<Visibility> {
         self.also.iter().find(|(a, _)| *a == account).map(|(_, v)| *v)
@@ -894,6 +921,9 @@ impl Item {
                     if e.invite.is_native() {
                         c.push(Prop::new("X-KABOOME-INVITE", e.invite.as_str()));
                     }
+                    if let Some(h) = &e.host {
+                        c.push(Prop::new("X-KABOOME-HOST", h));
+                    }
                 }
                 c
             }
@@ -1250,6 +1280,10 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 ticks: if origin == Origin::Local { ticks_list(c)? } else { vec![] },
                 also: if origin == Origin::Local { also_list(c, account)? } else { vec![] },
                 invite: if origin == Origin::Local { invite_value(c)? } else { Invite::Private },
+                host: c
+                    .value("X-KABOOME-HOST")
+                    .map(|h| h.trim().to_owned())
+                    .filter(|h| origin == Origin::Local && !h.is_empty()),
             }))
         }
         other => Err(t!("item.component", name = other)),
@@ -1638,6 +1672,7 @@ mod tests {
                     status: "ACCEPTED".into(),
                     resource: false,
                     optional: true,
+                    tag: String::new(),
                 },
                 Attendee {
                     address: "mailto:room412@resource.calendar.google.com".into(),
@@ -1645,6 +1680,7 @@ mod tests {
                     status: "ACCEPTED".into(),
                     resource: true,
                     optional: false,
+                    tag: String::new(),
                 },
             ],
             conference: Some("https://meet.google.com/abc-defg-hij".into()),
@@ -1655,6 +1691,7 @@ mod tests {
             done: vec![],
             also: vec![],
             invite: crate::model::Invite::Private,
+            host: None,
         });
         let text = e.to_ics(&tz);
         assert_eq!(Item::from_ics(&text, &e.rel_path(), &tz).unwrap(), e, "{text}");
@@ -1699,6 +1736,7 @@ mod tests {
             done: vec![],
             also: vec![],
             invite: crate::model::Invite::Private,
+            host: None,
         }
     }
 

@@ -60,6 +60,7 @@ fn task_day_entry(t: &Task, uid: String, window_start: Timestamp, tz: &TimeZone)
         ticks: vec![],
         also: vec![],
         invite: crate::model::Invite::Private,
+        host: None,
     }
 }
 

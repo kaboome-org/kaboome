@@ -371,6 +371,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("date.format", "%Y-%m-%d", "%d.%m.%Y"),
     // Sync
+    (
+        "sync.notHost",
+        "only the host changes this group event; answer it instead",
+        "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte stattdessen antworten",
+    ),
     ("sync.mirrorNotEvent", "copy {id} is not a calendar event", "Kopie {id} ist kein Kalendertermin"),
     (
         "sync.mirrorReadOnly",
@@ -601,6 +606,23 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Dieser Kalender ist schon als {account} verbunden",
     ),
     // App commands
+    ("app.badAnswer", "Unknown answer", "Unbekannte Antwort"),
+    ("app.notInvited", "You are not invited to this event", "Du bist zu diesem Termin nicht eingeladen"),
+    (
+        "app.syncGroupFirst",
+        "Sync once before inviting people in a group",
+        "Vor dem Einladen in einer Gruppe einmal synchronisieren",
+    ),
+    (
+        "app.notGroupMember",
+        "{address} is not a member of {group} (or has not synced since joining)",
+        "{address} ist kein Mitglied von {group} (oder hat seit dem Beitritt nicht synchronisiert)",
+    ),
+    (
+        "app.groupInviteEncrypted",
+        "In a group, guests are invited encrypted; choose “Nobody notified”",
+        "In einer Gruppe werden Gäste verschlüsselt eingeladen; bitte „Niemand benachrichtigt“ wählen",
+    ),
     ("app.badAddress", "Not an e-mail address: {address}", "Keine E-Mail-Adresse: {address}"),
     ("app.busy", "Busy for a moment, please try again", "Kurz beschäftigt, bitte gleich nochmal"),
     ("app.syncAlreadyRunning", "Sync is already running", "Sync läuft bereits"),

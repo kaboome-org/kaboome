@@ -166,6 +166,10 @@ export interface EventDto {
   /** How guests are invited (own events): nobody notified, a native invitation
    *  with title (and details), or a neutral one titled "Kaboome". */
   invite?: InviteMode;
+  /** A group event someone else hosts: read-only, answered instead. */
+  host_other?: boolean;
+  /** This person's answer to such an event. */
+  my_answer?: string | null;
 }
 
 export type InviteMode = "private" | "open" | "open-details" | "neutral";
@@ -184,6 +188,8 @@ export interface Person {
   source: "calendar" | "group" | "contacts" | "typed";
   /** Shares a group with the user: an encrypted invitation is possible. */
   kaboome: boolean;
+  /** The user's groups (account ids) this person is a member of. */
+  groups?: string[];
 }
 
 export interface Attendee {
@@ -416,6 +422,9 @@ export const api = {
   disableContacts: (account: AccountName) => invoke<void>("disable_contacts", { account }),
   /** Guest suggestions for a name or address, best first. */
   people: (query: string) => invoke<Person[]>("people", { query }),
+  /** Answers a group event someone else hosts; sent encrypted with the next sync. */
+  answerEvent: (uid: string, status: "ACCEPTED" | "TENTATIVE" | "DECLINED") =>
+    change(() => invoke<void>("answer_event", { uid, status })),
   logout: (account: AccountName) => invoke<string | null>("logout", { account }),
   calendars: (account: AccountName) => invoke<CalendarChoice[]>("calendars", { account }),
   setCalendar: (account: AccountName, choice: CalendarChoice) => invoke<void>("set_calendar", { account, choice }),
