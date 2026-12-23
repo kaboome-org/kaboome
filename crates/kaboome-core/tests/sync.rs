@@ -1218,25 +1218,37 @@ fn a_group_shares_its_tasks_through_the_shared_calendar() {
 fn a_damaged_record_is_skipped_and_sent_again_by_a_device_that_has_it() {
     let w = World::new("damaged");
     let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.sync(&w, NOW);
+    let before: Vec<String> = w.google().events(Cal::Data).into_iter().map(|e| e.id).collect();
     a.add(task("t1"));
     a.sync(&w, NOW);
 
-    // Cut the end off the sealed record, as an older version's oversized record was.
+    // Cut the end off the sealed records, as an older version's oversized record was.
+    // All records the sync of t1 wrote: t1's and the block planned for it. The
+    // block's uid is derived from t1, so b would plan the same block and try to
+    // write it over a damaged record it cannot read, if only that one were cut
+    // (the calendar's order is random: picking one record made this test flaky, #39).
     let mut g = w.google();
-    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.marker() == Some("record")).unwrap();
-    let etag = rec.etag.clone();
-    rec.description.truncate(rec.description.len() - 8);
-    rec.private.retain(|k, _| k == "kb");
-    g.update(Cal::Data, &rec, &etag).unwrap();
+    let recs: Vec<_> =
+        g.events(Cal::Data).into_iter().filter(|e| e.marker() == Some("record") && !before.contains(&e.id)).collect();
+    assert!(!recs.is_empty());
+    for rec in &recs {
+        let mut rec = rec.clone();
+        let etag = rec.etag.clone();
+        rec.description.truncate(rec.description.len() - 8);
+        rec.private.retain(|k, _| k == "kb");
+        g.update(Cal::Data, &rec, &etag).unwrap();
+    }
+    let named = |skipped: &[String]| recs.iter().all(|rec| skipped.iter().any(|s| s.contains(&rec.id)));
 
-    // b never had it: skipped, named, and the sync goes on.
+    // b never had them: skipped, named, and the sync goes on.
     let r = b.sync(&w, NOW);
-    assert!(r.skipped.iter().any(|s| s.contains(&rec.id)), "{r:?}");
+    assert!(named(&r.skipped), "{r:?}");
     assert!(!b.vault.snapshot().unwrap().contains_key("t1"));
 
-    // a has it: sends its version again over the damaged one.
+    // a has them: sends its versions again over the damaged ones.
     let r = a.sync(&w, NOW);
-    assert!(r.skipped.iter().any(|s| s.contains(&rec.id)) && r.pushed >= 1, "{r:?}");
+    assert!(named(&r.skipped) && r.pushed >= recs.len(), "{r:?}");
     let r = b.sync(&w, NOW);
     assert_eq!(b.task("t1").summary, SECRET, "{r:?}");
     assert!(a.sync(&w, NOW).skipped.is_empty());
