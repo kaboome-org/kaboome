@@ -53,6 +53,12 @@ Kaboome reads your work calendar and creates "Busy" blocks there. Clarify two th
    `.kaboome/state.db`) and never writes them into a calendar. Turning the option off in Kaboome forgets them;
    the permission itself is withdrawn at <https://myaccount.google.com/connections>. Also enable the
    **People API** for the project (**APIs & Services** → **Library**), else fetching answers 403.
+
+   Kaboome does not aim for Google's verification of these scopes. With your own, unverified client Google
+   shows an **"unverified app"** warning when you turn the option on; you confirm it (**Advanced** → **Go to
+   Kaboome**). That works for the accounts listed as test users and, in production, for up to 100 users of
+   the client. Leave the scopes out of the consent screen if you do not want the feature: sign-in never
+   needs them.
 6. **Audience** → **Test users**: add all Google accounts you want to connect.
 
 ## 4. Switch to "In production" (important)
