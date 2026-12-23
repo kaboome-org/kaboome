@@ -757,6 +757,7 @@ mod tests {
             invited: false,
             ticks: vec![],
             done: vec![],
+            also: vec![],
         };
         v.save_user_item(&Item::Event(e), false).unwrap();
         v.set_event_done("sport", ts("2026-11-03T07:00:00"), true).unwrap();
@@ -970,6 +971,7 @@ mod tests {
             invited: false,
             ticks: vec![],
             done: vec![],
+            also: vec![],
         };
         v.save_user_item(&Item::Event(e.clone()), false).unwrap();
         let key = checklist::parse(&e.description).unwrap()[0].key.clone();

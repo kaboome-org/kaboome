@@ -798,23 +798,25 @@ impl Syncer<'_> {
         // put into a calendar goes again once it is over; only native events stay.
         let (lo, hi) = (now, now + SignedDuration::from_hours(24 * settings.horizon_days as i64));
         let tz = self.vault.tz().clone();
+        let known = self.accounts()?;
 
         // What makes a calendar look busy or (for tasks) planned-but-free, with the
         // item behind each piece so the entry can link back to it. Worked and
         // running blocks are what happened, not what is planned: never shown.
-        let mut busy: Vec<(Option<Account>, Interval, String)> = Vec::new(); // None = shown in every calendar
+        // The calendars listed with each busy piece show it already (natively or
+        // as a plaintext copy) and get no "Blocked" on top.
+        let mut busy: Vec<(Vec<Account>, Interval, String)> = Vec::new();
         let mut free: Vec<(Account, Interval, String)> = Vec::new();
         for item in snapshot.values() {
             match item {
                 Item::Event(e) if e.transp == Transp::Busy => {
-                    // Native and plaintext events are visible in their own calendar already.
-                    let home = (e.origin == Origin::Google || !e.encrypt).then_some(e.account);
+                    let shown = if e.origin == Origin::Google { vec![e.account] } else { plaintext_targets(e, &known) };
                     for occ in e.occurrences(&tz, lo, hi) {
-                        busy.push((home, occ, e.uid.clone()));
+                        busy.push((shown.clone(), occ, e.uid.clone()));
                     }
                 }
                 Item::Block(b) if !b.is_actual() && b.end > lo && b.start < hi => match b.transp {
-                    Transp::Busy => busy.push((None, (b.start, b.end), b.uid.clone())),
+                    Transp::Busy => busy.push((vec![], (b.start, b.end), b.uid.clone())),
                     Transp::Free => free.push((b.account, (b.start, b.end), b.uid.clone())),
                 },
                 _ => {}
@@ -823,9 +825,9 @@ impl Syncer<'_> {
 
         let tag = self.member_tag();
         let mut desired: BTreeMap<(Cal, String), RemoteEvent> = BTreeMap::new();
-        for account in self.accounts()?.into_iter().filter(|a| self.api.connected(*a)) {
+        for account in known.iter().copied().filter(|a| self.api.connected(*a)) {
             let busy_here: Vec<(Interval, String)> =
-                busy.iter().filter(|(home, ..)| *home != Some(account)).map(|(_, i, u)| (*i, u.clone())).collect();
+                busy.iter().filter(|(shown, ..)| !shown.contains(&account)).map(|(_, i, u)| (*i, u.clone())).collect();
             let busy_merged = merge_runs(busy_here, gap);
             let busy_spans: Vec<Interval> = busy_merged.iter().map(|(i, _)| *i).collect();
             // Free task blocks only in their own calendar, and only where nothing busy is shown.
@@ -857,22 +859,29 @@ impl Syncer<'_> {
             }
         }
         for item in snapshot.values() {
-            if let Item::Event(e) = item
-                && e.origin == Origin::Local
-                && !e.encrypt
-            {
+            let Item::Event(e) = item else { continue };
+            // Plaintext copies: in the home calendar of a released event, and in every
+            // calendar it is also shown in with details. Derived like blockers: edits
+            // and deletions follow, edits made in a copy at the provider are overwritten.
+            for target in plaintext_targets(e, &known) {
+                if !self.api.connected(target) {
+                    continue;
+                }
                 // One copy per occurrence in the window (also for recurring events).
                 for (s, end) in e.occurrences(&tz, lo, hi) {
-                    let id = self.keys.opaque_id(self.provider, PLAIN, &[&e.uid, &s.as_second().to_string()]);
+                    let start = s.as_second().to_string();
+                    let id = if target == e.account {
+                        self.keys.opaque_id(self.provider, PLAIN, &[&e.uid, &start])
+                    } else {
+                        self.keys.opaque_id(self.provider, PLAIN, &[&e.uid, &start, target.as_str()])
+                    };
                     let mut ev = RemoteEvent::new(id.clone(), s, end);
                     (ev.summary, ev.description, ev.location) =
                         (e.summary.clone(), e.description.clone(), e.location.clone());
                     (ev.all_day, ev.busy) = (e.all_day, e.transp == Transp::Busy);
                     ev.private.insert("kb".into(), PLAIN.into());
                     ev.private.insert(OWNER.into(), tag.clone());
-                    if self.api.connected(e.account) {
-                        desired.insert((Cal::Primary(e.account), id), ev);
-                    }
+                    desired.insert((Cal::Primary(target), id), ev);
                 }
             }
         }
@@ -1280,6 +1289,12 @@ fn merge_runs(mut v: Vec<(Interval, String)>, gap: SignedDuration) -> Vec<(Inter
     out
 }
 
+/// The calendars that get a plaintext copy of `e` (see
+/// `Event::plaintext_targets`), limited to the calendars in the account list.
+fn plaintext_targets(e: &Event, known: &[Account]) -> Vec<Account> {
+    e.plaintext_targets().into_iter().filter(|a| known.contains(a)).collect()
+}
+
 fn native_uid(account: Account, event_id: &str) -> String {
     format!("{}-{event_id}", account.as_str())
 }
@@ -1316,6 +1331,7 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         invited: !ev.organizer_self,
         ticks: vec![],
         done: vec![],
+        also: vec![],
     }
 }
 

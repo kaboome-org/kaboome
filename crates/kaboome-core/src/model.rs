@@ -133,6 +133,34 @@ pub enum Transp {
     Free,
 }
 
+/// How an event shows in one of the user's other calendars (`Event::also`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Visibility {
+    /// Only as busy time (a merged "Blocked" entry): what every other calendar
+    /// gets anyway; listing it makes the choice explicit.
+    Busy,
+    /// A plaintext copy with title, location and notes. The provider of that
+    /// calendar reads them, so this is only set after an explicit confirmation.
+    Details,
+}
+
+impl Visibility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Visibility::Busy => "BUSY",
+            Visibility::Details => "DETAILS",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Visibility> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "BUSY" => Some(Visibility::Busy),
+            "DETAILS" => Some(Visibility::Details),
+            _ => None,
+        }
+    }
+}
+
 /// Where an event lives: created in Kaboome, or a native Google event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -177,6 +205,12 @@ pub struct Event {
     /// per occurrence (see `checklist`). iCalendar X-KABOOME-TICKS. Always empty
     /// for native events.
     pub ticks: Vec<Tick>,
+    /// Kaboome's own events: further calendars of the user it also shows in, and
+    /// how (iCalendar X-KABOOME-ALSO, `<account>=BUSY|DETAILS`, comma-separated).
+    /// The home calendar (`account`) stays the owner; copies are derived by the
+    /// sync like blockers. Calendars not listed show it as busy, as always.
+    /// Sorted by account, one entry each, never the home calendar.
+    pub also: Vec<(Account, Visibility)>,
 }
 
 /// Someone (or a room) invited to an event, as iCalendar ATTENDEE with parameters.
@@ -225,6 +259,31 @@ impl Attendee {
 }
 
 impl Event {
+    /// How the event shows in `account`: its own calendar is not asked here.
+    pub fn visibility_in(&self, account: Account) -> Option<Visibility> {
+        self.also.iter().find(|(a, _)| *a == account).map(|(_, v)| *v)
+    }
+
+    /// The calendars that get a plaintext copy: the home calendar when the event
+    /// itself is released (`encrypt` off), plus every `Details` target.
+    pub fn plaintext_targets(&self) -> Vec<Account> {
+        if self.origin != Origin::Local {
+            return vec![];
+        }
+        let mut out: Vec<Account> = (!self.encrypt).then_some(self.account).into_iter().collect();
+        out.extend(self.also.iter().filter(|(_, v)| *v == Visibility::Details).map(|(a, _)| *a));
+        out
+    }
+
+    /// Puts `also` in canonical form: sorted, one entry per calendar (the more
+    /// private choice wins), without the home calendar.
+    pub fn normalize_also(&mut self) {
+        let home = self.account;
+        self.also.retain(|(a, _)| *a != home);
+        self.also.sort();
+        self.also.dedup_by_key(|(a, _)| *a);
+    }
+
     /// Every occurrence overlapping `from`..`to`; a single one for non-recurring events.
     pub fn occurrences(&self, tz: &TimeZone, from: Timestamp, to: Timestamp) -> Vec<(Timestamp, Timestamp)> {
         match self.rrule.as_deref().map(crate::recur::parse) {
@@ -688,9 +747,19 @@ impl Item {
     /// Whether this item asks to be pushed to Google in plaintext.
     pub fn wants_plaintext(&self) -> bool {
         match self {
-            Item::Event(e) => e.origin == Origin::Local && !e.encrypt,
+            Item::Event(e) => !e.plaintext_targets().is_empty(),
             Item::Task(t) => !t.encrypt,
             Item::Block(_) | Item::State(_) => false,
+        }
+    }
+
+    /// The calendars this item puts plaintext into (events: see
+    /// `Event::plaintext_targets`; tasks: their own).
+    pub fn plaintext_targets(&self) -> Vec<Account> {
+        match self {
+            Item::Event(e) => e.plaintext_targets(),
+            Item::Task(t) if !t.encrypt => vec![t.account],
+            _ => vec![],
         }
     }
 
@@ -759,6 +828,10 @@ impl Item {
                     if !e.ticks.is_empty() {
                         let list: Vec<String> = e.ticks.iter().map(Tick::encode).collect();
                         c.push(Prop::new("X-KABOOME-TICKS", list.join(",")));
+                    }
+                    if !e.also.is_empty() {
+                        let list: Vec<String> = e.also.iter().map(|(a, v)| format!("{a}={}", v.as_str())).collect();
+                        c.push(Prop::new("X-KABOOME-ALSO", list.join(",")));
                     }
                 }
                 c
@@ -1114,6 +1187,7 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 invited: origin == Origin::Google && bool_value(c, "X-KABOOME-INVITED", false)?,
                 done: if origin == Origin::Local { done_list(c)? } else { vec![] },
                 ticks: if origin == Origin::Local { ticks_list(c)? } else { vec![] },
+                also: if origin == Origin::Local { also_list(c, account)? } else { vec![] },
             }))
         }
         other => Err(t!("item.component", name = other)),
@@ -1161,6 +1235,22 @@ fn done_list(c: &Component) -> Result<Vec<Timestamp>, String> {
     }
     out.sort();
     out.dedup();
+    Ok(out)
+}
+
+/// X-KABOOME-ALSO: `<account>=BUSY|DETAILS`, comma-separated. Merged as a set;
+/// if both choices for one calendar survive a merge, `Busy` (the more private
+/// one) wins. The home calendar is never listed.
+fn also_list(c: &Component, home: Account) -> Result<Vec<(Account, Visibility)>, String> {
+    let Some(v) = c.value("X-KABOOME-ALSO") else { return Ok(vec![]) };
+    let mut out = Vec::new();
+    for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let parsed = part.split_once('=').and_then(|(a, v)| Some((Account::parse(a.trim())?, Visibility::parse(v)?)));
+        out.push(parsed.ok_or_else(|| t!("item.also", value = format!("{part:?}")))?);
+    }
+    out.retain(|(a, _)| *a != home);
+    out.sort();
+    out.dedup_by_key(|(a, _)| *a);
     Ok(out)
 }
 
@@ -1417,6 +1507,35 @@ mod tests {
     }
 
     #[test]
+    fn further_calendars_are_read_in_canonical_form() {
+        let tz = TimeZone::UTC;
+        let ics = |also: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:e1\r\nSUMMARY:Lunch\r\nDTSTART:20261102T120000Z\r\n\
+                 DTEND:20261102T130000Z\r\nX-KABOOME-ALSO:{also}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let Item::Event(e) =
+            Item::from_ics(&ics("work=details, acme=BUSY,private=DETAILS"), "calendars/private/e1.ics", &tz).unwrap()
+        else {
+            panic!()
+        };
+        let acme = Account::new("acme").unwrap();
+        assert_eq!(e.also, vec![(acme, Visibility::Busy), (Account::WORK, Visibility::Details)], "home left out");
+        assert_eq!(e.plaintext_targets(), vec![Account::WORK]);
+        assert!(Item::Event(e.clone()).to_ics(&tz).contains("X-KABOOME-ALSO:acme=BUSY,work=DETAILS"));
+        // Both choices for one calendar (e.g. after a merge): the more private one wins.
+        let Item::Event(both) =
+            Item::from_ics(&ics("work=DETAILS,work=BUSY"), "calendars/private/e1.ics", &tz).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(both.also, vec![(Account::WORK, Visibility::Busy)]);
+        assert!(Item::from_ics(&ics("work=LOUD"), "calendars/private/e1.ics", &tz).is_err());
+        assert!(Item::from_ics(&ics("Not An Id=BUSY"), "calendars/private/e1.ics", &tz).is_err());
+    }
+
+    #[test]
     fn google_details_survive_the_folder() {
         let tz = TimeZone::get("Europe/Berlin").unwrap();
         let e = Item::Event(Event {
@@ -1456,6 +1575,7 @@ mod tests {
             invited: true,
             ticks: vec![],
             done: vec![],
+            also: vec![],
         });
         let text = e.to_ics(&tz);
         assert_eq!(Item::from_ics(&text, &e.rel_path(), &tz).unwrap(), e, "{text}");
@@ -1498,6 +1618,7 @@ mod tests {
             invited: false,
             ticks: vec![],
             done: vec![],
+            also: vec![],
         }
     }
 

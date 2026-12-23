@@ -59,6 +59,7 @@ fn meeting(v: &mut Vault) {
         invited: false,
         ticks: vec![],
         done: vec![],
+        also: vec![],
     });
     v.put_synced(&e, "0").unwrap();
 }
@@ -406,6 +407,7 @@ fn invitations_are_declined_in_bulk_only_as_proposals() {
             invited,
             ticks: vec![],
             done: vec![],
+            also: vec![],
         })
     };
     for e in [

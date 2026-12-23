@@ -38,7 +38,7 @@ pub fn merge(base: Option<&Item>, local: (&Item, &str), remote: (&Item, &str), t
 /// Comma-separated lists that are sets: what one side added stays, what one
 /// side removed goes. Checked-off occurrences and the checklist log, so a
 /// check mark from each of two devices both survive.
-const SET_PROPS: &[&str] = &["X-KABOOME-DONE", "X-KABOOME-TICKS", "X-KABOOME-MOVED"];
+const SET_PROPS: &[&str] = &["X-KABOOME-DONE", "X-KABOOME-TICKS", "X-KABOOME-MOVED", "X-KABOOME-ALSO"];
 
 fn merge_set(name: &str, b: Option<&Vec<Prop>>, l: Option<&Vec<Prop>>, r: Option<&Vec<Prop>>) -> Option<Prop> {
     let set = |v: Option<&Vec<Prop>>| -> BTreeSet<String> {

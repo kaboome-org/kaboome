@@ -156,6 +156,15 @@ in a single data calendar, at fake dates.
       - `kaboome://open/<ref>`: for calendar apps that make custom schemes clickable.
     Plus only the marker `extendedProperties.private.kb`.
   - **Released plaintext events**: only on explicit request, in the chosen account.
+  - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
+    each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
+    choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar
+    (`X-KABOOME-ACCOUNT`, the folder) stays the owner and keeps its own choice (`X-KABOOME-ENCRYPT`). Copies
+    are derived like blockers (`kb` = `plain`, ID `HMAC(K_id, "plain" ‖ uid ‖ start ‖ calendar)`): rebuilt on
+    every sync, so edits and deletions follow, edits made in a copy at the provider are overwritten, and they
+    go when the event is over or the calendar is removed (removing it also takes it out of `X-KABOOME-ALSO`).
+    A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
+    copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.
@@ -249,14 +258,17 @@ The view is prepared semantically, not as a text diff:
   `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`; repeated),
   `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
   `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
+  `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
+  private choice wins if both survive),
   `X-KABOOME-STATUS` (block: `RUNNING` or `WORKED`, absent = planned),
   `X-KABOOME-DONE` (own event or recurring task: checked-off occurrences as a UTC list, e.g. `20261102T060000Z,20261103T060000Z`),
   `X-KABOOME-TICKS` (task: the checklist log, see "Checklists and habits")
 
 ### Safeguards on approval
 Whatever was changed in the folder is treated as untrusted input.
-1. **Encryption**: If an item sets `X-KABOOME-ENCRYPT:FALSE`, it is marked red in the review
-   and needs an additional confirmation. Plaintext at Google cannot be undone.
+1. **Encryption**: If an item sets `X-KABOOME-ENCRYPT:FALSE`, or `DETAILS` for a calendar in `X-KABOOME-ALSO`
+   that had no plaintext from it before, it is marked red in the review and needs an additional confirmation.
+   Plaintext at Google cannot be undone.
 2. **Validation**: Invalid or unparsable items cannot be approved.
 3. **Native events**: Changes are always pushed with `sendUpdates=none`.
    Removing one (in the app, or via a deleted file after approval) deletes on the next sync
@@ -323,7 +335,7 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
    - Field-by-field 3-way merge against the base. If both sides changed the same field, the higher HLC wins.
    - Retry.
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
-   - `X-KABOOME-DONE` and `X-KABOOME-TICKS` are sets, not fields: what one side added stays, what one side
+   - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED` and `X-KABOOME-ALSO` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that cannot be opened as it stands at the provider (cut off, changed by hand) does not stop the
      sync: it is reported with its calendar, ID and length. A device that has the item sends its version

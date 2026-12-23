@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use kaboome_core::accounts::Provider;
 use kaboome_core::crypto::AwsLc;
 use kaboome_core::diff;
-use kaboome_core::model::{Account, Block, BlockStatus, Event, Item, Origin, Rule, Task, Transp};
+use kaboome_core::model::{Account, Block, BlockStatus, Event, Item, Origin, Rule, Task, Transp, Visibility};
 use kaboome_core::schedule::NoticeKind;
 use kaboome_core::vault::{Change, Vault};
 use serde::{Deserialize, Serialize};
@@ -1016,6 +1016,32 @@ struct EventDto {
     /// that occurrence's). Saving or deleting can then mean just this one.
     #[serde(default)]
     occurrence: Option<String>,
+    /// Kaboome's own events: further calendars it also shows in, busy or with
+    /// details (a plaintext copy there).
+    #[serde(default)]
+    also: Vec<AlsoDto>,
+}
+
+/// One further calendar of an event (`Event::also`).
+#[derive(Serialize, Deserialize)]
+struct AlsoDto {
+    account: String,
+    /// A plaintext copy with title, location and notes; otherwise busy only.
+    details: bool,
+}
+
+/// The further calendars from the editor, checked and in canonical form.
+fn also_of(v: &Vault, also: &[AlsoDto], home: Account) -> Res<Vec<(Account, Visibility)>> {
+    let mut out = Vec::new();
+    for a in also {
+        let vis = if a.details { Visibility::Details } else { Visibility::Busy };
+        out.push((account_of(v, &a.account)?, vis));
+    }
+    // Canonical like `Event::normalize_also`: sorted, one each, not the home calendar.
+    out.retain(|(a, _)| *a != home);
+    out.sort();
+    out.dedup_by_key(|(a, _)| *a);
+    Ok(out)
 }
 
 fn yes() -> bool {
@@ -1060,6 +1086,11 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
         editable: e.editable,
         invited: e.invited,
         checklist,
+        also: e
+            .also
+            .iter()
+            .map(|(a, v)| AlsoDto { account: a.as_str().into(), details: *v == Visibility::Details })
+            .collect(),
     })
 }
 
@@ -1118,6 +1149,7 @@ fn store_event(
             one.transp = if event.busy { Transp::Busy } else { Transp::Free };
             one.encrypt = event.encrypt;
             one.account = account_of(v, &event.account)?;
+            one.also = also_of(v, &event.also, one.account)?;
             if one.is_done_at(occurrence.unwrap_or(start)) {
                 one.done = vec![start];
             }
@@ -1157,9 +1189,10 @@ fn store_event(
     if let Some(r) = &rrule {
         kaboome_core::recur::parse(r)?;
     }
+    let account = account_of(v, &event.account)?;
     let e = Event {
         uid: uid.clone(),
-        account: account_of(v, &event.account)?,
+        account,
         origin: Origin::Local,
         summary: event.title.trim().to_owned(),
         location: event.location,
@@ -1179,6 +1212,7 @@ fn store_event(
         invited: false,
         done,
         ticks,
+        also: also_of(v, &event.also, account)?,
     };
     v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
     v.replan(Timestamp::now()).map_err(err)?;

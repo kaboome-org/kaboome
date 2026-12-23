@@ -19,6 +19,7 @@
   } from "./rrule";
   import { fromDateInput, fromLocalInput, toDateInput, toLocalInput } from "./dates";
   import Checklist from "./Checklist.svelte";
+  import { cycleAlso, newPlaintextTargets, normalizeAlso } from "./also";
 
   let {
     event,
@@ -34,7 +35,7 @@
   } = $props();
 
   const initial = untrack(() => event);
-  let e = $state({ ...initial });
+  let e = $state({ ...initial, also: [...(initial.also ?? [])] });
   let start = $state(toLocalInput(initial.start));
   let end = $state(toLocalInput(initial.end));
   let allDay = $state(initial.all_day);
@@ -55,6 +56,23 @@
   let busy = $state(false);
   let error = $state("");
   let confirmPlain = $state(false);
+  /** Calendars that would get plaintext for the first time, named in the confirmation. */
+  let plainTargets = $state<string[]>([]);
+  /** "Work (Google), ACME (Outlook)": who reads the plaintext. */
+  const targetNames = $derived(
+    plainTargets
+      .map((a) => {
+        const p = accounts.list.find((x) => x.account === a)?.provider;
+        return p ? `${accountLabel(a)} (${t(p === "outlook" ? "side.outlook" : "side.google")})` : accountLabel(a);
+      })
+      .join(", "),
+  );
+  /** The user's other calendars, for "also in". */
+  const others = $derived(accounts.list.filter((a) => a.account !== e.account));
+  function alsoState(account: string): "off" | "busy" | "details" {
+    const a = e.also.find((x) => x.account === account);
+    return !a ? "off" : a.details ? "details" : "busy";
+  }
   let titleInput: HTMLInputElement;
   onMount(() => titleInput.focus());
 
@@ -135,13 +153,17 @@
       out = { ...e, all_day: false, start: fromLocalInput(start) ?? "", end: fromLocalInput(end) ?? "" };
     }
     out.repeat = currentRule();
+    out.also = google ? [] : normalizeAlso(e.also, out.account);
     // A changed repetition always concerns the whole series.
     if (isOccurrence && onlyThis === null && out.repeat === initial.repeat) {
       scopeAsk = "save";
       return;
     }
-    const newlyPlain = !out.encrypt && (isNew || initial.encrypt);
+    // Plaintext for a calendar that had none from this event: confirm, naming who reads it.
+    const newTargets = google ? [] : newPlaintextTargets(isNew ? null : initial, out);
+    const newlyPlain = newTargets.length > 0;
     if (newlyPlain && !confirmPlain) {
+      plainTargets = newTargets;
       confirmPlain = true;
       return;
     }
@@ -284,6 +306,28 @@
         <button role="radio" aria-checked={e.account === a.account} class:on={e.account === a.account} onclick={() => (e.account = a.account)}><i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}</button>
       {/each}
     </div>
+
+    {#if others.length}
+      <span class="lbl" id="ev-also">{t("event.also")}</span>
+      <div class="also">
+        <div class="inline" role="group" aria-labelledby="ev-also" aria-describedby="ev-also-hint">
+          {#each others as a (a.account)}
+            {@const st = alsoState(a.account)}
+            <button
+              type="button"
+              class="chip"
+              class:on={st !== "off"}
+              class:details={st === "details"}
+              aria-pressed={st !== "off"}
+              aria-label={`${accountLabel(a.account)}: ${t(`event.also.${st}`)}`}
+              onclick={() => (e.also = cycleAlso(e.also, a.account))}
+            ><i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}{#if st !== "off"}<small>{t(`event.also.${st}`)}</small>{/if}</button>
+          {/each}
+        </div>
+        <span class="hint" id="ev-also-hint">{t("event.alsoHint")}</span>
+        {#if e.also.some((x) => x.details && x.account !== e.account)}<span class="warn" role="alert">{t("event.alsoWarn")}</span>{/if}
+      </div>
+    {/if}
     {/if}
 
     <label class="lbl" for="ev-location">{t("event.location")}</label>
@@ -328,7 +372,7 @@
   {#if confirmPlain}
     <div class="confirm" role="alertdialog" aria-label={t("event.confirmLabel")}>
       <strong>{t("event.plainConfirm")}</strong>
-      {t("event.plainConfirmText")}
+      {t("event.plainConfirmTargets", { calendars: targetNames })}
       <div class="actions">
         <button class="btn" onclick={() => (confirmPlain = false)}>{t("common.cancel")}</button>
         <button class="btn primary danger-bg" onclick={save} disabled={busy}>{t("common.yesPlaintext")}</button>
@@ -446,6 +490,35 @@
   }
   .dot {
     background: var(--acc, var(--cal-0));
+  }
+  .also {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .also .hint {
+    margin-top: 0;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: transparent;
+    padding: 4px 10px;
+    font-size: 13px;
+  }
+  .chip.on {
+    background: var(--accent-soft);
+    font-weight: 600;
+  }
+  .chip.details {
+    border-color: var(--danger);
+  }
+  .chip small {
+    font-weight: 400;
+    color: var(--text-soft);
   }
   .toggle {
     display: inline-flex;

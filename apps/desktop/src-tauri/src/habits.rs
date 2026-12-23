@@ -943,6 +943,7 @@ mod tests {
             invited: false,
             done: vec![],
             ticks: vec![],
+            also: vec![],
         }
     }
 

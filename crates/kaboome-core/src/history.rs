@@ -58,6 +58,7 @@ fn task_day_entry(t: &Task, uid: String, window_start: Timestamp, tz: &TimeZone)
         invited: false,
         done: vec![start],
         ticks: vec![],
+        also: vec![],
     }
 }
 

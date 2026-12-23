@@ -68,6 +68,7 @@ pub(crate) fn event(uid: &str, title: &str, start: &str, end: &str) -> Event {
         invited: false,
         done: vec![],
         ticks: vec![],
+        also: vec![],
     }
 }
 
@@ -982,4 +983,38 @@ fn review_lists_additions_changes_and_deletions_with_their_times() {
     assert_eq!((declined.change, declined.native), ("deleted", Some("decline")));
     assert!(declined.time_after.is_none());
     assert_eq!((get("own").change, get("own").native), ("deleted", Some("delete")));
+}
+
+#[test]
+fn further_calendars_are_saved_checked_and_details_need_a_confirmation() {
+    let (_dir, mut v) = temp_vault("also");
+    v.update_account(Account::WORK, Some("Work"), None).unwrap();
+    let mut j = event_json("Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z");
+    j["also"] = json!([
+        { "account": "work", "details": true },
+        { "account": "private", "details": true },
+    ]);
+    // Without the confirmation, details at a provider are refused.
+    let dto: EventDto = serde_json::from_value(j.clone()).unwrap();
+    let (span, occurrence) = check_event(&dto).unwrap();
+    assert!(store_event(&mut v, dto, span, occurrence, false, None).is_err());
+    let uid = save_event_in(&mut v, j.clone(), None).unwrap();
+    let e = stored_event(&v, &uid);
+    assert_eq!(e.also, vec![(Account::WORK, Visibility::Details)], "the home calendar is not a further one");
+    assert!(e.encrypt, "the home calendar keeps it encrypted");
+
+    // Read back for the editor, then switched to busy: no confirmation needed.
+    let back = event_dto(&v, &uid, None).unwrap();
+    assert_eq!((back.also.len(), back.also[0].account.as_str(), back.also[0].details), (1, "work", true));
+    let mut busy = j.clone();
+    busy["uid"] = json!(uid);
+    busy["also"] = json!([{ "account": "work", "details": false }]);
+    let dto: EventDto = serde_json::from_value(busy).unwrap();
+    let (span, occurrence) = check_event(&dto).unwrap();
+    store_event(&mut v, dto, span, occurrence, false, None).unwrap();
+    assert_eq!(stored_event(&v, &uid).also, vec![(Account::WORK, Visibility::Busy)]);
+
+    // Unknown calendars are refused.
+    j["also"] = json!([{ "account": "nowhere", "details": false }]);
+    assert!(save_event_in(&mut v, j, None).is_err());
 }

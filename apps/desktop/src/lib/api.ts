@@ -158,6 +158,15 @@ export interface EventDto {
   occurrence?: string | null;
   /** The checklist in the notes, for this occurrence (read-only field). */
   checklist?: Checklist;
+  /** Kaboome's own events: further calendars it also shows in. Calendars not
+   *  listed show it as busy anyway. */
+  also?: AlsoDto[];
+}
+
+/** One further calendar of an event: busy only, or with details (a plaintext copy there). */
+export interface AlsoDto {
+  account: AccountName;
+  details: boolean;
 }
 
 export interface Attendee {

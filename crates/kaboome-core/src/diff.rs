@@ -57,6 +57,17 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
             push(t!("field.conference"), e.conference.clone().unwrap_or_default());
             push(t!("field.checked"), e.done.iter().map(|d| local(*d, tz)).collect::<Vec<_>>().join(", "));
             push(
+                t!("field.also"),
+                e.also
+                    .iter()
+                    .map(|(a, v)| match v {
+                        crate::model::Visibility::Busy => t!("value.alsoBusy", account = a.as_str()),
+                        crate::model::Visibility::Details => t!("value.alsoDetails", account = a.as_str()),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            push(
                 t!("field.atGoogle"),
                 match (e.origin, e.encrypt) {
                     (Origin::Google, _) => t!("value.nativeGoogle"),

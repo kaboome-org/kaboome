@@ -88,11 +88,15 @@ impl Change {
         }
     }
 
-    /// Approving this would put plaintext at Google that is not there yet.
+    /// Approving this would put plaintext at Google that is not there yet: into
+    /// a calendar that did not get any from this item before.
     pub fn exposes_plaintext(&self) -> bool {
         match self {
             Change::Added(i) => i.wants_plaintext(),
-            Change::Modified { before, after } => after.wants_plaintext() && !before.wants_plaintext(),
+            Change::Modified { before, after } => {
+                let before = before.plaintext_targets();
+                after.plaintext_targets().iter().any(|a| !before.contains(a))
+            }
             _ => false,
         }
     }
@@ -507,7 +511,13 @@ impl Vault {
             .filter_map(|i| {
                 let mut n = i.clone();
                 match &mut n {
-                    Item::Event(e) if e.account == id => e.account = Account::PRIVATE,
+                    Item::Event(e) if e.account == id => {
+                        e.account = Account::PRIVATE;
+                        e.also.retain(|(a, _)| *a != id);
+                        e.normalize_also();
+                    }
+                    // The removed calendar no longer gets copies.
+                    Item::Event(e) if e.also.iter().any(|(a, _)| *a == id) => e.also.retain(|(a, _)| *a != id),
                     Item::Task(t) if t.account == id => t.account = Account::PRIVATE,
                     Item::Block(b) if b.account == id => b.account = Account::PRIVATE,
                     _ => return None,
@@ -1410,6 +1420,7 @@ mod tests {
             invited: false,
             ticks: vec![],
             done: vec![],
+            also: vec![],
         });
         v.propose(&ev).unwrap();
         v.approve(&["e1".into()], false).unwrap();
