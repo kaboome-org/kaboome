@@ -2,6 +2,7 @@
   import { onMount, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { VIEWS, initialView, rememberView, type CalendarView } from "./lib/views";
+  import { jsonAccept } from "./lib/files";
   import { LOCALES, i18n, t, tn } from "./lib/i18n/index.svelte";
   import ChatPanel from "./lib/ChatPanel.svelte";
   import EventEditor from "./lib/EventEditor.svelte";
@@ -1976,7 +1977,7 @@
         <button class="btn" onclick={() => (clientSetup = null)}>{t("common.cancel")}</button>
         <label class="btn primary">
           {t("clientSetup.pick")}
-          <input type="file" accept=".json,application/json" hidden onchange={importClientFile} />
+          <input type="file" accept={jsonAccept()} hidden onchange={importClientFile} />
         </label>
       </div>
     </div>

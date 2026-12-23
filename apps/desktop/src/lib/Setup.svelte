@@ -2,6 +2,7 @@
   import { t } from "./i18n/index.svelte";
   import { api, type Provider } from "./api";
   import Qr from "./Qr.svelte";
+  import { jsonAccept } from "./files";
 
   /** Phones have a camera scanner (plugin); desktops type or paste the code. */
   const canScan = /Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -191,7 +192,7 @@
       <button class="btn" onclick={() => connect(p)} disabled={busy}>{t("setup.retry")}</button>
       <label class="btn primary">
         {t("clientSetup.pick")}
-        <input type="file" accept=".json,application/json" hidden onchange={pickClient} />
+        <input type="file" accept={jsonAccept()} hidden onchange={pickClient} />
       </label>
     </div>
   {:else if mode === "connect"}
