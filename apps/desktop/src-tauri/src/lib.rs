@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use kaboome_core::accounts::Provider;
 use kaboome_core::crypto::AwsLc;
 use kaboome_core::diff;
-use kaboome_core::model::{Account, Block, BlockStatus, Event, Item, Origin, Rule, Task, Transp, Visibility};
+use kaboome_core::model::{Account, Attendee, Block, BlockStatus, Event, Item, Origin, Rule, Task, Transp, Visibility};
 use kaboome_core::schedule::NoticeKind;
 use kaboome_core::vault::{Change, Vault};
 use serde::{Deserialize, Serialize};
@@ -174,6 +174,8 @@ struct AccountStatus {
     expired: bool,
     /// A group: a calendar shared with others, its tasks synced through it.
     group: bool,
+    /// People from this account's address book are suggested when inviting (opt-in).
+    contacts: bool,
 }
 
 #[tauri::command]
@@ -222,6 +224,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                 needs_calendar: email.is_some() && chosen.as_deref() == Some(""),
                 expired: email.is_some() && kaboome_google::device::login_expired(v, a),
                 group: info.group_key.is_some(),
+                contacts: kaboome_google::device::contacts_enabled(v, a).unwrap_or(false),
                 calendar: chosen
                     .filter(|c| !c.is_empty())
                     .and_then(|_| kaboome_google::device::calendar_name(v, a).ok().flatten()),
@@ -332,19 +335,61 @@ fn account_of(v: &Vault, s: &str) -> Res<Account> {
 /// and is only locked for the last step.
 #[tauri::command]
 async fn login(app: tauri::AppHandle, state: State<'_, AppState>, account: String) -> Res<String> {
-    let (account, client) = on_vault(&state, move |v| {
+    sign_in(app, &state, account, false).await
+}
+
+/// Turns suggestions from the account's address book on: signs in again asking
+/// for the optional contact scopes too (incremental consent), then fetches them.
+/// Returns whether the provider granted them.
+#[tauri::command]
+async fn enable_contacts(app: tauri::AppHandle, state: State<'_, AppState>, account: String) -> Res<bool> {
+    sign_in(app, &state, account.clone(), true).await?;
+    on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
-        Ok((a, kaboome_google::device::login_client(v, a).map_err(err)?))
+        if !kaboome_google::device::contacts_enabled(v, a).map_err(err)? {
+            return Ok(false);
+        }
+        let problems = kaboome_google::device::refresh_contacts(v, Timestamp::now(), true).map_err(err)?;
+        match problems.into_iter().next() {
+            Some(p) => Err(p),
+            None => Ok(true),
+        }
+    })
+    .await
+}
+
+/// Turns address book suggestions off and forgets the cached entries.
+#[tauri::command]
+async fn disable_contacts(state: State<'_, AppState>, account: String) -> Res<()> {
+    on_vault(&state, move |v| {
+        let a = account_of(v, &account)?;
+        kaboome_google::device::disable_contacts(v, a).map_err(err)
+    })
+    .await
+}
+
+/// The browser sign-in; `contacts`: also ask for the address book scopes. The
+/// optional scopes the login has are asked for again, so they survive it.
+async fn sign_in(app: tauri::AppHandle, state: &State<'_, AppState>, account: String, contacts: bool) -> Res<String> {
+    let (account, client, extra) = on_vault(state, move |v| {
+        let a = account_of(v, &account)?;
+        let extra = if contacts {
+            kaboome_google::device::extras_with_contacts(v, a)
+        } else {
+            kaboome_google::device::login_extras(v, a)
+        }
+        .map_err(err)?;
+        Ok((a, kaboome_google::device::login_client(v, a).map_err(err)?, extra))
     })
     .await?;
     let shared = Arc::clone(&state.vault);
     let log_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let open = |url: &str| app.opener().open_url(url, None::<&str>).is_ok();
-        let token = kaboome_google::device::browser_login(&client, None, &open).map_err(err)?;
+        let grant = kaboome_google::device::browser_login(&client, None, &extra, &open).map_err(err)?;
         let guard = shared.lock().map_err(|_| t!("app.internal"))?;
         let v = guard.as_ref().ok_or_else(|| t!("app.noFolder"))?;
-        kaboome_google::device::finish_login(v, client, account, token).map_err(err)
+        kaboome_google::device::finish_login(v, client, account, grant).map_err(err)
     })
     .await
     .map_err(err)?;
@@ -352,6 +397,27 @@ async fn login(app: tauri::AppHandle, state: State<'_, AppState>, account: Strin
         log_error(&log_app, "login", e);
     }
     result
+}
+
+/// Suggestions for the guest list: people from the calendar, the user's groups
+/// and (opt-in) address books, best first; a typed address nobody knows last.
+#[tauri::command(async)]
+fn people(state: State<AppState>, query: String) -> Res<Vec<kaboome_core::people::Person>> {
+    with_vault_wait(&state, |v| people_for(v, &query))
+}
+
+fn people_for(v: &Vault, query: &str) -> Res<Vec<kaboome_core::people::Person>> {
+    use kaboome_core::people::{Person, Source, from_calendar, suggest};
+    let own = kaboome_google::device::own_addresses(v).map_err(err)?;
+    let snapshot = v.snapshot_shared().map_err(err)?;
+    let calendar = from_calendar(snapshot.values(), &own);
+    let contacts: Vec<Person> = v
+        .contacts()
+        .map_err(err)?
+        .into_iter()
+        .map(|c| Person { email: c.email, name: c.name, source: Source::Contacts, kaboome: false, seen: 0 })
+        .collect();
+    Ok(suggest(query, &[calendar, contacts], &own, 12))
 }
 
 /// Appends an error to `login.log` in the app's log folder, for diagnosing
@@ -1030,6 +1096,28 @@ struct AlsoDto {
     details: bool,
 }
 
+/// The guest list from the editor: checked addresses (`mailto:`, lower case), one
+/// entry each. Answers already known (from `old`) stay with their address.
+fn attendees_of(list: &[Attendee], old: &[Attendee]) -> Res<Vec<Attendee>> {
+    use kaboome_core::people::normalize_email;
+    let mut out: Vec<Attendee> = Vec::new();
+    for a in list {
+        let email = normalize_email(&a.address).ok_or_else(|| t!("app.badAddress", address = a.address.trim()))?;
+        if out.iter().any(|o| normalize_email(&o.address).as_deref() == Some(email.as_str())) {
+            continue;
+        }
+        let known = old.iter().find(|o| normalize_email(&o.address).as_deref() == Some(email.as_str()));
+        out.push(Attendee {
+            address: format!("mailto:{email}"),
+            name: a.name.trim().to_owned(),
+            status: known.map(|k| k.status.clone()).unwrap_or_default(),
+            resource: false,
+            optional: a.optional,
+        });
+    }
+    Ok(out)
+}
+
 /// The further calendars from the editor, checked and in canonical form.
 fn also_of(v: &Vault, also: &[AlsoDto], home: Account) -> Res<Vec<(Account, Visibility)>> {
     let mut out = Vec::new();
@@ -1150,6 +1238,7 @@ fn store_event(
             one.encrypt = event.encrypt;
             one.account = account_of(v, &event.account)?;
             one.also = also_of(v, &event.also, one.account)?;
+            one.attendees = attendees_of(&event.attendees, &one.attendees)?;
             if one.is_done_at(occurrence.unwrap_or(start)) {
                 one.done = vec![start];
             }
@@ -1168,6 +1257,7 @@ fn store_event(
     };
     // The whole series, edited from one occurrence: the series moves by as
     // much as that occurrence did, its marks (left out, checked) along with it.
+    let old_attendees = old.as_ref().map(|o| o.attendees.clone()).unwrap_or_default();
     let (start, end, exdates, done, ticks) = match old {
         Some(mut old) if old.rrule.is_some() => {
             if let Some(o) = occurrence {
@@ -1205,7 +1295,7 @@ fn store_event(
         transp: if event.busy { Transp::Busy } else { Transp::Free },
         encrypt: event.encrypt,
         organizer: None,
-        attendees: vec![],
+        attendees: attendees_of(&event.attendees, &old_attendees)?,
         conference: None,
         link: None,
         editable: true,
@@ -2099,6 +2189,9 @@ pub fn run() {
             setup_join,
             recovery_code,
             login,
+            enable_contacts,
+            disable_contacts,
+            people,
             import_client,
             logout,
             calendars,

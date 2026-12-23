@@ -476,6 +476,20 @@ impl OutlookCalendar {
         Ok(self.access.as_ref().expect("just set").token.to_string())
     }
 
+    /// An access token for `/me/people` only (`PEOPLE_SCOPE`), apart from the
+    /// calendar's, so a withdrawn optional consent never breaks the calendar.
+    fn people_token(&mut self) -> Result<AccessToken, ApiError> {
+        let (access, rotated) =
+            msoauth::refresh_for(&self.agent, &self.client, &self.refresh_token, &[msoauth::PEOPLE_SCOPE])
+                .map_err(|e| other(format!("{}: {e}", account_name(self.account))))?;
+        if let Some(new) = rotated {
+            write_private(&self.token_path, new.as_bytes())
+                .map_err(|e| other(format!("{}: {e}", self.token_path.display())))?;
+            self.refresh_token = new;
+        }
+        Ok(access)
+    }
+
     /// One Graph call with retries for throttling and a token refresh on 401.
     fn call(
         &mut self,
@@ -963,6 +977,20 @@ fn with<B>(req: ureq::RequestBuilder<B>, token: &str, if_match: Option<&str>) ->
     }
 }
 
+/// Entries of Graph's `/me/people`: one contact per address, with the display name.
+fn people_of(list: &Value) -> Vec<kaboome_core::people::Contact> {
+    let mut out = Vec::new();
+    for p in list.as_array().into_iter().flatten() {
+        let name = p["displayName"].as_str().unwrap_or_default().to_owned();
+        for e in p["scoredEmailAddresses"].as_array().into_iter().flatten() {
+            if let Some(email) = e["address"].as_str().and_then(kaboome_core::people::normalize_email) {
+                out.push(kaboome_core::people::Contact { email, name: name.clone() });
+            }
+        }
+    }
+    out
+}
+
 impl CalendarApi for OutlookCalendar {
     fn connected(&self, account: Account) -> bool {
         account == self.account && self.calendar.as_deref() != Some("")
@@ -1155,6 +1183,20 @@ impl CalendarApi for OutlookCalendar {
     /// Some invitations ask for no answer (webinars, large mailings): Graph then
     /// refuses to decline ("the meeting organizer hasn't requested a response").
     /// There is nobody to tell, so the event is just removed from the calendar.
+    /// The people the user works with (`/me/people`). Needs `PEOPLE_SCOPE`.
+    fn contacts(&mut self, _account: Account) -> Result<Vec<kaboome_core::people::Contact>, ApiError> {
+        let people = self.people_token()?;
+        let calendar = self.access.replace(people);
+        let res = self.call(
+            Method::Get,
+            &format!("{GRAPH}/me/people?$top=500&$select=displayName,scoredEmailAddresses"),
+            None,
+            None,
+        );
+        self.access = calendar;
+        Ok(people_of(&res?["value"]))
+    }
+
     fn decline(&mut self, cal: Cal, id: &str, _if_match: &str) -> Result<(), ApiError> {
         if is_own_id(id) {
             return Err(ApiError::Other(t!("api.notInvited")));
@@ -1185,6 +1227,16 @@ fn no_response_requested(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_are_read_one_per_address() {
+        let v = json!([
+            { "displayName": "Kim Lee", "scoredEmailAddresses": [{ "address": "Kim@X.de" }] },
+            { "displayName": "Room", "scoredEmailAddresses": [] }
+        ]);
+        let got: Vec<(String, String)> = people_of(&v).into_iter().map(|c| (c.email, c.name)).collect();
+        assert_eq!(got, vec![("kim@x.de".into(), "Kim Lee".into())]);
+    }
 
     #[test]
     fn invitations_without_requested_response_are_recognised() {

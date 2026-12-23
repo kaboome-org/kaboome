@@ -297,6 +297,27 @@ impl Vault {
     /// Forgets everything known about the Google side (e.g. when switching from the
     /// mock to real Google). The next sync starts from scratch; local items stay.
     /// The next sync lists every calendar in full (merging as usual); nothing else is forgotten.
+    /// Replaces the cached address book of `account` (see `people`).
+    pub fn save_contacts(&mut self, account: Account, contacts: &[crate::people::Contact]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM contacts WHERE account = ?1", params![account.as_str()])?;
+        for c in contacts {
+            tx.execute(
+                "INSERT OR REPLACE INTO contacts (account, email, name) VALUES (?1, ?2, ?3)",
+                params![account.as_str(), c.email, c.name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every cached address book entry, of all accounts.
+    pub fn contacts(&self) -> Result<Vec<crate::people::Contact>> {
+        let mut stmt = self.db.prepare("SELECT email, name FROM contacts ORDER BY email")?;
+        let rows = stmt.query_map([], |r| Ok(crate::people::Contact { email: r.get(0)?, name: r.get(1)? }))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn reset_sync_tokens(&self) -> Result<()> {
         self.db.execute("DELETE FROM sync_tokens", [])?;
         Ok(())
@@ -1162,7 +1183,12 @@ fn open_db(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS owned (
              calendar TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, fingerprint TEXT NOT NULL,
              PRIMARY KEY (calendar, event_id));
-         CREATE TABLE IF NOT EXISTS sync_tokens (calendar TEXT PRIMARY KEY, token TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS sync_tokens (calendar TEXT PRIMARY KEY, token TEXT NOT NULL);
+         -- Address books of the providers (opt-in per account), for suggestions only.
+         -- Never synced, never written to a calendar.
+         CREATE TABLE IF NOT EXISTS contacts (
+             account TEXT NOT NULL, email TEXT NOT NULL, name TEXT NOT NULL,
+             PRIMARY KEY (account, email));",
     )?;
     restrict_permissions(path)?;
     Ok(db)

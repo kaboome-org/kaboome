@@ -40,20 +40,7 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
                 e.rrule.as_deref().map(|r| crate::recur::describe(r, e.start, tz)).unwrap_or_default(),
             );
             push(t!("field.transp"), transp(e.transp));
-            push(
-                t!("field.attendees"),
-                e.attendees
-                    .iter()
-                    .map(|a| {
-                        if a.name.is_empty() {
-                            a.address.trim_start_matches("mailto:").to_owned()
-                        } else {
-                            a.name.clone()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
+            push(t!("field.attendees"), e.attendees.iter().map(attendee).collect::<Vec<_>>().join(", "));
             push(t!("field.conference"), e.conference.clone().unwrap_or_default());
             push(t!("field.checked"), e.done.iter().map(|d| local(*d, tz)).collect::<Vec<_>>().join(", "));
             push(
@@ -170,6 +157,25 @@ fn span(s: Timestamp, e: Timestamp, tz: &TimeZone) -> String {
     }
 }
 
+/// "Jane Doe <jane@x.org> (accepted)": address and answer, so a change of
+/// either shows in the review.
+fn attendee(a: &crate::model::Attendee) -> String {
+    let address = a.address.trim_start_matches("mailto:");
+    let who = if a.name.is_empty() { address.to_owned() } else { format!("{} <{address}>", a.name) };
+    let status = match a.status.as_str() {
+        "ACCEPTED" => t!("value.accepted"),
+        "DECLINED" => t!("value.declined"),
+        "TENTATIVE" => t!("value.tentative"),
+        "NEEDS-ACTION" => t!("value.noAnswer"),
+        _ => String::new(),
+    };
+    let notes: Vec<String> = [status, if a.optional { t!("value.optional") } else { String::new() }]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if notes.is_empty() { who } else { format!("{who} ({})", notes.join(", ")) }
+}
+
 fn transp(t: Transp) -> String {
     match t {
         Transp::Busy => t!("value.busy"),
@@ -183,5 +189,26 @@ pub fn dur(d: SignedDuration) -> String {
         (0, m) => format!("{m} min"),
         (h, 0) => format!("{h} h"),
         (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Attendee;
+
+    #[test]
+    fn attendees_show_address_and_answer() {
+        let a = |status: &str, optional: bool| Attendee {
+            address: "mailto:jane@x.org".into(),
+            name: "Jane".into(),
+            status: status.into(),
+            resource: false,
+            optional,
+        };
+        assert_eq!(attendee(&a("", false)), "Jane <jane@x.org>");
+        assert_eq!(attendee(&a("ACCEPTED", false)), "Jane <jane@x.org> (accepted)");
+        assert_eq!(attendee(&a("", true)), "Jane <jane@x.org> (optional)");
+        assert_eq!(attendee(&a("DECLINED", true)), "Jane <jane@x.org> (declined, optional)");
     }
 }

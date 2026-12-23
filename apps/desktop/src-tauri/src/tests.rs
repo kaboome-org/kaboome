@@ -1018,3 +1018,36 @@ fn further_calendars_are_saved_checked_and_details_need_a_confirmation() {
     j["also"] = json!([{ "account": "nowhere", "details": false }]);
     assert!(save_event_in(&mut v, j, None).is_err());
 }
+
+#[test]
+fn guests_are_saved_checked_and_suggested_from_the_calendar_and_address_book() {
+    let (_dir, mut v) = temp_vault("guests");
+    let mut j = event_json("Dinner", "2026-11-02T18:00:00Z", "2026-11-02T20:00:00Z");
+    j["attendees"] = json!([
+        { "address": "Kim.Lee@Example.org", "name": " Kim Lee ", "status": "", "resource": false, "optional": false },
+        { "address": "mailto:kim.lee@example.org", "name": "", "status": "", "resource": false, "optional": false },
+        { "address": "lou@example.org", "name": "", "status": "", "resource": false, "optional": true },
+    ]);
+    let uid = save_event_in(&mut v, j.clone(), None).unwrap();
+    let e = stored_event(&v, &uid);
+    let got: Vec<(&str, &str, bool)> =
+        e.attendees.iter().map(|a| (a.address.as_str(), a.name.as_str(), a.optional)).collect();
+    assert_eq!(got, vec![("mailto:kim.lee@example.org", "Kim Lee", false), ("mailto:lou@example.org", "", true)]);
+    assert!(e.encrypt, "a guest list alone sends nothing anywhere");
+
+    j["attendees"] =
+        json!([{ "address": "not an address", "name": "", "status": "", "resource": false, "optional": false }]);
+    assert!(save_event_in(&mut v, j, None).is_err());
+
+    // Suggestions: the guest from the calendar first, then the address book.
+    v.save_contacts(
+        Account::PRIVATE,
+        &[kaboome_core::people::Contact { email: "kira@x.de".into(), name: "Kira".into() }],
+    )
+    .unwrap();
+    let found: Vec<String> = people_for(&v, "ki").unwrap().into_iter().map(|p| p.email).collect();
+    assert_eq!(found, vec!["kim.lee@example.org".to_owned(), "kira@x.de".to_owned()]);
+    let typed = people_for(&v, "new@z.org").unwrap();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].source, kaboome_core::people::Source::Typed);
+}

@@ -41,6 +41,18 @@ Kaboome reads your work calendar and creates "Busy" blocks there. Clarify two th
      device and hide it in the Google UI
 
    After sign-in, Kaboome checks whether all three were granted. Google lets you uncheck individual boxes.
+
+   **Optional** (only for "Suggest contacts" when inviting people; add them if you want the feature):
+   - `https://www.googleapis.com/auth/contacts.readonly`: your Google contacts
+   - `https://www.googleapis.com/auth/contacts.other.readonly`: "other contacts" (addresses you wrote to)
+
+   Both are **sensitive** scopes. Kaboome asks for them only when you tick "Suggest contacts" for an account
+   (incremental consent: a second consent screen lists "See and download your contacts" and "See and
+   download contact info automatically saved in your 'Other contacts'"). Signing in never needs them, and
+   unticking them there only turns suggestions off. Kaboome keeps names and addresses on the device (in
+   `.kaboome/state.db`) and never writes them into a calendar. Turning the option off in Kaboome forgets them;
+   the permission itself is withdrawn at <https://myaccount.google.com/connections>. Also enable the
+   **People API** for the project (**APIs & Services** → **Library**), else fetching answers 403.
 6. **Audience** → **Test users**: add all Google accounts you want to connect.
 
 ## 4. Switch to "In production" (important)

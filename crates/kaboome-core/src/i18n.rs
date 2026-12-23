@@ -327,6 +327,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("value.alsoBusy", "{account}: busy", "{account}: belegt"),
     ("value.alsoDetails", "{account}: PLAIN TEXT (details)", "{account}: KLARTEXT (Details)"),
     ("value.none", "none", "keine"),
+    ("value.accepted", "accepted", "zugesagt"),
+    ("value.declined", "declined", "abgesagt"),
+    ("value.tentative", "maybe", "vielleicht"),
+    ("value.noAnswer", "no answer yet", "noch keine Antwort"),
+    ("value.optional", "optional", "optional"),
     ("value.done", "done", "erledigt"),
     ("value.open", "open", "offen"),
     ("value.planned", "planned", "geplant"),
@@ -399,6 +404,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{account} ist auf diesem Gerät nicht angemeldet",
     ),
     ("vault.unknownAccount", "unknown calendar {id}", "unbekannter Kalender {id}"),
+    (
+        "device.contactsFailed",
+        "Could not fetch the address book of {account}: {error}",
+        "Adressbuch von {account} nicht abrufbar: {error}",
+    ),
     ("device.alreadyGroup", "this calendar is a group already", "Dieser Kalender ist schon eine Gruppe"),
     (
         "device.groupNotPrivate",
@@ -567,6 +577,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Dieser Kalender ist schon als {account} verbunden",
     ),
     // App commands
+    ("app.badAddress", "Not an e-mail address: {address}", "Keine E-Mail-Adresse: {address}"),
     ("app.busy", "Busy for a moment, please try again", "Kurz beschäftigt, bitte gleich nochmal"),
     ("app.syncAlreadyRunning", "Sync is already running", "Sync läuft bereits"),
     ("app.internal", "internal error, please restart the app", "interner Fehler, bitte App neu starten"),

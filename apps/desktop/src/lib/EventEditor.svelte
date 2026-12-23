@@ -20,6 +20,7 @@
   import { fromDateInput, fromLocalInput, toDateInput, toLocalInput } from "./dates";
   import Checklist from "./Checklist.svelte";
   import { cycleAlso, newPlaintextTargets, normalizeAlso } from "./also";
+  import PeoplePicker from "./PeoplePicker.svelte";
 
   let {
     event,
@@ -35,7 +36,7 @@
   } = $props();
 
   const initial = untrack(() => event);
-  let e = $state({ ...initial, also: [...(initial.also ?? [])] });
+  let e = $state({ ...initial, also: [...(initial.also ?? [])], attendees: [...(initial.attendees ?? [])] });
   let start = $state(toLocalInput(initial.start));
   let end = $state(toLocalInput(initial.end));
   let allDay = $state(initial.all_day);
@@ -330,6 +331,14 @@
     {/if}
     {/if}
 
+    {#if !google}
+      <span class="lbl" id="ev-guests">{t("event.guests")}</span>
+      <div class="guests">
+        <PeoplePicker guests={e.attendees} onChange={(next) => (e.attendees = next)} labelledby="ev-guests" />
+        {#if e.attendees.length}<span class="hint">{t("event.guestsHint")}</span>{/if}
+      </div>
+    {/if}
+
     <label class="lbl" for="ev-location">{t("event.location")}</label>
     <input id="ev-location" bind:value={e.location} />
 
@@ -490,6 +499,14 @@
   }
   .dot {
     background: var(--acc, var(--cal-0));
+  }
+  .guests {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .guests .hint {
+    margin-top: 0;
   }
   .also {
     display: flex;
