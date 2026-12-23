@@ -69,6 +69,7 @@ pub(crate) fn event(uid: &str, title: &str, start: &str, end: &str) -> Event {
         done: vec![],
         ticks: vec![],
         also: vec![],
+        invite: kaboome_core::model::Invite::Private,
     }
 }
 
@@ -1050,4 +1051,23 @@ fn guests_are_saved_checked_and_suggested_from_the_calendar_and_address_book() {
     let typed = people_for(&v, "new@z.org").unwrap();
     assert_eq!(typed.len(), 1);
     assert_eq!(typed[0].source, kaboome_core::people::Source::Typed);
+}
+
+#[test]
+fn an_invitation_needs_guests_no_repetition_and_a_confirmation() {
+    let (_dir, mut v) = temp_vault("invite");
+    let mut j = event_json("Dinner", "2026-11-02T18:00:00Z", "2026-11-02T20:00:00Z");
+    j["invite"] = json!("open");
+    assert!(save_event_in(&mut v, j.clone(), None).is_err(), "no guests");
+    j["attendees"] =
+        json!([{ "address": "kim@x.org", "name": "", "status": "", "resource": false, "optional": false }]);
+    j["repeat"] = json!("FREQ=WEEKLY");
+    assert!(save_event_in(&mut v, j.clone(), None).is_err(), "recurring");
+    j["repeat"] = json!("");
+    let dto: EventDto = serde_json::from_value(j.clone()).unwrap();
+    let (span, occurrence) = check_event(&dto).unwrap();
+    assert!(store_event(&mut v, dto, span, occurrence, false, None).is_err(), "the provider reads it: confirm first");
+    let uid = save_event_in(&mut v, j, None).unwrap();
+    assert_eq!(stored_event(&v, &uid).invite, Invite::Open);
+    assert_eq!(event_dto(&v, &uid, None).unwrap().invite, "open");
 }

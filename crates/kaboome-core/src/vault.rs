@@ -94,8 +94,13 @@ impl Change {
         match self {
             Change::Added(i) => i.wants_plaintext(),
             Change::Modified { before, after } => {
+                // An invitation that shows more than before (neutral → open …).
+                let more = match (before, after) {
+                    (Item::Event(b), Item::Event(a)) => a.invite.revealed() > b.invite.revealed(),
+                    _ => false,
+                };
                 let before = before.plaintext_targets();
-                after.plaintext_targets().iter().any(|a| !before.contains(a))
+                more || after.plaintext_targets().iter().any(|a| !before.contains(a))
             }
             _ => false,
         }
@@ -1447,6 +1452,7 @@ mod tests {
             ticks: vec![],
             done: vec![],
             also: vec![],
+            invite: crate::model::Invite::Private,
         });
         v.propose(&ev).unwrap();
         v.approve(&["e1".into()], false).unwrap();

@@ -24,7 +24,7 @@ use crate::crypto::{CryptoError, CryptoProvider, IvSequence, Sealer, WorkingKeys
 use crate::google::{ApiError, Cal, CalendarApi, RemoteEvent};
 use crate::group;
 use crate::merge::merge;
-use crate::model::{Account, BlockStatus, Event, Item, Origin, Transp};
+use crate::model::{Account, BlockStatus, Event, Invite, Item, Origin, Transp};
 use crate::schedule::{Interval, subtract};
 use crate::vault::{Vault, VaultError};
 
@@ -148,6 +148,8 @@ const PLAIN: &str = "plain";
 /// Private property naming whose entry it is (see `group::member_tag`).
 const OWNER: &str = "kbo";
 const MIRROR: &str = "mirror";
+/// A native event that invites the guests of an own event (`Invite::is_native`).
+const INVITE: &str = "invite";
 /// The account list (names, providers), one record for all devices.
 const ACCOUNTS: &str = "accounts";
 /// Mirrors reach this far back, so the recent past also shows on other devices.
@@ -156,6 +158,10 @@ const MIRROR_PAST_DAYS: i64 = 30;
 /// Bookkeeping key (table `owned`) for the mirrors of an account's native events.
 fn mirror_key(account: Account) -> String {
     format!("mirror/{}", account.as_str())
+}
+/// Bookkeeping key (table `owned`) for the invitations sent from an account's calendar.
+fn invite_key(account: Account) -> String {
+    format!("invite/{}", account.as_str())
 }
 /// The only title Kaboome's own entries carry at Google; the content stays encrypted.
 const BLOCKED_TITLE: &str = "Blocked";
@@ -254,7 +260,8 @@ impl Syncer<'_> {
             self.push_item(&uid, report)?;
         }
         self.reconcile_owned(now, report)?;
-        self.reconcile_mirrors(now, report)
+        self.reconcile_mirrors(now, report)?;
+        self.reconcile_invites(now, report)
     }
 
     /// Before an account is signed out or bound to another calendar: removes
@@ -290,7 +297,11 @@ impl Syncer<'_> {
             }
         }
         let db = self.vault.db();
-        db.execute("DELETE FROM owned WHERE calendar IN (?1, ?2)", params![cal.key(), mirror_key(account)])?;
+        // Invitations stay at the provider: the guests keep them.
+        db.execute(
+            "DELETE FROM owned WHERE calendar IN (?1, ?2, ?3)",
+            params![cal.key(), mirror_key(account), invite_key(account)],
+        )?;
         // The data calendar is listed again in full, so mirrors from other devices come in.
         db.execute("DELETE FROM sync_tokens WHERE calendar IN (?1, ?2)", params![cal.key(), Cal::Data.key()])?;
         db.execute("DELETE FROM sync_tokens WHERE calendar = ?1", params![format!("{}/primary", account)])?;
@@ -424,6 +435,11 @@ impl Syncer<'_> {
                 };
                 let uid = item.uid().to_owned();
                 self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
+            }
+            (Cal::Primary(account), Some(INVITE)) => {
+                if ev.private.get(OWNER).is_none_or(|t| *t == self.member_tag()) {
+                    self.receive_invite(account, &ev)?;
+                }
             }
             (Cal::Primary(account), Some(BLOCKER | PLAIN)) => {
                 let mine = ev.private.get(OWNER).is_none_or(|t| *t == self.member_tag());
@@ -868,6 +884,10 @@ impl Syncer<'_> {
                     continue;
                 }
                 // One copy per occurrence in the window (also for recurring events).
+                // The invitation itself shows it in the home calendar.
+                if target == e.account && e.invite.is_native() {
+                    continue;
+                }
                 for (s, end) in e.occurrences(&tz, lo, hi) {
                     let start = s.as_second().to_string();
                     let id = if target == e.account {
@@ -1034,6 +1054,161 @@ impl Syncer<'_> {
                 self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, id])?;
                 report.owned_deleted += 1;
             }
+        }
+        Ok(())
+    }
+
+    /// The native invitation of an own event, as it should be at the provider.
+    fn invite_event(&self, e: &Event, id: &str) -> RemoteEvent {
+        let mut ev = RemoteEvent::new(id.to_owned(), e.start, e.end);
+        match e.invite {
+            Invite::Neutral => {
+                ev.summary = "Kaboome".into();
+                ev.description = link_text(&self.vault.settings().link_base, self.keys, self.provider, &e.uid);
+            }
+            Invite::OpenDetails => {
+                (ev.summary, ev.description, ev.location) =
+                    (e.summary.clone(), e.description.clone(), e.location.clone());
+            }
+            Invite::Open | Invite::Private => ev.summary = e.summary.clone(),
+        }
+        (ev.all_day, ev.busy, ev.invite) = (e.all_day, e.transp == Transp::Busy, true);
+        ev.attendees = e.attendees.clone();
+        ev.private.insert("kb".into(), INVITE.into());
+        ev.private.insert(OWNER.into(), self.member_tag());
+        ev
+    }
+
+    /// Fingerprint of an invitation: what Kaboome decides, not the guests' answers
+    /// (an answer must not make Kaboome write, and so notify everyone, again).
+    fn invite_fingerprint(&self, ev: &RemoteEvent) -> String {
+        let mut guests: Vec<String> = ev
+            .attendees
+            .iter()
+            .map(|a| format!("{}/{}", a.address.trim_start_matches("mailto:").to_lowercase(), a.optional))
+            .collect();
+        guests.sort();
+        let text = format!("{}\0{}", self.fingerprint(ev), guests.join(","));
+        data_encoding::HEXLOWER.encode(&self.provider.sha384(text.as_bytes())[..16])
+    }
+
+    /// Own events invited openly or neutrally (see `Invite`): one native event with
+    /// the guests in the home calendar, created, changed and cancelled with
+    /// notifications. Unlike blockers, an invitation is left alone once the event
+    /// is over (deleting it would tell the guests it was cancelled).
+    fn reconcile_invites(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        let snapshot = self.vault.snapshot()?;
+        let known = self.accounts()?;
+        // id → (event, still to come)
+        let mut wanted: BTreeMap<(Account, String), (&Event, bool)> = BTreeMap::new();
+        for item in snapshot.values() {
+            if let Item::Event(e) = item
+                && e.origin == Origin::Local
+                && e.invite.is_native()
+                && !e.attendees.is_empty()
+                && e.rrule.is_none()
+                && known.contains(&e.account)
+            {
+                let id = self.keys.opaque_id(self.provider, INVITE, &[&e.uid]);
+                wanted.insert((e.account, id), (e, e.end > now));
+            }
+        }
+        let reachable: Vec<Account> = known.into_iter().filter(|a| self.api.connected(*a)).collect();
+        for account in reachable {
+            let key = invite_key(account);
+            let cal = Cal::Primary(account);
+            let owned = self.owned_by(&key)?;
+            for ((a, id), (e, ahead)) in &wanted {
+                if *a != account || !*ahead {
+                    continue;
+                }
+                let ev = self.invite_event(e, id);
+                let fp = self.invite_fingerprint(&ev);
+                let saved = match owned.get(id) {
+                    Some((_, f)) if *f == fp => continue,
+                    Some((etag, _)) => match self.api.update(cal, &ev, etag) {
+                        Err(ApiError::PreconditionFailed) => {
+                            let cur = self.api.get(cal, id)?;
+                            self.api.update(cal, &ev, &cur.etag)?
+                        }
+                        other => other?,
+                    },
+                    None => self.upsert(cal, &ev)?,
+                };
+                self.set_owned_key(&key, id, &saved.etag, &fp)?;
+                report.owned_written += 1;
+            }
+            for (id, (etag, _)) in owned {
+                match wanted.get(&(account, id.clone())) {
+                    Some(_) => {}
+                    // Gone, back to private, or moved to another calendar: cancelled.
+                    None => {
+                        match self.api.cancel(cal, &id, &etag) {
+                            Err(ApiError::PreconditionFailed) => {
+                                let cur = self.api.get(cal, &id)?;
+                                self.api.cancel(cal, &id, &cur.etag)?;
+                            }
+                            Err(ApiError::NotFound) | Ok(()) => {}
+                            Err(e) => return Err(e.into()),
+                        }
+                        report.owned_deleted += 1;
+                    }
+                }
+                // Over or cancelled: no longer Kaboome's business.
+                if !wanted.get(&(account, id.clone())).is_some_and(|(_, ahead)| *ahead) {
+                    self.vault
+                        .db()
+                        .execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, id])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// An invitation Kaboome sent, as the provider has it now: the guests'
+    /// answers go into the event (the only thing taken over from there).
+    fn receive_invite(&mut self, account: Account, ev: &RemoteEvent) -> Result<()> {
+        let key = invite_key(account);
+        if ev.cancelled {
+            self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, ev.id])?;
+            return Ok(());
+        }
+        let _gate = self.vault.exclusive();
+        let found = self.vault.snapshot_shared()?.values().find_map(|i| match i {
+            Item::Event(e)
+                if e.origin == Origin::Local
+                    && e.account == account
+                    && self.keys.opaque_id(self.provider, INVITE, &[&e.uid]) == ev.id =>
+            {
+                Some(e.clone())
+            }
+            _ => None,
+        });
+        let Some(mut e) = found else { return Ok(()) };
+        // Known as sent, also on the user's other devices: none of them sends it again.
+        let fp = self.invite_fingerprint(ev);
+        self.set_owned_key(&key, &ev.id, &ev.etag, &fp)?;
+        let answer = |address: &str| {
+            let address = address.trim_start_matches("mailto:").to_lowercase();
+            ev.attendees
+                .iter()
+                .find(|a| a.address.trim_start_matches("mailto:").to_lowercase() == address)
+                .map(|a| a.status.clone())
+        };
+        let mut changed = false;
+        for a in e.attendees.iter_mut() {
+            if let Some(status) = answer(&a.address)
+                && !status.is_empty()
+                && status != a.status
+            {
+                a.status = status;
+                changed = true;
+            }
+        }
+        // Not over edits waiting for review: the answers come again with the next change.
+        if changed && !self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+            let hlc = self.vault.tick()?;
+            self.vault.put_synced(&Item::Event(e), &hlc)?;
         }
         Ok(())
     }
@@ -1332,6 +1507,7 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        invite: crate::model::Invite::Private,
     }
 }
 

@@ -19,7 +19,8 @@
   } from "./rrule";
   import { fromDateInput, fromLocalInput, toDateInput, toLocalInput } from "./dates";
   import Checklist from "./Checklist.svelte";
-  import { cycleAlso, newPlaintextTargets, normalizeAlso } from "./also";
+  import { cycleAlso, newPlaintextTargets, normalizeAlso, revealed } from "./also";
+  import type { InviteMode } from "./api";
   import PeoplePicker from "./PeoplePicker.svelte";
 
   let {
@@ -36,7 +37,15 @@
   } = $props();
 
   const initial = untrack(() => event);
-  let e = $state({ ...initial, also: [...(initial.also ?? [])], attendees: [...(initial.attendees ?? [])] });
+  let e = $state({
+    ...initial,
+    also: [...(initial.also ?? [])],
+    attendees: [...(initial.attendees ?? [])],
+    invite: (initial.invite ?? "private") as InviteMode,
+  });
+  const MODES: InviteMode[] = ["private", "neutral", "open", "open-details"];
+  /** The invitation newly shows more: the confirmation says what provider and guests see. */
+  let confirmInvite = $state<Exclude<InviteMode, "private"> | null>(null);
   let start = $state(toLocalInput(initial.start));
   let end = $state(toLocalInput(initial.end));
   let allDay = $state(initial.all_day);
@@ -155,6 +164,8 @@
     }
     out.repeat = currentRule();
     out.also = google ? [] : normalizeAlso(e.also, out.account);
+    // Without guests (or for a series) there is nobody to send an invitation to.
+    if (!out.attendees?.length || out.repeat) out.invite = "private";
     // A changed repetition always concerns the whole series.
     if (isOccurrence && onlyThis === null && out.repeat === initial.repeat) {
       scopeAsk = "save";
@@ -165,6 +176,9 @@
     const newlyPlain = newTargets.length > 0;
     if (newlyPlain && !confirmPlain) {
       plainTargets = newTargets;
+      const before = isNew ? "private" : (initial.invite ?? "private");
+      const mode = out.invite ?? "private";
+      confirmInvite = mode !== "private" && revealed(mode) > revealed(before) ? mode : null;
       confirmPlain = true;
       return;
     }
@@ -335,8 +349,25 @@
       <span class="lbl" id="ev-guests">{t("event.guests")}</span>
       <div class="guests">
         <PeoplePicker guests={e.attendees} onChange={(next) => (e.attendees = next)} labelledby="ev-guests" />
-        {#if e.attendees.length}<span class="hint">{t("event.guestsHint")}</span>{/if}
+        {#if e.attendees.length && e.invite === "private"}<span class="hint">{t("event.guestsHint")}</span>{/if}
       </div>
+      {#if e.attendees.length}
+        <span class="lbl" id="ev-invite">{t("event.invite")}</span>
+        <div class="guests">
+          <div class="seg" role="radiogroup" aria-labelledby="ev-invite" aria-describedby="ev-invite-hint">
+            {#each MODES as m (m)}
+              <button
+                role="radio"
+                aria-checked={e.invite === m}
+                class:on={e.invite === m}
+                disabled={m !== "private" && repeatId !== "none"}
+                onclick={() => (e.invite = m)}
+              >{t(`event.invite.${m}`)}</button>
+            {/each}
+          </div>
+          <span class="hint" id="ev-invite-hint">{repeatId !== "none" ? t("event.inviteRecurring") : t(`event.invite.${e.invite}Hint`)}</span>
+        </div>
+      {/if}
     {/if}
 
     <label class="lbl" for="ev-location">{t("event.location")}</label>
@@ -381,6 +412,7 @@
   {#if confirmPlain}
     <div class="confirm" role="alertdialog" aria-label={t("event.confirmLabel")}>
       <strong>{t("event.plainConfirm")}</strong>
+      {#if confirmInvite}{t(`event.inviteConfirm.${confirmInvite}`, { n: e.attendees.length })}{/if}
       {t("event.plainConfirmTargets", { calendars: targetNames })}
       <div class="actions">
         <button class="btn" onclick={() => (confirmPlain = false)}>{t("common.cancel")}</button>

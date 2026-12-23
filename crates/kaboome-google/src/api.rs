@@ -234,7 +234,36 @@ impl GoogleCalendar {
         if !ev.private.is_empty() {
             v["extendedProperties"] = json!({ "private": ev.private });
         }
-        if insert {
+        if ev.invite {
+            // The answers Kaboome read back go along, so a change keeps them.
+            let guests: Vec<Value> = ev
+                .attendees
+                .iter()
+                .map(|a| {
+                    let status = match a.status.as_str() {
+                        "ACCEPTED" => "accepted",
+                        "DECLINED" => "declined",
+                        "TENTATIVE" => "tentative",
+                        _ => "needsAction",
+                    };
+                    let mut g = json!({
+                        "email": a.address.trim_start_matches("mailto:"),
+                        "optional": a.optional,
+                        "responseStatus": status,
+                    });
+                    if !a.name.is_empty() {
+                        g["displayName"] = json!(a.name);
+                    }
+                    g
+                })
+                .collect();
+            v["attendees"] = json!(guests);
+            v["guestsCanModify"] = json!(false);
+            v["guestsCanInviteOthers"] = json!(false);
+        }
+        if insert && ev.invite {
+            v["id"] = json!(ev.id);
+        } else if insert {
             // Only Kaboome's own events are ever inserted: no reminders, nothing for others to see.
             v["id"] = json!(ev.id);
             v["reminders"] = json!({ "useDefault": false, "overrides": [] });
@@ -463,7 +492,7 @@ impl CalendarApi for GoogleCalendar {
     fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Result<RemoteEvent, ApiError> {
         let url = self.events_url(cal)?;
         let body = self.to_json(ev, true);
-        let q = [("sendUpdates", "none".to_owned())];
+        let q = [("sendUpdates", notify(ev.invite))];
         let v = self.call(Method::Post, &url, &q, None, Some(body))?;
         self.parse_event(&v)
     }
@@ -473,7 +502,7 @@ impl CalendarApi for GoogleCalendar {
     fn update(&mut self, cal: Cal, ev: &RemoteEvent, if_match: &str) -> Result<RemoteEvent, ApiError> {
         let url = self.events_url(cal)?;
         let body = self.to_json(ev, false);
-        let q = [("sendUpdates", "none".to_owned())];
+        let q = [("sendUpdates", notify(ev.invite))];
         let v = self.call(Method::Patch, &format!("{url}/{}", url_encode(&ev.id)), &q, Some(if_match), Some(body))?;
         self.parse_event(&v)
     }
@@ -483,6 +512,16 @@ impl CalendarApi for GoogleCalendar {
         let q = [("sendUpdates", "none".to_owned())];
         match self.call(Method::Delete, &format!("{url}/{}", url_encode(id)), &q, Some(if_match), None) {
             // 410: already deleted.
+            Ok(_) | Err(ApiError::Gone) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Deletes an invitation Kaboome sent and tells the guests (`sendUpdates=all`).
+    fn cancel(&mut self, cal: Cal, id: &str, if_match: &str) -> Result<(), ApiError> {
+        let url = self.events_url(cal)?;
+        let q = [("sendUpdates", "all".to_owned())];
+        match self.call(Method::Delete, &format!("{url}/{}", url_encode(id)), &q, Some(if_match), None) {
             Ok(_) | Err(ApiError::Gone) => Ok(()),
             Err(e) => Err(e),
         }
@@ -522,6 +561,11 @@ impl CalendarApi for GoogleCalendar {
         }
         Ok(out)
     }
+}
+
+/// `sendUpdates`: guests are told only about Kaboome's own invitations.
+fn notify(invite: bool) -> String {
+    (if invite { "all" } else { "none" }).to_owned()
 }
 
 /// People API.

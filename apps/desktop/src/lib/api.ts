@@ -163,7 +163,12 @@ export interface EventDto {
   /** Kaboome's own events: further calendars it also shows in. Calendars not
    *  listed show it as busy anyway. */
   also?: AlsoDto[];
+  /** How guests are invited (own events): nobody notified, a native invitation
+   *  with title (and details), or a neutral one titled "Kaboome". */
+  invite?: InviteMode;
 }
+
+export type InviteMode = "private" | "open" | "open-details" | "neutral";
 
 /** One further calendar of an event: busy only, or with details (a plaintext copy there). */
 export interface AlsoDto {

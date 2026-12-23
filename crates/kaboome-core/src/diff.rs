@@ -42,6 +42,17 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
             push(t!("field.transp"), transp(e.transp));
             push(t!("field.attendees"), e.attendees.iter().map(attendee).collect::<Vec<_>>().join(", "));
             push(t!("field.conference"), e.conference.clone().unwrap_or_default());
+            if e.origin == Origin::Local && !e.attendees.is_empty() {
+                push(
+                    t!("field.invite"),
+                    match e.invite {
+                        crate::model::Invite::Private => t!("value.invitePrivate"),
+                        crate::model::Invite::Open => t!("value.inviteOpen"),
+                        crate::model::Invite::OpenDetails => t!("value.inviteOpenDetails"),
+                        crate::model::Invite::Neutral => t!("value.inviteNeutral"),
+                    },
+                );
+            }
             push(t!("field.checked"), e.done.iter().map(|d| local(*d, tz)).collect::<Vec<_>>().join(", "));
             push(
                 t!("field.also"),
