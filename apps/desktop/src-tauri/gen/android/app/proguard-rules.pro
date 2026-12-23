@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# ML Kit (QR scanner) finds its components by class name from the manifest and
+# creates them through their no-argument constructor. R8's full mode keeps the
+# classes but drops those constructors, so ML Kit starts without its barcode
+# components and BarcodeScanning.getClient() throws on the UI thread: the app
+# crashed on "Scan QR code" in release builds only.
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}

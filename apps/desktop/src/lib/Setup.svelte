@@ -6,8 +6,15 @@
   /** Phones have a camera scanner (plugin); desktops type or paste the code. */
   const canScan = /Android|iPhone|iPad/i.test(navigator.userAgent);
 
+  /** Plugin errors arrive as `{ message }` objects on Android, not as strings. */
+  function message(e: unknown): string {
+    if (e && typeof e === "object" && "message" in e) return String(e.message);
+    return String(e);
+  }
+
   async function scanCode() {
     error = "";
+    let back: { unregister: () => Promise<void> } | undefined;
     try {
       const scanner = await import("@tauri-apps/plugin-barcode-scanner");
       let perm = await scanner.checkPermissions();
@@ -16,11 +23,27 @@
         error = t("setup.cameraDenied");
         return;
       }
-      const result = await scanner.scan({ formats: [scanner.Format.QRCode], windowed: false });
+      // The full-screen camera has no controls of its own: the back button
+      // cancels the scan (Android) instead of closing the app.
+      try {
+        const { onBackButtonPress } = await import("@tauri-apps/api/app");
+        back = await onBackButtonPress(() => void scanner.cancel().catch(() => {}));
+      } catch {
+        /* no back button (iOS) */
+      }
+      let result;
+      try {
+        result = await scanner.scan({ formats: [scanner.Format.QRCode], windowed: false });
+      } catch (e) {
+        if (/cancel/i.test(message(e))) return;
+        throw e;
+      }
       input = result.content.trim();
       if (input) await join();
     } catch (e) {
-      error = String(e);
+      error = message(e);
+    } finally {
+      await back?.unregister().catch(() => {});
     }
   }
 
