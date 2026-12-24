@@ -21,7 +21,12 @@ import java.io.File
  *
  * Checking a row off is queued in `widget-actions.jsonl` and shown right away;
  * the app takes it over within seconds (`apply_widget_actions`), or when it is
- * opened next. Tapping the header opens Kaboome.
+ * opened next. Tapping an event shows its details (EventActivity, from
+ * `widget-details.json`). Tapping the header opens Kaboome. Both lists scroll.
+ *
+ * Taps on rows go through WidgetTapActivity: a collection widget has one
+ * template per list, and the details are an activity, which a broadcast may no
+ * longer start from the background.
  */
 class KaboomeWidget : AppWidgetProvider() {
   override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -60,14 +65,15 @@ class KaboomeWidget : AppWidgetProvider() {
       )
       views.setOnClickPendingIntent(R.id.widget_refresh, sync)
       views.setOnClickPendingIntent(R.id.widget_empty, open)
-      // Rows fill in what to check; the template must be mutable for that.
-      val check = PendingIntent.getBroadcast(
+      // Rows fill in what to check or which event to show; the template must be mutable for that.
+      val tap = PendingIntent.getActivity(
         context, 1,
-        Intent(context, KaboomeWidget::class.java).setAction(ACTION_CHECK),
+        Intent(context, WidgetTapActivity::class.java)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
         PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
       )
-      views.setPendingIntentTemplate(R.id.widget_list, check)
-      views.setPendingIntentTemplate(R.id.widget_tasks, check)
+      views.setPendingIntentTemplate(R.id.widget_list, tap)
+      views.setPendingIntentTemplate(R.id.widget_tasks, tap)
       manager.updateAppWidget(id, views)
     }
     manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
@@ -79,6 +85,7 @@ class KaboomeWidget : AppWidgetProvider() {
   }
 
   override fun onReceive(context: Context, intent: Intent) {
+    // Templates of an older version, until the widget is next drawn.
     if (intent.action == ACTION_CHECK) {
       val action = intent.getStringExtra(EXTRA_ACTION) ?: return
       val row = intent.getIntExtra(EXTRA_ROW, -1)
@@ -94,6 +101,11 @@ class KaboomeWidget : AppWidgetProvider() {
     const val EXTRA_ACTION = "action"
     const val EXTRA_ROW = "row"
     const val EXTRA_LIST = "list"
+    /** A row's event: the key in `widget-details.json`, and what the row shows. */
+    const val EXTRA_DETAIL = "detail"
+    const val EXTRA_TITLE = "title"
+    const val EXTRA_TIME = "time"
+    const val EXTRA_DAY = "day"
     /** The arrays in `widget.json`: the agenda and the task list. */
     const val LIST_AGENDA = "rows"
     const val LIST_TASKS = "tasks"
@@ -101,6 +113,9 @@ class KaboomeWidget : AppWidgetProvider() {
     const val SPLIT_MIN_DP = 320
 
     fun file(context: Context): File = File(context.dataDir, "widget.json")
+
+    /** The details of the agenda's events, by UID (habits.rs, `WidgetDetail`). */
+    fun details(context: Context): File = File(context.dataDir, "widget-details.json")
 
     fun updated(context: Context): String =
       try { JSONObject(file(context).readText()).optString("updated", "") } catch (_: Exception) { "" }
@@ -137,6 +152,25 @@ class KaboomeWidget : AppWidgetProvider() {
       val tmp = File(context.dataDir, ".widget.json.widget")
       tmp.writeText(data.toString())
       tmp.renameTo(file(context))
+    }
+
+    /**
+     * The app wrote a new `widget.json` (KaboomeService notices): the header
+     * again, and the lists only if their rows changed. Unlike `refresh` this
+     * leaves the layout alone, so a list keeps where it was scrolled to.
+     */
+    fun update(context: Context, rowsChanged: Boolean) {
+      val manager = AppWidgetManager.getInstance(context)
+      val ids = manager.getAppWidgetIds(ComponentName(context, KaboomeWidget::class.java))
+      if (ids.isEmpty()) return
+      val views = RemoteViews(context.packageName, R.layout.widget_kaboome)
+      views.setTextViewText(R.id.widget_day, title(context))
+      views.setTextViewText(R.id.widget_updated, updated(context))
+      manager.partiallyUpdateAppWidget(ids, views)
+      if (rowsChanged) {
+        manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
+        manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_tasks)
+      }
     }
 
     /** Redraws every Kaboome widget from the latest `widget.json`. */

@@ -34,6 +34,15 @@ class KaboomeWidgetService : RemoteViewsService() {
       }
     }
 
+    /** The heading of the day a row is listed under. */
+    private fun dayOf(position: Int): String {
+      for (i in position downTo 0) {
+        val r = rows.getOrNull(i) ?: continue
+        if (r.optString("kind") == "day") return r.optString("text")
+      }
+      return ""
+    }
+
     override fun getViewAt(position: Int): RemoteViews {
       val r = rows.getOrNull(position) ?: return RemoteViews(context.packageName, R.layout.widget_day)
       val kind = r.optString("kind")
@@ -71,6 +80,17 @@ class KaboomeWidgetService : RemoteViewsService() {
           )
         }
         if (kind == "running") setTextViewText(R.id.item_title, r.optString("text"))
+        // The rest of the row shows the event's details. Every row sets it: the
+        // list reuses its views, and an old fill-in would otherwise stay.
+        val tap = Intent()
+        val detail = r.optString("detail")
+        if (detail.isNotEmpty()) {
+          tap.putExtra(KaboomeWidget.EXTRA_DETAIL, detail)
+            .putExtra(KaboomeWidget.EXTRA_TITLE, r.optString("text"))
+            .putExtra(KaboomeWidget.EXTRA_TIME, r.optString("time"))
+            .putExtra(KaboomeWidget.EXTRA_DAY, dayOf(position))
+        }
+        setOnClickFillInIntent(R.id.item_row, tap)
       }
     }
   }

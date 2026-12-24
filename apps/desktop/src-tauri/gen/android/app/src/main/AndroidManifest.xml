@@ -67,7 +67,7 @@
             <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
 
-        <!-- Home screen widget: the agenda of the coming week (KaboomeWidget.kt). -->
+        <!-- Home screen widget: the agenda up to the planning horizon (KaboomeWidget.kt). -->
         <receiver
             android:name=".KaboomeWidget"
             android:label="Kaboome"
@@ -87,6 +87,21 @@
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- Taps on widget rows: check marks, or an event's details (no window of its own). -->
+        <activity
+            android:name=".WidgetTapActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- An event from the widget, as a small window over the home screen. -->
+        <activity
+            android:name=".EventActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar" />
         <service
             android:name=".KaboomeWidgetService"
             android:permission="android.permission.BIND_REMOTEVIEWS"

@@ -7,6 +7,7 @@ use std::time::Duration;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use kaboome_core::checklist::{self, EntryKind, Op, Point, Reminder};
+use kaboome_core::crypto::AwsLc;
 use kaboome_core::model::{Item, OCCURRENCE_SEP, Task, fmt_utc, split_occurrence};
 use kaboome_core::reminders;
 use kaboome_core::schedule::BusySources;
@@ -351,7 +352,7 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
         // What alerted last round, and when a notification was last shown.
         let mut state = Alarms::default();
         let mut shown: Option<Timestamp> = None;
-        let mut widget: Option<String> = None;
+        let mut widget = WidgetFiles::default();
         let mut tick: u32 = 0;
         let mut checked = Timestamp::now();
         loop {
@@ -510,7 +511,8 @@ fn quiet(app: &tauri::AppHandle) {
 }
 
 /// The agenda for the Android home screen widget: the running task with its
-/// checklist, then what is on from today for a week, as rows the widget (Kotlin,
+/// checklist, then what is on from today through the planning horizon (see
+/// `widget_days`), as rows the widget (Kotlin,
 /// `KaboomeWidgetService`) shows as they are. Written to `widget.json` in the
 /// app's data folder; only on phones. Rows with `check` can be checked off in the
 /// widget: it queues the action in `widget-actions.jsonl`, see `apply_widget_actions`.
@@ -541,6 +543,105 @@ struct WidgetRow {
     count: u32,
     target: u32,
     check: Option<WidgetAction>,
+    /// Events: the key of their details in `widget-details.json` (tapping the row
+    /// shows them, `EventActivity`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+/// What the widget's details screen shows of an event, by UID, in
+/// `widget-details.json`: written apart from `widget.json` and only when it
+/// changes, since the widget redraws from `widget.json` and needs none of it.
+/// Only what the screen shows; long notes and guest lists are cut short.
+#[derive(Serialize, PartialEq, Default)]
+struct WidgetDetail {
+    title: String,
+    /// The calendar's name.
+    calendar: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    location: String,
+    /// Plain text or HTML (Google), as the calendar has it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    notes: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    organizer: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    guests: Vec<WidgetGuest>,
+    /// How many guests were left out (`WIDGET_GUESTS`).
+    #[serde(skip_serializing_if = "is_zero")]
+    more: usize,
+    /// The video call (https only).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    meet: String,
+    /// `kaboome://open/<ref>`, to open the event in the app.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    open: String,
+}
+
+#[derive(Serialize, PartialEq)]
+struct WidgetGuest {
+    /// The name, or the address without `mailto:`.
+    name: String,
+    /// iCalendar PARTSTAT (ACCEPTED, DECLINED, TENTATIVE, NEEDS-ACTION) or empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    status: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    optional: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    room: bool,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// At most this many agenda rows (events and focus time).
+const WIDGET_ROWS: usize = 200;
+/// At most this many guests per event, and characters of notes.
+const WIDGET_GUESTS: usize = 40;
+const WIDGET_NOTES: usize = 1500;
+
+/// How many days the widget's agenda reaches: the planning horizon, within reason.
+fn widget_days(v: &Vault) -> i64 {
+    (v.settings().horizon_days as i64).clamp(7, 31)
+}
+
+fn without_mailto(a: &str) -> &str {
+    a.strip_prefix("mailto:").or_else(|| a.strip_prefix("MAILTO:")).unwrap_or(a)
+}
+
+fn widget_detail(v: &Vault, e: &kaboome_core::model::Event, link: &dyn Fn(&str) -> Option<String>) -> WidgetDetail {
+    let guests: Vec<WidgetGuest> = e
+        .attendees
+        .iter()
+        .map(|a| WidgetGuest {
+            name: if a.name.trim().is_empty() {
+                without_mailto(&a.address).to_owned()
+            } else {
+                a.name.trim().to_owned()
+            },
+            status: a.status.to_ascii_uppercase(),
+            optional: a.optional,
+            room: a.resource,
+        })
+        .filter(|g| !g.name.is_empty())
+        .collect();
+    let more = guests.len().saturating_sub(WIDGET_GUESTS);
+    let mut notes: String = e.description.trim().chars().take(WIDGET_NOTES).collect();
+    if notes.len() < e.description.trim().len() {
+        notes.push('…');
+    }
+    WidgetDetail {
+        title: e.summary.clone(),
+        calendar: v.account_label(e.account),
+        location: e.location.trim().to_owned(),
+        notes,
+        organizer: e.organizer.as_deref().map(|o| without_mailto(o).to_owned()).unwrap_or_default(),
+        guests: guests.into_iter().take(WIDGET_GUESTS).collect(),
+        more,
+        meet: e.conference.clone().filter(|c| c.starts_with("https://")).unwrap_or_default(),
+        open: link(&e.uid).unwrap_or_default(),
+    }
 }
 
 /// What checking a row off does (sent back by the widget, with the new state).
@@ -590,14 +691,21 @@ fn day_label(d: jiff::civil::Date, today: jiff::civil::Date) -> String {
     }
 }
 
-fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
+/// The widget's agenda and task list, and the details of the events in it.
+/// `link` gives an item's deep link (it needs the keys).
+fn widget_data(
+    v: &Vault,
+    now: Timestamp,
+    link: &dyn Fn(&str) -> Option<String>,
+) -> Option<(WidgetData, std::collections::BTreeMap<String, WidgetDetail>)> {
     use kaboome_core::model::{BlockStatus, Item, Origin};
     let snap = v.snapshot_shared().ok()?;
     let tz = v.tz().clone();
     let hm = |t: Timestamp| t.to_zoned_datetime(tz.clone()).strftime("%H:%M").to_string();
     let today = now.to_zoned_datetime(tz.clone()).date();
     let from = today.to_zoned_datetime(tz.clone()).ok()?.timestamp();
-    let to = from + SignedDuration::from_hours(24 * 7);
+    let to = from + SignedDuration::from_hours(24 * widget_days(v));
+    let mut details = std::collections::BTreeMap::new();
     let mut rows = Vec::new();
 
     // The task worked on right now, with its checklist.
@@ -645,10 +753,12 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
     for item in snap.values() {
         match item {
             Item::Event(e) => {
+                let mut listed = false;
                 for (s, end) in e.occurrences(&tz, from, to) {
                     if end <= now && !e.all_day {
                         continue;
                     }
+                    listed = true;
                     let time = if e.all_day {
                         (if de() { "ganztägig" } else { "all day" }).to_owned()
                     } else {
@@ -667,9 +777,13 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
                         color: account_color(e.account.as_str()).into(),
                         done: e.is_done_at(s),
                         check,
+                        detail: Some(e.uid.clone()),
                         ..Default::default()
                     };
                     items.push((s, e.all_day, row));
+                }
+                if listed {
+                    details.insert(e.uid.clone(), widget_detail(v, e, link));
                 }
             }
             // Focus time: what to do in it is chosen when it begins.
@@ -689,7 +803,12 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
     }
     items.sort_by(|a, b| (a.0, !a.1, &a.2.text).cmp(&(b.0, !b.1, &b.2.text)));
     let mut current: Option<jiff::civil::Date> = None;
-    for (s, _, row) in items.into_iter().take(80) {
+    if items.len() > WIDGET_ROWS {
+        items.truncate(WIDGET_ROWS);
+        let keep: std::collections::BTreeSet<&str> = items.iter().filter_map(|i| i.2.detail.as_deref()).collect();
+        details.retain(|uid, _| keep.contains(uid.as_str()));
+    }
+    for (s, _, row) in items {
         let day = s.to_zoned_datetime(tz.clone()).date().max(today);
         if current != Some(day) {
             current = Some(day);
@@ -697,7 +816,13 @@ fn widget_data(v: &Vault, now: Timestamp) -> Option<WidgetData> {
         }
         rows.push(row);
     }
-    Some(WidgetData { title: today.strftime("%-d").to_string(), updated: hm(now), rows, tasks: widget_tasks(v, &snap, today) })
+    let data = WidgetData {
+        title: today.strftime("%-d").to_string(),
+        updated: hm(now),
+        rows,
+        tasks: widget_tasks(v, &snap, today),
+    };
+    Some((data, details))
 }
 
 /// The task list for the widget (one-off tasks; habits are checked off in the app).
@@ -755,18 +880,39 @@ fn widget_tasks(
     out
 }
 
-/// Writes the widget's agenda if it changed since the last time.
-pub fn write_widget(app: &tauri::AppHandle, v: &Vault, last: &mut Option<String>) {
+/// What was last written for the widget, to write only what changed.
+#[derive(Default)]
+pub struct WidgetFiles {
+    rows: Option<String>,
+    details: Option<String>,
+}
+
+/// Writes the widget's agenda (`widget.json`) and the details of its events
+/// (`widget-details.json`), each only if it changed since the last time. The
+/// widget picks them up by itself (KaboomeService watches `widget.json`).
+pub fn write_widget(app: &tauri::AppHandle, v: &Vault, last: &mut WidgetFiles) {
+    use kaboome_core::keystore::Keystore;
     use tauri::Manager;
-    let Some(data) = widget_data(v, Timestamp::now()) else { return };
-    let Ok(json) = serde_json::to_string(&data) else { return };
-    if last.as_deref() == Some(json.as_str()) {
-        return;
-    }
+    // The keys for the deep links, if this device has them.
+    let keys = kaboome_google::device::keystore(v).load(&AwsLc).ok().and_then(|k| k.derive(&AwsLc).ok());
+    let link = |uid: &str| keys.as_ref().map(|k| kaboome_core::sync::deep_link(k, &AwsLc, uid));
+    let Some((data, details)) = widget_data(v, Timestamp::now(), &link) else { return };
     let Ok(dir) = app.path().app_data_dir() else { return };
-    let tmp = dir.join(".widget.json.tmp");
-    if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, dir.join("widget.json")).is_ok() {
-        *last = Some(json);
+    let write = |name: &str, json: String, last: &mut Option<String>| {
+        if last.as_deref() == Some(json.as_str()) {
+            return;
+        }
+        let tmp = dir.join(format!(".{name}.tmp"));
+        if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, dir.join(name)).is_ok() {
+            *last = Some(json);
+        }
+    };
+    // The details first: a row never points to details not written yet.
+    if let Ok(json) = serde_json::to_string(&details) {
+        write("widget-details.json", json, &mut last.details);
+    }
+    if let Ok(json) = serde_json::to_string(&data) {
+        write("widget.json", json, &mut last.rows);
     }
 }
 
@@ -1135,13 +1281,87 @@ mod tests {
         errand.summary = "Buy milk".into();
         errand.category = "Errands".into();
         v.save_user_item(&Item::Task(errand), false).unwrap();
-        let w = widget_data(v, now).unwrap();
+        let (w, details) = widget_data(v, now, &|uid| Some(format!("kaboome://open/{uid}"))).unwrap();
         let dentist = w.rows.iter().find(|r| r.text == "Dentist").expect("the event is listed");
         assert_eq!(dentist.kind, "item");
-        assert!(dentist.check.as_ref().is_some_and(|c| c.op == "event" && c.uid == "e"), "own events can be checked off");
+        assert!(
+            dentist.check.as_ref().is_some_and(|c| c.op == "event" && c.uid == "e"),
+            "own events can be checked off"
+        );
         assert!(w.rows.iter().any(|r| r.kind == "day"), "under a day heading");
         let tasks: Vec<_> = w.tasks.iter().map(|r| (r.kind, r.text.as_str())).collect();
         assert!(tasks.contains(&("item", "Buy milk")), "{tasks:?}");
         assert!(tasks.iter().any(|(k, t)| *k == "day" && *t == "Errands"), "grouped by category: {tasks:?}");
+        let d = &details[dentist.detail.as_deref().expect("tapping it shows its details")];
+        assert_eq!((d.title.as_str(), d.open.as_str()), ("Dentist", "kaboome://open/e"));
+    }
+
+    #[test]
+    fn the_widget_reaches_past_a_week_and_brings_the_details_of_its_events() {
+        use kaboome_core::model::Attendee;
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let now = Timestamp::now();
+        let mut meeting = event("m", Origin::Google, now + SignedDuration::from_hours(24 * 12));
+        meeting.summary = "Review".into();
+        meeting.location = "Room 4, Berlin".into();
+        meeting.description = "x".repeat(WIDGET_NOTES + 10);
+        meeting.organizer = Some("mailto:boss@example.org".into());
+        meeting.conference = Some("https://meet.google.com/abc-defg-hij".into());
+        meeting.attendees = vec![
+            Attendee {
+                address: "mailto:ann@example.org".into(),
+                name: "Ann".into(),
+                status: "ACCEPTED".into(),
+                ..Default::default()
+            },
+            Attendee {
+                address: "mailto:bob@example.org".into(),
+                status: "tentative".into(),
+                optional: true,
+                ..Default::default()
+            },
+            Attendee {
+                address: "mailto:room4@example.org".into(),
+                name: "Room 4".into(),
+                resource: true,
+                ..Default::default()
+            },
+        ];
+        v.save_user_item(&Item::Event(meeting), false).unwrap();
+        // Without the keys there is no deep link; the rest stays.
+        let (w, details) = widget_data(v, now, &|_| None).unwrap();
+        let row = w.rows.iter().find(|r| r.text == "Review").expect("twelve days ahead is listed");
+        let d = &details[row.detail.as_deref().unwrap()];
+        assert_eq!(d.location, "Room 4, Berlin");
+        assert_eq!(d.organizer, "boss@example.org");
+        assert_eq!(d.meet, "https://meet.google.com/abc-defg-hij");
+        assert_eq!(d.notes.chars().count(), WIDGET_NOTES + 1, "long notes are cut short");
+        let guests: Vec<_> =
+            d.guests.iter().map(|g| (g.name.as_str(), g.status.as_str(), g.optional, g.room)).collect();
+        assert_eq!(
+            guests,
+            vec![
+                ("Ann", "ACCEPTED", false, false),
+                ("bob@example.org", "TENTATIVE", true, false),
+                ("Room 4", "", false, true)
+            ]
+        );
+        let json = serde_json::to_string(&details).unwrap();
+        assert!(!json.contains("\"open\"") && !json.contains("\"more\""), "empty fields are left out: {json}");
+        // Rows only name their details; the notes are not repeated in widget.json.
+        assert!(!serde_json::to_string(&w).unwrap().contains("xxxx"));
+    }
+
+    #[test]
+    fn a_widget_meeting_link_must_be_https() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let now = Timestamp::now();
+        let mut e = event("e", Origin::Google, now + SignedDuration::from_hours(1));
+        e.conference = Some("javascript:alert(1)".into());
+        v.save_user_item(&Item::Event(e), false).unwrap();
+        let (_, details) = widget_data(v, now, &|_| None).unwrap();
+        assert_eq!(details["e"].meet, "");
     }
 }
