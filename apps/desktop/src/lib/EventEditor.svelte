@@ -177,7 +177,8 @@
       out = { ...e, all_day: false, start: fromLocalInput(start) ?? "", end: fromLocalInput(end) ?? "" };
     }
     out.repeat = currentRule();
-    out.also = google ? [] : normalizeAlso(e.also, out.account);
+    // A group event reaches every member, so it has no further calendars of one of them.
+    out.also = google || inGroup ? [] : normalizeAlso(e.also, out.account);
     // Without guests (or for a series) there is nobody to send an invitation to.
     // In a group, guests are invited encrypted (no native invitation).
     if (!out.attendees?.length || out.repeat || inGroup) out.invite = "private";
@@ -347,7 +348,7 @@
       {/each}
     </div>
 
-    {#if others.length}
+    {#if others.length && !inGroup}
       <span class="lbl" id="ev-also">{t("event.also")}</span>
       <div class="also">
         <div class="inline" role="group" aria-labelledby="ev-also" aria-describedby="ev-also-hint">

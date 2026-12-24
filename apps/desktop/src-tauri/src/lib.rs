@@ -1277,10 +1277,11 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
     }
     let checklist = habits::event_checklist(&e, e.start);
     use kaboome_core::meeting;
-    let conference = e.conference.filter(|s| s.to_ascii_lowercase().starts_with("https://"))
+    let conference = e.conference.clone().filter(|s| s.to_ascii_lowercase().starts_with("https://"))
         .or_else(|| meeting::find(&e.location))
         .or_else(|| meeting::find(&e.description))
         .or_else(|| meeting::find(&e.summary));
+    let (host_other, my_answer) = (e.hosted_by_other(&me), v.rsvp(&e.uid).map_err(err)?);
     let mut meeting = conference.as_deref().map(|link| {
         meeting::details(link, &format!("{}\n{}", e.location, e.description))
     }).unwrap_or_default();
@@ -1318,8 +1319,8 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
             .map(|(a, v)| AlsoDto { account: a.as_str().into(), details: *v == Visibility::Details })
             .collect(),
         invite: e.invite.as_str().to_ascii_lowercase(),
-        host_other: e.hosted_by_other(&me),
-        my_answer: v.rsvp(&e.uid).map_err(err)?,
+        host_other,
+        my_answer,
     })
 }
 

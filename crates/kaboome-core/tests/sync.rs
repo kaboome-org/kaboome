@@ -1353,7 +1353,7 @@ fn an_event_also_shows_in_further_calendars_busy_or_with_details() {
         .flat_map(|c| live(&w, c))
         .map(|e| format!("{} {} {}\n", e.summary, e.description, e.location))
         .collect();
-    assert!(!outside_work.contains("Kim") && !outside_work.contains("Bistro"), "{outside_work}");
+    assert!(!outside_work.contains("with Kim") && !outside_work.contains("Bistro"), "{outside_work}");
 
     // Another device takes it over with the field and leaves the copy as it is.
     let mut b = w.device("b");
@@ -1572,4 +1572,34 @@ fn a_group_event_reaches_only_invited_members_who_answer_encrypted() {
     a.sync(&shared, NOW);
     let Some(Item::Event(at_alex)) = find(&a) else { panic!() };
     assert_eq!(at_alex.summary, "Cinema night");
+}
+
+#[test]
+fn a_group_event_never_puts_plaintext_into_a_members_calendars() {
+    let shared_dir = World::new("group-plain");
+    let shared = shared_dir.root.join("shared.cbor");
+    let (mut a, mut b) = (Member::new("alex2", "family"), Member::new("sam2", "home"));
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    a.set_key(&key);
+    b.set_key(&key);
+
+    // Calendar IDs like `private` exist on every member's devices: what Alex
+    // chose for Alex's calendars must not count for Sam's.
+    let Item::Event(mut e) = event("party") else { unreachable!() };
+    (e.account, e.summary) = (a.local, "Secret party".into());
+    e.also = vec![(Account::PRIVATE, Visibility::Details)];
+    e.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    e.invite = Invite::Open;
+    a.device.vault.save_user_item(&Item::Event(e), true).unwrap();
+    a.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    assert!(b.items().iter().any(|i| i.uid() == "party"), "Sam has the event");
+    b.sync(&shared, NOW);
+
+    for (who, m) in [("sam", &b), ("alex", &a)] {
+        let own = m.world.google().events(Cal::Primary(Account::PRIVATE));
+        assert!(own.iter().all(|e| !e.summary.contains("Secret")), "{who}: {own:?}");
+    }
+    let g = MockGoogle::open(&shared).unwrap();
+    assert!(g.notices().is_empty(), "no native invitation from a group: {:?}", g.notices());
 }

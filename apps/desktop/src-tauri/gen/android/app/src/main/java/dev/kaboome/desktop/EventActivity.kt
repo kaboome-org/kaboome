@@ -193,7 +193,7 @@ class EventActivity : Activity() {
     if (EventLogic.meetingLink(location) != null) return openMeeting(location)
     val q = Uri.encode(location)
     if (!start(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")))) {
-      start(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$q")))
+      start(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.openstreetmap.org/search?query=$q")))
     }
   }
 

@@ -170,8 +170,9 @@ pub struct AccessToken {
 }
 
 /// Opens the browser for consent and returns the refresh token. `extra`: optional
-/// scopes (e.g. `CONTACT_SCOPES`) asked for on top of the required ones; with
-/// `include_granted_scopes` the grant keeps what was granted before.
+/// scopes (e.g. `CONTACT_SCOPES`) asked for on top of the required ones.
+/// Never `include_granted_scopes`: the calendar's token would then also open the
+/// inbox once that was connected (and the other way round).
 pub fn login(
     agent: &ureq::Agent,
     client: &Client,
@@ -204,7 +205,7 @@ pub(crate) fn login_scoped(
     let scopes: Vec<&str> = required.iter().copied().chain(extra.iter().map(String::as_str)).collect();
     let mut url = format!(
         "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={challenge}\
-         &code_challenge_method=S256&state={state}&access_type=offline&prompt=consent&include_granted_scopes=true",
+         &code_challenge_method=S256&state={state}&access_type=offline&prompt=consent",
         client.auth_uri,
         url_encode(&client.client_id),
         url_encode(&redirect),

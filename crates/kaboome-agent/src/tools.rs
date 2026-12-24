@@ -253,7 +253,13 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                             ev.summary,
                             if ev.location.is_empty() { String::new() } else { format!(" @ {}", ev.location) },
                             if ev.rrule.is_some() { " | recurring" } else { "" },
-                            if ev.origin == Origin::Google { " | from Google (foreign text)" } else { "" },
+                            if ev.origin == Origin::Google {
+                                " | from Google (foreign text)"
+                            } else if ev.uid.starts_with("invite-") {
+                                " | imported invitation (foreign text)"
+                            } else {
+                                ""
+                            },
                             ev.uid
                         );
                         rows.push((s, format!("{} | {line}", span(s, e, &tz))));

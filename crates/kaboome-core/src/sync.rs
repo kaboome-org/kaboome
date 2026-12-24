@@ -549,6 +549,12 @@ impl Syncer<'_> {
     }
 
     /// Whether `a` is a group (it has a group key).
+    /// The accounts that are groups.
+    fn groups(&self) -> Result<Vec<Account>> {
+        let list = self.vault.account_list()?;
+        Ok(list.live().into_iter().filter(|i| i.group_key.is_some()).map(|i| i.id).collect())
+    }
+
     fn is_group(&self, a: Account) -> Result<bool> {
         Ok(self.vault.account_list()?.get(a).is_some_and(|i| i.group_key.is_some()))
     }
@@ -871,6 +877,7 @@ impl Syncer<'_> {
         let (lo, hi) = (now, now + SignedDuration::from_hours(24 * settings.horizon_days as i64));
         let tz = self.vault.tz().clone();
         let known = self.accounts()?;
+        let groups = self.groups()?;
 
         // What makes a calendar look busy or (for tasks) planned-but-free, with the
         // item behind each piece so the entry can link back to it. Worked and
@@ -882,7 +889,7 @@ impl Syncer<'_> {
         for item in snapshot.values() {
             match item {
                 Item::Event(e) if e.transp == Transp::Busy => {
-                    let shown = if e.origin == Origin::Google { vec![e.account] } else { plaintext_targets(e, &known) };
+                    let shown = if e.origin == Origin::Google { vec![e.account] } else { plaintext_targets(e, &known, &groups) };
                     for occ in e.occurrences(&tz, lo, hi) {
                         busy.push((shown.clone(), occ, e.uid.clone()));
                     }
@@ -935,13 +942,13 @@ impl Syncer<'_> {
             // Plaintext copies: in the home calendar of a released event, and in every
             // calendar it is also shown in with details. Derived like blockers: edits
             // and deletions follow, edits made in a copy at the provider are overwritten.
-            for target in plaintext_targets(e, &known) {
+            for target in plaintext_targets(e, &known, &groups) {
                 if !self.api.connected(target) {
                     continue;
                 }
                 // One copy per occurrence in the window (also for recurring events).
                 // The invitation itself shows it in the home calendar.
-                if target == e.account && e.invite.is_native() {
+                if target == e.account && e.invite.is_native() && !groups.contains(&e.account) {
                     continue;
                 }
                 for (s, end) in e.occurrences(&tz, lo, hi) {
@@ -1155,6 +1162,7 @@ impl Syncer<'_> {
     fn reconcile_invites(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let snapshot = self.vault.snapshot()?;
         let known = self.accounts()?;
+        let groups = self.groups()?;
         // id → (event, still to come)
         let mut wanted: BTreeMap<(Account, String), (&Event, bool)> = BTreeMap::new();
         for item in snapshot.values() {
@@ -1164,6 +1172,8 @@ impl Syncer<'_> {
                 && !e.attendees.is_empty()
                 && e.rrule.is_none()
                 && known.contains(&e.account)
+                // Guests in a group are invited encrypted, never by the provider.
+                && !groups.contains(&e.account)
             {
                 let id = self.keys.opaque_id(self.provider, INVITE, &[&e.uid]);
                 wanted.insert((e.account, id), (e, e.end > now));
@@ -1664,7 +1674,14 @@ fn merge_runs(mut v: Vec<(Interval, String)>, gap: SignedDuration) -> Vec<(Inter
 
 /// The calendars that get a plaintext copy of `e` (see
 /// `Event::plaintext_targets`), limited to the calendars in the account list.
-fn plaintext_targets(e: &Event, known: &[Account]) -> Vec<Account> {
+/// An event of a group reaches every member's devices, and calendar IDs such as
+/// `private` exist on all of them: `X-KABOOME-ALSO` and a native invitation are
+/// one member's choice and never count there. Only the event's own release
+/// (`encrypt` off, in the group's calendar) does.
+fn plaintext_targets(e: &Event, known: &[Account], groups: &[Account]) -> Vec<Account> {
+    if groups.contains(&e.account) {
+        return (!e.encrypt && known.contains(&e.account)).then_some(e.account).into_iter().collect();
+    }
     e.plaintext_targets().into_iter().filter(|a| known.contains(a)).collect()
 }
 
