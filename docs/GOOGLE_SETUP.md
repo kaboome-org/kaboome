@@ -48,8 +48,16 @@ Kaboome reads your work calendar and creates "Busy" blocks there. Clarify two th
 As long as the app is in **Testing** status, the refresh tokens expire after **7 days**.
 After that you would have to sign in again every week.
 
-1. **Audience** → Publishing status → **Publish app** → confirm.
-2. Verification by Google is not needed for personal use. During sign-in you will then see
+1. **Branding**: Google only lets you publish an external app once it has a home page and a
+   privacy policy. Enter Kaboome's project page (or the German one, if you prefer):
+   - **Application home page**: `https://kaboome-org.github.io/kaboome/`
+     (German: `https://kaboome-org.github.io/kaboome/de/`)
+   - **Application privacy policy link**: `https://kaboome-org.github.io/kaboome/#privacy`
+     (German: `https://kaboome-org.github.io/kaboome/de/#privacy`)
+
+   → **Save**. Without these two links, publishing fails and sign-in keeps the 7-day limit.
+2. **Audience** → Publishing status → **Publish app** → confirm.
+3. Verification by Google is not needed for personal use. During sign-in you will then see
    "Google hasn't verified this app" → **Advanced** → **Go to Kaboome (unsafe)**.
    This is normal for self-registered apps. A limit of 100 users applies.
 
