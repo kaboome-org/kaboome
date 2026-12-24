@@ -657,7 +657,14 @@ impl Syncer<'_> {
                         // Deleted elsewhere: keep the tombstone's etag so the update revives it.
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
                     } else {
+                        let (etag, record) = (current.etag.clone(), current.marker() == Some(RECORD));
                         self.receive(cal, current, report)?;
+                        // A damaged record where this device's item belongs (one it
+                        // made itself, like a block with a derived UID): this device's
+                        // version goes over it instead of trying again and again.
+                        if record && self.row(uid)?.is_none_or(|r| r.etag != etag) {
+                            self.set_row(uid, cal, &id, &etag, None, "")?;
+                        }
                     }
                     continue;
                 }

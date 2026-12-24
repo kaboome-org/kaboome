@@ -450,7 +450,10 @@ fn contexts(t: &Task, tz: &TimeZone, busy: &[Interval], now: Timestamp) -> Vec<C
         return t
             .planned_windows(tz, now - SignedDuration::from_hours(24), now + SignedDuration::from_mins(1))
             .into_iter()
-            .filter(|(_, s, e)| *s <= now && now < *e + SignedDuration::from_hours(12))
+            // Only while the window lasts: once it is over the day leaves the
+            // series (`history`) with its ticks and acknowledgements, and an
+            // alert about it could no longer be answered.
+            .filter(|(_, s, e)| *s <= now && now < *e)
             .filter(|(k, _, _)| t.done_at.binary_search(k).is_err())
             .map(|(k, s, e)| Context {
                 occurrence: Some(k),
@@ -764,6 +767,18 @@ mod tests {
         assert_eq!(pending_at(&t, "2026-12-02T08:00:00"), 1, "due again an hour later");
         let decoded = checklist::Tick::decode(&t.ticks[0].encode()).unwrap();
         assert_eq!(decoded.op, checklist::Op::Ack);
+    }
+
+    #[test]
+    fn a_day_that_is_over_reminds_no_more() {
+        // Over at 21:00, the day leaves the series with its ticks and
+        // acknowledgements (`history`): what it missed must not come back at night.
+        let t = habit("- [0/8] Water ⏰3@10:00\n- [ ] Meditate ⏰18:00");
+        let items = [Item::Task(t)];
+        let at = |s: &str| pending(items.iter(), &tz(), &[], ts(s) - SignedDuration::from_mins(1), ts(s)).len();
+        assert_eq!(at("2026-12-02T20:59:00"), 2);
+        assert_eq!(at("2026-12-02T21:00:00"), 0);
+        assert_eq!(at("2026-12-03T02:00:00"), 0);
     }
 
     fn ack(t: &mut Task, line: usize, at: &str) {

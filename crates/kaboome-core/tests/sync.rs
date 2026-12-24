@@ -1221,9 +1221,10 @@ fn a_damaged_record_is_skipped_and_sent_again_by_a_device_that_has_it() {
     a.add(task("t1"));
     a.sync(&w, NOW);
 
-    // Cut the end off the sealed record, as an older version's oversized record was.
+    // Cut the end off the task's sealed record, as an older version's oversized record was.
     let mut g = w.google();
-    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.marker() == Some("record")).unwrap();
+    let id = a.keys.opaque_id(&AwsLc, "record", &["t1"]);
+    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.id == id).unwrap();
     let etag = rec.etag.clone();
     rec.description.truncate(rec.description.len() - 8);
     rec.private.retain(|k, _| k == "kb");
@@ -1239,6 +1240,33 @@ fn a_damaged_record_is_skipped_and_sent_again_by_a_device_that_has_it() {
     assert!(r.skipped.iter().any(|s| s.contains(&rec.id)) && r.pushed >= 1, "{r:?}");
     let r = b.sync(&w, NOW);
     assert_eq!(b.task("t1").summary, SECRET, "{r:?}");
+    assert!(a.sync(&w, NOW).skipped.is_empty());
+}
+
+#[test]
+fn a_damaged_record_of_an_item_both_devices_make_is_written_over() {
+    let w = World::new("damaged-block");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+
+    // The block planned for t1: its UID is derived, so b plans the same one.
+    let mut g = w.google();
+    let task_id = a.keys.opaque_id(&AwsLc, "record", &["t1"]);
+    let mut rec = g
+        .events(Cal::Data)
+        .into_iter()
+        .find(|e| e.marker() == Some("record") && e.id != task_id)
+        .expect("a block record");
+    let etag = rec.etag.clone();
+    rec.description.truncate(rec.description.len() - 8);
+    rec.private.retain(|k, _| k == "kb");
+    g.update(Cal::Data, &rec, &etag).unwrap();
+
+    // b gets t1, plans its block and writes it over the damaged one.
+    let r = b.sync(&w, NOW);
+    assert!(r.skipped.iter().any(|s| s.contains(&rec.id)) && r.pushed >= 1, "{r:?}");
+    assert!(b.sync(&w, NOW).skipped.is_empty());
     assert!(a.sync(&w, NOW).skipped.is_empty());
 }
 
