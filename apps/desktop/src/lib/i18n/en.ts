@@ -2,6 +2,18 @@
 // `{name}` is filled in by `t()`; `_one` / `_other` pairs are used by `tn()`.
 export const en = {
   // Accounts and generic words
+  "invite.mail": "Optional inbox access reads messages after calendar sync. Only invitation proposals and meeting links are kept.",
+  "invite.user": "Username",
+  "invite.password": "App password",
+  "invite.connect": "Connect",
+  "invite.disconnect": "Disconnect",
+  "invite.title": "Import invitations",
+  "invite.hint": "Sync first to avoid duplicates. Choose an ICS or EML file. Add times for links without a date.",
+  "invite.start": "Start",
+  "invite.end": "End",
+  "invite.stage": "Propose for review",
+  "invite.none": "No new invitation.",
+  "invite.size": "Maximum file size is 2 MB.",
   "account.private": "Personal",
   "common.cancel": "Cancel",
   "common.save": "Save",
@@ -358,7 +370,7 @@ export const en = {
 
   // Review
   "review.title": "Review changes",
-  "review.subtitle": "From the folder, e.g. by an agent. They reach Google only after your approval.",
+  "review.subtitle": "Folder changes and imported invitations sync only after your approval.",
   "review.close": "Close review",
   "review.none": "No pending changes. ✓",
   "review.approveAll": "Approve all valid ({n})",

@@ -1,0 +1,239 @@
+//! Optional device-only inboxes. Only sealed state goes into the local database.
+//! The desktop serializes changes to sources with its sync lock.
+use crate::{
+    device::{Res, keystore},
+    invitations::{self, Draft, MAX_BYTES},
+};
+use kaboome_core::{
+    crypto::{AwsLc, IvSequence, Sealer},
+    keystore::Keystore,
+    vault::Vault,
+};
+mod web;
+use serde::{Deserialize, Serialize};
+use std::{
+    net::{TcpStream, ToSocketAddrs},
+    time::Duration,
+};
+pub use web::authorize;
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Imap,
+    Gmail,
+    Outlook,
+}
+const SOURCES: &[Source] = &[Source::Imap, Source::Gmail, Source::Outlook];
+
+impl Source {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Outlook => "mail.outlook",
+            Self::Gmail => "mail.gmail",
+            Self::Imap => "mail.imap",
+        }
+    }
+}
+#[derive(Serialize, Deserialize, Default)]
+struct Inbox {
+    secret: Zeroizing<String>,
+    host: String,
+    port: u16,
+    user: String,
+    validity: u32,
+    last: u32,
+    #[serde(default)]
+    seen: Vec<String>,
+    drafts: Vec<Draft>,
+    #[serde(skip)]
+    skipped: usize,
+}
+#[derive(Serialize)]
+pub struct Status {
+    pub source: Source,
+    pub drafts: Vec<Draft>,
+}
+
+fn save(v: &Vault, source: Source, inbox: &Inbox) -> Res<()> {
+    let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    let sealer = Sealer { provider: &AwsLc, keys: &keys, ivs: &ivs };
+    let raw = Zeroizing::new(serde_json::to_vec(inbox)?);
+    let sealed = sealer.seal("mail", source.key(), &raw)?;
+    Ok(v.set_meta(source.key(), sealed.as_bytes())?)
+}
+fn load(v: &Vault, source: Source) -> Res<Option<Inbox>> {
+    let Some(bytes) = v.meta(source.key())?.filter(|b| !b.is_empty()) else { return Ok(None) };
+    let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    let sealer = Sealer { provider: &AwsLc, keys: &keys, ivs: &ivs };
+    let raw = sealer.open("mail", source.key(), std::str::from_utf8(&bytes)?)?;
+    Ok(Some(serde_json::from_slice(&raw)?))
+}
+pub fn status(v: &Vault) -> Res<Vec<Status>> {
+    let mut result = Vec::new();
+    for &source in SOURCES {
+        if let Some(inbox) = load(v, source)? {
+            result.push(Status { source, drafts: inbox.drafts });
+        }
+    }
+    Ok(result)
+}
+pub fn forget(v: &Vault, source: Source) -> Res<()> {
+    Ok(v.set_meta(source.key(), b"")?)
+}
+pub fn dismiss(v: &Vault, source: Source, link: &str) -> Res<()> {
+    if let Some(mut inbox) = load(v, source)? {
+        inbox.drafts.retain(|d| d.link != link);
+        save(v, source, &inbox)?;
+    }
+    Ok(())
+}
+
+pub fn connect_imap(v: &Vault, host: String, port: u16, user: String, password: String) -> Res<()> {
+    let inbox = Inbox { host, port, user, secret: Zeroizing::new(password), ..Default::default() };
+    if inbox.user.is_empty() || inbox.secret.is_empty() || port == 0 {
+        return Err("Missing IMAP settings".into());
+    }
+    let mut session = connect(&inbox).map_err(|_| "IMAP TLS connection or login failed")?;
+    session.examine("INBOX").map_err(|_| "Cannot read INBOX")?;
+    let _ = session.logout();
+    save(v, Source::Imap, &inbox)
+}
+
+type Session = imap::Session<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>;
+fn connect(inbox: &Inbox) -> Res<Session> {
+    let name = rustls::pki_types::ServerName::try_from(inbox.host.clone())?;
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let socket = (inbox.host.as_str(), inbox.port)
+        .to_socket_addrs()?
+        .take(4)
+        .find_map(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(8)).ok())
+        .ok_or("Connection failed")?;
+    socket.set_read_timeout(Some(Duration::from_secs(15)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(15)))?;
+    let tls = rustls::ClientConnection::new(config.into(), name)?;
+    let mut client = imap::Client::new(rustls::StreamOwned::new(tls, socket));
+    client.read_greeting()?;
+    client.login(&inbox.user, inbox.secret.as_str()).map_err(|_| "Login failed".into())
+}
+
+impl Inbox {
+    fn receive(&mut self, v: &Vault, raw: &[u8]) -> Res<()> {
+        let result = match invitations::import(v, raw) {
+            Ok(result) => result,
+            // Retry pending revisions and storage failures. A malformed message
+            // must not permanently block later mail.
+            Err(e) if e.is::<kaboome_core::vault::VaultError>() || !v.review()?.is_empty() => return Err(e),
+            Err(_) => {
+                self.skipped += 1;
+                return Ok(());
+            }
+        };
+        for draft in result.links {
+            if !self.drafts.iter().any(|d| d.link == draft.link)
+                && self.drafts.len() < 100
+                && draft.title.len() + draft.link.len() < 8192
+            {
+                self.drafts.push(draft);
+            }
+        }
+        Ok(())
+    }
+    fn imap(&mut self, v: &Vault) -> Res<()> {
+        let mut session = connect(self)?;
+        let folder = session.examine("INBOX")?;
+        let validity = folder.uid_validity.ok_or("Missing UIDVALIDITY")?;
+        if self.validity != validity {
+            self.last = 0;
+            self.validity = validity;
+        }
+        if folder.exists == 0 {
+            return Ok(());
+        }
+        // Bootstrap with the latest 25 messages. Subsequent runs resume by UID,
+        // including after expunges. BODY.PEEK never marks mail as read.
+        let mut ids: Vec<u32> = if self.last == 0 {
+            session
+                .fetch(format!("{}:*", folder.exists.saturating_sub(24).max(1)), "UID")?
+                .iter()
+                .filter_map(|m| m.uid)
+                .collect()
+        } else {
+            session
+                .uid_search(format!("UID {}:*", self.last.saturating_add(1)))?
+                .into_iter()
+                .filter(|&id| id > self.last)
+                .collect()
+        };
+        ids.sort_unstable();
+        for id in ids.into_iter().take(25) {
+            let messages =
+                session.uid_fetch(id.to_string(), format!("(UID RFC822.SIZE BODY.PEEK[]<0.{}>)", MAX_BYTES + 1))?;
+            if let Some(m) = messages.iter().find(|m| m.uid == Some(id))
+                && let Some(raw) = m.body()
+                && raw.len() <= MAX_BYTES
+            {
+                self.receive(v, raw)?;
+            }
+            self.last = id;
+            save(v, Source::Imap, self)?;
+        }
+        let _ = session.logout();
+        Ok(())
+    }
+}
+pub fn poll(v: &Vault) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for &source in SOURCES {
+        let mut run = || -> Res<()> {
+            if let Some(mut inbox) = load(v, source)? {
+                match source {
+                    Source::Imap => inbox.imap(v)?,
+                    Source::Gmail | Source::Outlook => web::poll(v, source, &mut inbox)?,
+                }
+                if inbox.skipped > 0 {
+                    warnings.push(format!("{}: {} unsupported messages", source.key(), inbox.skipped));
+                }
+            }
+            Ok(())
+        };
+        if run().is_err() {
+            warnings.push(format!("{}: check sign-in, invitation format and pending review", source.key()));
+        }
+    }
+    warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inbox_is_sealed_and_drafts_can_be_dismissed() {
+        let dir = std::env::temp_dir().join(Vault::new_uid(&AwsLc).unwrap());
+        let (v, _) = crate::device::create(&dir).unwrap();
+        let mut inbox = Inbox { secret: Zeroizing::new("test-password".into()), ..Default::default() };
+        let raw = b"Subject: Lunch\r\n\r\nhttps://zoom.us/j/123456789";
+        inbox.receive(&v, raw).unwrap();
+        inbox.receive(&v, raw).unwrap();
+        save(&v, Source::Imap, &inbox).unwrap();
+        let stored = String::from_utf8(v.meta("mail.imap").unwrap().unwrap()).unwrap();
+        assert!(!stored.contains("test-password") && !stored.contains("zoom.us"));
+        let state = status(&v).unwrap();
+        assert_eq!(state[0].drafts.len(), 1);
+        dismiss(&v, Source::Imap, &state[0].drafts[0].link).unwrap();
+        assert!(status(&v).unwrap()[0].drafts.is_empty());
+        forget(&v, Source::Imap).unwrap();
+        assert!(status(&v).unwrap().is_empty());
+    }
+}
+
+pub fn store_login(v: &Vault, source: Source, secret: Zeroizing<String>) -> Res<()> {
+    save(v, source, &Inbox { secret, ..Default::default() })
+}

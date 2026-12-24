@@ -14,3 +14,5 @@ jiff = { version = "1.0.3", features = ["serde"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 zeroize = "1.9.1"
+regex = "1"
+url = "2"

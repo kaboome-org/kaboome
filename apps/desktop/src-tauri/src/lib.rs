@@ -1007,6 +1007,8 @@ struct EventDto {
     attendees: Vec<kaboome_core::model::Attendee>,
     #[serde(default)]
     conference: Option<String>,
+    #[serde(skip_deserializing)]
+    meeting: kaboome_core::meeting::Details,
     #[serde(default)]
     link: Option<String>,
     #[serde(default = "yes")]
@@ -1043,6 +1045,20 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
         (e.start, e.end) = (o, o + e.end.duration_since(e.start));
     }
     let checklist = habits::event_checklist(&e, e.start);
+    use kaboome_core::meeting;
+    let conference = e.conference.filter(|s| s.to_ascii_lowercase().starts_with("https://"))
+        .or_else(|| meeting::find(&e.location))
+        .or_else(|| meeting::find(&e.description))
+        .or_else(|| meeting::find(&e.summary));
+    let mut meeting = conference.as_deref().map(|link| {
+        meeting::details(link, &format!("{}\n{}", e.location, e.description))
+    }).unwrap_or_default();
+    meeting.id = meeting.id.or(e.dial_in.id);
+    for phone in e.dial_in.phones {
+        if !meeting.phones.contains(&phone) {
+            meeting.phones.push(phone);
+        }
+    }
     Ok(EventDto {
         occurrence: occurrence.map(|o| o.to_string()),
         uid: e.uid,
@@ -1059,7 +1075,8 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
         origin: if e.origin == Origin::Google { "google".into() } else { "local".into() },
         organizer: e.organizer,
         attendees: e.attendees,
-        conference: e.conference,
+        conference,
+        meeting,
         link: e.link,
         editable: e.editable,
         invited: e.invited,
@@ -1138,6 +1155,9 @@ fn store_event(
         Some(_) => return Err(t!("app.notEvent")),
         None => (Vault::new_uid(&AwsLc).map_err(err)?, None),
     };
+    let conference = old.as_ref().and_then(|e| e.conference.clone());
+    let organizer = old.as_ref().and_then(|e| e.organizer.clone());
+    let dial_in = old.as_ref().map(|e| e.dial_in.clone()).unwrap_or_default();
     // The whole series, edited from one occurrence: the series moves by as
     // much as that occurrence did, its marks (left out, checked) along with it.
     let (start, end, exdates, done, ticks) = match old {
@@ -1175,9 +1195,10 @@ fn store_event(
         rrule,
         transp: if event.busy { Transp::Busy } else { Transp::Free },
         encrypt: event.encrypt,
-        organizer: None,
+        organizer,
         attendees: vec![],
-        conference: None,
+        conference,
+        dial_in,
         link: None,
         editable: true,
         invited: false,
@@ -1563,6 +1584,52 @@ fn span(item: &Item) -> Option<(String, String)> {
     }
 }
 
+use kaboome_google::mail;
+
+#[tauri::command(async)]
+fn mail_status(state: State<AppState>) -> Res<Vec<mail::Status>> {
+    with_vault_wait(&state, |v| mail::status(v).map_err(err))
+}
+
+#[tauri::command]
+async fn mail_remove(state: State<'_, AppState>, source: mail::Source, link: Option<String>) -> Res<()> {
+    on_vault(&state, move |v| match link {
+        Some(url) => mail::dismiss(v, source, &url).map_err(err),
+        None => mail::forget(v, source).map_err(err),
+    }).await
+}
+
+#[tauri::command(async)]
+fn mail_authorize(app: tauri::AppHandle, state: State<AppState>, source: mail::Source) -> Res<()> {
+    let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
+    let open = |url: &str| app.opener().open_url(url, None::<&str>).is_ok();
+    let token = mail::authorize(&v, source, &open).map_err(err)?;
+    let _sync = autosync::exclusive();
+    mail::store_login(&v, source, token).map_err(err)
+}
+
+#[tauri::command(async)]
+fn imap_connect(state: State<AppState>, host: String, port: u16, user: String, password: String) -> Res<()> {
+    let _sync = autosync::exclusive();
+    let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
+    mail::connect_imap(&v, host, port, user, password).map_err(err)
+}
+
+#[tauri::command(async)]
+fn import_invitation(state: State<AppState>, raw: Vec<u8>) -> Res<kaboome_google::invitations::Import> {
+    with_vault_wait(&state, |v| kaboome_google::invitations::import(v, &raw).map_err(err))
+}
+
+#[tauri::command(async)]
+fn schedule_invitation(
+    state: State<AppState>, draft: kaboome_google::invitations::Draft, start: String, end: String,
+) -> Res<bool> {
+    with_vault_wait(&state, |v| {
+        kaboome_google::invitations::schedule(v, draft, start.parse().map_err(err)?, end.parse().map_err(err)?)
+            .map_err(err)
+    })
+}
+
 #[tauri::command(async)]
 fn review(state: State<AppState>) -> Res<Vec<ReviewItem>> {
     with_vault_wait(&state, |v| review_items(v))
@@ -1680,7 +1747,12 @@ struct SyncResult {
 
 /// One sync with Google/Outlook, on the folder the caller holds (see `autosync`).
 fn sync_now(v: &mut Vault) -> Res<SyncResult> {
-    let (r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
+    let (mut r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
+    #[cfg(desktop)]
+    {
+        kaboome_google::invitations::reconcile(v).map_err(err)?;
+        r.skipped.extend(mail::poll(v));
+    }
     // Context calendars every few hours (their errors stay with each of them).
     if let Err(e) = kaboome_google::context::refresh(v, false) {
         eprintln!("context calendars: {e}");
@@ -2070,6 +2142,12 @@ pub fn run() {
             tasks,
             save_task,
             delete_task,
+            mail_status,
+            mail_remove,
+            mail_authorize,
+            imap_connect,
+            import_invitation,
+            schedule_invitation,
             review,
             approve,
             reject,

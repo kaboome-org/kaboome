@@ -285,6 +285,20 @@ impl GoogleCalendar {
                 })
             })
             .collect();
+        let data = &v["conferenceData"];
+        ev.dial_in.id = data["conferenceId"].as_str().map(str::to_owned);
+        for point in data["entryPoints"].as_array().into_iter().flatten() {
+            if point["entryPointType"] == "phone"
+                && let Some(number) = point["uri"].as_str().and_then(|s| s.strip_prefix("tel:"))
+            {
+                let mut line = number.to_owned();
+                if let Some(pin) = point["pin"].as_str().or(point["accessCode"].as_str()) {
+                    line.push_str(&format!(" · {pin}"));
+                }
+                ev.dial_in.phones.push(line);
+            }
+        }
+        ev.ical_uid = v["iCalUID"].as_str().map(str::to_owned);
         ev.conference = v["hangoutLink"].as_str().map(str::to_owned).or_else(|| {
             v["conferenceData"]["entryPoints"]
                 .as_array()?
@@ -570,6 +584,7 @@ mod tests {
         });
         let ev = g.parse_event(&v).unwrap();
         assert_eq!(ev.conference.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
+        assert_eq!(ev.dial_in.phones, ["+49-30-1234"]);
         assert_eq!(ev.link.as_deref(), Some("https://www.google.com/calendar/event?eid=xyz"));
         assert_eq!(ev.attendees.len(), 3);
         assert_eq!(

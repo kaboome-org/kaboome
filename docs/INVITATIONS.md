@@ -1,0 +1,56 @@
+# Meeting invitations
+
+Sync calendars first. On desktop open **Review → Import invitations** and choose
+an ICS or EML file (up to 2 MiB). For a mail containing just a supported join
+link, supply the missing times. The email body stays out of the calendar.
+Check the sender and details before approving. Mail is untrusted and organizer
+addresses are not proof of identity. Approval creates or changes an encrypted
+personal event. Kaboome sends no RSVP.
+
+Calendar sync owns native events, including declines. The importer remembers
+provider iCalendar UIDs locally and also checks time with title or join link.
+If a native entry arrives after approval with the same iCalendar UID, the
+desktop proposes removing the imported copy once. Both remain until approval. Revisions use UID, SEQUENCE and DTSTAMP.
+Rejected versions stay dismissed on this device. Review a pending proposal
+before importing another revision. One VEVENT per calendar part is supported,
+including simple recurrence rules. Use calendar sync for individual exceptions
+and unsupported time zones.
+
+## Optional desktop inboxes
+
+In **Review → Import invitations**, connect an IMAP host, implicit TLS port
+(normally 993), username and app password. No cleartext or STARTTLS fallback.
+The server must support LOGIN over TLS. Use a dedicated account if possible.
+Kaboome examines INBOX read-only after a successful calendar sync. The first
+pass reads up to 25 recent messages, then up to 25 new messages per sync by
+UID. Oversized messages are skipped. Return to this panel to time or dismiss
+link-only suggestions (up to 100), or disconnect. Disconnecting forgets the
+local login and drafts. Revoke the app password separately at the provider.
+
+The local state database stores credentials, cursors and drafts in an authenticated
+encrypted envelope under the device's vault keys. They are never synced or put in
+data/. The current development keystore stores the key on disk. Protect the vault
+with OS permissions and disk encryption. Reconnect after master key rotation.
+
+### Gmail
+
+Enable the Gmail API for the existing Google desktop client and add
+`https://www.googleapis.com/auth/gmail.readonly` to its consent screen.
+Choose **Gmail → Connect** in the invitation panel. This separate consent
+allows reading the entire mailbox. Check organization policies before granting
+access. Calendar sign-in does not request mail permissions. Disconnecting
+removes the local mail grant. Revoke provider access separately if needed.
+
+Web inboxes check the first 100 INBOX message IDs and read up to 25 unseen
+messages per successful desktop sync, starting with the latest 25 on connection.
+Bursts larger than the window may be missed. Import older mail as EML.
+
+### Outlook and Microsoft 365
+
+Add delegated Microsoft Graph **Mail.Read** to the desktop app registration
+described in [Outlook setup](OUTLOOK_SETUP.md). Select **Outlook → Connect**
+in the invitation panel. Only this sign-in requests Mail.Read and offline_access.
+The permission allows reading all messages. Tenant approval may be required.
+The app reads Inbox MIME through Graph and stores rotated refresh tokens
+locally. No local Outlook installation or Windows automation is needed.
+Disconnecting the mailbox leaves the calendar connected.

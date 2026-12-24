@@ -669,6 +669,7 @@ mod tests {
             organizer: None,
             attendees: vec![],
             conference: None,
+            dial_in: Default::default(),
             link: None,
             editable: true,
             invited: false,

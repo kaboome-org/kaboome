@@ -444,6 +444,11 @@ impl Syncer<'_> {
             (Cal::Primary(_), Some(_)) => {}
             (Cal::Primary(account), None) => {
                 let uid = native_uid(account, &ev.id);
+                // Remember even declined invitations so mail cannot resurrect them.
+                if let Some(id) = &ev.ical_uid {
+                    let key = self.keys.opaque_id(self.provider, "invitation", &[id]);
+                    self.vault.set_meta(&format!("native.{key}"), uid.as_bytes())?;
+                }
                 // A declined invitation is gone from Kaboome's point of view.
                 let remote = (!ev.cancelled && !ev.declined)
                     .then(|| (Item::Event(native_event(account, &ev, &uid)), google_clock(&ev)));
@@ -1318,6 +1323,7 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         organizer: ev.organizer.clone(),
         attendees: ev.attendees.clone(),
         conference: ev.conference.clone(),
+        dial_in: ev.dial_in.clone(),
         link: ev.link.clone(),
         editable: ev.editable,
         invited: !ev.organizer_self,

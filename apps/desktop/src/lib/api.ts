@@ -151,6 +151,7 @@ export interface EventDto {
   /** Read-only details from Google. */
   organizer?: string | null;
   attendees?: Attendee[];
+  meeting?: { id: string | null; phones: string[] };
   conference?: string | null;
   link?: string | null;
   editable?: boolean;

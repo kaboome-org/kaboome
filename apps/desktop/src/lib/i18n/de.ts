@@ -2,6 +2,18 @@
 import type { Key } from "./en";
 
 export const de: Partial<Record<Key, string>> = {
+  "invite.mail": "Optionaler Postfachzugriff liest nach dem Kalenderabgleich Nachrichten. Nur Terminvorschläge und Meeting-Links bleiben erhalten.",
+  "invite.user": "Benutzername",
+  "invite.password": "App-Passwort",
+  "invite.connect": "Verbinden",
+  "invite.disconnect": "Trennen",
+  "invite.title": "Einladungen importieren",
+  "invite.hint": "Zuerst synchronisieren, um Duplikate zu vermeiden. ICS- oder EML-Datei wählen. Bei Links ohne Datum die Zeiten ergänzen.",
+  "invite.start": "Beginn",
+  "invite.end": "Ende",
+  "invite.stage": "Zur Prüfung vorlegen",
+  "invite.none": "Keine neue Einladung.",
+  "invite.size": "Maximale Dateigröße 2 MB.",
   "account.private": "Privat",
   "common.cancel": "Abbrechen",
   "common.save": "Speichern",
@@ -344,7 +356,7 @@ export const de: Partial<Record<Key, string>> = {
   "task.plainConfirmText": "Google sieht danach Titel und Notizen dieser Aufgabe. Das lässt sich nicht zurücknehmen.",
 
   "review.title": "Änderungen prüfen",
-  "review.subtitle": "Aus dem Ordner, z. B. von einem Agent. Erst nach deiner Freigabe gehen sie zu Google.",
+  "review.subtitle": "Änderungen aus dem Ordner und aus Einladungen werden erst nach deiner Freigabe synchronisiert.",
   "review.close": "Prüfen schließen",
   "review.none": "Keine offenen Änderungen. ✓",
   "review.approveAll": "Alle gültigen freigeben ({n})",
