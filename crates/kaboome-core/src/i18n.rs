@@ -498,12 +498,20 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Client-Datei: kein Client vom Typ „Desktop-App“",
     ),
     ("oauth.clientUri", "Client file: unexpected auth address", "Client-Datei: unerwartete Auth-Adresse"),
+    // The page in the browser after the sign-in (oauth_page.rs).
+    ("oauth.pageReturnTitle", "Almost done", "Fast fertig"),
     (
         "oauth.pageReturn",
-        "Kaboome: almost done. Please go back to the Kaboome app to finish signing in.",
-        "Kaboome: fast fertig. Bitte zurück zur Kaboome-App wechseln, um die Anmeldung abzuschließen.",
+        "Please go back to the Kaboome app to finish signing in.",
+        "Bitte wechsle zurück zur Kaboome-App, um die Anmeldung abzuschließen.",
     ),
-    ("oauth.pageFailedWith", "Kaboome: sign-in failed: {error}", "Kaboome: Anmeldung fehlgeschlagen: {error}"),
+    ("oauth.pageFailedTitle", "Sign-in failed", "Anmeldung fehlgeschlagen"),
+    (
+        "oauth.pageFailed",
+        "Go back to Kaboome and try signing in again.",
+        "Wechsle zurück zu Kaboome und versuche die Anmeldung erneut.",
+    ),
+    ("oauth.pageDoneTitle", "Signed in", "Angemeldet"),
     ("oauth.loopback", "Loopback port: {error}", "Loopback-Port: {error}"),
     ("oauth.openBrowser", "Please open this address in the browser:", "Bitte diese Adresse im Browser öffnen:"),
     (
@@ -525,8 +533,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("oauth.cancelled", "Sign-in cancelled: {error}", "Anmeldung abgebrochen: {error}"),
     (
         "oauth.pageDone",
-        "Kaboome: signed in. You can close this window.",
-        "Kaboome: Anmeldung abgeschlossen. Du kannst dieses Fenster schließen.",
+        "You can close this window and return to Kaboome.",
+        "Du kannst dieses Fenster schließen und zu Kaboome zurückkehren.",
     ),
     ("device.noGoogle", "no Google configured", "kein Google konfiguriert"),
     ("device.noMock", "no mock configured ({cfg})", "kein Mock konfiguriert ({cfg})"),

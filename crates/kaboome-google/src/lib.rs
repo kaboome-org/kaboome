@@ -7,6 +7,7 @@ pub mod device;
 pub mod http;
 pub mod msoauth;
 pub mod oauth;
+mod oauth_page;
 pub mod outlook;
 
 pub use api::{GoogleCalendar, Session};

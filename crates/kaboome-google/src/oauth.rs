@@ -13,6 +13,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::http::{url_decode, url_encode};
+use crate::oauth_page::Page;
 use kaboome_core::t;
 
 /// Scopes, as narrow as the features allow.
@@ -268,7 +269,7 @@ impl Redirect {
             Err(e) if e.2 => {}
             _ => return self.answer(first),
         }
-        respond(self.stream, &t!("oauth.pageReturn"));
+        respond(self.stream, &Page::Return);
         let deadline = Instant::now() + RETRY_FOR;
         let mut last = first;
         while Instant::now() < deadline {
@@ -284,21 +285,16 @@ impl Redirect {
 
     /// Shows "signed in" or what went wrong in the browser and passes `result` on.
     pub(crate) fn answer<T>(self, result: Result<T, OAuthError>) -> Result<T, OAuthError> {
-        let body = match &result {
-            Ok(_) => t!("oauth.pageDone"),
-            Err(e) => t!("oauth.pageFailedWith", error = e),
-        };
-        respond(self.stream, &body);
+        match &result {
+            Ok(_) => respond(self.stream, &Page::Done),
+            Err(e) => respond(self.stream, &Page::Failed(&e.to_string())),
+        }
         result
     }
 }
 
-fn respond(mut stream: TcpStream, body: &str) {
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
+fn respond(mut stream: TcpStream, page: &Page) {
+    let _ = stream.write_all(crate::oauth_page::response(page).as_bytes());
 }
 
 /// Waits (max. 5 minutes) for the redirect to the loopback port.
@@ -344,6 +340,6 @@ fn handle_redirect(stream: TcpStream, state: &str) -> Option<Result<Redirect, OA
         }
         _ => return None,
     };
-    respond(stream, &t!("oauth.pageFailedWith", error = &failed));
+    respond(stream, &Page::Failed(&failed.to_string()));
     Some(Err(failed))
 }
