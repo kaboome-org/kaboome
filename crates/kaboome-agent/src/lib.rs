@@ -4,6 +4,7 @@
 //! Proposals land in `data/` as pending changes; only the user approves them.
 
 pub mod chats;
+pub mod launch;
 pub mod ollama;
 pub mod tools;
 
@@ -13,6 +14,7 @@ use jiff::Timestamp;
 use kaboome_core::vault::Vault;
 use serde::Serialize;
 
+pub use launch::OllamaState;
 pub use ollama::{DEFAULT_MODEL, DEFAULT_URL, Message, Ollama};
 
 const MAX_TOOL_ROUNDS: usize = 12;

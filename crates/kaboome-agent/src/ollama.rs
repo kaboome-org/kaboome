@@ -1,7 +1,15 @@
 //! Minimal Ollama client (`/api/chat` with tools). Only loopback addresses are
 //! accepted, so the agent cannot send calendar contents anywhere else.
+//!
+//! The address is `OLLAMA_HOST` when it points to this computer (the same
+//! variable `ollama serve` listens on), else 127.0.0.1:11434. When nothing
+//! listens there, the other loopback address (IPv4/IPv6) is tried.
 
+use std::io::ErrorKind;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+use kaboome_core::t;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,27 +47,116 @@ pub struct FunctionCall {
     pub arguments: Value,
 }
 
+/// Where Ollama answers: `OLLAMA_HOST` when it names this computer, else the
+/// default. `ollama serve` reads the same variable, so a changed port is
+/// followed; an address on another machine is ignored (local only).
+pub fn local_url() -> String {
+    url_from_host(std::env::var("OLLAMA_HOST").ok().as_deref())
+}
+
+/// `OLLAMA_HOST` forms: `host`, `host:port`, `:port`, `http://host:port`,
+/// `[::1]:port`. The listen-everywhere addresses `0.0.0.0` and `::` are reached
+/// through loopback.
+fn url_from_host(value: Option<&str>) -> String {
+    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else { return DEFAULT_URL.into() };
+    if v.starts_with("https://") {
+        return DEFAULT_URL.into();
+    }
+    let v = v.strip_prefix("http://").unwrap_or(v);
+    let v = v.split('/').next().unwrap_or_default();
+    let (host, port) = if let Some(rest) = v.strip_prefix('[') {
+        let Some((h, after)) = rest.split_once(']') else { return DEFAULT_URL.into() };
+        (h, after.strip_prefix(':').unwrap_or_default())
+    } else if v.matches(':').count() > 1 {
+        (v, "") // bare IPv6 address without port
+    } else {
+        v.split_once(':').unwrap_or((v, ""))
+    };
+    let port = if port.is_empty() { 11434 } else { port.parse::<u16>().unwrap_or(0) };
+    let host = match host {
+        "" | "0.0.0.0" | "127.0.0.1" => "127.0.0.1",
+        "::" | "::1" => "[::1]",
+        h if h.eq_ignore_ascii_case("localhost") => "localhost",
+        _ => return DEFAULT_URL.into(),
+    };
+    if port == 0 {
+        return DEFAULT_URL.into();
+    }
+    format!("http://{host}:{port}")
+}
+
+/// The other loopback spellings of `base`, tried when it refuses: Ollama may
+/// listen on IPv4 or IPv6 only, and "localhost" may resolve to either.
+fn alternatives(base: &str) -> Vec<String> {
+    let Some(port) = base.rsplit_once(':').map(|(_, p)| p) else { return vec![base.into()] };
+    let mut out = vec![base.to_owned()];
+    for host in ["127.0.0.1", "[::1]"] {
+        let url = format!("http://{host}:{port}");
+        if !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
+}
+
 pub struct Ollama {
-    base: String,
+    /// Addresses to try, in order; `current` is the one that answered last.
+    bases: Vec<String>,
+    current: AtomicUsize,
     agent: ureq::Agent,
 }
 
+/// Errors that mean nothing is listening there (as opposed to Ollama answering
+/// badly, or a slow model).
+fn unreachable(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => true,
+        ureq::Error::Timeout(t) => matches!(t, ureq::Timeout::Resolve | ureq::Timeout::Connect),
+        ureq::Error::Io(io) => matches!(
+            io.kind(),
+            ErrorKind::ConnectionRefused
+                | ErrorKind::AddrNotAvailable
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkUnreachable
+        ),
+        _ => false,
+    }
+}
+
 impl Ollama {
+    /// The local Ollama, at `OLLAMA_HOST` if set (see [`local_url`]).
+    pub fn local() -> Self {
+        Self::new(&local_url()).expect("local_url is always loopback")
+    }
+
     pub fn new(base: &str) -> Result<Self, String> {
-        let host = base
-            .strip_prefix("http://")
-            .and_then(|rest| rest.split(['/', ':']).next())
-            .ok_or("Ollama address must start with http://")?;
+        let rest = base.strip_prefix("http://").ok_or("Ollama address must start with http://")?;
+        let host = match rest.strip_prefix("[::1]") {
+            Some(after) if after.is_empty() || after.starts_with([':', '/']) => "[::1]",
+            _ => rest.split(['/', ':']).next().unwrap_or_default(),
+        };
         if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
             return Err(format!("Ollama is only allowed locally, not {host}"));
         }
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // Loopback answers at once; a missing server should not keep the UI waiting.
+            .timeout_connect(Some(Duration::from_secs(3)))
             // Local models can take a while for long answers.
             .timeout_global(Some(Duration::from_secs(600)))
             .build()
             .into();
-        Ok(Ollama { base: base.trim_end_matches('/').to_owned(), agent })
+        Ok(Ollama { bases: alternatives(base.trim_end_matches('/')), current: AtomicUsize::new(0), agent })
+    }
+
+    /// The address in use (the last one that answered).
+    pub fn url(&self) -> &str {
+        &self.bases[self.current.load(Ordering::Relaxed)]
+    }
+
+    /// Whether Ollama answers at all (`/api/version`).
+    pub fn running(&self) -> bool {
+        self.get("/api/version").is_ok()
     }
 
     /// Installed models that can call tools.
@@ -91,19 +188,42 @@ impl Ollama {
     }
 
     fn get(&self, path: &str) -> Result<Value, String> {
-        let resp = self.agent.get(format!("{}{path}", self.base)).call();
-        Self::json(resp)
+        self.call(|base| self.agent.get(format!("{base}{path}")).call())
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let resp = self.agent.post(format!("{}{path}", self.base)).send_json(body);
-        Self::json(resp)
+        self.call(|base| self.agent.post(format!("{base}{path}")).send_json(body))
+    }
+
+    /// Sends to the address that answered last; if nothing listens there, to the
+    /// other loopback addresses. Only a refused connection moves on, so a
+    /// request is never sent twice to a running Ollama.
+    fn call(
+        &self,
+        send: impl Fn(&str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<Value, String> {
+        let first = self.current.load(Ordering::Relaxed);
+        let mut last = None;
+        for i in (0..self.bases.len()).map(|k| (first + k) % self.bases.len()) {
+            match send(&self.bases[i]) {
+                Err(e) if unreachable(&e) => last = Some(e),
+                resp => {
+                    self.current.store(i, Ordering::Relaxed);
+                    return Self::json(resp);
+                }
+            }
+        }
+        let error = last.map(|e| e.to_string()).unwrap_or_default();
+        Err(t!("agent.ollamaUnreachable", address = self.bases[first], error = error))
     }
 
     fn json(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, String> {
-        let mut resp = resp.map_err(|e| format!("Ollama not reachable ({e}). Is `ollama serve` running?"))?;
+        let mut resp = resp.map_err(|e| format!("Ollama: {e}"))?;
         let status = resp.status().as_u16();
         let v: Value = resp.body_mut().read_json().map_err(|e| format!("Ollama: {e}"))?;
+        if status == 404 && v["error"].as_str().is_some_and(|e| e.contains("not found")) {
+            return Err(t!("agent.modelMissing", error = v["error"].as_str().unwrap_or_default()));
+        }
         if status != 200 {
             return Err(format!("Ollama {status}: {}", v["error"].as_str().unwrap_or("unknown error")));
         }
@@ -122,5 +242,69 @@ mod tests {
         assert!(Ollama::new("http://example.com:11434").is_err());
         assert!(Ollama::new("http://127.0.0.1.evil.example:11434").is_err());
         assert!(Ollama::new("https://127.0.0.1:11434").is_err());
+        assert!(Ollama::new("http://[::1]:11434").is_ok());
+        assert!(Ollama::new("http://[::1].evil.example:11434").is_err());
+    }
+
+    #[test]
+    fn ollama_host_is_followed_on_this_computer_only() {
+        assert_eq!(url_from_host(None), DEFAULT_URL);
+        assert_eq!(url_from_host(Some("")), DEFAULT_URL);
+        assert_eq!(url_from_host(Some("0.0.0.0")), "http://127.0.0.1:11434");
+        assert_eq!(url_from_host(Some("0.0.0.0:11500")), "http://127.0.0.1:11500");
+        assert_eq!(url_from_host(Some(":11500")), "http://127.0.0.1:11500");
+        assert_eq!(url_from_host(Some("http://localhost:8080/")), "http://localhost:8080");
+        assert_eq!(url_from_host(Some("[::]:11434")), "http://[::1]:11434");
+        assert_eq!(url_from_host(Some("::1")), "http://[::1]:11434");
+        assert_eq!(url_from_host(Some("LOCALHOST")), "http://localhost:11434");
+        // Elsewhere, or unreadable: the default, never another machine.
+        assert_eq!(url_from_host(Some("192.168.1.20:11434")), DEFAULT_URL);
+        assert_eq!(url_from_host(Some("https://127.0.0.1:11434")), DEFAULT_URL);
+        assert_eq!(url_from_host(Some("127.0.0.1:99999")), DEFAULT_URL);
+        for host in ["", "0.0.0.0:1", "[::]:2", "localhost:3"] {
+            assert!(Ollama::new(&url_from_host(Some(host))).is_ok(), "{host}");
+        }
+    }
+
+    #[test]
+    fn both_loopback_addresses_are_tried() {
+        assert_eq!(alternatives("http://127.0.0.1:11434"), ["http://127.0.0.1:11434", "http://[::1]:11434"]);
+        assert_eq!(alternatives("http://[::1]:11434"), ["http://[::1]:11434", "http://127.0.0.1:11434"]);
+        assert_eq!(alternatives("http://localhost:9"), ["http://localhost:9", "http://127.0.0.1:9", "http://[::1]:9"]);
+    }
+
+    #[test]
+    fn nothing_listening_is_reported_as_not_running() {
+        // A port nobody listens on: bind, note the port, close.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let o = Ollama::new(&format!("http://127.0.0.1:{port}")).unwrap();
+        assert!(!o.running());
+        let e = o.tool_models().unwrap_err();
+        assert!(e.contains(&format!("127.0.0.1:{port}")), "{e}");
+    }
+
+    #[test]
+    fn falls_back_to_the_address_that_answers() {
+        use std::io::{Read, Write};
+        let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else { return }; // no IPv6 here
+        let port = listener.local_addr().unwrap().port();
+        // Only if IPv4 is free on that port, so the first try is refused.
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0; 1024];
+            let _ = s.read(&mut buf);
+            let body = r#"{"version":"0.0.0"}"#;
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let o = Ollama::new(&format!("http://127.0.0.1:{port}")).unwrap();
+        assert!(o.running());
+        assert_eq!(o.url(), format!("http://[::1]:{port}"));
     }
 }

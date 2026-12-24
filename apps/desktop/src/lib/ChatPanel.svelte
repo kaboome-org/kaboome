@@ -3,7 +3,7 @@
   import { en, type Key } from "./i18n/en";
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api, type AgentMessage, type AgentStep, type ChatSummary } from "./api";
+  import { api, type AgentMessage, type AgentStep, type ChatSummary, type OllamaState } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
 
   let {
@@ -92,6 +92,41 @@
   let error = $state("");
   let models = $state<string[]>([]);
   let model = $state("");
+  /** Unknown until the first check; then the help card shows what is missing. */
+  let ollama = $state<OllamaState | null>(null);
+  let checking = $state(false);
+  let starting = $state(false);
+  let startFailed = $state(false);
+  const help = $derived(ollama === null ? null : ollama !== "running" ? ollama : models.length === 0 ? "noModels" : null);
+
+  /** Asks whether Ollama answers and which models it has. */
+  async function check() {
+    checking = true;
+    try {
+      const r = await api.agentModels();
+      models = r.models;
+      model = r.current;
+      ollama = r.ollama;
+      if (help) error = ""; // the card says it better than the raw error
+    } catch (e) {
+      error = String(e);
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function startOllama() {
+    starting = true;
+    startFailed = false;
+    try {
+      startFailed = (await api.agentStartOllama()) !== "running";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      starting = false;
+    }
+    await check();
+  }
   let scroller: HTMLDivElement;
   let field: HTMLTextAreaElement;
 
@@ -105,13 +140,7 @@
 
   onMount(() => {
     field.focus();
-    api
-      .agentModels()
-      .then((r) => {
-        models = r.models;
-        model = r.current;
-      })
-      .catch((e) => (error = String(e)));
+    void check();
     if (plan) void send(t("chat.planPrompt"));
     const un = listen<AgentStep>("agent-step", (e) => {
       feed = [...feed, { kind: "step", step: e.payload }];
@@ -144,6 +173,7 @@
       if (turn.proposals > 0) onProposals(turn.proposals);
     } catch (e) {
       error = String(e);
+      void check();
     } finally {
       busy = false;
       scrollDown();
@@ -257,6 +287,29 @@
       {/if}
     {/each}
     {#if busy}<div class="thinking" role="status" aria-label={t("chat.thinking")}><span></span><span></span><span></span></div>{/if}
+    {#if help}
+      <div class="setup" role="status">
+        {#if help === "missing"}
+          <strong>{t("chat.ollama.missingTitle")}</strong>
+          <p>{t("chat.ollama.missingBody")}</p>
+          <button class="btn primary" onclick={() => api.openUrl("https://ollama.com/download")}>{t("chat.ollama.download")}</button>
+          <p>{t("chat.ollama.afterInstall")}</p>
+        {:else if help === "stopped"}
+          <strong>{t("chat.ollama.stoppedTitle")}</strong>
+          <p>{t("chat.ollama.stoppedBody")}</p>
+          <button class="btn primary" onclick={startOllama} disabled={starting}>
+            {starting ? t("chat.ollama.starting") : t("chat.ollama.start")}
+          </button>
+          {#if startFailed}<p>{t("chat.ollama.startFailed")}</p>{/if}
+        {:else}
+          <strong>{t("chat.ollama.noModelsTitle")}</strong>
+          <p>{t("chat.ollama.noModelsBody")}</p>
+        {/if}
+        <button class="btn" onclick={check} disabled={checking || starting}>
+          {checking ? t("chat.ollama.checking") : t("chat.ollama.retry")}
+        </button>
+      </div>
+    {/if}
     {#if error}<div class="error" role="alert">{error}</div>{/if}
   </div>
 
@@ -484,6 +537,21 @@
     40% {
       opacity: 1;
     }
+  }
+  .setup {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    font-size: 13px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .setup p {
+    margin: 0;
+    color: var(--text-soft);
   }
   .error {
     background: var(--danger-soft);

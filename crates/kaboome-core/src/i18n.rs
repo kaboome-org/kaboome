@@ -632,6 +632,17 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("app.entryNotFound", "Entry not found", "Eintrag nicht gefunden"),
     ("app.desktopOnly", "Only available on the desktop", "Nur auf dem Desktop verfügbar"),
     ("app.noVsCode", "VS Code not found", "VS Code nicht gefunden"),
+    // Assistant
+    (
+        "agent.ollamaUnreachable",
+        "Ollama is not running on this computer ({address}: {error}). Start the Ollama app, or install it from https://ollama.com/download, then try again.",
+        "Ollama läuft nicht auf diesem Computer ({address}: {error}). Starte die Ollama-App oder installiere sie von https://ollama.com/download und versuche es dann erneut.",
+    ),
+    (
+        "agent.modelMissing",
+        "The selected model is not installed in Ollama ({error}). Choose another model above, or download it in the Ollama app.",
+        "Das gewählte Modell ist in Ollama nicht installiert ({error}). Wähle oben ein anderes Modell oder lade es in der Ollama-App herunter.",
+    ),
 ];
 
 #[cfg(test)]

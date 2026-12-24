@@ -1753,6 +1753,8 @@ fn has_editor() -> bool {
 struct AgentModels {
     models: Vec<String>,
     current: String,
+    /// running, stopped or missing: the chat shows the matching help.
+    ollama: kaboome_agent::OllamaState,
 }
 
 fn current_model(v: &Vault) -> String {
@@ -1766,11 +1768,34 @@ fn current_model(v: &Vault) -> String {
 #[tauri::command]
 async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
     let current = with_vault(&state, |v| Ok(current_model(v)))?;
-    let models =
-        tauri::async_runtime::spawn_blocking(|| kaboome_agent::Ollama::new(kaboome_agent::DEFAULT_URL)?.tool_models())
-            .await
-            .map_err(err)??;
-    Ok(AgentModels { models, current })
+    let (models, ollama) = tauri::async_runtime::spawn_blocking(|| {
+        let o = kaboome_agent::Ollama::local();
+        match kaboome_agent::launch::state(&o) {
+            kaboome_agent::OllamaState::Running => o.tool_models().map(|m| (m, kaboome_agent::OllamaState::Running)),
+            other => Ok((vec![], other)),
+        }
+    })
+    .await
+    .map_err(err)??;
+    Ok(AgentModels { models, current, ollama })
+}
+
+/// Starts the installed Ollama (the app on Windows and macOS, else `ollama
+/// serve`) and waits until it answers. Desktop only.
+#[cfg(desktop)]
+#[tauri::command]
+async fn agent_start_ollama() -> Res<kaboome_agent::OllamaState> {
+    tauri::async_runtime::spawn_blocking(|| {
+        kaboome_agent::launch::start(&kaboome_agent::Ollama::local(), std::time::Duration::from_secs(20))
+    })
+    .await
+    .map_err(err)
+}
+
+#[cfg(not(desktop))]
+#[tauri::command]
+fn agent_start_ollama() -> Res<kaboome_agent::OllamaState> {
+    Err(t!("app.desktopOnly"))
 }
 
 #[tauri::command(async)]
@@ -1799,7 +1824,7 @@ async fn agent_chat(
     let model = with_vault(&state, |v| Ok(current_model(v)))?;
     let shared = Arc::clone(&state.vault);
     let turn = tauri::async_runtime::spawn_blocking(move || {
-        let ollama = kaboome_agent::Ollama::new(kaboome_agent::DEFAULT_URL)?;
+        let ollama = kaboome_agent::Ollama::local();
         kaboome_agent::run_turn(&ollama, &model, &shared, &history, &text, &|step| {
             let _ = app.emit("agent-step", step);
         })
@@ -2051,6 +2076,7 @@ pub fn run() {
             remove_context_calendar,
             autosync::sync_if_due,
             agent_models,
+            agent_start_ollama,
             agent_set_model,
             agent_chat,
             open_in_editor,

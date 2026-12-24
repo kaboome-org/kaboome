@@ -291,6 +291,9 @@ export interface Chat {
   messages: AgentMessage[];
 }
 
+/** Whether the local Ollama answers, is installed but stopped, or is missing. */
+export type OllamaState = "running" | "stopped" | "missing";
+
 export const api = {
   status: () => invoke<Status>("status"),
   calendar: (from: Date, to: Date) =>
@@ -314,7 +317,9 @@ export const api = {
   removeContextCalendar: (id: string) => invoke<void>("remove_context_calendar", { id }),
   /** The app came to the front: sync now if one is due. */
   syncIfDue: () => invoke<void>("sync_if_due"),
-  agentModels: () => invoke<{ models: string[]; current: string }>("agent_models"),
+  agentModels: () => invoke<{ models: string[]; current: string; ollama: OllamaState }>("agent_models"),
+  /** Starts the installed Ollama and waits until it answers. */
+  agentStartOllama: () => invoke<OllamaState>("agent_start_ollama"),
   agentSetModel: (model: string) => invoke<void>("agent_set_model", { model }),
   agentChat: (history: AgentMessage[], text: string, chatId: string | null) =>
     invoke<AgentTurn>("agent_chat", { history, text, chatId }),

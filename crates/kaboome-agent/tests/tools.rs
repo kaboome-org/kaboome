@@ -138,7 +138,7 @@ fn live_ollama_turn() {
     let (_d, mut v) = vault("live");
     meeting(&mut v);
     let vault = Mutex::new(Some(v));
-    let ollama = kaboome_agent::Ollama::new(kaboome_agent::DEFAULT_URL).unwrap();
+    let ollama = kaboome_agent::Ollama::local();
     let model = std::env::var("KABOOME_MODEL").unwrap_or_else(|_| kaboome_agent::DEFAULT_MODEL.into());
     let turn = kaboome_agent::run_turn(
         &ollama,
@@ -360,7 +360,7 @@ fn live_checklist_turn() {
         .unwrap();
     approve_all(&mut v);
     let vault = Mutex::new(Some(v));
-    let ollama = kaboome_agent::Ollama::new(kaboome_agent::DEFAULT_URL).unwrap();
+    let ollama = kaboome_agent::Ollama::local();
     let model = std::env::var("KABOOME_MODEL").unwrap_or_else(|_| kaboome_agent::DEFAULT_MODEL.into());
     let turn = kaboome_agent::run_turn(
         &ollama,
