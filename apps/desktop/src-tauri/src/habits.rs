@@ -944,6 +944,9 @@ mod tests {
             invited: false,
             done: vec![],
             ticks: vec![],
+            also: vec![],
+            invite: kaboome_core::model::Invite::Private,
+            host: None,
         }
     }
 

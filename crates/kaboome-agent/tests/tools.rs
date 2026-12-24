@@ -60,6 +60,9 @@ fn meeting(v: &mut Vault) {
         invited: false,
         ticks: vec![],
         done: vec![],
+        also: vec![],
+        invite: kaboome_core::model::Invite::Private,
+        host: None,
     });
     v.put_synced(&e, "0").unwrap();
 }
@@ -408,6 +411,9 @@ fn invitations_are_declined_in_bulk_only_as_proposals() {
             invited,
             ticks: vec![],
             done: vec![],
+            also: vec![],
+            invite: kaboome_core::model::Invite::Private,
+            host: None,
         })
     };
     for e in [

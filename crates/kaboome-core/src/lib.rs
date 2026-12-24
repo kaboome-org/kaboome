@@ -17,6 +17,7 @@ pub mod merge;
 pub mod meeting;
 mod migrate;
 pub mod model;
+pub mod people;
 pub mod recur;
 pub mod reminders;
 pub mod schedule;

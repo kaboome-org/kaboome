@@ -17,7 +17,7 @@ CalDAV/vdir-compatible folder.
 | Backend | None. Each app (desktop, Android) syncs with the providers itself |
 | Confidentiality | Towards Google. Events/tasks created locally are **fully** encrypted by default (title, location, description). Plaintext only when explicitly requested per item |
 | What Google sees | Only merged "Busy" blockers in all connected calendars, plus native events. The records are stored encrypted at a dummy date in the calendar "Kaboome" |
-| Attendees | Locally created events have no attendees for now. Invitations remain a Google matter |
+| Attendees | Own events can carry a guest list (`ATTENDEE` with `CN`, `ROLE`, `PARTSTAT`), stored encrypted with the event. Suggestions come from the people in the user's calendars, their groups and, opt-in per account, the provider's address book (Google People API `contacts.readonly` + `contacts.other.readonly`, Microsoft Graph `People.Read`, asked for by incremental consent only when turned on). Address books are cached in `state.db` only, never synced or written to a calendar. **Invitations**, chosen per event (`X-KABOOME-INVITE`): `PRIVATE` (default, nobody notified), `OPEN` (a native event with the guests in the home calendar; the provider sends the invitations; provider and guests see title, time and guest list), `OPEN-DETAILS` (plus location and notes) or `NEUTRAL` (titled "Kaboome" with only the link back into the app; guests get the time blocked). Choosing a mode that shows more than before needs a confirmation naming what provider and guests see. Answers (`responseStatus`) are read back into `PARTSTAT`; Kaboome never writes because of an answer. Changes go out as updates, deleting or switching back to private cancels with notifications; once over, the invitation is left alone. Recurring events cannot be sent as invitations yet. Invitations from others remain a provider matter |
 | Free/busy | Configurable per item (`TRANSP`). Task blocks start as *free* and become *busy* once deadline pressure gets too high. Only busy is visible at Google |
 | Accounts | Exactly one mandatory account `private` (sync medium holding the data calendar), plus any number of others with a stable ID (`work`, `acme` …). Each calendar receives the busy times of all the others only as blockers, never in plaintext. The account list (ID, name, provider, tombstones) is synced between devices as one encrypted record `accounts` in the data calendar and merged entry by entry (higher HLC wins); removed IDs are never reused. Removing an account signs it out, cleans up blockers/mirrors and moves its own items to `private` |
 | Calendars | Kaboome calendars (`private`, `work` …) are logical. Each device stores which provider calendar backs them (default: the Google primary calendar, selectable). Two Kaboome calendars may use the same login, just not the same calendar |
@@ -156,6 +156,20 @@ in a single data calendar, at fake dates.
       - `kaboome://open/<ref>`: for calendar apps that make custom schemes clickable.
     Plus only the marker `extendedProperties.private.kb`.
   - **Released plaintext events**: only on explicit request, in the chosen account.
+  - **Invitations** (own events with `X-KABOOME-INVITE` other than `PRIVATE`): one native event per Kaboome
+    event in its home calendar, ID `HMAC(K_id, "invite" ‖ uid)`, marker `kb=invite`, with the guests as
+    attendees. The only writes that notify anyone (Google `sendUpdates=all`; Graph notifies by itself). Its
+    fingerprint covers what Kaboome decides (title, time, guests), not the answers, so an answer never causes
+    a write. The home calendar gets no "Blocked" for it.
+  - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
+    each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
+    choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar
+    (`X-KABOOME-ACCOUNT`, the folder) stays the owner and keeps its own choice (`X-KABOOME-ENCRYPT`). Copies
+    are derived like blockers (`kb` = `plain`, ID `HMAC(K_id, "plain" ‖ uid ‖ start ‖ calendar)`): rebuilt on
+    every sync, so edits and deletions follow, edits made in a copy at the provider are overwritten, and they
+    go when the event is over or the calendar is removed (removing it also takes it out of `X-KABOOME-ALSO`).
+    A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
+    copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.
@@ -249,14 +263,17 @@ The view is prepared semantically, not as a text diff:
   `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`; repeated),
   `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
   `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
+  `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
+  private choice wins if both survive),
   `X-KABOOME-STATUS` (block: `RUNNING` or `WORKED`, absent = planned),
   `X-KABOOME-DONE` (own event or recurring task: checked-off occurrences as a UTC list, e.g. `20261102T060000Z,20261103T060000Z`),
   `X-KABOOME-TICKS` (task: the checklist log, see "Checklists and habits")
 
 ### Safeguards on approval
 Whatever was changed in the folder is treated as untrusted input.
-1. **Encryption**: If an item sets `X-KABOOME-ENCRYPT:FALSE`, it is marked red in the review
-   and needs an additional confirmation. Plaintext at Google cannot be undone.
+1. **Encryption**: If an item sets `X-KABOOME-ENCRYPT:FALSE`, or `DETAILS` for a calendar in `X-KABOOME-ALSO`
+   that had no plaintext from it before, it is marked red in the review and needs an additional confirmation.
+   Plaintext at Google cannot be undone.
 2. **Validation**: Invalid or unparsable items cannot be approved.
 3. **Native events**: Changes are always pushed with `sendUpdates=none`.
    Removing one (in the app, or via a deleted file after approval) deletes on the next sync
@@ -327,7 +344,7 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
    - Field-by-field 3-way merge against the base. If both sides changed the same field, the higher HLC wins.
    - Retry.
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
-   - `X-KABOOME-DONE` and `X-KABOOME-TICKS` are sets, not fields: what one side added stays, what one side
+   - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED` and `X-KABOOME-ALSO` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that cannot be opened as it stands at the provider (cut off, changed by hand) does not stop the
      sync: it is reported with its calendar, ID and length. A device that has the item sends its version
@@ -452,6 +469,16 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   other. Both sides then show a check code to compare.
 - **Busy times**: each member's busy blockers in the shared calendar carry a member tag; the others import
   them as read-only free events, so shared chores can be planned around them.
+- **Member records**: each member's devices keep one record in the group calendar (`kb=member`, sealed with
+  the group key, ID `HMAC(K_id_group, "member" ‖ member tag)`) with the address they use the group calendar
+  with, so the others can pick them as guests (people picker, "Kaboome" badge).
+- **Inviting some members** (encrypted invitation): an event in the group calendar whose guests are members
+  carries the guests' member tags (`ATTENDEE;X-KABOOME-TAG=…`) and its host (`X-KABOOME-HOST`, the member tag of
+  whoever created it). Members who are not invited skip the record and see only the host's busy time (their
+  blockers). Only the host's devices change the event; a guest's edit is not sent (the app offers answers
+  only) and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
+  ID `HMAC(K_id_group, "rsvp" ‖ uid ‖ member tag)`); the host's devices put the answer into `PARTSTAT` and send
+  the event again. The provider sees only the encrypted records and "Blocked".
 - **Taking a task on**: committing a group task to a day records who did (`X-KABOOME-BY`); only that member
   reserves focus time for it, the others see it as taken.
 - **Leaving**: turning off the sharing at Google is enough: the data source the key could decrypt is gone.

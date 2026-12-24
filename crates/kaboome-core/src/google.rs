@@ -82,6 +82,11 @@ pub struct RemoteEvent {
     /// The signed-in user is a guest and has declined. Treated like a deletion.
     #[serde(default)]
     pub declined: bool,
+    /// Kaboome's own event that invites its `attendees`: they are written to the
+    /// provider and notified of creation, changes and cancellation. Every other
+    /// write goes out without notifications and without attendees.
+    #[serde(default)]
+    pub invite: bool,
     /// `extendedProperties.private`.
     pub private: BTreeMap<String, String>,
     pub updated: Timestamp,
@@ -113,6 +118,7 @@ impl RemoteEvent {
             editable: true,
             organizer_self: true,
             declined: false,
+            invite: false,
             private: BTreeMap::new(),
             updated: Timestamp::UNIX_EPOCH,
         }
@@ -208,6 +214,15 @@ pub trait CalendarApi {
     fn decline(&mut self, _cal: Cal, _id: &str, _if_match: &str) -> Result<(), ApiError> {
         Err(ApiError::Other(t!("api.declineUnsupported")))
     }
+    /// Deletes an own event that invites guests and tells them it was cancelled.
+    fn cancel(&mut self, cal: Cal, id: &str, if_match: &str) -> Result<(), ApiError> {
+        self.delete(cal, id, if_match)
+    }
+    /// The account's address book (Google contacts, Microsoft people). Only
+    /// called when the user turned it on; needs the optional scopes.
+    fn contacts(&mut self, _account: Account) -> Result<Vec<crate::people::Contact>, ApiError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Several providers behind one `CalendarApi`: each account has its own (Google
@@ -261,6 +276,12 @@ impl CalendarApi for Router {
     fn decline(&mut self, cal: Cal, id: &str, if_match: &str) -> Result<(), ApiError> {
         self.api(cal)?.decline(cal, id, if_match)
     }
+    fn contacts(&mut self, account: Account) -> Result<Vec<crate::people::Contact>, ApiError> {
+        self.api(Cal::Primary(account))?.contacts(account)
+    }
+    fn cancel(&mut self, cal: Cal, id: &str, if_match: &str) -> Result<(), ApiError> {
+        self.api(cal)?.cancel(cal, id, if_match)
+    }
 }
 
 /// Where Google cuts an event's description.
@@ -280,6 +301,9 @@ pub struct MockGoogle {
 struct MockState {
     seq: u64,
     calendars: BTreeMap<String, BTreeMap<String, (u64, RemoteEvent)>>,
+    /// What guests were told: `invite:<id>`, `update:<id>`, `cancel:<id>`.
+    #[serde(default)]
+    notices: Vec<String>,
 }
 
 impl MockGoogle {
@@ -295,6 +319,20 @@ impl MockGoogle {
     /// Everything currently stored, as Google would see it.
     pub fn events(&self, cal: Cal) -> Vec<RemoteEvent> {
         self.state.calendars.get(&cal.key()).map(|c| c.values().map(|(_, e)| e.clone()).collect()).unwrap_or_default()
+    }
+
+    /// What the guests of Kaboome's invitations were told, in order. For tests.
+    pub fn notices(&self) -> Vec<String> {
+        self.state.notices.clone()
+    }
+
+    /// A guest answers an invitation (sets their `status`). For tests.
+    pub fn answer(&mut self, cal: Cal, id: &str, guest: &str, status: &str) -> Result<(), ApiError> {
+        let mut ev = self.current(cal, id).cloned().ok_or(ApiError::NotFound)?;
+        for a in ev.attendees.iter_mut().filter(|a| a.address.trim_start_matches("mailto:") == guest) {
+            a.status = status.to_owned();
+        }
+        self.store(cal, ev).map(drop)
     }
 
     /// Removes an event without a trace (no tombstone), as providers do when a
@@ -376,6 +414,9 @@ impl CalendarApi for MockGoogle {
         if self.current(cal, &ev.id).is_some() {
             return Err(ApiError::Conflict);
         }
+        if ev.invite {
+            self.state.notices.push(format!("invite:{}", ev.id));
+        }
         self.store(cal, RemoteEvent { cancelled: false, ..ev.clone() })
     }
 
@@ -383,6 +424,10 @@ impl CalendarApi for MockGoogle {
         let cur = self.current(cal, &ev.id).ok_or(ApiError::NotFound)?;
         if cur.etag != if_match {
             return Err(ApiError::PreconditionFailed);
+        }
+        if ev.invite {
+            let kind = if cur.cancelled { "invite" } else { "update" };
+            self.state.notices.push(format!("{kind}:{}", ev.id));
         }
         self.store(cal, RemoteEvent { cancelled: false, ..ev.clone() })
     }
@@ -397,6 +442,12 @@ impl CalendarApi for MockGoogle {
         }
         let tomb = RemoteEvent { cancelled: true, ..cur.clone() };
         self.store(cal, tomb).map(|_| ())
+    }
+
+    fn cancel(&mut self, cal: Cal, id: &str, if_match: &str) -> Result<(), ApiError> {
+        self.delete(cal, id, if_match)?;
+        self.state.notices.push(format!("cancel:{id}"));
+        self.save()
     }
 
     fn decline(&mut self, cal: Cal, id: &str, if_match: &str) -> Result<(), ApiError> {

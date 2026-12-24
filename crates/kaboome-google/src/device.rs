@@ -297,14 +297,106 @@ pub fn login_client(v: &Vault, account: Account) -> Res<LoginClient> {
     })
 }
 
-/// The consent page in the browser; returns the refresh token. Needs no folder,
-/// so the app can keep it unlocked meanwhile.
-pub fn browser_login(c: &LoginClient, hint: Option<&str>, open: &dyn Fn(&str) -> bool) -> Res<Zeroizing<String>> {
+/// The consent page in the browser; returns the refresh token and which of the
+/// optional scopes in `extra` were granted. Needs no folder, so the app can keep
+/// it unlocked meanwhile.
+pub fn browser_login(
+    c: &LoginClient,
+    hint: Option<&str>,
+    extra: &[String],
+    open: &dyn Fn(&str) -> bool,
+) -> Res<crate::oauth::Grant> {
     let agent = crate::http::agent();
     Ok(match c {
-        LoginClient::Google(c) => crate::oauth::login(&agent, c, &AwsLc, hint, open)?,
-        LoginClient::Outlook(c) => crate::msoauth::login(&crate::http::agent_microsoft(), c, &AwsLc, hint, open)?,
+        LoginClient::Google(c) => crate::oauth::login(&agent, c, &AwsLc, hint, extra, open)?,
+        LoginClient::Outlook(c) => {
+            crate::msoauth::login(&crate::http::agent_microsoft(), c, &AwsLc, hint, extra, open)?
+        }
     })
+}
+
+/// The optional scopes that let Kaboome suggest people from the provider's
+/// address book (see `people`): Google contacts, Microsoft people.
+pub fn contact_scopes(p: Provider) -> Vec<String> {
+    match p {
+        Provider::Google => crate::oauth::CONTACT_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+        Provider::Outlook => vec![crate::msoauth::PEOPLE_SCOPE.to_owned()],
+    }
+}
+
+/// The optional scopes granted to this device's login of `account`. A new
+/// sign-in asks for them again, so they survive it.
+pub fn login_extras(v: &Vault, account: Account) -> Res<Vec<String>> {
+    Ok(meta_str(v, &key("extra", account))?.unwrap_or_default().split_whitespace().map(str::to_owned).collect())
+}
+
+/// Whether the user turned on suggestions from this account's address book
+/// (and the provider granted it).
+pub fn contacts_enabled(v: &Vault, account: Account) -> Res<bool> {
+    let have = login_extras(v, account)?;
+    Ok(token_path(v, account).exists() && contact_scopes(provider(v, account)?).iter().all(|s| have.contains(s)))
+}
+
+/// What to ask for when turning address book suggestions on: what the login has
+/// plus the contact scopes.
+pub fn extras_with_contacts(v: &Vault, account: Account) -> Res<Vec<String>> {
+    let mut extra = login_extras(v, account)?;
+    for s in contact_scopes(provider(v, account)?) {
+        if !extra.contains(&s) {
+            extra.push(s);
+        }
+    }
+    Ok(extra)
+}
+
+/// Turns address book suggestions off: forgets the cached entries and stops
+/// fetching. The provider keeps the permission until the user removes it in the
+/// account's security settings (docs/GOOGLE_SETUP.md, OUTLOOK_SETUP.md).
+pub fn disable_contacts(v: &mut Vault, account: Account) -> Res<()> {
+    let scopes = contact_scopes(provider(v, account)?);
+    let rest: Vec<String> = login_extras(v, account)?.into_iter().filter(|s| !scopes.contains(s)).collect();
+    v.set_meta(&key("extra", account), rest.join(" ").as_bytes())?;
+    v.save_contacts(account, &[])?;
+    Ok(())
+}
+
+/// How often the address books are fetched again.
+const CONTACTS_EVERY: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
+
+/// Fetches the address books of the accounts that have it turned on, if the last
+/// time is long enough ago (`force`: now). Returns what failed, per account.
+pub fn refresh_contacts(v: &mut Vault, now: Timestamp, force: bool) -> Res<Vec<String>> {
+    if v.meta("google")?.is_some_and(|c| c.starts_with(b"mock:")) {
+        return Ok(Vec::new());
+    }
+    let last = meta_str(v, "contacts.fetched")?.and_then(|t| t.parse::<Timestamp>().ok());
+    if !force && last.is_some_and(|t| now.duration_since(t) < CONTACTS_EVERY) {
+        return Ok(Vec::new());
+    }
+    let mut problems = Vec::new();
+    for account in v.accounts()?.into_iter().map(|i| i.id) {
+        if !contacts_enabled(v, account)? {
+            continue;
+        }
+        let Some(mut api) = account_api(v, account)? else { continue };
+        match api.contacts(account) {
+            Ok(list) => v.save_contacts(account, &list)?,
+            Err(e) => problems.push(t!("device.contactsFailed", account = v.account_label(account), error = e)),
+        }
+    }
+    v.set_meta("contacts.fetched", now.to_string().as_bytes())?;
+    Ok(problems)
+}
+
+/// The e-mail addresses of this device's logins: the user, never a suggestion.
+pub fn own_addresses(v: &Vault) -> Res<Vec<String>> {
+    let mut out = Vec::new();
+    for account in v.accounts()?.into_iter().map(|i| i.id) {
+        if let Some(e) = email(v, account)?.and_then(|e| kaboome_core::people::normalize_email(&e)) {
+            out.push(e);
+        }
+    }
+    Ok(out)
 }
 
 /// After the browser login: checks the account, stores the login and, for the
@@ -313,7 +405,8 @@ pub fn browser_login(c: &LoginClient, hint: Option<&str>, open: &dyn Fn(&str) ->
 /// Two Kaboome calendars may use the same login (e.g. two calendars of one
 /// account); they are still separate calendars. If another one already uses this
 /// login's default calendar, this one starts without a calendar and the user picks one.
-pub fn finish_login(v: &Vault, client: LoginClient, account: Account, token: Zeroizing<String>) -> Res<String> {
+pub fn finish_login(v: &Vault, client: LoginClient, account: Account, grant: crate::oauth::Grant) -> Res<String> {
+    let crate::oauth::Grant { token, extra } = grant;
     let path = token_path(v, account);
     let (email, data) = match client {
         LoginClient::Google(c) => {
@@ -355,6 +448,7 @@ pub fn finish_login(v: &Vault, client: LoginClient, account: Account, token: Zer
         write_secret(&path, &token)?;
     }
     v.set_meta(&key("email", account), email.as_bytes())?;
+    v.set_meta(&key("extra", account), extra.join(" ").as_bytes())?;
     let _ = std::fs::remove_file(crate::oauth::expired_marker(&path));
     if previous.as_deref() != Some(email.as_str()) {
         set_binding(v, account, "primary", "")?;
@@ -444,6 +538,8 @@ pub fn logout(v: &mut Vault, account: Account) -> Res<Option<String>> {
     }
     let _ = std::fs::remove_file(outlook_state_path(v, account));
     let _ = std::fs::remove_file(crate::oauth::expired_marker(&token_path(v, account)));
+    // The address book belongs to the login.
+    v.save_contacts(account, &[])?;
     Ok(warning)
 }
 
@@ -479,9 +575,10 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Option<String>> {
         forget(v, account, false, true)?;
         None
     };
-    for what in ["email", "calendar", "calendar_name"] {
+    for what in ["email", "calendar", "calendar_name", "extra"] {
         v.set_meta(&key(what, account), b"")?;
     }
+    v.save_contacts(account, &[])?;
     v.remove_account(account)?;
     Ok(warning)
 }
@@ -593,6 +690,12 @@ pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
     };
     Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.push(now, &mut report)?;
     report.skipped.extend(clean_up_removed(v)?);
+    // Address books for suggestions (opt-in), about once a day. A failure here
+    // never fails the sync.
+    match refresh_contacts(v, now, false) {
+        Ok(problems) => report.skipped.extend(problems),
+        Err(e) => report.skipped.push(e.to_string()),
+    }
     Ok((report, plan))
 }
 

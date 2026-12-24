@@ -88,14 +88,33 @@ impl Change {
         }
     }
 
-    /// Approving this would put plaintext at Google that is not there yet.
+    /// Approving this would put plaintext at Google that is not there yet: into
+    /// a calendar that did not get any from this item before.
     pub fn exposes_plaintext(&self) -> bool {
         match self {
             Change::Added(i) => i.wants_plaintext(),
-            Change::Modified { before, after } => after.wants_plaintext() && !before.wants_plaintext(),
+            Change::Modified { before, after } => {
+                // An invitation that shows more than before (neutral → open …).
+                let more = match (before, after) {
+                    (Item::Event(b), Item::Event(a)) => a.invite.revealed() > b.invite.revealed(),
+                    _ => false,
+                };
+                let before = before.plaintext_targets();
+                more || after.plaintext_targets().iter().any(|a| !before.contains(a))
+            }
             _ => false,
         }
     }
+}
+
+/// A member of a group as their member record says (see `sync.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Member {
+    /// Their member tag (see `group::member_tag`).
+    pub tag: String,
+    /// The address they use the group calendar with.
+    pub email: String,
+    pub name: String,
 }
 
 /// See `Vault::db_version`.
@@ -293,6 +312,65 @@ impl Vault {
     /// Forgets everything known about the Google side (e.g. when switching from the
     /// mock to real Google). The next sync starts from scratch; local items stay.
     /// The next sync lists every calendar in full (merging as usual); nothing else is forgotten.
+    /// Replaces the cached address book of `account` (see `people`).
+    pub fn save_contacts(&mut self, account: Account, contacts: &[crate::people::Contact]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM contacts WHERE account = ?1", params![account.as_str()])?;
+        for c in contacts {
+            tx.execute(
+                "INSERT OR REPLACE INTO contacts (account, email, name) VALUES (?1, ?2, ?3)",
+                params![account.as_str(), c.email, c.name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The members of group `g` known from their member records (not this person).
+    pub fn members(&self, g: Account) -> Result<Vec<Member>> {
+        let mut stmt = self.db.prepare("SELECT tag, email, name FROM members WHERE account = ?1 ORDER BY email")?;
+        let rows =
+            stmt.query_map(params![g.as_str()], |r| Ok(Member { tag: r.get(0)?, email: r.get(1)?, name: r.get(2)? }))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn set_member(&self, g: Account, event_id: &str, m: &Member) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO members (account, tag, event_id, email, name) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(account, tag) DO UPDATE SET event_id = excluded.event_id, email = excluded.email,
+                 name = excluded.name",
+            params![g.as_str(), m.tag, event_id, m.email, m.name],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn remove_member(&self, g: Account, event_id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM members WHERE account = ?1 AND event_id = ?2", params![g.as_str(), event_id])?;
+        Ok(())
+    }
+
+    /// This person's answer to a group event someone else hosts (`ACCEPTED`,
+    /// `DECLINED`, `TENTATIVE`); sent as an RSVP record on the next sync.
+    pub fn set_rsvp(&self, uid: &str, status: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO rsvp (uid, status) VALUES (?1, ?2) ON CONFLICT(uid) DO UPDATE SET status = excluded.status",
+            params![uid, status],
+        )?;
+        Ok(())
+    }
+
+    pub fn rsvp(&self, uid: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.db.query_row("SELECT status FROM rsvp WHERE uid = ?1", params![uid], |r| r.get(0)).optional()?)
+    }
+
+    /// Every cached address book entry, of all accounts.
+    pub fn contacts(&self) -> Result<Vec<crate::people::Contact>> {
+        let mut stmt = self.db.prepare("SELECT email, name FROM contacts ORDER BY email")?;
+        let rows = stmt.query_map([], |r| Ok(crate::people::Contact { email: r.get(0)?, name: r.get(1)? }))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn reset_sync_tokens(&self) -> Result<()> {
         self.db.execute("DELETE FROM sync_tokens", [])?;
         Ok(())
@@ -500,6 +578,7 @@ impl Vault {
                 self.remove_synced(&uid)?;
                 self.db.execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
             }
+            self.db.execute("DELETE FROM members WHERE account = ?1", params![id.as_str()])?;
             return self.tombstone_account(id);
         }
         let moved: Vec<(Item, Item)> = snapshot
@@ -507,7 +586,13 @@ impl Vault {
             .filter_map(|i| {
                 let mut n = i.clone();
                 match &mut n {
-                    Item::Event(e) if e.account == id => e.account = Account::PRIVATE,
+                    Item::Event(e) if e.account == id => {
+                        e.account = Account::PRIVATE;
+                        e.also.retain(|(a, _)| *a != id);
+                        e.normalize_also();
+                    }
+                    // The removed calendar no longer gets copies.
+                    Item::Event(e) if e.also.iter().any(|(a, _)| *a == id) => e.also.retain(|(a, _)| *a != id),
                     Item::Task(t) if t.account == id => t.account = Account::PRIVATE,
                     Item::Block(b) if b.account == id => b.account = Account::PRIVATE,
                     _ => return None,
@@ -1152,7 +1237,18 @@ fn open_db(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS owned (
              calendar TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, fingerprint TEXT NOT NULL,
              PRIMARY KEY (calendar, event_id));
-         CREATE TABLE IF NOT EXISTS sync_tokens (calendar TEXT PRIMARY KEY, token TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS sync_tokens (calendar TEXT PRIMARY KEY, token TEXT NOT NULL);
+         -- Address books of the providers (opt-in per account), for suggestions only.
+         -- Never synced, never written to a calendar.
+         CREATE TABLE IF NOT EXISTS contacts (
+             account TEXT NOT NULL, email TEXT NOT NULL, name TEXT NOT NULL,
+             PRIMARY KEY (account, email));
+         -- Members of the user's groups, from their member records (see sync.rs).
+         CREATE TABLE IF NOT EXISTS members (
+             account TEXT NOT NULL, tag TEXT NOT NULL, event_id TEXT NOT NULL,
+             email TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (account, tag));
+         -- This person's answers to group events others host.
+         CREATE TABLE IF NOT EXISTS rsvp (uid TEXT PRIMARY KEY, status TEXT NOT NULL);",
     )?;
     restrict_permissions(path)?;
     Ok(db)
@@ -1411,6 +1507,9 @@ mod tests {
             invited: false,
             ticks: vec![],
             done: vec![],
+            also: vec![],
+            invite: crate::model::Invite::Private,
+            host: None,
         });
         v.propose(&ev).unwrap();
         v.approve(&["e1".into()], false).unwrap();

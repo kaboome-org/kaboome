@@ -19,6 +19,8 @@ export interface AccountInfo {
   expired: boolean;
   /** A group: a calendar shared with others; its tasks are synced through it. */
   group: boolean;
+  /** People from this account's address book are suggested when inviting (opt-in). */
+  contacts: boolean;
 }
 
 export interface Status {
@@ -161,6 +163,36 @@ export interface EventDto {
   occurrence?: string | null;
   /** The checklist in the notes, for this occurrence (read-only field). */
   checklist?: Checklist;
+  /** Kaboome's own events: further calendars it also shows in. Calendars not
+   *  listed show it as busy anyway. */
+  also?: AlsoDto[];
+  /** How guests are invited (own events): nobody notified, a native invitation
+   *  with title (and details), or a neutral one titled "Kaboome". */
+  invite?: InviteMode;
+  /** A group event someone else hosts: read-only, answered instead. */
+  host_other?: boolean;
+  /** This person's answer to such an event. */
+  my_answer?: string | null;
+}
+
+export type InviteMode = "private" | "open" | "open-details" | "neutral";
+
+/** One further calendar of an event: busy only, or with details (a plaintext copy there). */
+export interface AlsoDto {
+  account: AccountName;
+  details: boolean;
+}
+
+/** A guest suggestion (see kaboome-core `people`). */
+export interface Person {
+  /** Lower case, without mailto:. */
+  email: string;
+  name: string;
+  source: "calendar" | "group" | "contacts" | "typed";
+  /** Shares a group with the user: an encrypted invitation is possible. */
+  kaboome: boolean;
+  /** The user's groups (account ids) this person is a member of. */
+  groups?: string[];
 }
 
 export interface Attendee {
@@ -392,6 +424,15 @@ export const api = {
   setupJoin: (code: string) => invoke<void>("setup_join", { code }),
   recoveryCode: () => invoke<string>("recovery_code"),
   login: (account: AccountName) => invoke<string>("login", { account }),
+  /** Suggest people from this account's address book: signs in again asking for that
+   *  permission too. Resolves to whether the provider granted it. */
+  enableContacts: (account: AccountName) => invoke<boolean>("enable_contacts", { account }),
+  disableContacts: (account: AccountName) => invoke<void>("disable_contacts", { account }),
+  /** Guest suggestions for a name or address, best first. */
+  people: (query: string) => invoke<Person[]>("people", { query }),
+  /** Answers a group event someone else hosts; sent encrypted with the next sync. */
+  answerEvent: (uid: string, status: "ACCEPTED" | "TENTATIVE" | "DECLINED") =>
+    change(() => invoke<void>("answer_event", { uid, status })),
   logout: (account: AccountName) => invoke<string | null>("logout", { account }),
   calendars: (account: AccountName) => invoke<CalendarChoice[]>("calendars", { account }),
   setCalendar: (account: AccountName, choice: CalendarChoice) => invoke<void>("set_calendar", { account, choice }),

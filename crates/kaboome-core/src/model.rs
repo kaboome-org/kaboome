@@ -133,6 +133,86 @@ pub enum Transp {
     Free,
 }
 
+/// How an event shows in one of the user's other calendars (`Event::also`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Visibility {
+    /// Only as busy time (a merged "Blocked" entry): what every other calendar
+    /// gets anyway; listing it makes the choice explicit.
+    Busy,
+    /// A plaintext copy with title, location and notes. The provider of that
+    /// calendar reads them, so this is only set after an explicit confirmation.
+    Details,
+}
+
+impl Visibility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Visibility::Busy => "BUSY",
+            Visibility::Details => "DETAILS",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Visibility> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "BUSY" => Some(Visibility::Busy),
+            "DETAILS" => Some(Visibility::Details),
+            _ => None,
+        }
+    }
+}
+
+/// How the guests of an own event are invited (iCalendar X-KABOOME-INVITE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Invite {
+    /// Nobody is notified; the guest list stays in the encrypted record.
+    #[default]
+    Private,
+    /// A native event with the guests in the home calendar: the provider sends the
+    /// invitations. Provider and guests see title, time and the guest list.
+    Open,
+    /// Like `Open`, plus location and notes.
+    OpenDetails,
+    /// A native event titled "Kaboome" with only a link back into the app: guests
+    /// get the time blocked, provider and guests see the time and the guest list.
+    Neutral,
+}
+
+impl Invite {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Invite::Private => "PRIVATE",
+            Invite::Open => "OPEN",
+            Invite::OpenDetails => "OPEN-DETAILS",
+            Invite::Neutral => "NEUTRAL",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Invite> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "PRIVATE" => Some(Invite::Private),
+            "OPEN" => Some(Invite::Open),
+            "OPEN-DETAILS" => Some(Invite::OpenDetails),
+            "NEUTRAL" => Some(Invite::Neutral),
+            _ => None,
+        }
+    }
+
+    /// How much the invitation shows the provider and the guests (more is higher).
+    pub fn revealed(self) -> u8 {
+        match self {
+            Invite::Private => 0,
+            Invite::Neutral => 1,
+            Invite::Open => 2,
+            Invite::OpenDetails => 3,
+        }
+    }
+
+    /// Whether the provider sends invitations (a native event with guests).
+    pub fn is_native(self) -> bool {
+        self != Invite::Private
+    }
+}
+
 /// Where an event lives: created in Kaboome, or a native Google event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -178,6 +258,20 @@ pub struct Event {
     /// per occurrence (see `checklist`). iCalendar X-KABOOME-TICKS. Always empty
     /// for native events.
     pub ticks: Vec<Tick>,
+    /// Kaboome's own events: further calendars of the user it also shows in, and
+    /// how (iCalendar X-KABOOME-ALSO, `<account>=BUSY|DETAILS`, comma-separated).
+    /// The home calendar (`account`) stays the owner; copies are derived by the
+    /// sync like blockers. Calendars not listed show it as busy, as always.
+    /// Sorted by account, one entry each, never the home calendar.
+    pub also: Vec<(Account, Visibility)>,
+    /// Kaboome's own events with guests: how they are invited. Anything but
+    /// `Private` needs guests and no repetition, and puts a native event with
+    /// the guests into the home calendar.
+    pub invite: Invite,
+    /// An event shared in a group with some of its members (`attendees` with
+    /// member tags): the member tag of whoever organizes it (X-KABOOME-HOST).
+    /// Only the host's devices change it; guests answer with an RSVP record.
+    pub host: Option<String>,
 }
 
 /// Someone (or a room) invited to an event, as iCalendar ATTENDEE with parameters.
@@ -192,6 +286,10 @@ pub struct Attendee {
     pub resource: bool,
     /// ROLE=OPT-PARTICIPANT
     pub optional: bool,
+    /// A member of the group the event is shared in: their member tag
+    /// (parameter X-KABOOME-TAG, see `group::member_tag`). Empty otherwise.
+    #[serde(default)]
+    pub tag: String,
 }
 
 impl Attendee {
@@ -209,6 +307,9 @@ impl Attendee {
         if self.optional {
             p = p.with_param("ROLE", "OPT-PARTICIPANT");
         }
+        if !self.tag.is_empty() {
+            p = p.with_param("X-KABOOME-TAG", &self.tag);
+        }
         p
     }
 
@@ -221,11 +322,54 @@ impl Attendee {
                 .param("CUTYPE")
                 .is_some_and(|c| c.eq_ignore_ascii_case("RESOURCE") || c.eq_ignore_ascii_case("ROOM")),
             optional: p.param("ROLE").is_some_and(|r| r.eq_ignore_ascii_case("OPT-PARTICIPANT")),
+            tag: p.param("X-KABOOME-TAG").unwrap_or_default().to_owned(),
         }
     }
 }
 
 impl Event {
+    /// A group event organized by someone else (`host` is not `me`): changed only
+    /// by the host's devices; this person answers instead.
+    pub fn hosted_by_other(&self, me: &str) -> bool {
+        self.host.as_deref().is_some_and(|h| h != me)
+    }
+
+    /// A group event this person (`me`) is a guest of or hosts. Group events
+    /// without a host are the whole group's.
+    pub fn concerns(&self, me: &str) -> bool {
+        match &self.host {
+            None => true,
+            Some(h) => h == me || self.attendees.iter().any(|a| a.tag == me),
+        }
+    }
+
+    /// How the event shows in `account`: its own calendar is not asked here.
+    pub fn visibility_in(&self, account: Account) -> Option<Visibility> {
+        self.also.iter().find(|(a, _)| *a == account).map(|(_, v)| *v)
+    }
+
+    /// The calendars that get a plaintext copy: the home calendar when the event
+    /// itself is released (`encrypt` off), plus every `Details` target.
+    pub fn plaintext_targets(&self) -> Vec<Account> {
+        if self.origin != Origin::Local {
+            return vec![];
+        }
+        // A native invitation is readable for the home calendar's provider too.
+        let mut out: Vec<Account> =
+            (!self.encrypt || self.invite.is_native()).then_some(self.account).into_iter().collect();
+        out.extend(self.also.iter().filter(|(_, v)| *v == Visibility::Details).map(|(a, _)| *a));
+        out
+    }
+
+    /// Puts `also` in canonical form: sorted, one entry per calendar (the more
+    /// private choice wins), without the home calendar.
+    pub fn normalize_also(&mut self) {
+        let home = self.account;
+        self.also.retain(|(a, _)| *a != home);
+        self.also.sort();
+        self.also.dedup_by_key(|(a, _)| *a);
+    }
+
     /// Every occurrence overlapping `from`..`to`; a single one for non-recurring events.
     pub fn occurrences(&self, tz: &TimeZone, from: Timestamp, to: Timestamp) -> Vec<(Timestamp, Timestamp)> {
         match self.rrule.as_deref().map(crate::recur::parse) {
@@ -689,9 +833,19 @@ impl Item {
     /// Whether this item asks to be pushed to Google in plaintext.
     pub fn wants_plaintext(&self) -> bool {
         match self {
-            Item::Event(e) => e.origin == Origin::Local && !e.encrypt,
+            Item::Event(e) => !e.plaintext_targets().is_empty(),
             Item::Task(t) => !t.encrypt,
             Item::Block(_) | Item::State(_) => false,
+        }
+    }
+
+    /// The calendars this item puts plaintext into (events: see
+    /// `Event::plaintext_targets`; tasks: their own).
+    pub fn plaintext_targets(&self) -> Vec<Account> {
+        match self {
+            Item::Event(e) => e.plaintext_targets(),
+            Item::Task(t) if !t.encrypt => vec![t.account],
+            _ => vec![],
         }
     }
 
@@ -766,6 +920,16 @@ impl Item {
                     if !e.ticks.is_empty() {
                         let list: Vec<String> = e.ticks.iter().map(Tick::encode).collect();
                         c.push(Prop::new("X-KABOOME-TICKS", list.join(",")));
+                    }
+                    if !e.also.is_empty() {
+                        let list: Vec<String> = e.also.iter().map(|(a, v)| format!("{a}={}", v.as_str())).collect();
+                        c.push(Prop::new("X-KABOOME-ALSO", list.join(",")));
+                    }
+                    if e.invite.is_native() {
+                        c.push(Prop::new("X-KABOOME-INVITE", e.invite.as_str()));
+                    }
+                    if let Some(h) = &e.host {
+                        c.push(Prop::new("X-KABOOME-HOST", h));
                     }
                 }
                 c
@@ -1126,6 +1290,12 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 invited: origin == Origin::Google && bool_value(c, "X-KABOOME-INVITED", false)?,
                 done: if origin == Origin::Local { done_list(c)? } else { vec![] },
                 ticks: if origin == Origin::Local { ticks_list(c)? } else { vec![] },
+                also: if origin == Origin::Local { also_list(c, account)? } else { vec![] },
+                invite: if origin == Origin::Local { invite_value(c)? } else { Invite::Private },
+                host: c
+                    .value("X-KABOOME-HOST")
+                    .map(|h| h.trim().to_owned())
+                    .filter(|h| origin == Origin::Local && !h.is_empty()),
             }))
         }
         other => Err(t!("item.component", name = other)),
@@ -1173,6 +1343,38 @@ fn done_list(c: &Component) -> Result<Vec<Timestamp>, String> {
     }
     out.sort();
     out.dedup();
+    Ok(out)
+}
+
+/// X-KABOOME-INVITE: how guests are invited. A native invitation needs guests
+/// and no repetition (one native event per Kaboome event).
+fn invite_value(c: &Component) -> Result<Invite, String> {
+    let Some(v) = c.value("X-KABOOME-INVITE") else { return Ok(Invite::Private) };
+    let invite = Invite::parse(v).ok_or_else(|| t!("item.invite", value = format!("{v:?}")))?;
+    if invite.is_native() {
+        if !c.props.iter().any(|p| p.name == "ATTENDEE") {
+            return Err(t!("item.inviteNoGuests"));
+        }
+        if c.value("RRULE").is_some() {
+            return Err(t!("item.inviteRecurring"));
+        }
+    }
+    Ok(invite)
+}
+
+/// X-KABOOME-ALSO: `<account>=BUSY|DETAILS`, comma-separated. Merged as a set;
+/// if both choices for one calendar survive a merge, `Busy` (the more private
+/// one) wins. The home calendar is never listed.
+fn also_list(c: &Component, home: Account) -> Result<Vec<(Account, Visibility)>, String> {
+    let Some(v) = c.value("X-KABOOME-ALSO") else { return Ok(vec![]) };
+    let mut out = Vec::new();
+    for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let parsed = part.split_once('=').and_then(|(a, v)| Some((Account::parse(a.trim())?, Visibility::parse(v)?)));
+        out.push(parsed.ok_or_else(|| t!("item.also", value = format!("{part:?}")))?);
+    }
+    out.retain(|(a, _)| *a != home);
+    out.sort();
+    out.dedup_by_key(|(a, _)| *a);
     Ok(out)
 }
 
@@ -1429,6 +1631,35 @@ mod tests {
     }
 
     #[test]
+    fn further_calendars_are_read_in_canonical_form() {
+        let tz = TimeZone::UTC;
+        let ics = |also: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:e1\r\nSUMMARY:Lunch\r\nDTSTART:20261102T120000Z\r\n\
+                 DTEND:20261102T130000Z\r\nX-KABOOME-ALSO:{also}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let Item::Event(e) =
+            Item::from_ics(&ics("work=details, acme=BUSY,private=DETAILS"), "calendars/private/e1.ics", &tz).unwrap()
+        else {
+            panic!()
+        };
+        let acme = Account::new("acme").unwrap();
+        assert_eq!(e.also, vec![(acme, Visibility::Busy), (Account::WORK, Visibility::Details)], "home left out");
+        assert_eq!(e.plaintext_targets(), vec![Account::WORK]);
+        assert!(Item::Event(e.clone()).to_ics(&tz).contains("X-KABOOME-ALSO:acme=BUSY,work=DETAILS"));
+        // Both choices for one calendar (e.g. after a merge): the more private one wins.
+        let Item::Event(both) =
+            Item::from_ics(&ics("work=DETAILS,work=BUSY"), "calendars/private/e1.ics", &tz).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(both.also, vec![(Account::WORK, Visibility::Busy)]);
+        assert!(Item::from_ics(&ics("work=LOUD"), "calendars/private/e1.ics", &tz).is_err());
+        assert!(Item::from_ics(&ics("Not An Id=BUSY"), "calendars/private/e1.ics", &tz).is_err());
+    }
+
+    #[test]
     fn google_details_survive_the_folder() {
         let tz = TimeZone::get("Europe/Berlin").unwrap();
         let e = Item::Event(Event {
@@ -1453,6 +1684,7 @@ mod tests {
                     status: "ACCEPTED".into(),
                     resource: false,
                     optional: true,
+                    tag: String::new(),
                 },
                 Attendee {
                     address: "mailto:room412@resource.calendar.google.com".into(),
@@ -1460,6 +1692,7 @@ mod tests {
                     status: "ACCEPTED".into(),
                     resource: true,
                     optional: false,
+                    tag: String::new(),
                 },
             ],
             conference: Some("https://meet.google.com/abc-defg-hij".into()),
@@ -1469,6 +1702,9 @@ mod tests {
             invited: true,
             ticks: vec![],
             done: vec![],
+            also: vec![],
+            invite: crate::model::Invite::Private,
+            host: None,
         });
         let text = e.to_ics(&tz);
         assert_eq!(Item::from_ics(&text, &e.rel_path(), &tz).unwrap(), e, "{text}");
@@ -1512,6 +1748,9 @@ mod tests {
             invited: false,
             ticks: vec![],
             done: vec![],
+            also: vec![],
+            invite: crate::model::Invite::Private,
+            host: None,
         }
     }
 

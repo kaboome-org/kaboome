@@ -69,6 +69,9 @@ pub(crate) fn event(uid: &str, title: &str, start: &str, end: &str) -> Event {
         invited: false,
         done: vec![],
         ticks: vec![],
+        also: vec![],
+        invite: kaboome_core::model::Invite::Private,
+        host: None,
     }
 }
 
@@ -998,4 +1001,110 @@ fn review_lists_additions_changes_and_deletions_with_their_times() {
     assert_eq!((declined.change, declined.native), ("deleted", Some("decline")));
     assert!(declined.time_after.is_none());
     assert_eq!((get("own").change, get("own").native), ("deleted", Some("delete")));
+}
+
+#[test]
+fn further_calendars_are_saved_checked_and_details_need_a_confirmation() {
+    let (_dir, mut v) = temp_vault("also");
+    v.update_account(Account::WORK, Some("Work"), None).unwrap();
+    let mut j = event_json("Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z");
+    j["also"] = json!([
+        { "account": "work", "details": true },
+        { "account": "private", "details": true },
+    ]);
+    // Without the confirmation, details at a provider are refused.
+    let dto: EventDto = serde_json::from_value(j.clone()).unwrap();
+    let (span, occurrence) = check_event(&dto).unwrap();
+    assert!(store_event(&mut v, dto, span, occurrence, false, None).is_err());
+    let uid = save_event_in(&mut v, j.clone(), None).unwrap();
+    let e = stored_event(&v, &uid);
+    assert_eq!(e.also, vec![(Account::WORK, Visibility::Details)], "the home calendar is not a further one");
+    assert!(e.encrypt, "the home calendar keeps it encrypted");
+
+    // Read back for the editor, then switched to busy: no confirmation needed.
+    let back = event_dto(&v, &uid, None).unwrap();
+    assert_eq!((back.also.len(), back.also[0].account.as_str(), back.also[0].details), (1, "work", true));
+    let mut busy = j.clone();
+    busy["uid"] = json!(uid);
+    busy["also"] = json!([{ "account": "work", "details": false }]);
+    let dto: EventDto = serde_json::from_value(busy).unwrap();
+    let (span, occurrence) = check_event(&dto).unwrap();
+    store_event(&mut v, dto, span, occurrence, false, None).unwrap();
+    assert_eq!(stored_event(&v, &uid).also, vec![(Account::WORK, Visibility::Busy)]);
+
+    // Unknown calendars are refused.
+    j["also"] = json!([{ "account": "nowhere", "details": false }]);
+    assert!(save_event_in(&mut v, j, None).is_err());
+}
+
+#[test]
+fn guests_are_saved_checked_and_suggested_from_the_calendar_and_address_book() {
+    let (_dir, mut v) = temp_vault("guests");
+    let mut j = event_json("Dinner", "2026-11-02T18:00:00Z", "2026-11-02T20:00:00Z");
+    j["attendees"] = json!([
+        { "address": "Kim.Lee@Example.org", "name": " Kim Lee ", "status": "", "resource": false, "optional": false },
+        { "address": "mailto:kim.lee@example.org", "name": "", "status": "", "resource": false, "optional": false },
+        { "address": "lou@example.org", "name": "", "status": "", "resource": false, "optional": true },
+    ]);
+    let uid = save_event_in(&mut v, j.clone(), None).unwrap();
+    let e = stored_event(&v, &uid);
+    let got: Vec<(&str, &str, bool)> =
+        e.attendees.iter().map(|a| (a.address.as_str(), a.name.as_str(), a.optional)).collect();
+    assert_eq!(got, vec![("mailto:kim.lee@example.org", "Kim Lee", false), ("mailto:lou@example.org", "", true)]);
+    assert!(e.encrypt, "a guest list alone sends nothing anywhere");
+
+    j["attendees"] =
+        json!([{ "address": "not an address", "name": "", "status": "", "resource": false, "optional": false }]);
+    assert!(save_event_in(&mut v, j, None).is_err());
+
+    // Suggestions: the guest from the calendar first, then the address book.
+    v.save_contacts(
+        Account::PRIVATE,
+        &[kaboome_core::people::Contact { email: "kira@x.de".into(), name: "Kira".into() }],
+    )
+    .unwrap();
+    let found: Vec<String> = people_for(&v, "ki").unwrap().into_iter().map(|p| p.email).collect();
+    assert_eq!(found, vec!["kim.lee@example.org".to_owned(), "kira@x.de".to_owned()]);
+    let typed = people_for(&v, "new@z.org").unwrap();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].source, kaboome_core::people::Source::Typed);
+}
+
+#[test]
+fn an_invitation_needs_guests_no_repetition_and_a_confirmation() {
+    let (_dir, mut v) = temp_vault("invite");
+    let mut j = event_json("Dinner", "2026-11-02T18:00:00Z", "2026-11-02T20:00:00Z");
+    j["invite"] = json!("open");
+    assert!(save_event_in(&mut v, j.clone(), None).is_err(), "no guests");
+    j["attendees"] =
+        json!([{ "address": "kim@x.org", "name": "", "status": "", "resource": false, "optional": false }]);
+    j["repeat"] = json!("FREQ=WEEKLY");
+    assert!(save_event_in(&mut v, j.clone(), None).is_err(), "recurring");
+    j["repeat"] = json!("");
+    let dto: EventDto = serde_json::from_value(j.clone()).unwrap();
+    let (span, occurrence) = check_event(&dto).unwrap();
+    assert!(store_event(&mut v, dto, span, occurrence, false, None).is_err(), "the provider reads it: confirm first");
+    let uid = save_event_in(&mut v, j, None).unwrap();
+    assert_eq!(stored_event(&v, &uid).invite, Invite::Open);
+    assert_eq!(event_dto(&v, &uid, None).unwrap().invite, "open");
+}
+
+#[test]
+fn guests_in_a_group_must_be_members_and_get_their_tags() {
+    let (_dir, mut v) = temp_vault("group-guests");
+    let g = Account::new("family").unwrap();
+    v.update_account(g, Some("Family"), None).unwrap();
+    v.set_group_key(g, Some("sealed".into())).unwrap();
+    v.set_meta("member", b"me-tag").unwrap();
+    let mut j = event_json("Cinema", "2026-11-02T18:00:00Z", "2026-11-02T20:00:00Z");
+    j["account"] = json!("family");
+    j["attendees"] =
+        json!([{ "address": "sam@y.org", "name": "", "status": "", "resource": false, "optional": false }]);
+    assert!(save_event_in(&mut v, j.clone(), None).is_err(), "Sam is no known member yet");
+    let sam = kaboome_core::vault::Member { tag: "sam-tag".into(), email: "sam@y.org".into(), name: String::new() };
+    v.set_member(g, "x", &sam).unwrap();
+    let uid = save_event_in(&mut v, j, None).unwrap();
+    let e = stored_event(&v, &uid);
+    assert_eq!((e.host.as_deref(), e.attendees[0].tag.as_str()), (Some("me-tag"), "sam-tag"));
+    assert!(answer(&v, &uid, "ACCEPTED").is_err(), "the host does not answer their own event");
 }

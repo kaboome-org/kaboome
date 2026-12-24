@@ -19,6 +19,9 @@
   } from "./rrule";
   import { fromDateInput, fromLocalInput, toDateInput, toLocalInput } from "./dates";
   import Checklist from "./Checklist.svelte";
+  import { cycleAlso, newPlaintextTargets, normalizeAlso, revealed } from "./also";
+  import type { InviteMode } from "./api";
+  import PeoplePicker from "./PeoplePicker.svelte";
 
   let {
     event,
@@ -34,7 +37,15 @@
   } = $props();
 
   const initial = untrack(() => event);
-  let e = $state({ ...initial });
+  let e = $state({
+    ...initial,
+    also: [...(initial.also ?? [])],
+    attendees: [...(initial.attendees ?? [])],
+    invite: (initial.invite ?? "private") as InviteMode,
+  });
+  const MODES: InviteMode[] = ["private", "neutral", "open", "open-details"];
+  /** The invitation newly shows more: the confirmation says what provider and guests see. */
+  let confirmInvite = $state<Exclude<InviteMode, "private"> | null>(null);
   let start = $state(toLocalInput(initial.start));
   let end = $state(toLocalInput(initial.end));
   let allDay = $state(initial.all_day);
@@ -55,6 +66,23 @@
   let busy = $state(false);
   let error = $state("");
   let confirmPlain = $state(false);
+  /** Calendars that would get plaintext for the first time, named in the confirmation. */
+  let plainTargets = $state<string[]>([]);
+  /** "Work (Google), ACME (Outlook)": who reads the plaintext. */
+  const targetNames = $derived(
+    plainTargets
+      .map((a) => {
+        const p = accounts.list.find((x) => x.account === a)?.provider;
+        return p ? `${accountLabel(a)} (${t(p === "outlook" ? "side.outlook" : "side.google")})` : accountLabel(a);
+      })
+      .join(", "),
+  );
+  /** The user's other calendars, for "also in". */
+  const others = $derived(accounts.list.filter((a) => a.account !== e.account));
+  function alsoState(account: string): "off" | "busy" | "details" {
+    const a = e.also.find((x) => x.account === account);
+    return !a ? "off" : a.details ? "details" : "busy";
+  }
   let titleInput: HTMLInputElement;
   onMount(() => titleInput.focus());
 
@@ -82,6 +110,20 @@
   }
   /** A Google event the user may change: title, time, availability and location here; the rest stays Google's. */
   const google = initial.origin === "google";
+  /** A group event someone else hosts: shown, answered, not changed. */
+  const guestOnly = !!initial.host_other;
+  let answer = $state(initial.my_answer ?? "");
+  async function reply(status: "ACCEPTED" | "TENTATIVE" | "DECLINED") {
+    error = "";
+    try {
+      await api.answerEvent(initial.uid, status);
+      answer = status;
+    } catch (err) {
+      error = String(err);
+    }
+  }
+  /** The chosen calendar is a group: guests from it are invited encrypted. */
+  const inGroup = $derived(!!accounts.list.find((a) => a.account === e.account)?.group);
   // Repetition like Google Calendar: suggestions follow the start date.
   const FREQS: Freq[] = ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"];
   const startDate = $derived(allDay ? fromDateInput(firstDay) : new Date(start || initial.start));
@@ -135,13 +177,23 @@
       out = { ...e, all_day: false, start: fromLocalInput(start) ?? "", end: fromLocalInput(end) ?? "" };
     }
     out.repeat = currentRule();
+    out.also = google ? [] : normalizeAlso(e.also, out.account);
+    // Without guests (or for a series) there is nobody to send an invitation to.
+    // In a group, guests are invited encrypted (no native invitation).
+    if (!out.attendees?.length || out.repeat || inGroup) out.invite = "private";
     // A changed repetition always concerns the whole series.
     if (isOccurrence && onlyThis === null && out.repeat === initial.repeat) {
       scopeAsk = "save";
       return;
     }
-    const newlyPlain = !out.encrypt && (isNew || initial.encrypt);
+    // Plaintext for a calendar that had none from this event: confirm, naming who reads it.
+    const newTargets = google ? [] : newPlaintextTargets(isNew ? null : initial, out);
+    const newlyPlain = newTargets.length > 0;
     if (newlyPlain && !confirmPlain) {
+      plainTargets = newTargets;
+      const before = isNew ? "private" : (initial.invite ?? "private");
+      const mode = out.invite ?? "private";
+      confirmInvite = mode !== "private" && revealed(mode) > revealed(before) ? mode : null;
       confirmPlain = true;
       return;
     }
@@ -186,6 +238,16 @@
 <div class="backdrop" role="presentation" onclick={onClose}></div>
 <div class="dialog" role="dialog" aria-modal="true" aria-label={google ? t("event.googleTitle") : isNew ? t("event.new") : t("event.edit")}>
   {#if google}<p class="hint">{t("event.fromGoogle")}</p>{/if}
+  {#if guestOnly}
+    <div class="answer" role="group" aria-label={t("event.answer")}>
+      <span>{t("event.guestOnly")}</span>
+      <div class="seg" role="radiogroup" aria-label={t("event.answer")}>
+        {#each [["ACCEPTED", "event.answerYes"], ["TENTATIVE", "event.answerMaybe"], ["DECLINED", "event.answerNo"]] as [st, key] (st)}
+          <button role="radio" aria-checked={answer === st} class:on={answer === st} onclick={() => reply(st as "ACCEPTED")}>{t(key as "event.answerYes")}</button>
+        {/each}
+      </div>
+    </div>
+  {/if}
   <input class="title" placeholder={t("event.titlePlaceholder")} aria-label={t("event.title")} bind:value={e.title} bind:this={titleInput} />
 
   <div class="rows">
@@ -284,6 +346,55 @@
         <button role="radio" aria-checked={e.account === a.account} class:on={e.account === a.account} onclick={() => (e.account = a.account)}><i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}</button>
       {/each}
     </div>
+
+    {#if others.length}
+      <span class="lbl" id="ev-also">{t("event.also")}</span>
+      <div class="also">
+        <div class="inline" role="group" aria-labelledby="ev-also" aria-describedby="ev-also-hint">
+          {#each others as a (a.account)}
+            {@const st = alsoState(a.account)}
+            <button
+              type="button"
+              class="chip"
+              class:on={st !== "off"}
+              class:details={st === "details"}
+              aria-pressed={st !== "off"}
+              aria-label={`${accountLabel(a.account)}: ${t(`event.also.${st}`)}`}
+              onclick={() => (e.also = cycleAlso(e.also, a.account))}
+            ><i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}{#if st !== "off"}<small>{t(`event.also.${st}`)}</small>{/if}</button>
+          {/each}
+        </div>
+        <span class="hint" id="ev-also-hint">{t("event.alsoHint")}</span>
+        {#if e.also.some((x) => x.details && x.account !== e.account)}<span class="warn" role="alert">{t("event.alsoWarn")}</span>{/if}
+      </div>
+    {/if}
+    {/if}
+
+    {#if !google}
+      <span class="lbl" id="ev-guests">{t("event.guests")}</span>
+      <div class="guests">
+        <PeoplePicker guests={e.attendees} onChange={(next) => (e.attendees = next)} labelledby="ev-guests" />
+        {#if e.attendees.length && e.invite === "private"}<span class="hint">{t("event.guestsHint")}</span>{/if}
+      </div>
+      {#if e.attendees.length && inGroup}
+        <span></span><span class="hint">{t("event.inviteGroup")}</span>
+      {:else if e.attendees.length}
+        <span class="lbl" id="ev-invite">{t("event.invite")}</span>
+        <div class="guests">
+          <div class="seg" role="radiogroup" aria-labelledby="ev-invite" aria-describedby="ev-invite-hint">
+            {#each MODES as m (m)}
+              <button
+                role="radio"
+                aria-checked={e.invite === m}
+                class:on={e.invite === m}
+                disabled={m !== "private" && repeatId !== "none"}
+                onclick={() => (e.invite = m)}
+              >{t(`event.invite.${m}`)}</button>
+            {/each}
+          </div>
+          <span class="hint" id="ev-invite-hint">{repeatId !== "none" ? t("event.inviteRecurring") : t(`event.invite.${e.invite}Hint`)}</span>
+        </div>
+      {/if}
     {/if}
 
     <label class="lbl" for="ev-location">{t("event.location")}</label>
@@ -330,7 +441,8 @@
   {#if confirmPlain}
     <div class="confirm" role="alertdialog" aria-label={t("event.confirmLabel")}>
       <strong>{t("event.plainConfirm")}</strong>
-      {t("event.plainConfirmText")}
+      {#if confirmInvite}{t(`event.inviteConfirm.${confirmInvite}`, { n: e.attendees.length })}{/if}
+      {t("event.plainConfirmTargets", { calendars: targetNames })}
       <div class="actions">
         <button class="btn" onclick={() => (confirmPlain = false)}>{t("common.cancel")}</button>
         <button class="btn primary danger-bg" onclick={save} disabled={busy}>{t("common.yesPlaintext")}</button>
@@ -351,11 +463,11 @@
   {#if error}<div class="error" role="alert">{error}</div>{/if}
 
   <div class="actions">
-    {#if !isNew && !google}<button class="btn danger" onclick={remove} disabled={busy}>{t("common.delete")}</button>{/if}
+    {#if !isNew && !google && !guestOnly}<button class="btn danger" onclick={remove} disabled={busy}>{t("common.delete")}</button>{/if}
     {#if google}<NativeRemove event={initial} {busy} onRemove={remove} />{/if}
     <span class="spacer"></span>
     <button class="btn" onclick={onClose}>{t("common.cancel")}</button>
-    <button class="btn primary" onclick={save} disabled={busy || !e.title.trim()}>{t("common.save")}</button>
+    <button class="btn primary" onclick={save} disabled={busy || !e.title.trim() || guestOnly}>{t("common.save")}</button>
   </div>
 </div>
 
@@ -448,6 +560,53 @@
   }
   .dot {
     background: var(--acc, var(--cal-0));
+  }
+  .answer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    background: var(--accent-soft);
+    border-radius: var(--radius);
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+  .guests {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .guests .hint {
+    margin-top: 0;
+  }
+  .also {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .also .hint {
+    margin-top: 0;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: transparent;
+    padding: 4px 10px;
+    font-size: 13px;
+  }
+  .chip.on {
+    background: var(--accent-soft);
+    font-weight: 600;
+  }
+  .chip.details {
+    border-color: var(--danger);
+  }
+  .chip small {
+    font-weight: 400;
+    color: var(--text-soft);
   }
   .toggle {
     display: inline-flex;

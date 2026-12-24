@@ -24,7 +24,7 @@ use crate::crypto::{CryptoError, CryptoProvider, IvSequence, Sealer, WorkingKeys
 use crate::google::{ApiError, Cal, CalendarApi, RemoteEvent};
 use crate::group;
 use crate::merge::merge;
-use crate::model::{Account, BlockStatus, Event, Item, Origin, Transp};
+use crate::model::{Account, BlockStatus, Event, Invite, Item, Origin, Transp};
 use crate::schedule::{Interval, subtract};
 use crate::vault::{Vault, VaultError};
 
@@ -148,6 +148,28 @@ const PLAIN: &str = "plain";
 /// Private property naming whose entry it is (see `group::member_tag`).
 const OWNER: &str = "kbo";
 const MIRROR: &str = "mirror";
+/// A native event that invites the guests of an own event (`Invite::is_native`).
+const INVITE: &str = "invite";
+/// A group member's record in the group calendar: tag, address, name (sealed with the group key).
+const MEMBER: &str = "member";
+/// A guest's answer to a group event someone else hosts (sealed with the group key).
+const RSVP: &str = "rsvp";
+
+/// What a member record holds.
+#[derive(Serialize, Deserialize)]
+struct MemberPayload {
+    tag: String,
+    email: String,
+    name: String,
+}
+
+/// What an RSVP record holds.
+#[derive(Serialize, Deserialize)]
+struct RsvpPayload {
+    uid: String,
+    tag: String,
+    status: String,
+}
 /// The account list (names, providers), one record for all devices.
 const ACCOUNTS: &str = "accounts";
 /// Mirrors reach this far back, so the recent past also shows on other devices.
@@ -156,6 +178,10 @@ const MIRROR_PAST_DAYS: i64 = 30;
 /// Bookkeeping key (table `owned`) for the mirrors of an account's native events.
 fn mirror_key(account: Account) -> String {
     format!("mirror/{}", account.as_str())
+}
+/// Bookkeeping key (table `owned`) for the invitations sent from an account's calendar.
+fn invite_key(account: Account) -> String {
+    format!("invite/{}", account.as_str())
 }
 /// The only title Kaboome's own entries carry at Google; the content stays encrypted.
 const BLOCKED_TITLE: &str = "Blocked";
@@ -254,7 +280,9 @@ impl Syncer<'_> {
             self.push_item(&uid, report)?;
         }
         self.reconcile_owned(now, report)?;
-        self.reconcile_mirrors(now, report)
+        self.reconcile_mirrors(now, report)?;
+        self.reconcile_invites(now, report)?;
+        self.reconcile_group_records(report)
     }
 
     /// Before an account is signed out or bound to another calendar: removes
@@ -290,7 +318,11 @@ impl Syncer<'_> {
             }
         }
         let db = self.vault.db();
-        db.execute("DELETE FROM owned WHERE calendar IN (?1, ?2)", params![cal.key(), mirror_key(account)])?;
+        // Invitations stay at the provider: the guests keep them.
+        db.execute(
+            "DELETE FROM owned WHERE calendar IN (?1, ?2, ?3)",
+            params![cal.key(), mirror_key(account), invite_key(account)],
+        )?;
         // The data calendar is listed again in full, so mirrors from other devices come in.
         db.execute("DELETE FROM sync_tokens WHERE calendar IN (?1, ?2)", params![cal.key(), Cal::Data.key()])?;
         db.execute("DELETE FROM sync_tokens WHERE calendar = ?1", params![format!("{}/primary", account)])?;
@@ -407,6 +439,8 @@ impl Syncer<'_> {
             (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
+            (Cal::Primary(g), Some(MEMBER)) if self.is_group(g)? => self.receive_member(g, &ev, report)?,
+            (Cal::Primary(g), Some(RSVP)) if self.is_group(g)? => self.receive_rsvp(g, &ev, report)?,
             // A group's records, written by any member.
             (Cal::Primary(g), Some(RECORD)) if self.is_group(g)? => {
                 if ev.cancelled {
@@ -423,7 +457,19 @@ impl Syncer<'_> {
                     Err(e) => return self.damaged_record(cal, &ev, &e, report),
                 };
                 let uid = item.uid().to_owned();
+                // An event some members are invited to: the others only see the
+                // host's busy time (their blockers), not the event.
+                if let Item::Event(e) = &item
+                    && !e.concerns(&self.member_tag())
+                {
+                    return self.apply(&uid, None, cal, &ev, report);
+                }
                 self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
+            }
+            (Cal::Primary(account), Some(INVITE)) => {
+                if ev.private.get(OWNER).is_none_or(|t| *t == self.member_tag()) {
+                    self.receive_invite(account, &ev)?;
+                }
             }
             (Cal::Primary(account), Some(BLOCKER | PLAIN)) => {
                 let mine = ev.private.get(OWNER).is_none_or(|t| *t == self.member_tag());
@@ -680,6 +726,20 @@ impl Syncer<'_> {
     }
 
     fn push_record(&mut self, uid: &str, local: Option<(Item, String)>, mut row: Option<Row>) -> Result<Outcome> {
+        // A group event someone else hosts: only the host's devices change it.
+        // This person answers with an RSVP record instead; a removal here only
+        // forgets it on this device.
+        let me = self.member_tag();
+        let other_host = |i: Option<&Item>| matches!(i, Some(Item::Event(e)) if e.hosted_by_other(&me));
+        if other_host(local.as_ref().map(|(i, _)| i))
+            || (local.is_none() && other_host(row.as_ref().and_then(|r| r.base.as_ref())))
+        {
+            if local.is_none() {
+                self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+                return Ok(Outcome::DeletedRemote);
+            }
+            return Ok(Outcome::Skipped(t!("sync.notHost")));
+        }
         // Where the record lives: the data calendar, or a group's calendar.
         let group = match &local {
             Some((item, _)) => self.group_of(item)?,
@@ -810,23 +870,25 @@ impl Syncer<'_> {
         // put into a calendar goes again once it is over; only native events stay.
         let (lo, hi) = (now, now + SignedDuration::from_hours(24 * settings.horizon_days as i64));
         let tz = self.vault.tz().clone();
+        let known = self.accounts()?;
 
         // What makes a calendar look busy or (for tasks) planned-but-free, with the
         // item behind each piece so the entry can link back to it. Worked and
         // running blocks are what happened, not what is planned: never shown.
-        let mut busy: Vec<(Option<Account>, Interval, String)> = Vec::new(); // None = shown in every calendar
+        // The calendars listed with each busy piece show it already (natively or
+        // as a plaintext copy) and get no "Blocked" on top.
+        let mut busy: Vec<(Vec<Account>, Interval, String)> = Vec::new();
         let mut free: Vec<(Account, Interval, String)> = Vec::new();
         for item in snapshot.values() {
             match item {
                 Item::Event(e) if e.transp == Transp::Busy => {
-                    // Native and plaintext events are visible in their own calendar already.
-                    let home = (e.origin == Origin::Google || !e.encrypt).then_some(e.account);
+                    let shown = if e.origin == Origin::Google { vec![e.account] } else { plaintext_targets(e, &known) };
                     for occ in e.occurrences(&tz, lo, hi) {
-                        busy.push((home, occ, e.uid.clone()));
+                        busy.push((shown.clone(), occ, e.uid.clone()));
                     }
                 }
                 Item::Block(b) if !b.is_actual() && b.end > lo && b.start < hi => match b.transp {
-                    Transp::Busy => busy.push((None, (b.start, b.end), b.uid.clone())),
+                    Transp::Busy => busy.push((vec![], (b.start, b.end), b.uid.clone())),
                     Transp::Free => free.push((b.account, (b.start, b.end), b.uid.clone())),
                 },
                 _ => {}
@@ -835,9 +897,9 @@ impl Syncer<'_> {
 
         let tag = self.member_tag();
         let mut desired: BTreeMap<(Cal, String), RemoteEvent> = BTreeMap::new();
-        for account in self.accounts()?.into_iter().filter(|a| self.api.connected(*a)) {
+        for account in known.iter().copied().filter(|a| self.api.connected(*a)) {
             let busy_here: Vec<(Interval, String)> =
-                busy.iter().filter(|(home, ..)| *home != Some(account)).map(|(_, i, u)| (*i, u.clone())).collect();
+                busy.iter().filter(|(shown, ..)| !shown.contains(&account)).map(|(_, i, u)| (*i, u.clone())).collect();
             let busy_merged = merge_runs(busy_here, gap);
             let busy_spans: Vec<Interval> = busy_merged.iter().map(|(i, _)| *i).collect();
             // Free task blocks only in their own calendar, and only where nothing busy is shown.
@@ -869,22 +931,33 @@ impl Syncer<'_> {
             }
         }
         for item in snapshot.values() {
-            if let Item::Event(e) = item
-                && e.origin == Origin::Local
-                && !e.encrypt
-            {
+            let Item::Event(e) = item else { continue };
+            // Plaintext copies: in the home calendar of a released event, and in every
+            // calendar it is also shown in with details. Derived like blockers: edits
+            // and deletions follow, edits made in a copy at the provider are overwritten.
+            for target in plaintext_targets(e, &known) {
+                if !self.api.connected(target) {
+                    continue;
+                }
                 // One copy per occurrence in the window (also for recurring events).
+                // The invitation itself shows it in the home calendar.
+                if target == e.account && e.invite.is_native() {
+                    continue;
+                }
                 for (s, end) in e.occurrences(&tz, lo, hi) {
-                    let id = self.keys.opaque_id(self.provider, PLAIN, &[&e.uid, &s.as_second().to_string()]);
+                    let start = s.as_second().to_string();
+                    let id = if target == e.account {
+                        self.keys.opaque_id(self.provider, PLAIN, &[&e.uid, &start])
+                    } else {
+                        self.keys.opaque_id(self.provider, PLAIN, &[&e.uid, &start, target.as_str()])
+                    };
                     let mut ev = RemoteEvent::new(id.clone(), s, end);
                     (ev.summary, ev.description, ev.location) =
                         (e.summary.clone(), e.description.clone(), e.location.clone());
                     (ev.all_day, ev.busy) = (e.all_day, e.transp == Transp::Busy);
                     ev.private.insert("kb".into(), PLAIN.into());
                     ev.private.insert(OWNER.into(), tag.clone());
-                    if self.api.connected(e.account) {
-                        desired.insert((Cal::Primary(e.account), id), ev);
-                    }
+                    desired.insert((Cal::Primary(target), id), ev);
                 }
             }
         }
@@ -1037,6 +1110,303 @@ impl Syncer<'_> {
                 self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, id])?;
                 report.owned_deleted += 1;
             }
+        }
+        Ok(())
+    }
+
+    /// The native invitation of an own event, as it should be at the provider.
+    fn invite_event(&self, e: &Event, id: &str) -> RemoteEvent {
+        let mut ev = RemoteEvent::new(id.to_owned(), e.start, e.end);
+        match e.invite {
+            Invite::Neutral => {
+                ev.summary = "Kaboome".into();
+                ev.description = link_text(&self.vault.settings().link_base, self.keys, self.provider, &e.uid);
+            }
+            Invite::OpenDetails => {
+                (ev.summary, ev.description, ev.location) =
+                    (e.summary.clone(), e.description.clone(), e.location.clone());
+            }
+            Invite::Open | Invite::Private => ev.summary = e.summary.clone(),
+        }
+        (ev.all_day, ev.busy, ev.invite) = (e.all_day, e.transp == Transp::Busy, true);
+        ev.attendees = e.attendees.clone();
+        ev.private.insert("kb".into(), INVITE.into());
+        ev.private.insert(OWNER.into(), self.member_tag());
+        ev
+    }
+
+    /// Fingerprint of an invitation: what Kaboome decides, not the guests' answers
+    /// (an answer must not make Kaboome write, and so notify everyone, again).
+    fn invite_fingerprint(&self, ev: &RemoteEvent) -> String {
+        let mut guests: Vec<String> = ev
+            .attendees
+            .iter()
+            .map(|a| format!("{}/{}", a.address.trim_start_matches("mailto:").to_lowercase(), a.optional))
+            .collect();
+        guests.sort();
+        let text = format!("{}\0{}", self.fingerprint(ev), guests.join(","));
+        data_encoding::HEXLOWER.encode(&self.provider.sha384(text.as_bytes())[..16])
+    }
+
+    /// Own events invited openly or neutrally (see `Invite`): one native event with
+    /// the guests in the home calendar, created, changed and cancelled with
+    /// notifications. Unlike blockers, an invitation is left alone once the event
+    /// is over (deleting it would tell the guests it was cancelled).
+    fn reconcile_invites(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        let snapshot = self.vault.snapshot()?;
+        let known = self.accounts()?;
+        // id → (event, still to come)
+        let mut wanted: BTreeMap<(Account, String), (&Event, bool)> = BTreeMap::new();
+        for item in snapshot.values() {
+            if let Item::Event(e) = item
+                && e.origin == Origin::Local
+                && e.invite.is_native()
+                && !e.attendees.is_empty()
+                && e.rrule.is_none()
+                && known.contains(&e.account)
+            {
+                let id = self.keys.opaque_id(self.provider, INVITE, &[&e.uid]);
+                wanted.insert((e.account, id), (e, e.end > now));
+            }
+        }
+        let reachable: Vec<Account> = known.into_iter().filter(|a| self.api.connected(*a)).collect();
+        for account in reachable {
+            let key = invite_key(account);
+            let cal = Cal::Primary(account);
+            let owned = self.owned_by(&key)?;
+            for ((a, id), (e, ahead)) in &wanted {
+                if *a != account || !*ahead {
+                    continue;
+                }
+                let ev = self.invite_event(e, id);
+                let fp = self.invite_fingerprint(&ev);
+                let saved = match owned.get(id) {
+                    Some((_, f)) if *f == fp => continue,
+                    Some((etag, _)) => match self.api.update(cal, &ev, etag) {
+                        Err(ApiError::PreconditionFailed) => {
+                            let cur = self.api.get(cal, id)?;
+                            self.api.update(cal, &ev, &cur.etag)?
+                        }
+                        other => other?,
+                    },
+                    None => self.upsert(cal, &ev)?,
+                };
+                self.set_owned_key(&key, id, &saved.etag, &fp)?;
+                report.owned_written += 1;
+            }
+            for (id, (etag, _)) in owned {
+                match wanted.get(&(account, id.clone())) {
+                    Some(_) => {}
+                    // Gone, back to private, or moved to another calendar: cancelled.
+                    None => {
+                        match self.api.cancel(cal, &id, &etag) {
+                            Err(ApiError::PreconditionFailed) => {
+                                let cur = self.api.get(cal, &id)?;
+                                self.api.cancel(cal, &id, &cur.etag)?;
+                            }
+                            Err(ApiError::NotFound) | Ok(()) => {}
+                            Err(e) => return Err(e.into()),
+                        }
+                        report.owned_deleted += 1;
+                    }
+                }
+                // Over or cancelled: no longer Kaboome's business.
+                if !wanted.get(&(account, id.clone())).is_some_and(|(_, ahead)| *ahead) {
+                    self.vault
+                        .db()
+                        .execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, id])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// An invitation Kaboome sent, as the provider has it now: the guests'
+    /// answers go into the event (the only thing taken over from there).
+    fn receive_invite(&mut self, account: Account, ev: &RemoteEvent) -> Result<()> {
+        let key = invite_key(account);
+        if ev.cancelled {
+            self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, ev.id])?;
+            return Ok(());
+        }
+        let _gate = self.vault.exclusive();
+        let found = self.vault.snapshot_shared()?.values().find_map(|i| match i {
+            Item::Event(e)
+                if e.origin == Origin::Local
+                    && e.account == account
+                    && self.keys.opaque_id(self.provider, INVITE, &[&e.uid]) == ev.id =>
+            {
+                Some(e.clone())
+            }
+            _ => None,
+        });
+        let Some(mut e) = found else { return Ok(()) };
+        // Known as sent, also on the user's other devices: none of them sends it again.
+        let fp = self.invite_fingerprint(ev);
+        self.set_owned_key(&key, &ev.id, &ev.etag, &fp)?;
+        let answer = |address: &str| {
+            let address = address.trim_start_matches("mailto:").to_lowercase();
+            ev.attendees
+                .iter()
+                .find(|a| a.address.trim_start_matches("mailto:").to_lowercase() == address)
+                .map(|a| a.status.clone())
+        };
+        let mut changed = false;
+        for a in e.attendees.iter_mut() {
+            if let Some(status) = answer(&a.address)
+                && !status.is_empty()
+                && status != a.status
+            {
+                a.status = status;
+                changed = true;
+            }
+        }
+        // Not over edits waiting for review: the answers come again with the next change.
+        if changed && !self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+            let hlc = self.vault.tick()?;
+            self.vault.put_synced(&Item::Event(e), &hlc)?;
+        }
+        Ok(())
+    }
+
+    /// Per group: this person's member record (address and name, so others can
+    /// invite them) and their answers to events others host (RSVP records).
+    fn reconcile_group_records(&mut self, report: &mut Report) -> Result<()> {
+        let me = self.member_tag();
+        let snapshot = self.vault.snapshot()?;
+        for g in self.accounts()? {
+            if !self.is_group(g)? || !self.api.connected(g) {
+                continue;
+            }
+            let Some(keys) = self.group_keys(g)? else { continue };
+            let cal = Cal::Primary(g);
+            // (key, id) → (fingerprint, payload)
+            let mut desired: Vec<(String, String, String, Vec<u8>)> = Vec::new();
+            let email = self.vault.meta(&format!("login.email.{g}"))?.map(|v| String::from_utf8_lossy(&v).into_owned());
+            if let Some(email) = email.filter(|e| !e.is_empty()) {
+                let m = MemberPayload { tag: me.clone(), email, name: String::new() };
+                let mut bytes = Vec::new();
+                ciborium::into_writer(&m, &mut bytes).map_err(|e| SyncError(e.to_string()))?;
+                let id = keys.opaque_id(self.provider, MEMBER, &[&me]);
+                desired.push((format!("{MEMBER}/{g}"), id, format!("{}\0{}", m.email, m.name), bytes));
+            }
+            for item in snapshot.values() {
+                let Item::Event(e) = item else { continue };
+                if e.account != g || !e.hosted_by_other(&me) || !e.attendees.iter().any(|a| a.tag == me) {
+                    continue;
+                }
+                let Some(status) = self.vault.rsvp(&e.uid)? else { continue };
+                let r = RsvpPayload { uid: e.uid.clone(), tag: me.clone(), status: status.clone() };
+                let mut bytes = Vec::new();
+                ciborium::into_writer(&r, &mut bytes).map_err(|e| SyncError(e.to_string()))?;
+                let id = keys.opaque_id(self.provider, RSVP, &[&e.uid, &me]);
+                desired.push((format!("{RSVP}/{g}"), id, status, bytes));
+            }
+            for (key, id, fp, bytes) in desired {
+                let owned = self.owned_by(&key)?;
+                let saved = match owned.get(&id) {
+                    Some((_, f)) if *f == fp => continue,
+                    Some((etag, _)) => {
+                        let ev = self.seal_bytes_with(&keys, key.split('/').next().unwrap_or(RSVP), &id, &bytes)?;
+                        match self.api.update(cal, &ev, etag) {
+                            Err(ApiError::PreconditionFailed | ApiError::NotFound) => self.upsert(cal, &ev)?,
+                            other => other?,
+                        }
+                    }
+                    None => {
+                        let ev = self.seal_bytes_with(&keys, key.split('/').next().unwrap_or(RSVP), &id, &bytes)?;
+                        self.upsert(cal, &ev)?
+                    }
+                };
+                self.set_owned_key(&key, &id, &saved.etag, &fp)?;
+                report.owned_written += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens a member or RSVP record of group `g`; `None` (counted) if this
+    /// device lacks the key or the entry is damaged.
+    fn open_group_bytes(
+        &self,
+        g: Account,
+        marker: &str,
+        ev: &RemoteEvent,
+        report: &mut Report,
+    ) -> Result<Option<Vec<u8>>> {
+        if self.unknown_key(ev, Some(g), report)? {
+            return Ok(None);
+        }
+        let Some(keys) = self.group_keys(g)? else { return Ok(None) };
+        let sealer = Sealer { provider: self.provider, keys: &keys, ivs: self.ivs };
+        match sealer.open(marker, &ev.id, &joined_envelope(ev)) {
+            Ok(b) => Ok(Some(b.to_vec())),
+            Err(e) if is_damaged(&e) => {
+                report.skipped.push(t!("sync.damagedUnknown", entry = entry_context(Cal::Primary(g), ev), error = e));
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// A member record: who is in the group, with which address.
+    fn receive_member(&mut self, g: Account, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        let key = format!("{MEMBER}/{g}");
+        if ev.cancelled {
+            self.vault.remove_member(g, &ev.id)?;
+            self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, ev.id])?;
+            return Ok(());
+        }
+        let Some(bytes) = self.open_group_bytes(g, MEMBER, ev, report)? else { return Ok(()) };
+        let m: MemberPayload =
+            ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
+        let keys = self.group_keys(g)?.expect("opened with it");
+        // The ID is bound to the tag: nobody files a record under someone else's.
+        if keys.opaque_id(self.provider, MEMBER, &[&m.tag]) != ev.id {
+            return Err(SyncError(t!("sync.recordId", id = ev.id)));
+        }
+        if m.tag == self.member_tag() {
+            return self.set_owned_key(&key, &ev.id, &ev.etag, &format!("{}\0{}", m.email, m.name));
+        }
+        let email = crate::people::normalize_email(&m.email).unwrap_or_default();
+        self.vault.set_member(g, &ev.id, &crate::vault::Member { tag: m.tag, email, name: m.name })?;
+        Ok(())
+    }
+
+    /// A guest's answer. On the host's devices it goes into the event, which is
+    /// then sent to everyone with the next push.
+    fn receive_rsvp(&mut self, g: Account, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        if ev.cancelled {
+            return Ok(());
+        }
+        let Some(bytes) = self.open_group_bytes(g, RSVP, ev, report)? else { return Ok(()) };
+        let r: RsvpPayload =
+            ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
+        let keys = self.group_keys(g)?.expect("opened with it");
+        if keys.opaque_id(self.provider, RSVP, &[&r.uid, &r.tag]) != ev.id {
+            return Err(SyncError(t!("sync.recordId", id = ev.id)));
+        }
+        let me = self.member_tag();
+        if r.tag == me {
+            return self.set_owned_key(&format!("{RSVP}/{g}"), &ev.id, &ev.etag, &r.status);
+        }
+        let status = match r.status.as_str() {
+            "ACCEPTED" | "DECLINED" | "TENTATIVE" | "NEEDS-ACTION" => r.status.clone(),
+            _ => return Ok(()),
+        };
+        let _gate = self.vault.exclusive();
+        let Some((Item::Event(mut e), _)) = self.vault.item_with_clock(&r.uid)? else { return Ok(()) };
+        if e.account != g || e.host.as_deref() != Some(me.as_str()) {
+            return Ok(());
+        }
+        let mut changed = false;
+        for a in e.attendees.iter_mut().filter(|a| a.tag == r.tag && a.status != status) {
+            a.status.clone_from(&status);
+            changed = true;
+        }
+        if changed && !self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+            let hlc = self.vault.tick()?;
+            self.vault.put_synced(&Item::Event(e), &hlc)?;
         }
         Ok(())
     }
@@ -1292,6 +1662,12 @@ fn merge_runs(mut v: Vec<(Interval, String)>, gap: SignedDuration) -> Vec<(Inter
     out
 }
 
+/// The calendars that get a plaintext copy of `e` (see
+/// `Event::plaintext_targets`), limited to the calendars in the account list.
+fn plaintext_targets(e: &Event, known: &[Account]) -> Vec<Account> {
+    e.plaintext_targets().into_iter().filter(|a| known.contains(a)).collect()
+}
+
 fn native_uid(account: Account, event_id: &str) -> String {
     format!("{}-{event_id}", account.as_str())
 }
@@ -1329,6 +1705,9 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         invited: !ev.organizer_self,
         ticks: vec![],
         done: vec![],
+        also: vec![],
+        invite: crate::model::Invite::Private,
+        host: None,
     }
 }
 

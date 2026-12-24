@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use jiff::{SignedDuration, Timestamp};
 use kaboome_core::crypto::{AwsLc, CryptoProvider, IvSequence, MasterKeys, WorkingKeys};
 use kaboome_core::google::{Cal, CalendarApi, MockGoogle, RemoteEvent};
-use kaboome_core::model::{Account, BlockStatus, Event, Item, Origin, Task, Transp};
+use kaboome_core::model::{Account, Attendee, BlockStatus, Event, Invite, Item, Origin, Task, Transp, Visibility};
 use kaboome_core::sync::{Report, Syncer};
 
 const PRIVATE_ONLY: &[Account] = &[Account::PRIVATE];
@@ -303,6 +303,9 @@ fn invitations_become_merged_blockers_in_the_other_account() {
         invited: false,
         ticks: vec![],
         done: vec![],
+        also: vec![],
+        invite: kaboome_core::model::Invite::Private,
+        host: None,
     }));
     a.sync(&w, NOW);
 
@@ -394,6 +397,9 @@ fn plaintext_events_get_a_real_copy_and_native_edits_go_back() {
         invited: false,
         ticks: vec![],
         done: vec![],
+        also: vec![],
+        invite: kaboome_core::model::Invite::Private,
+        host: None,
     }));
     w.invite(Account::WORK, "jfmeeting3", "Team sync", "2026-11-03T09:00:00", "2026-11-03T10:00:00");
     a.sync(&w, NOW);
@@ -627,6 +633,9 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
         invited: false,
         ticks: vec![],
         done: vec![],
+        also: vec![],
+        invite: kaboome_core::model::Invite::Private,
+        host: None,
     }));
     mac.sync(&w, NOW);
     let before = live(&w, Cal::Primary(Account::WORK));
@@ -713,6 +722,9 @@ fn old_german_layout_is_migrated_without_losing_anything() {
         invited: false,
         ticks: vec![],
         done: vec![],
+        also: vec![],
+        invite: kaboome_core::model::Invite::Private,
+        host: None,
     });
     d.add(local);
     d.add(task("t1"));
@@ -941,6 +953,9 @@ fn whatever_kaboome_put_into_a_calendar_goes_once_it_is_over() {
         invited: false,
         ticks: vec![],
         done: vec![],
+        also: vec![],
+        invite: kaboome_core::model::Invite::Private,
+        host: None,
     }));
     w.invite(Account::PRIVATE, "meeting9", "Doctor", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
     a.sync(&w, NOW);
@@ -1014,6 +1029,9 @@ fn event(uid: &str) -> Item {
         invited: false,
         ticks: vec![],
         done: vec![],
+        also: vec![],
+        invite: kaboome_core::model::Invite::Private,
+        host: None,
     })
 }
 
@@ -1294,4 +1312,264 @@ fn a_record_too_long_for_one_description_is_split_and_put_together_again() {
 
     b.sync(&w, NOW);
     assert_eq!(b.task("big").description, notes);
+}
+
+#[test]
+fn an_event_also_shows_in_further_calendars_busy_or_with_details() {
+    let w = World::new("also");
+    let mut a = w.device("a");
+    let acme = Account::new("acme").unwrap();
+    a.vault.update_account(acme, Some("ACME"), None).unwrap();
+    let three = [Account::PRIVATE, Account::WORK, acme];
+    let live_in = |cal: Account| -> Vec<RemoteEvent> { live(&w, Cal::Primary(cal)) };
+    let copies = |cal: Account| -> Vec<RemoteEvent> {
+        live_in(cal).into_iter().filter(|e| e.marker() == Some("plain")).collect()
+    };
+    let blockers = |cal: Account| -> Vec<RemoteEvent> {
+        live_in(cal).into_iter().filter(|e| e.marker() == Some("blocker") && e.busy).collect()
+    };
+
+    // A private lunch, with details in work and (explicitly) busy at ACME.
+    let Item::Event(mut lunch) = event("lunch") else { unreachable!() };
+    (lunch.summary, lunch.location) = ("Lunch with Kim".into(), "Bistro".into());
+    lunch.also = vec![(acme, Visibility::Busy), (Account::WORK, Visibility::Details)];
+    // Details at a provider need the explicit confirmation.
+    a.vault.propose(&Item::Event(lunch.clone())).unwrap();
+    assert!(a.vault.approve(&["lunch".into()], false).is_err(), "plaintext needs a confirmation");
+    a.approve_all();
+    let text = fs::read_to_string(a.file("calendars/private/lunch.ics")).unwrap();
+    assert!(text.contains("X-KABOOME-ALSO:acme=BUSY,work=DETAILS"), "{text}");
+    a.sync_reaching(&w, NOW, &three);
+
+    let work = copies(Account::WORK);
+    assert_eq!(work.len(), 1, "{work:?}");
+    assert_eq!((work[0].summary.as_str(), work[0].location.as_str()), ("Lunch with Kim", "Bistro"));
+    assert_eq!((work[0].start, work[0].end), (ts("2026-11-02T15:00:00"), ts("2026-11-02T16:00:00")));
+    assert!(blockers(Account::WORK).is_empty(), "the copy shows the time; no blocker on top");
+    assert!(copies(acme).is_empty() && blockers(acme).len() == 1, "busy only");
+    assert!(copies(Account::PRIVATE).is_empty(), "the home calendar keeps it encrypted");
+    let outside_work: String = [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(acme)]
+        .into_iter()
+        .flat_map(|c| live(&w, c))
+        .map(|e| format!("{} {} {}\n", e.summary, e.description, e.location))
+        .collect();
+    assert!(!outside_work.contains("Kim") && !outside_work.contains("Bistro"), "{outside_work}");
+
+    // Another device takes it over with the field and leaves the copy as it is.
+    let mut b = w.device("b");
+    b.vault.update_account(acme, Some("ACME"), None).unwrap();
+    b.sync_reaching(&w, NOW, &three);
+    let Some(Item::Event(at_b)) = b.vault.snapshot().unwrap().remove("lunch") else { panic!("b has it") };
+    assert_eq!(at_b.also, lunch.also);
+    assert_eq!(copies(Account::WORK).len(), 1, "one copy, not one per device");
+
+    // A change in the copy at the provider is ignored; an edit in Kaboome follows.
+    {
+        let mut g = w.google();
+        let mut c = copies(Account::WORK).remove(0);
+        c.summary = "Changed at Google".into();
+        let etag = c.etag.clone();
+        g.update(Cal::Primary(Account::WORK), &c, &etag).unwrap();
+    }
+    a.edit("calendars/private/lunch.ics", |t| t.replace("Lunch with Kim", "Lunch with Kim and Lou"));
+    a.sync_reaching(&w, NOW, &three);
+    let work = copies(Account::WORK);
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0].summary, "Lunch with Kim and Lou");
+
+    // Moved between targets: details now at ACME, work only busy.
+    a.edit("calendars/private/lunch.ics", |t| t.replace("acme=BUSY,work=DETAILS", "acme=DETAILS"));
+    a.sync_reaching(&w, NOW, &three);
+    assert!(copies(Account::WORK).is_empty() && blockers(Account::WORK).len() == 1, "work: busy again");
+    assert_eq!(copies(acme).len(), 1);
+    assert!(blockers(acme).is_empty());
+
+    // A device without the ACME login leaves that copy alone.
+    let mut phone = w.device("phone");
+    phone.vault.update_account(acme, Some("ACME"), None).unwrap();
+    phone.sync_reaching(&w, NOW, &[Account::PRIVATE, Account::WORK]);
+    assert_eq!(copies(acme).len(), 1, "not removed by a device that cannot reach it");
+
+    // Removing the ACME calendar takes it out of the event, and its copy goes.
+    a.vault.remove_account(acme).unwrap();
+    let Some(Item::Event(e)) = a.vault.snapshot().unwrap().remove("lunch") else { panic!() };
+    assert!(e.also.is_empty(), "{:?}", e.also);
+    a.sync_reaching(&w, NOW, &three);
+    assert!(copies(acme).is_empty());
+
+    // Back to details in work, then deleted: every copy goes.
+    a.edit("calendars/private/lunch.ics", |t| {
+        t.replace("TRANSP:OPAQUE", "TRANSP:OPAQUE\r\nX-KABOOME-ALSO:work=DETAILS")
+    });
+    a.sync_reaching(&w, NOW, &three);
+    assert_eq!(copies(Account::WORK).len(), 1);
+    fs::remove_file(a.file("calendars/private/lunch.ics")).unwrap();
+    a.approve_all();
+    a.sync_reaching(&w, NOW, &three);
+    assert!(copies(Account::WORK).is_empty());
+
+    // Once it is over, the copy goes too.
+    let Item::Event(mut past) = event("standup") else { unreachable!() };
+    past.also = vec![(Account::WORK, Visibility::Details)];
+    a.add(Item::Event(past));
+    a.sync_reaching(&w, NOW, &three);
+    assert_eq!(copies(Account::WORK).len(), 1);
+    a.sync_reaching(&w, "2026-11-02T17:00:00", &three);
+    assert!(copies(Account::WORK).is_empty());
+}
+
+#[test]
+fn open_and_neutral_invitations_go_through_the_provider_and_answers_come_back() {
+    let w = World::new("invite");
+    let mut a = w.device("a");
+    let guest =
+        |email: &str| Attendee { address: format!("mailto:{email}"), name: String::new(), ..Default::default() };
+    let invites = |w: &World| -> Vec<RemoteEvent> {
+        live(w, Cal::Primary(Account::PRIVATE)).into_iter().filter(|e| e.marker() == Some("invite")).collect()
+    };
+    let Item::Event(mut dinner) = event("dinner") else { unreachable!() };
+    (dinner.summary, dinner.location) = ("Dinner at ours".into(), "Home address".into());
+    dinner.attendees = vec![guest("kim@x.org"), guest("lou@y.de")];
+    dinner.invite = Invite::Open;
+    a.vault.propose(&Item::Event(dinner.clone())).unwrap();
+    assert!(a.vault.approve(&["dinner".into()], false).is_err(), "an open invitation needs the confirmation");
+    a.approve_all();
+    a.sync(&w, NOW);
+
+    let sent = invites(&w);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let id = sent[0].id.clone();
+    assert!(sent[0].invite);
+    assert_eq!(sent[0].summary, "Dinner at ours");
+    assert!(sent[0].location.is_empty() && sent[0].description.is_empty(), "open: no location or notes");
+    let guests: Vec<&str> = sent[0].attendees.iter().map(|g| g.address.as_str()).collect();
+    assert_eq!(guests, vec!["mailto:kim@x.org", "mailto:lou@y.de"]);
+    assert_eq!(w.google().notices(), vec![format!("invite:{id}")]);
+    let home_blockers =
+        live(&w, Cal::Primary(Account::PRIVATE)).into_iter().filter(|e| e.marker() == Some("blocker")).count();
+    assert_eq!(home_blockers, 0, "the invitation shows the time in its own calendar");
+    assert!(live(&w, Cal::Primary(Account::WORK)).iter().any(|e| e.marker() == Some("blocker") && e.busy));
+
+    // Kim accepts at the provider: the answer comes back, and nobody is told anything.
+    w.google().answer(Cal::Primary(Account::PRIVATE), &id, "kim@x.org", "ACCEPTED").unwrap();
+    a.sync(&w, NOW);
+    let Some(Item::Event(e)) = a.vault.snapshot().unwrap().remove("dinner") else { panic!() };
+    assert_eq!(e.attendees[0].status, "ACCEPTED");
+    assert_eq!(e.attendees[1].status, "");
+    a.sync(&w, NOW);
+    assert_eq!(w.google().notices().len(), 1, "an answer does not make Kaboome write again");
+    // Another device of the user sees the answer too.
+    let mut b = w.device("b");
+    b.sync(&w, NOW);
+    let Some(Item::Event(at_b)) = b.vault.snapshot().unwrap().remove("dinner") else { panic!() };
+    assert_eq!(at_b.attendees[0].status, "ACCEPTED");
+    assert_eq!(w.google().notices().len(), 1, "the second device sends nothing");
+
+    // A change goes out as an update and keeps the answer.
+    a.edit("calendars/private/dinner.ics", |t| t.replace("Dinner at ours", "Dinner at Kim's"));
+    a.sync(&w, NOW);
+    let now_sent = w.google().get(Cal::Primary(Account::PRIVATE), &id).unwrap();
+    assert_eq!(now_sent.summary, "Dinner at Kim's");
+    assert_eq!(now_sent.attendees[0].status, "ACCEPTED");
+    assert_eq!(w.google().notices().last().unwrap(), &format!("update:{id}"));
+
+    // Neutral: only "Kaboome" and the link; the title stays encrypted.
+    a.edit("calendars/private/dinner.ics", |t| t.replace("X-KABOOME-INVITE:OPEN", "X-KABOOME-INVITE:NEUTRAL"));
+    a.sync(&w, NOW);
+    let neutral = w.google().get(Cal::Primary(Account::PRIVATE), &id).unwrap();
+    assert_eq!(neutral.summary, "Kaboome");
+    assert!(neutral.description.contains("/open/#"), "{}", neutral.description);
+    assert!(!w.google_text().contains("Kim's") && !w.google_text().contains("Home address"));
+
+    // Once it is over, the invitation stays: nobody is told it was cancelled.
+    let before = w.google().notices().len();
+    a.sync(&w, "2026-11-02T17:00:00");
+    assert_eq!(invites(&w).len(), 1);
+    assert_eq!(w.google().notices().len(), before);
+
+    // Deleting an upcoming invited event cancels it for the guests.
+    let Item::Event(mut lunch) = event("lunch") else { unreachable!() };
+    (lunch.start, lunch.end) = (ts("2026-11-04T12:00:00"), ts("2026-11-04T13:00:00"));
+    (lunch.attendees, lunch.invite) = (vec![guest("kim@x.org")], Invite::OpenDetails);
+    a.add(Item::Event(lunch));
+    a.sync(&w, NOW);
+    let lunch_id = invites(&w).into_iter().find(|e| e.id != id).expect("sent").id;
+    fs::remove_file(a.file("calendars/private/lunch.ics")).unwrap();
+    a.approve_all();
+    a.sync(&w, NOW);
+    assert_eq!(w.google().notices().last().unwrap(), &format!("cancel:{lunch_id}"));
+    assert!(w.google().get(Cal::Primary(Account::PRIVATE), &lunch_id).unwrap().cancelled);
+}
+
+#[test]
+fn a_group_event_reaches_only_invited_members_who_answer_encrypted() {
+    let shared_dir = World::new("circle");
+    let shared = shared_dir.root.join("shared.cbor");
+    let (mut a, mut b, mut c) = (Member::new("alex", "family"), Member::new("sam", "home"), Member::new("kai", "fam"));
+    for (m, email) in [(&a, "alex@x.org"), (&b, "sam@y.org"), (&c, "kai@z.org")] {
+        m.device.vault.set_meta(&format!("login.email.{}", m.local), email.as_bytes()).unwrap();
+    }
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    a.set_key(&key);
+    for m in [&b, &c] {
+        let inv = kaboome_core::group::invite(&AwsLc, &key, "family@group.calendar.google.com", ts(NOW)).unwrap();
+        MockGoogle::open(&shared).unwrap().insert(Cal::Primary(shared_id()), &inv.event).unwrap();
+        m.join(&shared, &inv.code, "2026-11-02T08:01:00");
+    }
+    for m in [&mut a, &mut b, &mut c] {
+        m.sync(&shared, NOW);
+    }
+    a.sync(&shared, NOW);
+    // Everyone knows the others by address (member records), Google reads nothing.
+    let emails =
+        |m: &Member| -> Vec<String> { m.device.vault.members(m.local).unwrap().into_iter().map(|x| x.email).collect() };
+    assert_eq!(emails(&a), vec!["kai@z.org".to_owned(), "sam@y.org".to_owned()]);
+    let sam_tag = b.device.vault.member().unwrap().unwrap();
+    let alex_tag = a.device.vault.member().unwrap().unwrap();
+    let text: String = MockGoogle::open(&shared)
+        .unwrap()
+        .events(Cal::Primary(shared_id()))
+        .iter()
+        .map(|e| format!("{} {} {:?}\n", e.summary, e.description, e.private))
+        .collect();
+    assert!(!text.contains("sam@y.org") && !text.contains("alex@x.org"), "{text}");
+
+    // Alex invites Sam only.
+    let Item::Event(mut e) = event("cinema") else { unreachable!() };
+    (e.account, e.summary, e.host) = (a.local, "Cinema night".into(), Some(alex_tag.clone()));
+    e.attendees = vec![Attendee { address: "mailto:sam@y.org".into(), tag: sam_tag.clone(), ..Default::default() }];
+    a.device.add(Item::Event(e));
+    a.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    c.sync(&shared, NOW);
+    let find = |m: &Member| m.items().into_iter().find(|i| i.uid() == "cinema");
+    let Some(Item::Event(at_sam)) = find(&b) else { panic!("Sam is invited") };
+    assert_eq!((at_sam.summary.as_str(), at_sam.account), ("Cinema night", b.local));
+    assert!(find(&c).is_none(), "Kai is not invited and sees only Alex's busy time");
+    let text: String = MockGoogle::open(&shared)
+        .unwrap()
+        .events(Cal::Primary(shared_id()))
+        .iter()
+        .map(|e| format!("{} {} {:?}\n", e.summary, e.description, e.private))
+        .collect();
+    assert!(!text.contains("Cinema"), "Google sees no content");
+
+    // Sam answers; the answer reaches Alex's event and from there everyone invited.
+    b.device.vault.set_rsvp("cinema", "ACCEPTED").unwrap();
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    let Some(Item::Event(at_alex)) = find(&a) else { panic!() };
+    assert_eq!(at_alex.attendees[0].status, "ACCEPTED");
+    a.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    let Some(Item::Event(at_sam)) = find(&b) else { panic!() };
+    assert_eq!(at_sam.attendees[0].status, "ACCEPTED");
+
+    // Sam cannot change the event itself: the edit is not sent.
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+    let r = b.sync(&shared, NOW);
+    assert!(!r.skipped.is_empty(), "{r:?}");
+    a.sync(&shared, NOW);
+    let Some(Item::Event(at_alex)) = find(&a) else { panic!() };
+    assert_eq!(at_alex.summary, "Cinema night");
 }

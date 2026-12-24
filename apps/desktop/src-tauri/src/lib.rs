@@ -9,7 +9,9 @@ use jiff::{SignedDuration, Timestamp};
 use kaboome_core::accounts::Provider;
 use kaboome_core::crypto::AwsLc;
 use kaboome_core::diff;
-use kaboome_core::model::{Account, Block, BlockStatus, Event, Item, Origin, Rule, Task, Transp};
+use kaboome_core::model::{
+    Account, Attendee, Block, BlockStatus, Event, Invite, Item, Origin, Rule, Task, Transp, Visibility,
+};
 use kaboome_core::schedule::NoticeKind;
 use kaboome_core::vault::{Change, Vault};
 use serde::{Deserialize, Serialize};
@@ -176,6 +178,8 @@ struct AccountStatus {
     expired: bool,
     /// A group: a calendar shared with others, its tasks synced through it.
     group: bool,
+    /// People from this account's address book are suggested when inviting (opt-in).
+    contacts: bool,
 }
 
 #[tauri::command]
@@ -225,6 +229,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                 needs_calendar: email.is_some() && chosen.as_deref() == Some(""),
                 expired: email.is_some() && kaboome_google::device::login_expired(v, a),
                 group: info.group_key.is_some(),
+                contacts: kaboome_google::device::contacts_enabled(v, a).unwrap_or(false),
                 calendar: chosen
                     .filter(|c| !c.is_empty())
                     .and_then(|_| kaboome_google::device::calendar_name(v, a).ok().flatten()),
@@ -368,19 +373,61 @@ fn account_of(v: &Vault, s: &str) -> Res<Account> {
 /// and is only locked for the last step.
 #[tauri::command]
 async fn login(app: tauri::AppHandle, state: State<'_, AppState>, account: String) -> Res<String> {
-    let (account, client) = on_vault(&state, move |v| {
+    sign_in(app, &state, account, false).await
+}
+
+/// Turns suggestions from the account's address book on: signs in again asking
+/// for the optional contact scopes too (incremental consent), then fetches them.
+/// Returns whether the provider granted them.
+#[tauri::command]
+async fn enable_contacts(app: tauri::AppHandle, state: State<'_, AppState>, account: String) -> Res<bool> {
+    sign_in(app, &state, account.clone(), true).await?;
+    on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
-        Ok((a, kaboome_google::device::login_client(v, a).map_err(err)?))
+        if !kaboome_google::device::contacts_enabled(v, a).map_err(err)? {
+            return Ok(false);
+        }
+        let problems = kaboome_google::device::refresh_contacts(v, Timestamp::now(), true).map_err(err)?;
+        match problems.into_iter().next() {
+            Some(p) => Err(p),
+            None => Ok(true),
+        }
+    })
+    .await
+}
+
+/// Turns address book suggestions off and forgets the cached entries.
+#[tauri::command]
+async fn disable_contacts(state: State<'_, AppState>, account: String) -> Res<()> {
+    on_vault(&state, move |v| {
+        let a = account_of(v, &account)?;
+        kaboome_google::device::disable_contacts(v, a).map_err(err)
+    })
+    .await
+}
+
+/// The browser sign-in; `contacts`: also ask for the address book scopes. The
+/// optional scopes the login has are asked for again, so they survive it.
+async fn sign_in(app: tauri::AppHandle, state: &State<'_, AppState>, account: String, contacts: bool) -> Res<String> {
+    let (account, client, extra) = on_vault(state, move |v| {
+        let a = account_of(v, &account)?;
+        let extra = if contacts {
+            kaboome_google::device::extras_with_contacts(v, a)
+        } else {
+            kaboome_google::device::login_extras(v, a)
+        }
+        .map_err(err)?;
+        Ok((a, kaboome_google::device::login_client(v, a).map_err(err)?, extra))
     })
     .await?;
     let shared = Arc::clone(&state.vault);
     let log_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let open = |url: &str| app.opener().open_url(url, None::<&str>).is_ok();
-        let token = kaboome_google::device::browser_login(&client, None, &open).map_err(err)?;
+        let grant = kaboome_google::device::browser_login(&client, None, &extra, &open).map_err(err)?;
         let guard = shared.lock().map_err(|_| t!("app.internal"))?;
         let v = guard.as_ref().ok_or_else(|| t!("app.noFolder"))?;
-        kaboome_google::device::finish_login(v, client, account, token).map_err(err)
+        kaboome_google::device::finish_login(v, client, account, grant).map_err(err)
     })
     .await
     .map_err(err)?;
@@ -388,6 +435,90 @@ async fn login(app: tauri::AppHandle, state: State<'_, AppState>, account: Strin
         log_error(&log_app, "login", e);
     }
     result
+}
+
+/// Suggestions for the guest list: people from the calendar, the user's groups
+/// and (opt-in) address books, best first; a typed address nobody knows last.
+#[tauri::command(async)]
+fn people(state: State<AppState>, query: String) -> Res<Vec<kaboome_core::people::Person>> {
+    with_vault_wait(&state, |v| people_for(v, &query))
+}
+
+fn people_for(v: &Vault, query: &str) -> Res<Vec<kaboome_core::people::Person>> {
+    use kaboome_core::people::{Person, Source, from_calendar, suggest};
+    let own = kaboome_google::device::own_addresses(v).map_err(err)?;
+    let snapshot = v.snapshot_shared().map_err(err)?;
+    let calendar = from_calendar(snapshot.values(), &own);
+    let contacts: Vec<Person> = v
+        .contacts()
+        .map_err(err)?
+        .into_iter()
+        .map(|c| Person {
+            email: c.email,
+            name: c.name,
+            source: Source::Contacts,
+            kaboome: false,
+            seen: 0,
+            groups: vec![],
+        })
+        .collect();
+    // Members of the user's groups: they can be invited encrypted.
+    let mut members: Vec<Person> = Vec::new();
+    for info in v.account_list().map_err(err)?.live().into_iter().filter(|i| i.group_key.is_some()) {
+        for m in v.members(info.id).map_err(err)?.into_iter().filter(|m| !m.email.is_empty()) {
+            members.push(Person {
+                email: m.email,
+                name: m.name,
+                source: Source::Group,
+                kaboome: true,
+                seen: 0,
+                groups: vec![info.id.as_str().to_owned()],
+            });
+        }
+    }
+    Ok(suggest(query, &[calendar, members, contacts], &own, 12))
+}
+
+/// Answers a group event someone else hosts (`ACCEPTED`, `TENTATIVE`,
+/// `DECLINED`): sent encrypted to the group with the next sync.
+#[tauri::command(async)]
+fn answer_event(state: State<AppState>, uid: String, status: String) -> Res<()> {
+    with_vault_wait(&state, |v| answer(v, &uid, &status))
+}
+
+fn answer(v: &Vault, uid: &str, status: &str) -> Res<()> {
+    let status = status.to_ascii_uppercase();
+    if !["ACCEPTED", "TENTATIVE", "DECLINED"].contains(&status.as_str()) {
+        return Err(t!("app.badAnswer"));
+    }
+    let me = v.member().map_err(err)?.unwrap_or_default();
+    match v.snapshot_shared().map_err(err)?.get(uid) {
+        Some(Item::Event(e)) if e.hosted_by_other(&me) && e.attendees.iter().any(|a| a.tag == me) => {
+            v.set_rsvp(uid, &status).map_err(err)
+        }
+        _ => Err(t!("app.notInvited")),
+    }
+}
+
+/// The guests of an event in a group calendar: each must be a member of that
+/// group (their member tag is stored with them). Returns the host: whoever
+/// organized it first, else this person.
+fn group_guests(v: &Vault, account: Account, old_host: Option<String>, guests: &mut [Attendee]) -> Res<Option<String>> {
+    let is_group = v.account_list().map_err(err)?.get(account).is_some_and(|i| i.group_key.is_some());
+    if !is_group || guests.is_empty() {
+        return Ok(None);
+    }
+    let me = v.member().map_err(err)?.ok_or_else(|| t!("app.syncGroupFirst"))?;
+    let members = v.members(account).map_err(err)?;
+    for g in guests.iter_mut() {
+        let email = kaboome_core::people::normalize_email(&g.address).unwrap_or_default();
+        let m = members
+            .iter()
+            .find(|m| m.email == email)
+            .ok_or_else(|| t!("app.notGroupMember", address = email, group = v.account_label(account)))?;
+        g.tag.clone_from(&m.tag);
+    }
+    Ok(Some(old_host.unwrap_or(me)))
 }
 
 /// Appends an error to `login.log` in the app's log folder, for diagnosing
@@ -1054,6 +1185,73 @@ struct EventDto {
     /// that occurrence's). Saving or deleting can then mean just this one.
     #[serde(default)]
     occurrence: Option<String>,
+    /// Kaboome's own events: further calendars it also shows in, busy or with
+    /// details (a plaintext copy there).
+    #[serde(default)]
+    also: Vec<AlsoDto>,
+    /// How guests are invited: `private` (nobody notified), `open`,
+    /// `open-details`, `neutral` (see `Invite`).
+    #[serde(default)]
+    invite: String,
+    /// A group event someone else hosts: read-only here, answered instead.
+    #[serde(default, skip_deserializing)]
+    host_other: bool,
+    /// This person's answer to such an event, if given on this device.
+    #[serde(default, skip_deserializing)]
+    my_answer: Option<String>,
+}
+
+/// The invitation mode from the editor (empty: private).
+fn invite_of(s: &str) -> Res<Invite> {
+    if s.trim().is_empty() {
+        return Ok(Invite::Private);
+    }
+    Invite::parse(s).ok_or_else(|| t!("item.invite", value = format!("{s:?}")))
+}
+
+/// One further calendar of an event (`Event::also`).
+#[derive(Serialize, Deserialize)]
+struct AlsoDto {
+    account: String,
+    /// A plaintext copy with title, location and notes; otherwise busy only.
+    details: bool,
+}
+
+/// The guest list from the editor: checked addresses (`mailto:`, lower case), one
+/// entry each. Answers already known (from `old`) stay with their address.
+fn attendees_of(list: &[Attendee], old: &[Attendee]) -> Res<Vec<Attendee>> {
+    use kaboome_core::people::normalize_email;
+    let mut out: Vec<Attendee> = Vec::new();
+    for a in list {
+        let email = normalize_email(&a.address).ok_or_else(|| t!("app.badAddress", address = a.address.trim()))?;
+        if out.iter().any(|o| normalize_email(&o.address).as_deref() == Some(email.as_str())) {
+            continue;
+        }
+        let known = old.iter().find(|o| normalize_email(&o.address).as_deref() == Some(email.as_str()));
+        out.push(Attendee {
+            address: format!("mailto:{email}"),
+            name: a.name.trim().to_owned(),
+            status: known.map(|k| k.status.clone()).unwrap_or_default(),
+            resource: false,
+            optional: a.optional,
+            tag: String::new(),
+        });
+    }
+    Ok(out)
+}
+
+/// The further calendars from the editor, checked and in canonical form.
+fn also_of(v: &Vault, also: &[AlsoDto], home: Account) -> Res<Vec<(Account, Visibility)>> {
+    let mut out = Vec::new();
+    for a in also {
+        let vis = if a.details { Visibility::Details } else { Visibility::Busy };
+        out.push((account_of(v, &a.account)?, vis));
+    }
+    // Canonical like `Event::normalize_also`: sorted, one each, not the home calendar.
+    out.retain(|(a, _)| *a != home);
+    out.sort();
+    out.dedup_by_key(|(a, _)| *a);
+    Ok(out)
 }
 
 fn yes() -> bool {
@@ -1071,6 +1269,7 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
     let Some(Item::Event(mut e)) = v.snapshot().map_err(err)?.remove(uid) else {
         return Err(t!("app.eventNotFound"));
     };
+    let me = v.member().map_err(err)?.unwrap_or_default();
     // One occurrence of a series: shown with its own times.
     let occurrence = occurrence.filter(|_| e.rrule.is_some());
     if let Some(o) = occurrence {
@@ -1113,6 +1312,14 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
         editable: e.editable,
         invited: e.invited,
         checklist,
+        also: e
+            .also
+            .iter()
+            .map(|(a, v)| AlsoDto { account: a.as_str().into(), details: *v == Visibility::Details })
+            .collect(),
+        invite: e.invite.as_str().to_ascii_lowercase(),
+        host_other: e.hosted_by_other(&me),
+        my_answer: v.rsvp(&e.uid).map_err(err)?,
     })
 }
 
@@ -1146,6 +1353,11 @@ fn store_event(
     only_this: Option<bool>,
 ) -> Res<String> {
     let existing = if event.uid.is_empty() { None } else { v.snapshot().map_err(err)?.remove(&event.uid) };
+    // A group event someone else hosts is answered, not changed.
+    let me = v.member().map_err(err)?.unwrap_or_default();
+    if matches!(&existing, Some(Item::Event(old)) if old.hosted_by_other(&me)) {
+        return Err(t!("sync.notHost"));
+    }
     let (uid, old) = match existing {
         // Google events: what the editor shows; the next sync sends it to Google.
         Some(Item::Event(mut old)) if old.origin == Origin::Google => {
@@ -1171,6 +1383,8 @@ fn store_event(
             one.transp = if event.busy { Transp::Busy } else { Transp::Free };
             one.encrypt = event.encrypt;
             one.account = account_of(v, &event.account)?;
+            one.also = also_of(v, &event.also, one.account)?;
+            one.attendees = attendees_of(&event.attendees, &one.attendees)?;
             if one.is_done_at(occurrence.unwrap_or(start)) {
                 one.done = vec![start];
             }
@@ -1192,6 +1406,8 @@ fn store_event(
     let dial_in = old.as_ref().map(|e| e.dial_in.clone()).unwrap_or_default();
     // The whole series, edited from one occurrence: the series moves by as
     // much as that occurrence did, its marks (left out, checked) along with it.
+    let old_attendees = old.as_ref().map(|o| o.attendees.clone()).unwrap_or_default();
+    let old_host = old.as_ref().and_then(|o| o.host.clone());
     let (start, end, exdates, done, ticks) = match old {
         Some(mut old) if old.rrule.is_some() => {
             if let Some(o) = occurrence {
@@ -1213,9 +1429,22 @@ fn store_event(
     if let Some(r) = &rrule {
         kaboome_core::recur::parse(r)?;
     }
+    let account = account_of(v, &event.account)?;
+    let invite = invite_of(&event.invite)?;
+    let mut attendees = attendees_of(&event.attendees, &old_attendees)?;
+    let host = group_guests(v, account, old_host, &mut attendees)?;
+    if host.is_some() && invite.is_native() {
+        return Err(t!("app.groupInviteEncrypted"));
+    }
+    if invite.is_native() && event.attendees.is_empty() {
+        return Err(t!("item.inviteNoGuests"));
+    }
+    if invite.is_native() && rrule.is_some() {
+        return Err(t!("item.inviteRecurring"));
+    }
     let e = Event {
         uid: uid.clone(),
-        account: account_of(v, &event.account)?,
+        account,
         origin: Origin::Local,
         summary: event.title.trim().to_owned(),
         location: event.location,
@@ -1228,7 +1457,7 @@ fn store_event(
         transp: if event.busy { Transp::Busy } else { Transp::Free },
         encrypt: event.encrypt,
         organizer,
-        attendees: vec![],
+        attendees,
         conference,
         dial_in,
         link: None,
@@ -1236,6 +1465,9 @@ fn store_event(
         invited: false,
         done,
         ticks,
+        also: also_of(v, &event.also, account)?,
+        invite,
+        host,
     };
     v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
     v.replan(Timestamp::now()).map_err(err)?;
@@ -1255,6 +1487,13 @@ fn delete_event(state: State<AppState>, uid: String, occurrence: Option<String>)
 fn remove_event(v: &mut Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<()> {
     if v.is_read_only_copy(uid).map_err(err)? {
         return Err(t!("app.deleteOnOtherDevice"));
+    }
+    // A group event someone else hosts: removing it here means declining.
+    let me = v.member().map_err(err)?.unwrap_or_default();
+    if let Some(Item::Event(e)) = v.snapshot_shared().map_err(err)?.get(uid)
+        && e.hosted_by_other(&me)
+    {
+        return answer(v, uid, "DECLINED");
     }
     // Just one occurrence of a series: it is left out.
     if let (Some(o), Some(Item::Event(mut e))) = (occurrence, v.snapshot().map_err(err)?.remove(uid))
@@ -2208,6 +2447,10 @@ pub fn run() {
             setup_join,
             recovery_code,
             login,
+            enable_contacts,
+            disable_contacts,
+            people,
+            answer_event,
             import_client,
             logout,
             calendars,

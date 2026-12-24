@@ -457,8 +457,9 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
                 v.account_label(account)
             );
             let open = |url: &str| std::process::Command::new("open").arg(url).status().is_ok_and(|s| s.success());
-            let token = kaboome_google::device::browser_login(&client, None, &open)?;
-            let email = kaboome_google::device::finish_login(v, client, account, token)?;
+            let extra = kaboome_google::device::login_extras(v, account)?;
+            let grant = kaboome_google::device::browser_login(&client, None, &extra, &open)?;
+            let email = kaboome_google::device::finish_login(v, client, account, grant)?;
             println!("Signed in as {email} ({account}).");
             Ok(())
         }

@@ -675,6 +675,9 @@ mod tests {
             invited: false,
             done: vec![],
             ticks: vec![],
+            also: vec![],
+            invite: crate::model::Invite::Private,
+            host: None,
         }
     }
 

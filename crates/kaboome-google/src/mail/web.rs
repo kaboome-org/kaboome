@@ -28,9 +28,11 @@ pub fn authorize(v: &Vault, source: Source, open: &dyn Fn(&str) -> bool) -> Res<
             open,
             GRAPH_SCOPES,
             MAIL_READ,
-        )?),
+            &[],
+        )?
+        .token),
         Source::Imap => Err("Use IMAP settings".into()),
-        Source::Gmail => Ok(oauth::login_scoped(&http::agent(), &device::client(v)?, &AwsLc, None, open, &[READ])?),
+        Source::Gmail => Ok(oauth::login_scoped(&http::agent(), &device::client(v)?, &AwsLc, None, open, &[READ], &[])?.token),
     }
 }
 
@@ -76,7 +78,7 @@ pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
         Source::Imap => return Err("Not a web inbox".into()),
         Source::Outlook => {
             let (access, rotated) =
-                msoauth::refresh_scoped(&agent, &device::outlook_client(v)?, &inbox.secret, GRAPH_SCOPES)?;
+                msoauth::refresh_for(&agent, &device::outlook_client(v)?, &inbox.secret, GRAPH_SCOPES)?;
             if let Some(token) = rotated {
                 inbox.secret = token;
                 // Persist rotation even when listing the inbox fails.

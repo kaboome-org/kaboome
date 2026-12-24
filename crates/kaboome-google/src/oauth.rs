@@ -26,6 +26,19 @@ pub const SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/calendar.calendarlist",
 ];
 
+/// Optional: suggest people from the user's Google contacts and "other contacts"
+/// (addresses the user wrote to) when inviting. Requested only when the user turns
+/// it on, by incremental consent; never required for signing in.
+pub const CONTACT_SCOPES: &[&str] =
+    &["https://www.googleapis.com/auth/contacts.readonly", "https://www.googleapis.com/auth/contacts.other.readonly"];
+
+/// A new login: the refresh token and which of the optional scopes asked for
+/// were granted (users may untick them on the consent screen).
+pub struct Grant {
+    pub token: Zeroizing<String>,
+    pub extra: Vec<String>,
+}
+
 /// The message, whether the grant is gone (expired or revoked): then only a
 /// new sign-in helps, and whether the network was not reachable (worth retrying).
 #[derive(Debug)]
@@ -156,25 +169,31 @@ pub struct AccessToken {
     pub expires: Instant,
 }
 
-/// Opens the browser for consent and returns the refresh token.
+/// Opens the browser for consent and returns the refresh token. `extra`: optional
+/// scopes (e.g. `CONTACT_SCOPES`) asked for on top of the required ones; with
+/// `include_granted_scopes` the grant keeps what was granted before.
 pub fn login(
     agent: &ureq::Agent,
     client: &Client,
     p: &dyn CryptoProvider,
     login_hint: Option<&str>,
+    extra: &[String],
     open_browser: &dyn Fn(&str) -> bool,
-) -> Result<Zeroizing<String>, OAuthError> {
-    login_scoped(agent, client, p, login_hint, open_browser, SCOPES)
+) -> Result<Grant, OAuthError> {
+    login_scoped(agent, client, p, login_hint, open_browser, SCOPES, extra)
 }
 
+/// A login with its own `required` scopes (e.g. the inbox, see `mail`), apart
+/// from the calendar's.
 pub(crate) fn login_scoped(
     agent: &ureq::Agent,
     client: &Client,
     p: &dyn CryptoProvider,
     login_hint: Option<&str>,
     open_browser: &dyn Fn(&str) -> bool,
-    scopes: &[&str],
-) -> Result<Zeroizing<String>, OAuthError> {
+    required: &[&str],
+    extra: &[String],
+) -> Result<Grant, OAuthError> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| err(t!("oauth.loopback", error = e)))?;
     let redirect = format!("http://127.0.0.1:{}", listener.local_addr().map_err(|e| err(e.to_string()))?.port());
 
@@ -182,9 +201,10 @@ pub(crate) fn login_scoped(
     let challenge = BASE64URL_NOPAD.encode(&p.sha256(verifier.as_bytes()));
     let state = random_b64(p, 24)?;
 
+    let scopes: Vec<&str> = required.iter().copied().chain(extra.iter().map(String::as_str)).collect();
     let mut url = format!(
         "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={challenge}\
-         &code_challenge_method=S256&state={state}&access_type=offline&prompt=consent",
+         &code_challenge_method=S256&state={state}&access_type=offline&prompt=consent&include_granted_scopes=true",
         client.auth_uri,
         url_encode(&client.client_id),
         url_encode(&redirect),
@@ -211,11 +231,14 @@ pub(crate) fn login_scoped(
         let resp = token_request(agent, client, &form)?;
         let granted: Vec<&str> = resp.scope.as_deref().unwrap_or_default().split(' ').collect();
         // Google lets users untick individual permissions on the consent screen.
-        let missing: Vec<&str> = scopes.iter().copied().filter(|s| !granted.contains(s)).collect();
+        // Only the required scopes must be there; optional ones may be missing.
+        let missing: Vec<&str> = required.iter().copied().filter(|s| !granted.contains(s)).collect();
         if !missing.is_empty() {
             return Err(err(t!("oauth.missingScopes", scopes = missing.join(", "))));
         }
-        resp.refresh_token.map(Zeroizing::new).ok_or_else(|| err(t!("oauth.noRefreshToken")))
+        let extra = extra.iter().filter(|s| granted.contains(&s.as_str())).cloned().collect();
+        let token = resp.refresh_token.map(Zeroizing::new).ok_or_else(|| err(t!("oauth.noRefreshToken")))?;
+        Ok(Grant { token, extra })
     };
     redirect_back.exchange(exchange)
 }

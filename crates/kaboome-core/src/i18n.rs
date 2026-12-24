@@ -184,6 +184,31 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Arbeit lässt sich nur für eine vergangene Zeit von mindestens einer Minute nachtragen",
     ),
     ("item.rule", "invalid X-KABOOME-RULE {value}", "ungültige X-KABOOME-RULE {value}"),
+    ("item.also", "invalid X-KABOOME-ALSO {value}", "ungültiges X-KABOOME-ALSO {value}"),
+    ("item.invite", "invalid X-KABOOME-INVITE {value}", "ungültiges X-KABOOME-INVITE {value}"),
+    ("item.inviteNoGuests", "an invitation needs guests", "eine Einladung braucht Gäste"),
+    (
+        "item.inviteRecurring",
+        "recurring events cannot be sent as invitations yet",
+        "Serientermine lassen sich noch nicht als Einladung verschicken",
+    ),
+    ("field.invite", "Invitation", "Einladung"),
+    ("value.invitePrivate", "nobody notified", "niemand benachrichtigt"),
+    (
+        "value.inviteOpen",
+        "OPEN: provider and guests see title, time, guests",
+        "OFFEN: Anbieter und Gäste sehen Titel, Zeit, Gäste",
+    ),
+    (
+        "value.inviteOpenDetails",
+        "OPEN: provider and guests see title, time, guests, location, notes",
+        "OFFEN: Anbieter und Gäste sehen Titel, Zeit, Gäste, Ort, Notizen",
+    ),
+    (
+        "value.inviteNeutral",
+        "NEUTRAL: provider and guests see time and guests",
+        "NEUTRAL: Anbieter und Gäste sehen Zeit und Gäste",
+    ),
     ("item.priority", "PRIORITY must be 0–9", "PRIORITY muss 0–9 sein"),
     ("item.startBeforeDue", "DTSTART must be before DUE", "DTSTART muss vor DUE liegen"),
     (
@@ -313,6 +338,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("field.pinned", "Pinned", "Fixiert"),
     ("field.worked", "Worked", "Gearbeitet"),
     ("field.checked", "Checked off", "Abgehakt"),
+    ("field.also", "Also in", "Auch in"),
     ("value.event", "Event", "Termin"),
     ("value.task", "Task", "Task"),
     ("value.block", "Block", "Block"),
@@ -322,7 +348,14 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("value.nativeGoogle", "native Google event", "nativer Google-Termin"),
     ("value.encrypted", "encrypted", "verschlüsselt"),
     ("value.plaintext", "PLAIN TEXT", "KLARTEXT"),
+    ("value.alsoBusy", "{account}: busy", "{account}: belegt"),
+    ("value.alsoDetails", "{account}: PLAIN TEXT (details)", "{account}: KLARTEXT (Details)"),
     ("value.none", "none", "keine"),
+    ("value.accepted", "accepted", "zugesagt"),
+    ("value.declined", "declined", "abgesagt"),
+    ("value.tentative", "maybe", "vielleicht"),
+    ("value.noAnswer", "no answer yet", "noch keine Antwort"),
+    ("value.optional", "optional", "optional"),
     ("value.done", "done", "erledigt"),
     ("value.open", "open", "offen"),
     ("value.planned", "planned", "geplant"),
@@ -338,6 +371,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("date.format", "%Y-%m-%d", "%d.%m.%Y"),
     // Sync
+    (
+        "sync.notHost",
+        "only the host changes this group event; answer it instead",
+        "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte stattdessen antworten",
+    ),
     ("sync.mirrorNotEvent", "copy {id} is not a calendar event", "Kopie {id} ist kein Kalendertermin"),
     (
         "sync.mirrorReadOnly",
@@ -395,6 +433,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{account} ist auf diesem Gerät nicht angemeldet",
     ),
     ("vault.unknownAccount", "unknown calendar {id}", "unbekannter Kalender {id}"),
+    (
+        "device.contactsFailed",
+        "Could not fetch the address book of {account}: {error}",
+        "Adressbuch von {account} nicht abrufbar: {error}",
+    ),
     ("device.alreadyGroup", "this calendar is a group already", "Dieser Kalender ist schon eine Gruppe"),
     (
         "device.groupNotPrivate",
@@ -571,6 +614,24 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Dieser Kalender ist schon als {account} verbunden",
     ),
     // App commands
+    ("app.badAnswer", "Unknown answer", "Unbekannte Antwort"),
+    ("app.notInvited", "You are not invited to this event", "Du bist zu diesem Termin nicht eingeladen"),
+    (
+        "app.syncGroupFirst",
+        "Sync once before inviting people in a group",
+        "Vor dem Einladen in einer Gruppe einmal synchronisieren",
+    ),
+    (
+        "app.notGroupMember",
+        "{address} is not a member of {group} (or has not synced since joining)",
+        "{address} ist kein Mitglied von {group} (oder hat seit dem Beitritt nicht synchronisiert)",
+    ),
+    (
+        "app.groupInviteEncrypted",
+        "In a group, guests are invited encrypted; choose “Nobody notified”",
+        "In einer Gruppe werden Gäste verschlüsselt eingeladen; bitte „Niemand benachrichtigt“ wählen",
+    ),
+    ("app.badAddress", "Not an e-mail address: {address}", "Keine E-Mail-Adresse: {address}"),
     ("app.busy", "Busy for a moment, please try again", "Kurz beschäftigt, bitte gleich nochmal"),
     ("app.syncAlreadyRunning", "Sync is already running", "Sync läuft bereits"),
     ("app.internal", "internal error, please restart the app", "interner Fehler, bitte App neu starten"),
