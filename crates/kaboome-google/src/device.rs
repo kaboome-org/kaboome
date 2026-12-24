@@ -533,6 +533,15 @@ pub fn mock(v: &Vault) -> Res<MockGoogle> {
     Ok(MockGoogle::open(Path::new(path))?)
 }
 
+/// Whether a sync can run at all: the mock, or the private account signed in
+/// (it holds the data calendar). Before that, `backend` fails.
+pub fn ready(v: &Vault) -> bool {
+    if v.meta("google").ok().flatten().is_some_and(|c| c.starts_with(b"mock:")) {
+        return true;
+    }
+    token_path(v, Account::PRIVATE).exists() && v.meta("login.data_calendar").ok().flatten().is_some()
+}
+
 /// The configured providers: the mock, or one real provider per signed-in
 /// account. Accounts without a login are skipped (`connected` returns false).
 /// The private account must be signed in: it holds the data calendar.

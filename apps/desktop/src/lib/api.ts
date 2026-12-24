@@ -32,6 +32,8 @@ export interface Status {
   pending: number;
   /** Whether sign-in has an OAuth client file, per provider. */
   clients: Record<Provider, boolean>;
+  /** Whether syncing can run: the private calendar is signed in (or the mock is used). */
+  ready: boolean;
 }
 
 export interface CalendarChoice {

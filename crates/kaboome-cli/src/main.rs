@@ -111,6 +111,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Error: {e}");
+            // The core's message names no command; here the command is the way.
+            let msg = e.to_string();
+            if msg == kaboome_core::t!("device.privatNotSignedIn") || msg == kaboome_core::t!("device.noDataCalendar") {
+                eprintln!("Sign in: kb account login private");
+            }
             ExitCode::FAILURE
         }
     }

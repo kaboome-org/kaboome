@@ -547,13 +547,13 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     (
         "device.privatNotSignedIn",
-        "The personal calendar is not signed in (it holds Kaboome's data): kb account login private",
-        "Der private Kalender ist nicht angemeldet (er hält Kaboomes Daten): kb account login private",
+        "Your personal calendar is not connected yet. Kaboome keeps its data there, so it can only sync after you sign in.",
+        "Dein privater Kalender ist noch nicht verbunden. Kaboome speichert dort seine Daten und kann erst nach der Anmeldung synchronisieren.",
     ),
     (
         "device.noDataCalendar",
-        "data calendar missing: kb account login private",
-        "Datenkalender fehlt: kb account login private",
+        "Kaboome's calendar in your personal account is missing. Sign in to the personal calendar again to recreate it.",
+        "Der Kaboome-Kalender in deinem privaten Konto fehlt. Melde den privaten Kalender erneut an, um ihn wieder anzulegen.",
     ),
     (
         "device.noOutlookClient",

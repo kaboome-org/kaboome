@@ -149,6 +149,8 @@ struct Status {
     pending: usize,
     /// Whether sign-in has an OAuth client, per provider.
     clients: Clients,
+    /// Whether syncing can run: the private calendar is signed in (or the mock).
+    ready: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -193,6 +195,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                     accounts: vec![],
                     pending: 0,
                     clients: Clients::default(),
+                    ready: false,
                 });
             }
         }
@@ -241,6 +244,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
             google: kaboome_google::device::has_client(v, Provider::Google),
             outlook: kaboome_google::device::has_client(v, Provider::Outlook),
         },
+        ready: kaboome_google::device::ready(v),
     })
 }
 

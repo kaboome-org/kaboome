@@ -140,6 +140,16 @@
   /** Set up is shown until the user finishes it, even once the folder exists
    *  (the recovery code must not vanish on the next status poll). */
   let onboarding = $state(false);
+  /** Where the setup starts: a new device, or only the calendar sign-in. */
+  let setupStart = $state<"choose" | "connect">("choose");
+  let connectHinted = false;
+
+  /** Opens the setup at the calendar sign-in (the private calendar is not connected). */
+  function openConnect() {
+    setupStart = "connect";
+    onboarding = true;
+    openPanel("calendar");
+  }
   const HINT_KEY = "kaboome.editorHintSeen";
 
   /** The data range the view needs. */
@@ -279,7 +289,10 @@
     try {
       status = await api.status();
       accounts.set(status.accounts);
-      if (!status.open && !status.exists) onboarding = true;
+      if (!status.open && !status.exists) {
+        setupStart = "choose";
+        onboarding = true;
+      }
       if (!status.open || onboarding) return;
       const seq = ++loadSeq;
       const [from, to] = range;
@@ -323,6 +336,16 @@
 
   async function sync(auto = false) {
     if (syncing) return;
+    // Without the private calendar there is nothing to sync with: ask for the sign-in instead of failing.
+    if (status?.open && !status.ready) {
+      if (!auto) openConnect();
+      else if (!connectHinted) {
+        // Once per start: changes stay on this device until the sign-in.
+        connectHinted = true;
+        toast(t("toast.savedLocally"), "info");
+      }
+      return;
+    }
     clearTimeout(syncTimer);
     const taken = changes.changed;
     if (pending > 0) {
@@ -376,7 +399,7 @@
     if (s.result) {
       lastAutoError = "";
       report(s.result, true);
-    } else if (s.error && s.error !== lastAutoError && pending === 0) {
+    } else if (s.error && s.error !== lastAutoError && pending === 0 && status?.ready !== false) {
       // (With changes waiting for review it cannot sync; the badge says so.)
       lastAutoError = s.error;
       toast(t("toast.syncFailed", { error: s.error }), "error");
@@ -1774,9 +1797,11 @@
     <main class="cal" aria-label={t("main.calendar")}>
       {#if onboarding}
         <Setup
-          onDone={() => {
+          start={setupStart}
+          onDone={async () => {
             onboarding = false;
-            refresh();
+            await refresh();
+            if (status?.ready) void sync(true);
           }}
         />
       {:else if status && !status.open}
@@ -1786,6 +1811,13 @@
           <p class="path">{status.dir}</p>
         </div>
       {:else}
+        {#if status && !status.ready}
+          <div class="connect-banner" role="status">
+            <span>{t("banner.notConnected")}</span>
+            <button class="btn small primary" onclick={openConnect}>{t("banner.connect")}</button>
+          </div>
+        {/if}
+        <div class="calview">
         <view.component
           {start}
           days={view.days}
@@ -1801,6 +1833,7 @@
           onCheck={checkItem}
           onCommit={commitDrop}
         />
+        </div>
       {/if}
     </main>
     {/if}
@@ -2700,6 +2733,28 @@
     flex: 1;
     min-width: 0;
     border-left: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+  }
+  .calview {
+    flex: 1;
+    min-height: 0;
+  }
+  .connect-banner {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 8px 16px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  .connect-banner span {
+    flex: 1;
+    min-width: 200px;
   }
   .setup {
     padding: 48px;
