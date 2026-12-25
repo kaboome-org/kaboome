@@ -19,10 +19,10 @@ concurrency:
 
 jobs:
   retry:
-    # Later attempts are handled by the loop below.
-    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    # The repeated build ends with this event again, so each run starts just one repeat.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 5
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 15
     steps:
       - name: Repeat jobs that never got a runner
         env:
@@ -31,20 +31,15 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          for try in 1 2 3 4; do
-            jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100")
-            failed=$(jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length' <<<"$jobs")
-            starved=$(jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "")] | length' <<<"$jobs")
-            echo "Try $try: $starved without a runner, $failed really failed"
-            if [ "$starved" -eq 0 ] || [ "$failed" -gt 0 ]; then exit 0; fi
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100")
+          failed=$(jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length' <<<"$jobs")
+          starved=$(jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "")] | length' <<<"$jobs")
+          echo "$starved without a runner, $failed really failed"
+          if [ "$starved" -eq 0 ] || [ "$failed" -gt 0 ]; then exit 0; fi
 
-            sleep 300
-            # A repeat would cancel the build of a newer commit (same concurrency group).
-            if [ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$SHA" ]; then
-              echo "main has moved on"; exit 0
-            fi
-            gh run rerun "$RUN" --failed
-
-            sleep 60
-            until [ "$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .status)" = completed ]; do sleep 60; done
-          done
+          sleep 300
+          # A repeat would cancel the build of a newer commit (same concurrency group).
+          if [ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$SHA" ]; then
+            echo "main has moved on"; exit 0
+          fi
+          gh run rerun "$RUN" --failed
