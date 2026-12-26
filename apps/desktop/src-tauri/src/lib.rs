@@ -2023,7 +2023,7 @@ fn sync_now(v: &mut Vault) -> Res<SyncResult> {
     #[cfg(desktop)]
     {
         kaboome_google::invitations::reconcile(v).map_err(err)?;
-        r.skipped.extend(mail::poll(v));
+        r.skipped.extend(mail::poll(v, autosync::online));
     }
     // Context calendars every few hours (their errors stay with each of them).
     if let Err(e) = kaboome_google::context::refresh(v, false) {

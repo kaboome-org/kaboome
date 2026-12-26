@@ -204,6 +204,18 @@ in a single data calendar, at fake dates.
   The data calendar cannot be hidden in Outlook. TLS: Microsoft offers no ML-KEM, the connection
   ends at P-384. Setup: [docs/OUTLOOK_SETUP.md](docs/OUTLOOK_SETUP.md).
 
+### Optional mailboxes (desktop only)
+
+After calendar sync the desktop reads new Inbox messages over IMAP with implicit TLS
+or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in grants
+no mailbox access. Kaboome parses MIME locally and discards the raw messages.
+It seals the app password or refresh token, connection time, cursors and undated
+meeting suggestions in the local `.kaboome/state.db` with the vault keys. None of
+that state syncs. The development keystore still keeps those keys on disk.
+Calendar invitations already known by UID stay with their provider. Other invitations,
+changes and cancellations go through folder review. Approval syncs an encrypted
+personal event by default and sends no RSVP. See [Invitation setup](docs/INVITATIONS.md).
+
 ## Local folder (vdir)
 
 The folder lives in the encrypted volume. There is **no Git**.
