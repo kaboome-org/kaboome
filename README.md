@@ -51,7 +51,7 @@ Website: <https://kaboome-org.github.io/kaboome/>
 | Invitations from others | the invitation (it came from Google) | – |
 | [Mail imports](docs/INVITATIONS.md) | after approval, busy time and an encrypted record by default | mailbox credentials, raw mail and unapproved proposals are never sent to Google Calendar |
 | The other account | only `Blocked` | anything else |
-| An event you send as an open invitation | title, time, guests (and location and notes if you choose so); the guests get the same by e-mail | – |
+| An event you send as an open invitation | title, time, guests (and location and notes if you choose so); the guests get the same by e-mail (people you share the calendar with see only busy) | – |
 | An event you send as a neutral invitation | time and guests; the title is only "Kaboome" | title, location, notes |
 | An event you also put into another calendar with details | in that calendar: title, time, location, notes (after a confirmation naming it) | anything in your other calendars |
 

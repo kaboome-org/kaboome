@@ -443,8 +443,12 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
         }
         "remove" => {
             let account = account_arg(p)?;
-            if let Some(w) = kaboome_google::device::remove_account(v, account)? {
+            let done = kaboome_google::device::remove_account(v, account)?;
+            if let Some(w) = done.warning {
                 println!("Kaboome's entries in the calendar could not be removed: {w}");
+            }
+            if let Some(n) = done.notice {
+                println!("{n}");
             }
             println!("{account} removed.");
             Ok(())
