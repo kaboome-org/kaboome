@@ -1,5 +1,6 @@
 //! Untrusted iTIP and MIME enter through the same review boundary as folder edits.
 use crate::device::{Res, keystore};
+use kaboome_core::t;
 use kaboome_core::{
     crypto::AwsLc,
     ics::{self, Prop},
@@ -9,6 +10,16 @@ use kaboome_core::{
     vault::Vault,
 };
 use mailparse::MailHeaderMap;
+
+#[derive(Debug)]
+pub(crate) struct PendingReview;
+
+impl std::fmt::Display for PendingReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&t!("invite.pending"))
+    }
+}
+impl std::error::Error for PendingReview {}
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
@@ -26,7 +37,7 @@ pub struct Draft {
 
 pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
     if raw.len() > MAX_BYTES {
-        return Err("Invitation too large".into());
+        return Err(t!("invite.size").into());
     }
     let mut result = Import::default();
     if let Ok(s) = std::str::from_utf8(raw)
@@ -35,7 +46,7 @@ pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
         result.staged = stage(v, s.trim_start_matches('\u{feff}').trim(), None)? as usize;
         return Ok(result);
     }
-    let mail = mailparse::parse_mail(raw)?;
+    let mail = mailparse::parse_mail(raw).map_err(|_| t!("invite.mime"))?;
     let mut calendar = false;
     let mut text = String::new();
     for part in mail.parts().filter(|p| p.subparts.is_empty()) {
@@ -49,9 +60,13 @@ pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
                 .is_some_and(|s| s.to_ascii_lowercase().ends_with(".ics"))
         {
             calendar = true;
-            result.staged += stage(v, &part.get_body()?, ct.params.get("method").map(String::as_str))? as usize;
+            result.staged += stage(
+                v,
+                &part.get_body().map_err(|_| t!("invite.mime"))?,
+                ct.params.get("method").map(String::as_str),
+            )? as usize;
         } else if matches!(ct.mimetype.as_str(), "text/plain" | "text/html") {
-            text.push_str(&part.get_body()?);
+            text.push_str(&part.get_body().map_err(|_| t!("invite.mime"))?);
             text.push('\n');
         }
     }
@@ -72,7 +87,7 @@ pub fn schedule(v: &Vault, draft: Draft, start: jiff::Timestamp, end: jiff::Time
         || end <= start
         || draft.title.len() + draft.details.len() + draft.link.len() > 16384
     {
-        return Err("Invalid meeting".into());
+        return Err(t!("invite.meeting").into());
     }
     let mut root = ics::Component::new("VCALENDAR");
     root.push(Prop::new("METHOD", "REQUEST"));
@@ -89,7 +104,7 @@ pub fn schedule(v: &Vault, draft: Draft, start: jiff::Timestamp, end: jiff::Time
 fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
     // Bound nesting before building a recursively owned component tree.
     if s.lines().filter(|l| l.trim_start().to_ascii_uppercase().starts_with("BEGIN")).count() > 128 {
-        return Err("Too many components".into());
+        return Err(t!("invite.components").into());
     }
     let root = ics::parse(s.trim())?;
     let method = root.value("METHOD").or(mime_method).unwrap_or("REQUEST").to_ascii_uppercase();
@@ -97,16 +112,16 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
         return Ok(false);
     }
     let mut events = root.children.into_iter().filter(|c| c.name == "VEVENT");
-    let mut c = events.next().ok_or("Missing VEVENT")?;
+    let mut c = events.next().ok_or_else(|| t!("invite.event"))?;
     if events.next().is_some() || c.prop("RECURRENCE-ID").is_some() {
-        return Err("Series exceptions require calendar sync".into());
+        return Err(t!("invite.series").into());
     }
-    let original = c.text("UID").filter(|s| !s.trim().is_empty()).ok_or("Missing UID")?;
+    let original = c.text("UID").filter(|s| !s.trim().is_empty()).ok_or_else(|| t!("item.uidMissing"))?;
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let key = keys.opaque_id(&AwsLc, "invitation", &[original.trim()]);
     let uid = format!("invite-{key}");
     let cancel = method == "CANCEL" || c.value("STATUS").is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"));
-    let seq = c.value("SEQUENCE").unwrap_or("0").parse::<u32>()?;
+    let seq = c.value("SEQUENCE").unwrap_or("0").parse::<u32>().map_err(|_| t!("invite.sequence"))?;
     let stamp = c.value("DTSTAMP").unwrap_or("");
     if !stamp.is_empty()
         && (stamp.len() != 16
@@ -114,7 +129,7 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
             || !stamp.ends_with('Z')
             || model::parse_time(c.prop("DTSTAMP").unwrap(), v.tz()).is_none())
     {
-        return Err("Invalid DTSTAMP".into());
+        return Err(t!("invite.stamp").into());
     }
     let version = format!("{seq:010}-{}-{stamp}", u8::from(cancel));
     let meta = format!("invitation.{key}");
@@ -134,7 +149,7 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
         change.key() == uid
             || matches!(change, kaboome_core::vault::Change::Invalid {before:Some(item),..} if item.uid()==uid)
     }) {
-        return Err("Review the pending invitation first".into());
+        return Err(PendingReview.into());
     }
     let mut changed = false;
     if cancel {
@@ -150,8 +165,11 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
         if c.prop("DTEND").is_none()
             && let Some(duration) = c.value("DURATION")
         {
-            let start = c.prop("DTSTART").and_then(|p| model::parse_time(p, v.tz())).ok_or("Invalid start")?.0;
-            let end = start.checked_add(model::parse_duration(duration).ok_or("Invalid duration")?)?;
+            let start =
+                c.prop("DTSTART").and_then(|p| model::parse_time(p, v.tz())).ok_or_else(|| t!("invite.start"))?.0;
+            let end = start
+                .checked_add(model::parse_duration(duration).ok_or_else(|| t!("invite.duration"))?)
+                .map_err(|_| t!("invite.duration"))?;
             c.push(Prop::new("DTEND", model::fmt_utc(end)));
         }
         c.children.clear();
@@ -175,7 +193,7 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
         }
         let path = format!("calendars/private/{uid}.ics");
         let Item::Event(mut event) = Item::from_ics(&ics::write(&c), &path, v.tz())? else {
-            return Err("Invalid invitation".into());
+            return Err(t!("invite.invalid").into());
         };
         if let Some(url) = &event.conference {
             event.dial_in = meeting::details(url, &format!("{}\n{}", event.location, event.description));
