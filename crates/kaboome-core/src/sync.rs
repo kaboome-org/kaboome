@@ -20,6 +20,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::AccountList;
+use crate::checklist::{Tick, normalize};
 use crate::crypto::{CryptoError, CryptoProvider, IvSequence, Sealer, WorkingKeys};
 use crate::google::{ApiError, Cal, CalendarApi, RemoteEvent};
 use crate::group;
@@ -155,6 +156,52 @@ const MEMBER: &str = "member";
 /// A guest's answer to a group event someone else hosts (sealed with the group key).
 const RSVP: &str = "rsvp";
 
+/// What this person checked off or acknowledged in a group event someone else
+/// hosts: only for their own devices, so sealed with their own key in the data
+/// calendar. Also the bookkeeping key (table `owned`) for what stands there.
+const MARKS: &str = "marks";
+/// Bookkeeping key for the marks both sides had last (the base for merging).
+const MARKS_BASE: &str = "marks-base";
+/// Marks of a series are kept this long.
+const KEEP_MARKS: SignedDuration = SignedDuration::from_hours(24 * 90);
+
+/// What a marks record holds: `t` + tick or `d` + occurrence, see `marks_of`.
+#[derive(Serialize, Deserialize)]
+struct MarksPayload {
+    uid: String,
+    marks: BTreeSet<String>,
+}
+
+/// Check marks and acknowledged reminders of an event, one string each.
+fn marks_of(e: &Event) -> BTreeSet<String> {
+    let ticks = e.ticks.iter().map(|t| format!("t{}", t.encode()));
+    ticks.chain(e.done.iter().map(|d| format!("d{d}"))).collect()
+}
+
+/// Puts `marks` (see `marks_of`) into an event. Unknown ones are left out.
+fn set_marks(e: &mut Event, marks: &BTreeSet<String>) {
+    e.ticks = marks.iter().filter_map(|m| m.strip_prefix('t')).filter_map(Tick::decode).collect();
+    normalize(&mut e.ticks);
+    e.done = marks.iter().filter_map(|m| m.strip_prefix('d')).filter_map(|d| d.parse().ok()).collect();
+    e.done.sort();
+}
+
+/// Marks as kept in the table `owned` (none contains a line break).
+fn join_marks(marks: &BTreeSet<String>) -> String {
+    marks.iter().map(String::as_str).collect::<Vec<_>>().join("\n")
+}
+
+fn split_marks(s: &str) -> BTreeSet<String> {
+    s.lines().map(str::to_owned).collect()
+}
+
+/// Whether two versions of an event differ in their marks only.
+fn same_but_marks(a: &Event, b: &Event) -> bool {
+    let mut a = a.clone();
+    (a.ticks, a.done) = (b.ticks.clone(), b.done.clone());
+    a == *b
+}
+
 /// What a member record holds.
 #[derive(Serialize, Deserialize)]
 struct MemberPayload {
@@ -205,6 +252,8 @@ struct Row {
 enum Outcome {
     Pushed,
     DeletedRemote,
+    /// Nothing for this record: a guest's own marks travel apart (see `MARKS`).
+    Unchanged,
     Skipped(String),
     /// Google has a newer version: fetch it, merge, try again.
     Retry(Cal, String),
@@ -282,7 +331,8 @@ impl Syncer<'_> {
         self.reconcile_owned(now, report)?;
         self.reconcile_mirrors(now, report)?;
         self.reconcile_invites(now, report)?;
-        self.reconcile_group_records(report)
+        self.reconcile_group_records(report)?;
+        self.reconcile_marks(now, report)
     }
 
     /// Before an account is signed out or bound to another calendar: removes
@@ -349,6 +399,7 @@ impl Syncer<'_> {
             Cal::Data => {
                 db.execute("UPDATE remote SET path = NULL, ics = NULL WHERE calendar = ?1", params![cal.key()])?;
                 db.execute("DELETE FROM owned WHERE calendar LIKE 'mirror/%'", [])?;
+                db.execute("DELETE FROM owned WHERE calendar IN (?1, ?2)", params![MARKS, MARKS_BASE])?;
                 // The account list: overwrite what is there, whatever key sealed it.
                 if self.api.connected(Cal::Data.account()) {
                     let id = self.accounts_id();
@@ -436,6 +487,9 @@ impl Syncer<'_> {
                 self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
             }
             (Cal::Data, Some(MIRROR)) => self.receive_mirror(&ev, report)?,
+            (Cal::Data, Some(MARKS)) => {
+                self.receive_marks(&ev)?;
+            }
             (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
@@ -645,9 +699,15 @@ impl Syncer<'_> {
         let Some((r, rh)) = remote else {
             self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
             // If it was edited here while deleted elsewhere, the edit wins and is sent
-            // again (reviving the event).
+            // again (reviving the event). A guest's marks in a group event are no such
+            // edit: the host's cancellation reaches them.
+            let me = self.member_tag();
+            let only_marks = |l: &Item| match (l, &base) {
+                (Item::Event(l), Some(Item::Event(b))) => l.hosted_by_other(&me) && same_but_marks(l, b),
+                _ => false,
+            };
             if let Some((l, _)) = local
-                && base.as_ref() == Some(&l)
+                && (base.as_ref() == Some(&l) || only_marks(&l))
             {
                 self.vault.remove_synced(uid)?;
                 report.removed += 1;
@@ -706,6 +766,7 @@ impl Syncer<'_> {
             match outcome {
                 Outcome::Pushed => report.pushed += 1,
                 Outcome::DeletedRemote => report.deleted_remote += 1,
+                Outcome::Unchanged => {}
                 Outcome::Skipped(why) => report.skipped.push(format!("{uid}: {why}")),
                 Outcome::Retry(cal, id) => {
                     report.retries += 1;
@@ -743,6 +804,12 @@ impl Syncer<'_> {
             if local.is_none() {
                 self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
                 return Ok(Outcome::DeletedRemote);
+            }
+            if let (Some((Item::Event(l), _)), Some(Item::Event(b))) =
+                (&local, row.as_ref().and_then(|r| r.base.as_ref()))
+                && same_but_marks(l, b)
+            {
+                return Ok(Outcome::Unchanged);
             }
             return Ok(Outcome::Skipped(t!("sync.notHost")));
         }
@@ -1275,6 +1342,129 @@ impl Syncer<'_> {
         if changed && !self.vault.review()?.iter().any(|c| c.key() == e.uid) {
             let hlc = self.vault.tick()?;
             self.vault.put_synced(&Item::Event(e), &hlc)?;
+        }
+        Ok(())
+    }
+
+    /// The marks another device of this person wrote: remembered here and merged
+    /// by `reconcile_marks`, as the event itself may only arrive later. `false`:
+    /// not readable, so this device's marks may go over it.
+    fn receive_marks(&mut self, ev: &RemoteEvent) -> Result<bool> {
+        let payload = (!ev.cancelled).then(|| {
+            let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
+            let bytes = sealer.open(MARKS, &ev.id, &joined_envelope(ev)).ok()?;
+            let p: MarksPayload = ciborium::from_reader(bytes.as_slice()).ok()?;
+            (self.keys.opaque_id(self.provider, MARKS, &[&p.uid]) == ev.id).then_some(p)
+        });
+        let Some(p) = payload.flatten() else {
+            self.forget_marks(&ev.id)?;
+            return Ok(false);
+        };
+        self.set_owned_key(MARKS, &ev.id, &ev.etag, &join_marks(&p.marks))?;
+        Ok(true)
+    }
+
+    fn forget_marks(&self, id: &str) -> Result<()> {
+        self.vault.db().execute(
+            "DELETE FROM owned WHERE calendar IN (?1, ?2) AND event_id = ?3",
+            params![MARKS, MARKS_BASE, id],
+        )?;
+        Ok(())
+    }
+
+    /// Group events someone else hosts: what this person checked off or
+    /// acknowledged there, merged between their own devices. Neither the host nor
+    /// the group's calendar learns of it.
+    fn reconcile_marks(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        if !self.api.connected(Cal::Data.account()) {
+            return Ok(());
+        }
+        let me = self.member_tag();
+        let hosted: Vec<String> = self
+            .vault
+            .snapshot_shared()?
+            .values()
+            .filter(|i| matches!(i, Item::Event(e) if e.hosted_by_other(&me)))
+            .map(|i| i.uid().to_owned())
+            .collect();
+        let mut ids = BTreeSet::new();
+        for uid in hosted {
+            let id = self.keys.opaque_id(self.provider, MARKS, &[&uid]);
+            ids.insert(id.clone());
+            let known = |key: &str| -> Result<Option<(String, BTreeSet<String>)>> {
+                Ok(self.owned_by(key)?.remove(&id).map(|(etag, m)| (etag, split_marks(&m))))
+            };
+            let (theirs, last) = (known(MARKS)?, known(MARKS_BASE)?.map(|(_, m)| m).unwrap_or_default());
+            let there = theirs.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
+            let merged = {
+                let _gate = self.vault.exclusive();
+                let Some((Item::Event(mut e), _)) = self.vault.item_with_clock(&uid)? else { continue };
+                // The host's version: only what differs from it is this person's.
+                let Some(Item::Event(host)) = self.row(&uid)?.and_then(|r| r.base) else { continue };
+                if self.vault.review()?.iter().any(|c| c.key() == uid) {
+                    continue;
+                }
+                let (all, hosts) = (marks_of(&e), marks_of(&host));
+                let mine: BTreeSet<String> = all.difference(&hosts).cloned().collect();
+                // Three-way: added on one side stays, removed on one side goes.
+                let mut merged: BTreeSet<String> = mine
+                    .union(&there)
+                    .filter(|m| !last.contains(*m) || (mine.contains(*m) && there.contains(*m)))
+                    .filter(|m| !hosts.contains(*m))
+                    .cloned()
+                    .collect();
+                if e.rrule.is_some() {
+                    let old = |m: &String| {
+                        m.strip_prefix('t').and_then(Tick::decode).is_some_and(|t| t.at < now - KEEP_MARKS)
+                    };
+                    merged.retain(|m| !old(m));
+                }
+                if merged != mine {
+                    let kept = all.difference(&mine).chain(&merged).cloned().collect();
+                    set_marks(&mut e, &kept);
+                    let hlc = self.vault.tick()?;
+                    self.vault.put_synced(&Item::Event(e), &hlc)?;
+                }
+                merged
+            };
+            let mut etag = theirs.map(|(etag, _)| etag);
+            if merged != there {
+                let mut bytes = Vec::new();
+                ciborium::into_writer(&MarksPayload { uid, marks: merged.clone() }, &mut bytes)
+                    .map_err(|e| SyncError(e.to_string()))?;
+                let ev = self.seal_bytes(MARKS, &id, &bytes)?;
+                let sent = match &etag {
+                    Some(etag) => self.api.update(Cal::Data, &ev, etag),
+                    None => self.api.insert(Cal::Data, &ev),
+                };
+                let saved = match sent {
+                    Err(ApiError::NotFound) => self.upsert(Cal::Data, &ev)?,
+                    Err(ApiError::PreconditionFailed | ApiError::Conflict) => {
+                        let cur = self.api.get(Cal::Data, &id)?;
+                        // Another device was faster: merged with its marks next time.
+                        if self.receive_marks(&cur)? {
+                            continue;
+                        }
+                        self.api.update(Cal::Data, &ev, &cur.etag)?
+                    }
+                    other => other?,
+                };
+                report.owned_written += 1;
+                etag = Some(saved.etag);
+            }
+            if let Some(etag) = etag {
+                self.set_owned_key(MARKS, &id, &etag, &join_marks(&merged))?;
+                self.set_owned_key(MARKS_BASE, &id, "", &join_marks(&merged))?;
+            }
+        }
+        // Events gone from here (or hosted here now). Only those this device had
+        // marks for: it may just not have got the others yet.
+        for id in self.owned_by(MARKS_BASE)?.into_keys().filter(|id| !ids.contains(id)) {
+            if let Some((etag, _)) = self.owned_by(MARKS)?.remove(&id) {
+                self.delete_remote(Cal::Data, &id, &etag)?;
+                report.owned_deleted += 1;
+            }
+            self.forget_marks(&id)?;
         }
         Ok(())
     }
