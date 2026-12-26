@@ -17,12 +17,12 @@ CalDAV/vdir-compatible folder.
 | Backend | None. Each app (desktop, Android) syncs with the providers itself |
 | Confidentiality | Towards Google. Events/tasks created locally are **fully** encrypted by default (title, location, description). Plaintext only when explicitly requested per item |
 | What Google sees | Only merged "Busy" blockers in all connected calendars, plus native events. The records are stored encrypted at a dummy date in the calendar "Kaboome" |
-| Attendees | Own events can carry a guest list (`ATTENDEE` with `CN`, `ROLE`, `PARTSTAT`), stored encrypted with the event. Suggestions come from the people in the user's calendars, their groups and, opt-in per account, the provider's address book (Google People API `contacts.readonly` + `contacts.other.readonly`, Microsoft Graph `People.Read`, asked for by incremental consent only when turned on). Address books are cached in `state.db` only, never synced or written to a calendar. **Invitations**, chosen per event (`X-KABOOME-INVITE`): `PRIVATE` (default, nobody notified), `OPEN` (a native event with the guests in the home calendar; the provider sends the invitations; provider and guests see title, time and guest list), `OPEN-DETAILS` (plus location and notes) or `NEUTRAL` (titled "Kaboome" with only the link back into the app; guests get the time blocked). Choosing a mode that shows more than before needs a confirmation naming what provider and guests see. Answers (`responseStatus`) are read back into `PARTSTAT`; Kaboome never writes because of an answer. Changes go out as updates, deleting or switching back to private cancels with notifications; once over, the invitation is left alone. Recurring events cannot be sent as invitations yet. Invitations from others remain a provider matter |
+| Attendees | Own events can carry a guest list (`ATTENDEE` with `CN`, `ROLE`, `PARTSTAT`), stored encrypted with the event. Suggestions come from the people in the user's calendars, their groups and, opt-in per account, the provider's address book (Google People API `contacts.readonly` + `contacts.other.readonly`, Microsoft Graph `People.Read`, asked for by incremental consent only when turned on). Address books are cached in `state.db` only, never synced or written to a calendar. **Invitations**, chosen per event (`X-KABOOME-INVITE`): `PRIVATE` (default, nobody notified), `OPEN` (a native event with the guests in the home calendar; the provider sends the invitations; provider and guests see title, time and guest list), `OPEN-DETAILS` (plus location and notes) or `NEUTRAL` (titled "Kaboome" with only the link back into the app; guests get the time blocked). Choosing a mode that shows more than before, or adding a guest to an invitation the provider sends, needs a confirmation naming what provider and guests see (in the editor and in the review). Answers (`responseStatus`) are read back into `PARTSTAT`; Kaboome never writes because of an answer. Changes go out as updates, deleting or switching back to private cancels with notifications; once over, the invitation is left alone. Recurring events cannot be sent as invitations yet. Invitations from others remain a provider matter |
 | Free/busy | Configurable per item (`TRANSP`). Task blocks start as *free* and become *busy* once deadline pressure gets too high. Only busy is visible at Google |
 | Accounts | Exactly one mandatory account `private` (sync medium holding the data calendar), plus any number of others with a stable ID (`work`, `acme` …). Each calendar receives the busy times of all the others only as blockers, never in plaintext. The account list (ID, name, provider, tombstones) is synced between devices as one encrypted record `accounts` in the data calendar and merged entry by entry (higher HLC wins); removed IDs are never reused. Removing an account signs it out, cleans up blockers/mirrors and moves its own items to `private` |
 | Calendars | Kaboome calendars (`private`, `work` …) are logical. Each device stores which provider calendar backs them (default: the Google primary calendar, selectable). Two Kaboome calendars may use the same login, just not the same calendar |
 | Devices without access | Not every device has to reach every calendar (a private phone without the company login). A device with access stores encrypted copies (`mirror`) of the events in the data calendar, from 30 days back up to the planning horizon. Devices without access read them, plan with them in the same way and leave other devices' blockers alone. On those devices the copies are read-only |
-| Sign-out / switch | Signing out removes all "Blocked" entries in the calendar (including those of other devices) and the mirrors; plaintext copies stay, because Google could read them anyway. Switching calendars removes everything Kaboome created, including the plaintext copies. In both cases the device forgets the calendar's events locally. Without a network connection this is reported and only cleaned up locally |
+| Sign-out / switch | Signing out removes all "Blocked" entries in the calendar (including those of other devices) and the mirrors; plaintext copies stay, because Google could read them anyway. Switching calendars removes everything Kaboome created, including the plaintext copies. In both cases the device forgets the calendar's events locally. Removing a calendar moves Kaboome's own events and tasks in it to `private`, encrypted: plaintext and invitations were released for the removed calendar only. Without a network connection this is reported and only cleaned up locally |
 | Local folder | vdir in plaintext inside a dedicated encrypted APFS volume that is mounted only while the app is unlocked. No Git. Changes in the folder are never taken over automatically, but approved during sync in a review view. Intended for a **local** AI harness |
 | New devices | Pairing via QR code from an existing device or via recovery code |
 | Conflicts | Several devices may write offline at the same time. Field-by-field 3-way merge, the scheduler is deterministic, event IDs are deterministic |
@@ -160,7 +160,14 @@ in a single data calendar, at fake dates.
     event in its home calendar, ID `HMAC(K_id, "invite" ‖ uid)`, marker `kb=invite`, with the guests as
     attendees. The only writes that notify anyone (Google `sendUpdates=all`; Graph notifies by itself). Its
     fingerprint covers what Kaboome decides (title, time, guests), not the answers, so an answer never causes
-    a write. The home calendar gets no "Blocked" for it.
+    a write. It is stored with the entry as sent (`extendedProperties.private.kbf`), and every device compares
+    with that: how the provider stores a title or address, or an edit made there, never mails the guests again.
+    An invitation deleted at the provider is the user's decision: its event goes back to `PRIVATE`, the sync
+    says so, and nobody is invited again unless the user asks for it. An invitation is only ever sent from the
+    calendar it was confirmed for: signing out keeps the record that it was sent, and removing the calendar
+    moves the event to `private` encrypted and as `PRIVATE`, while the guests keep what they got (the app says
+    so before and after). Entries are created as private, so others who read the calendar see only busy.
+    The home calendar gets no "Blocked" for it.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
     choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar
@@ -203,6 +210,18 @@ in a single data calendar, at fake dates.
   Fetching via `calendarView/delta` (30 days back to 400 days ahead; data calendar around 2000-01-01).
   The data calendar cannot be hidden in Outlook. TLS: Microsoft offers no ML-KEM, the connection
   ends at P-384. Setup: [docs/OUTLOOK_SETUP.md](docs/OUTLOOK_SETUP.md).
+
+### Optional mailboxes (desktop only)
+
+After calendar sync the desktop reads new Inbox messages over IMAP with implicit TLS
+or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in grants
+no mailbox access. Kaboome parses MIME locally and discards the raw messages.
+It seals the app password or refresh token, connection time, cursors and undated
+meeting suggestions in the local `.kaboome/state.db` with the vault keys. None of
+that state syncs. The development keystore still keeps those keys on disk.
+Calendar invitations already known by UID stay with their provider. Other invitations,
+changes and cancellations go through folder review. Approval syncs an encrypted
+personal event by default and sends no RSVP. See [Invitation setup](docs/INVITATIONS.md).
 
 ## Local folder (vdir)
 
@@ -485,10 +504,17 @@ A group is a calendar shared with others (a partner, a household) plus its task 
 - **Inviting some members** (encrypted invitation): an event in the group calendar whose guests are members
   carries the guests' member tags (`ATTENDEE;X-KABOOME-TAG=…`) and its host (`X-KABOOME-HOST`, the member tag of
   whoever created it). Members who are not invited skip the record and see only the host's busy time (their
-  blockers). Only the host's devices change the event; a guest's edit is not sent (the app offers answers
-  only) and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
+  blockers). The host stays when the last guest is removed: then only the host sees the event, unless they
+  choose "Show to the whole group" (an event without a host is everyone's). An occurrence changed on its own
+  keeps host and guests. Only the host's devices change the event; a guest's edit is not sent (the app offers
+  answers only, no dragging) and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
   ID `HMAC(K_id_group, "rsvp" ‖ uid ‖ member tag)`); the host's devices put the answer into `PARTSTAT` and send
   the event again. The provider sees only the encrypted records and "Blocked".
+- **A guest's own marks**: reminders a guest acknowledged and lines or occurrences they checked off in an event
+  someone else hosts stay theirs. They are no change to the event: the guest's devices exchange them as a `marks`
+  record in their own data calendar (sealed with their own key, ID `HMAC(K_id, "marks" ‖ uid)`, merged as a
+  set), so acknowledging on one device silences the others, and a cancellation by the host still removes the event. Host and group learn nothing of it. Finished days of
+  a group series are taken out of it by the host's devices only.
 - **Taking a task on**: committing a group task to a day records who did (`X-KABOOME-BY`); only that member
   reserves focus time for it, the others see it as taken.
 - **Leaving**: turning off the sharing at Google is enough: the data source the key could decrypt is gone.

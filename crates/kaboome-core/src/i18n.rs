@@ -84,6 +84,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "The personal calendar is required and cannot be removed",
         "Der private Kalender ist Pflicht und kann nicht entfernt werden",
     ),
+    (
+        "vault.invitationsKept",
+        "{n} invitation(s) sent from {account} stay with the guests, but Kaboome no longer changes or cancels them. The events are now encrypted in your personal calendar with “Nobody notified”.",
+        "{n} Einladung(en) aus {account} bleiben bei den Gästen, aber Kaboome ändert sie nicht mehr und sagt sie nicht mehr ab. Die Termine stehen jetzt verschlüsselt in deinem privaten Kalender mit „Niemand benachrichtigt“.",
+    ),
     ("vault.accountStillSignedIn", "Sign this calendar out first", "Diesen Kalender zuerst abmelden"),
     (
         "vault.missing",
@@ -376,6 +381,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "only the host changes this group event; answer it instead",
         "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte stattdessen antworten",
     ),
+    (
+        "sync.inviteCancelled",
+        "the invitation for {when} was cancelled in the calendar; the event stays here with “Nobody notified”",
+        "die Einladung für {when} wurde im Kalender abgesagt; der Termin bleibt hier mit „Niemand benachrichtigt“",
+    ),
     ("sync.mirrorNotEvent", "copy {id} is not a calendar event", "Kopie {id} ist kein Kalendertermin"),
     (
         "sync.mirrorReadOnly",
@@ -612,6 +622,42 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "device.calendarTaken",
         "This calendar is already connected as {account}",
         "Dieser Kalender ist schon als {account} verbunden",
+    ),
+    // Desktop inboxes and invitation review
+    ("invite.size", "Invitation too large", "Die Einladung ist zu groß."),
+    ("invite.meeting", "Invalid meeting", "Ungültige Besprechung"),
+    ("invite.components", "Too many components", "Zu viele Kalenderkomponenten"),
+    ("invite.event", "Missing VEVENT", "Der Kalendereintrag (VEVENT) fehlt."),
+    (
+        "invite.series",
+        "Series exceptions require calendar sync",
+        "Für Serienausnahmen ist ein Kalenderabgleich erforderlich.",
+    ),
+    ("invite.stamp", "Invalid DTSTAMP", "Ungültiger Zeitstempel (DTSTAMP)"),
+    ("invite.start", "Invalid start", "Ungültiger Beginn"),
+    ("invite.duration", "Invalid duration", "Ungültige Dauer"),
+    ("invite.invalid", "Invalid invitation", "Ungültige Einladung"),
+    ("invite.pending", "Review the pending invitation first", "Prüfe zuerst die ausstehende Einladung."),
+    ("invite.sequence", "Invalid invitation sequence number", "Ungültige Versionsnummer der Einladung"),
+    ("invite.mime", "Could not read the email.", "Die E-Mail konnte nicht gelesen werden."),
+    ("mail.settings", "Check your IMAP settings.", "Prüfe die IMAP-Einstellungen."),
+    ("mail.connect", "IMAP connection or sign-in failed.", "IMAP-Verbindung oder Anmeldung fehlgeschlagen."),
+    ("mail.inbox", "Could not read the IMAP inbox.", "Der IMAP-Posteingang konnte nicht gelesen werden."),
+    (
+        "mail.skipped",
+        "{source} skipped {count} unsupported messages.",
+        "{source} hat {count} nicht unterstützte Nachrichten übersprungen.",
+    ),
+    ("mail.failed", "Could not check the {source} inbox.", "Der Posteingang von {source} konnte nicht geprüft werden."),
+    (
+        "mail.login",
+        "Sign in to {source} again to read invitations.",
+        "Melde dich erneut bei {source} an, um Einladungen zu lesen.",
+    ),
+    (
+        "mail.pending",
+        "Review the pending invitation before importing more messages from {source}.",
+        "Prüfe die ausstehende Einladung, bevor du weitere Nachrichten aus {source} importierst.",
     ),
     // App commands
     ("app.badAnswer", "Unknown answer", "Unbekannte Antwort"),

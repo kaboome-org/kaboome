@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
 use kaboome_core::crypto::{AwsLc, CryptoProvider, IvSequence, MasterKeys, WorkingKeys};
-use kaboome_core::google::{Cal, CalendarApi, MockGoogle, RemoteEvent};
+use kaboome_core::google::{ApiError, Cal, CalendarApi, MockGoogle, Page, RemoteEvent};
 use kaboome_core::model::{Account, Attendee, BlockStatus, Event, Invite, Item, Origin, Task, Transp, Visibility};
 use kaboome_core::sync::{Report, Syncer};
 
@@ -1574,6 +1574,139 @@ fn a_group_event_reaches_only_invited_members_who_answer_encrypted() {
     assert_eq!(at_alex.summary, "Cinema night");
 }
 
+/// Alex hosts "cinema" for Sam in a group; Sam has a laptop (in the result) and
+/// a phone. `edit` changes the event before it is sent.
+fn cinema_with_sam(shared: &std::path::Path, edit: impl Fn(&mut Event)) -> (Member, Member, Device) {
+    let (mut a, mut b) = (Member::new("ack-alex", "family"), Member::new("ack-sam", "home"));
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    a.set_key(&key);
+    b.set_key(&key);
+    a.sync(shared, NOW);
+    b.sync(shared, NOW);
+    let tag = |m: &Member| m.device.vault.member().unwrap().unwrap();
+    let Item::Event(mut e) = event("cinema") else { unreachable!() };
+    (e.account, e.summary, e.host) = (a.local, "Cinema night".into(), Some(tag(&a)));
+    e.attendees = vec![Attendee { address: "mailto:sam@y.org".into(), tag: tag(&b), ..Default::default() }];
+    edit(&mut e);
+    a.device.add(Item::Event(e));
+    a.sync(shared, NOW);
+    b.sync(shared, NOW);
+    let phone = b.world.device("phone");
+    (a, b, phone)
+}
+
+/// Syncs another device of `m`.
+fn sync_other(m: &mut Member, other: &mut Device, shared: &std::path::Path, now: &str) -> Report {
+    std::mem::swap(&mut m.device, other);
+    let r = m.sync(shared, now);
+    std::mem::swap(&mut m.device, other);
+    r
+}
+
+fn cinema(d: &Device) -> Event {
+    match d.vault.snapshot().unwrap().remove("cinema") {
+        Some(Item::Event(e)) => e,
+        other => panic!("no event: {other:?}"),
+    }
+}
+
+#[test]
+fn a_guests_acknowledged_reminder_reaches_only_their_own_devices() {
+    let dir = World::new("ack");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, mut phone) = cinema_with_sam(&shared, |_| {});
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    let hosts = cinema(&a.device);
+
+    b.device.vault.ack_reminder("cinema", "start", ts(NOW)).unwrap();
+    for _ in 0..2 {
+        let r = b.sync(&shared, NOW);
+        assert!(r.skipped.is_empty(), "no change to the event: {r:?}");
+        let r = sync_other(&mut b, &mut phone, &shared, NOW);
+        assert!(r.skipped.is_empty(), "{r:?}");
+    }
+    assert_eq!(cinema(&b.device).ticks.len(), 1);
+    assert_eq!(cinema(&phone), cinema(&b.device), "the phone falls silent too");
+    let idle = b.sync(&shared, NOW);
+    assert_eq!((idle.owned_written, idle.owned_deleted), (0, 0), "settled: {idle:?}");
+
+    // Both at once: nothing is lost.
+    b.device.vault.ack_reminder("cinema", "note-0", ts("2026-11-02T08:01:00")).unwrap();
+    phone.vault.ack_reminder("cinema", "note-1", ts("2026-11-02T08:01:00")).unwrap();
+    for _ in 0..2 {
+        b.sync(&shared, NOW);
+        sync_other(&mut b, &mut phone, &shared, NOW);
+    }
+    assert_eq!(cinema(&b.device).ticks.len(), 3);
+    assert_eq!(cinema(&phone), cinema(&b.device));
+
+    // A device set up later gets the marks as well.
+    let mut tablet = b.world.device("tablet");
+    sync_other(&mut b, &mut tablet, &shared, NOW);
+    sync_other(&mut b, &mut tablet, &shared, NOW);
+    assert_eq!(cinema(&tablet), cinema(&b.device));
+
+    // Checked off, and unchecked on the other device.
+    let start = cinema(&b.device).start;
+    b.device.vault.set_event_done("cinema", start, true).unwrap();
+    b.sync(&shared, NOW);
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    assert!(cinema(&phone).is_done_at(start));
+    phone.vault.set_event_done("cinema", start, false).unwrap();
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    b.sync(&shared, NOW);
+    assert!(!cinema(&b.device).is_done_at(start));
+
+    // Alex learns nothing, and Alex's changes still arrive and keep the marks.
+    a.sync(&shared, NOW);
+    assert_eq!(cinema(&a.device), hosts);
+    a.device.edit("calendars/family/cinema.ics", |t| t.replace("Cinema night", "Late show"));
+    a.sync(&shared, NOW);
+    assert!(b.sync(&shared, NOW).skipped.is_empty());
+    assert_eq!((cinema(&b.device).summary.as_str(), cinema(&b.device).ticks.len()), ("Late show", 3));
+
+    // Sam's provider sees one more sealed record, the group's calendar nothing.
+    let g = b.world.google();
+    let marks: Vec<RemoteEvent> =
+        g.events(Cal::Data).into_iter().filter(|e| e.marker() == Some("marks") && !e.cancelled).collect();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].start, "2000-01-01T00:00:00Z".parse().unwrap(), "at the dummy date");
+    for text in ["cinema", "note-0", "Late show"] {
+        assert!(!format!("{:?}", g.events(Cal::Data)).contains(text));
+    }
+    let group = MockGoogle::open(&shared).unwrap().events(Cal::Primary(shared_id()));
+    assert!(group.iter().all(|e| e.marker() != Some("marks")));
+
+    // The event is cancelled: the marks go with it.
+    fs::remove_file(a.device.file("calendars/family/cinema.ics")).unwrap();
+    a.device.approve_all();
+    a.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    assert!(b.items().iter().all(|i| i.uid() != "cinema"));
+    assert!(b.world.google().events(Cal::Data).iter().all(|e| e.marker() != Some("marks") || e.cancelled));
+}
+
+#[test]
+fn a_guest_leaves_finished_days_of_a_group_series_to_the_host() {
+    let dir = World::new("ack-series");
+    let shared = dir.root.join("shared.cbor");
+    let (_a, mut b, _) = cinema_with_sam(&shared, |e| e.rrule = Some("FREQ=DAILY".into()));
+    let before = cinema(&b.device);
+    b.device.vault.set_event_done("cinema", before.start, true).unwrap();
+    // Two days later that occurrence is over.
+    for _ in 0..2 {
+        let r = b.sync(&shared, "2026-11-04T08:00:00");
+        assert!(r.skipped.is_empty(), "{r:?}");
+    }
+    let after = cinema(&b.device);
+    assert_eq!(after.exdates, before.exdates, "the series stays the host's");
+    assert!(after.is_done_at(before.start));
+    let own = b.items().iter().filter(|i| matches!(i, Item::Event(e) if e.origin == Origin::Local)).count();
+    assert_eq!(own, 1, "no day taken out of it here");
+}
+
 #[test]
 fn a_group_event_never_puts_plaintext_into_a_members_calendars() {
     let shared_dir = World::new("group-plain");
@@ -1602,4 +1735,247 @@ fn a_group_event_never_puts_plaintext_into_a_members_calendars() {
     }
     let g = MockGoogle::open(&shared).unwrap();
     assert!(g.notices().is_empty(), "no native invitation from a group: {:?}", g.notices());
+}
+
+/// A provider that cuts titles, as Exchange does after 255 characters.
+struct Cutting(MockGoogle);
+
+impl CalendarApi for Cutting {
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Result<Page, ApiError> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Result<RemoteEvent, ApiError> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Result<RemoteEvent, ApiError> {
+        self.0.insert(cal, &cut(ev))
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, if_match: &str) -> Result<RemoteEvent, ApiError> {
+        self.0.update(cal, &cut(ev), if_match)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, if_match: &str) -> Result<(), ApiError> {
+        self.0.delete(cal, id, if_match)
+    }
+}
+
+fn cut(ev: &RemoteEvent) -> RemoteEvent {
+    RemoteEvent { summary: ev.summary.chars().take(255).collect(), ..ev.clone() }
+}
+
+/// An upcoming event with one guest, invited openly from `account`.
+fn open_event(uid: &str, account: Account) -> Event {
+    let Item::Event(mut e) = event(uid) else { unreachable!() };
+    (e.account, e.summary) = (account, "Client workshop".into());
+    (e.start, e.end) = (ts("2026-11-04T12:00:00"), ts("2026-11-04T13:00:00"));
+    e.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    e.invite = Invite::Open;
+    e
+}
+
+fn stored(d: &Device, uid: &str) -> Event {
+    match d.vault.snapshot().unwrap().remove(uid) {
+        Some(Item::Event(e)) => e,
+        other => panic!("no event {uid}: {other:?}"),
+    }
+}
+
+/// The live invitation in `account`'s calendar.
+fn invitation(w: &World, account: Account) -> Option<RemoteEvent> {
+    live(w, Cal::Primary(account)).into_iter().find(|e| e.marker() == Some("invite"))
+}
+
+/// The user deletes the invitation in Google or Outlook.
+fn cancel_at_provider(w: &World, account: Account) {
+    let ev = invitation(w, account).expect("sent");
+    w.google().delete(Cal::Primary(account), &ev.id, &ev.etag).unwrap();
+}
+
+#[test]
+fn guests_are_not_mailed_again_when_the_provider_stores_a_title_differently() {
+    let w = World::new("inv-echo");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let sync = |d: &mut Device| {
+        let (mut api, mut r) = (Cutting(w.google()), Report::default());
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        s.pull(&mut r).unwrap();
+        s.vault.replan(ts(NOW)).unwrap();
+        s.push(ts(NOW), &mut r).unwrap();
+    };
+    a.add(Item::Event(Event { summary: "T".repeat(300), ..open_event("x", Account::PRIVATE) }));
+    for _ in 0..3 {
+        sync(&mut a);
+        sync(&mut b);
+    }
+    assert_eq!(w.google().notices().len(), 1, "{:?}", w.google().notices());
+    // A real change still goes out, once.
+    a.edit("calendars/private/x.ics", |t| t.replace("TTTT", "UTTT"));
+    for _ in 0..3 {
+        sync(&mut a);
+        sync(&mut b);
+    }
+    assert_eq!(w.google().notices().len(), 2, "{:?}", w.google().notices());
+}
+
+#[test]
+fn an_invitation_cancelled_at_the_provider_is_not_sent_again() {
+    let w = World::new("inv-cancel");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(Item::Event(open_event("x", Account::PRIVATE)));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    cancel_at_provider(&w, Account::PRIVATE);
+    let r = a.sync(&w, NOW);
+    assert_eq!(r.skipped.len(), 1, "the user hears of it: {r:?}");
+    assert!(!r.skipped[0].contains("Client"), "without contents: {r:?}");
+    for _ in 0..2 {
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+    }
+    assert_eq!(w.google().notices().len(), 1, "{:?}", w.google().notices());
+    for d in [&a, &b] {
+        assert_eq!(stored(d, "x").invite, Invite::Private, "the event itself stays");
+    }
+
+    // Inviting again is possible, by choice.
+    a.edit("calendars/private/x.ics", |t| t.replace("END:VEVENT", "X-KABOOME-INVITE:OPEN\r\nEND:VEVENT"));
+    for _ in 0..2 {
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+    }
+    assert!(invitation(&w, Account::PRIVATE).is_some());
+    assert_eq!(w.google().notices().len(), 2, "{:?}", w.google().notices());
+    assert_eq!(stored(&a, "x").invite, Invite::Open);
+}
+
+#[test]
+fn a_cancelled_invitation_stays_cancelled_whatever_a_device_missed() {
+    // Changed here before this device hears of the cancellation, which no listing reports.
+    let w = World::new("inv-missed");
+    let mut a = w.device("a");
+    a.add(Item::Event(open_event("x", Account::PRIVATE)));
+    a.sync(&w, NOW);
+    let id = invitation(&w, Account::PRIVATE).unwrap().id;
+    w.google().purge(Cal::Primary(Account::PRIVATE), &id).unwrap();
+    a.edit("calendars/private/x.ics", |t| t.replace("Client", "Customer"));
+    a.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!(stored(&a, "x").invite, Invite::Private);
+    assert_eq!(w.google().notices().len(), 1, "{:?}", w.google().notices());
+
+    // A new device gets the event as invited and finds the invitation deleted.
+    let w = World::new("inv-new-device");
+    let mut a = w.device("a");
+    a.add(Item::Event(open_event("x", Account::PRIVATE)));
+    a.sync(&w, NOW);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    cancel_at_provider(&w, Account::PRIVATE);
+    let mut c = w.device("c");
+    c.sync(&w, NOW);
+    assert_eq!(stored(&c, "x").invite, Invite::Private);
+    assert_eq!(w.google().notices().len(), 1, "{:?}", w.google().notices());
+}
+
+#[test]
+fn a_cancellation_waits_for_the_review_of_the_event() {
+    let w = World::new("inv-review");
+    let mut a = w.device("a");
+    a.add(Item::Event(open_event("x", Account::PRIVATE)));
+    a.sync(&w, NOW);
+    cancel_at_provider(&w, Account::PRIVATE);
+    let f = a.file("calendars/private/x.ics");
+    let edited = fs::read_to_string(&f).unwrap().replace("Client", "Customer");
+    fs::write(&f, &edited).unwrap();
+    let sync = |d: &mut Device| {
+        let (mut api, mut r) = (w.google(), Report::default());
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        s.pull(&mut r).unwrap();
+        s.push(ts(NOW), &mut r).unwrap();
+    };
+    sync(&mut a);
+    assert_eq!(fs::read_to_string(&f).unwrap(), edited, "the edit is still there");
+    a.approve_all();
+    sync(&mut a);
+    let e = stored(&a, "x");
+    assert_eq!((e.summary.as_str(), e.invite), ("Customer workshop", Invite::Private));
+    assert_eq!(w.google().notices().len(), 1, "{:?}", w.google().notices());
+}
+
+#[test]
+fn removing_a_calendar_never_invites_from_the_private_one() {
+    let w = World::new("inv-remove");
+    let mut a = w.device("a");
+    a.add(Item::Event(open_event("x", Account::WORK)));
+    // Released for the work calendar's provider only, without guests.
+    let mut plain = open_event("p", Account::WORK);
+    (plain.invite, plain.encrypt, plain.attendees) = (Invite::Private, false, vec![]);
+    a.add(Item::Event(plain));
+    let Item::Task(mut t) = task("t") else { unreachable!() };
+    t.encrypt = false;
+    a.add(Item::Task(t));
+    a.sync(&w, NOW);
+    let mut api = w.google();
+    Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .forget_account(Account::WORK, true, false)
+        .unwrap();
+    drop(api);
+    assert_eq!(a.vault.remove_account(Account::WORK).unwrap(), 1, "one invitation to tell the user about");
+    a.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    a.sync_reaching(&w, NOW, PRIVATE_ONLY);
+
+    for uid in ["x", "p"] {
+        let e = stored(&a, uid);
+        assert_eq!((e.account, e.invite, e.encrypt), (Account::PRIVATE, Invite::Private, true));
+    }
+    assert!(a.task("t").encrypt);
+    // No plaintext in the private account, and nobody was told anything: the
+    // guests keep the invitation from the work calendar.
+    for cal in [Cal::Data, Cal::Primary(Account::PRIVATE)] {
+        let seen = w.google().events(cal);
+        assert!(
+            seen.iter().all(|e| e.attendees.is_empty()
+                && !format!("{e:?}").contains("Client")
+                && !format!("{e:?}").contains("Phoenix")),
+            "{seen:?}"
+        );
+    }
+    assert!(invitation(&w, Account::WORK).is_some());
+    assert_eq!(w.google().notices().len(), 1, "{:?}", w.google().notices());
+}
+
+#[test]
+fn signing_out_and_in_does_not_send_an_invitation_again() {
+    let w = World::new("inv-login");
+    let mut a = w.device("a");
+    a.add(Item::Event(open_event("x", Account::WORK)));
+    a.sync(&w, NOW);
+    let id = invitation(&w, Account::WORK).unwrap().id;
+    let mut api = w.google();
+    Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .forget_account(Account::WORK, true, true)
+        .unwrap();
+    drop(api);
+    // The next login leads to another calendar, which lacks the invitation.
+    w.google().purge(Cal::Primary(Account::WORK), &id).unwrap();
+    a.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert!(invitation(&w, Account::WORK).is_none());
+    assert_eq!(w.google().notices().len(), 1, "{:?}", w.google().notices());
+}
+
+#[test]
+fn a_new_guest_of_an_open_invitation_needs_the_confirmation() {
+    let w = World::new("inv-guest");
+    let mut a = w.device("a");
+    a.add(Item::Event(open_event("x", Account::PRIVATE)));
+    let f = a.file("calendars/private/x.ics");
+    let before = fs::read_to_string(&f).unwrap();
+    let add = |who: &str| fs::write(&f, before.replace("END:VEVENT", &format!("{who}\r\nEND:VEVENT"))).unwrap();
+    add("ATTENDEE:mailto:stranger@evil.example");
+    let changes = a.vault.review().unwrap();
+    assert!(changes.len() == 1 && changes[0].exposes_plaintext(), "flagged: {changes:?}");
+    assert!(a.vault.approve(&["x".into()], false).is_err(), "a new guest gets an e-mail with the title");
+    a.vault.approve(&["x".into()], true).unwrap();
+    // Fewer guests, or the same address written differently: nobody new learns of it.
+    fs::write(&f, before.replace("mailto:kim@x.org", "MAILTO:Kim@X.org")).unwrap();
+    a.vault.approve(&["x".into()], false).unwrap();
 }

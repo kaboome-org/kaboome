@@ -1166,9 +1166,11 @@
   async function removeAccount(account: AccountName) {
     if (!(await ask(t("side.removeTitle"), t("side.removeConfirm", { account: accountName(account) }), t("side.removeOk"), true))) return;
     try {
-      const warning = await api.removeAccount(account);
+      const { warning, notice } = await api.removeAccount(account);
       toast(t("toast.accountRemoved", { account: accountName(account) }), "ok");
       if (warning) toast(t("toast.cleanupFailed", { error: warning }), "error");
+      // Sent invitations that Kaboome lets go of: shown as long as an error, to be read.
+      if (notice) toast(notice, "error");
       await refresh();
     } catch (e) {
       toast(String(e), "error");

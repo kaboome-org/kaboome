@@ -41,9 +41,12 @@ allows reading the entire mailbox. Check organization policies before granting
 access. Calendar sign-in does not request mail permissions. Disconnecting
 removes the local mail grant. Revoke provider access separately if needed.
 
-Web inboxes check the first 100 INBOX message IDs and read up to 25 unseen
-messages per successful desktop sync, starting with the latest 25 on connection.
-Bursts larger than the window may be missed. Import older mail as EML.
+Gmail and Outlook check only messages received since you connected the inbox.
+For existing connections without a saved start time, the first check after the
+update sets that boundary. Archiving mail cannot bring pre-connection messages
+into review. Each successful desktop sync checks the newest 100 matching Inbox
+IDs and reads up to 25 unseen messages. Bursts larger than the window may be
+missed. Import older mail as EML.
 
 ### Outlook and Microsoft 365
 

@@ -556,10 +556,19 @@ pub fn set_provider(v: &Vault, account: Account, provider: Provider) -> Res<()> 
     Ok(v.update_account(account, None, Some(provider))?)
 }
 
+/// What the user should know after `remove_account`.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Removed {
+    /// The provider could not be reached for the clean-up (like `logout`).
+    pub warning: Option<String>,
+    /// Invitations sent from that calendar are no longer Kaboome's to change.
+    pub notice: Option<String>,
+}
+
 /// Removes a Kaboome calendar: signs it out (removing Kaboome's entries there and
 /// the mirrors of its events), forgets its events here, and moves Kaboome's own
-/// items in it to the private calendar. Returns a warning like `logout`.
-pub fn remove_account(v: &mut Vault, account: Account) -> Res<Option<String>> {
+/// items in it to the private calendar.
+pub fn remove_account(v: &mut Vault, account: Account) -> Res<Removed> {
     if account.is_private() {
         return Err(t!("vault.privateRequired").into());
     }
@@ -579,8 +588,12 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Option<String>> {
         v.set_meta(&key(what, account), b"")?;
     }
     v.save_contacts(account, &[])?;
-    v.remove_account(account)?;
-    Ok(warning)
+    let name = v.account_label(account);
+    let notice = match v.remove_account(account)? {
+        0 => None,
+        n => Some(t!("vault.invitationsKept", n = n, account = name)),
+    };
+    Ok(Removed { warning, notice })
 }
 
 fn forget(v: &mut Vault, account: Account, remote: bool, keep_plain: bool) -> Res<()> {
@@ -706,8 +719,9 @@ fn clean_up_removed(v: &mut Vault) -> Res<Vec<String>> {
     let mut warnings = Vec::new();
     for id in removed {
         let in_use = token_path(v, id).exists() || v.snapshot_shared()?.values().any(|i| i.account() == id);
-        if in_use && let Some(w) = remove_account(v, id)? {
-            warnings.push(w);
+        if in_use {
+            let done = remove_account(v, id)?;
+            warnings.extend(done.warning.into_iter().chain(done.notice));
         }
     }
     Ok(warnings)

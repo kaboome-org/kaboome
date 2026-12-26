@@ -171,6 +171,10 @@ export interface EventDto {
   invite?: InviteMode;
   /** A group event someone else hosts: read-only, answered instead. */
   host_other?: boolean;
+  /** A group event for its host and guests only (read-only field). */
+  hosted?: boolean;
+  /** Without guests: show such an event to the whole group. */
+  whole_group?: boolean;
   /** This person's answer to such an event. */
   my_answer?: string | null;
 }
@@ -440,7 +444,7 @@ export const api = {
   renameAccount: (account: AccountName, name: string) => invoke<void>("rename_account", { account, name }),
   setAccountProvider: (account: AccountName, provider: Provider) =>
     invoke<void>("set_account_provider", { account, provider }),
-  removeAccount: (account: AccountName) => invoke<string | null>("remove_account", { account }),
+  removeAccount: (account: AccountName) => invoke<{ warning: string | null; notice: string | null }>("remove_account", { account }),
 };
 
 /** A new event. Whole-day entries start free: they rarely block the day. */
