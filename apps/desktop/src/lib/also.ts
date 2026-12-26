@@ -22,17 +22,32 @@ export function plaintextTargets(e: Pick<EventDto, "account" | "encrypt" | "also
   return out;
 }
 
+type Exposure = Pick<EventDto, "account" | "encrypt" | "also" | "invite" | "attendees">;
+
+/** Whether the provider would invite someone who was not a guest before. */
+export function invitesMore(before: Exposure, after: Exposure): boolean {
+  if ((after.invite ?? "private") === "private") return false;
+  const address = (a: { address: string }) => a.address.trim().toLowerCase().replace(/^mailto:/, "");
+  const had = new Set((before.attendees ?? []).map(address));
+  return (after.attendees ?? []).some((a) => !had.has(address(a)));
+}
+
+/** The provider sends an invitation that shows more, reaches someone new or comes
+ *  from another calendar than before: the confirmation says what guests see. */
+export function newInvitation(before: Exposure | null, after: Exposure): boolean {
+  if ((after.invite ?? "private") === "private") return false;
+  return (
+    !before || before.account !== after.account || revealed(after.invite) > revealed(before.invite) || invitesMore(before, after)
+  );
+}
+
 /** Calendars that would get plaintext from saving `after` and did not before:
  *  these need an explicit confirmation naming what the provider sees. */
-export function newPlaintextTargets(
-  before: Pick<EventDto, "account" | "encrypt" | "also" | "invite"> | null,
-  after: Pick<EventDto, "account" | "encrypt" | "also" | "invite">,
-): string[] {
+export function newPlaintextTargets(before: Exposure | null, after: Exposure): string[] {
   const had = before ? plaintextTargets(before) : [];
   const out = plaintextTargets(after).filter((a) => !had.includes(a));
-  // Same calendar, but an invitation that shows more than before (neutral → open …).
-  if (before && before.account === after.account && revealed(after.invite) > revealed(before.invite) && !out.includes(after.account))
-    out.unshift(after.account);
+  // Same calendar, but an invitation that shows more (neutral → open …) or has new guests.
+  if (newInvitation(before, after) && !out.includes(after.account)) out.unshift(after.account);
   return out;
 }
 

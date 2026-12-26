@@ -1108,3 +1108,80 @@ fn guests_in_a_group_must_be_members_and_get_their_tags() {
     assert_eq!((e.host.as_deref(), e.attendees[0].tag.as_str()), (Some("me-tag"), "sam-tag"));
     assert!(answer(&v, &uid, "ACCEPTED").is_err(), "the host does not answer their own event");
 }
+
+/// A folder with the group "family" (Sam is a member, this person is `me-tag`).
+fn group_vault(name: &str) -> (TempDir, Vault) {
+    let (dir, mut v) = temp_vault(name);
+    let g = Account::new("family").unwrap();
+    v.update_account(g, Some("Family"), None).unwrap();
+    v.set_group_key(g, Some("sealed".into())).unwrap();
+    v.set_meta("member", b"me-tag").unwrap();
+    let sam = kaboome_core::vault::Member { tag: "sam-tag".into(), email: "sam@y.org".into(), name: String::new() };
+    v.set_member(g, "x", &sam).unwrap();
+    v.replan(Timestamp::now()).unwrap();
+    (dir, v)
+}
+
+fn group_event_json(title: &str) -> serde_json::Value {
+    let mut j = event_json(title, "2031-01-07T18:00:00Z", "2031-01-07T20:00:00Z");
+    j["account"] = json!("family");
+    j["attendees"] =
+        json!([{ "address": "sam@y.org", "name": "", "status": "", "resource": false, "optional": false }]);
+    j
+}
+
+#[test]
+fn removing_the_last_guest_does_not_show_a_group_event_to_everyone() {
+    let (_dir, mut v) = group_vault("last-guest");
+    let mut j = group_event_json("Surprise party");
+    let uid = save_event_in(&mut v, j.clone(), None).unwrap();
+    assert!(event_dto(&v, &uid, None).unwrap().hosted);
+    (j["uid"], j["attendees"]) = (json!(uid), json!([]));
+    save_event_in(&mut v, j.clone(), None).unwrap();
+    let e = stored_event(&v, &uid);
+    assert_eq!(e.host.as_deref(), Some("me-tag"));
+    assert!(e.concerns("me-tag") && !e.concerns("sam-tag") && !e.concerns("kai-tag"), "only the host sees it");
+    // The whole group only when chosen.
+    j["whole_group"] = json!(true);
+    save_event_in(&mut v, j, None).unwrap();
+    let e = stored_event(&v, &uid);
+    assert!(e.host.is_none() && e.concerns("kai-tag"));
+}
+
+#[test]
+fn a_changed_occurrence_of_a_group_series_still_reaches_its_guests() {
+    let (_dir, mut v) = group_vault("group-occurrence");
+    let mut j = group_event_json("Choir");
+    j["repeat"] = json!("FREQ=WEEKLY");
+    let series = save_event_in(&mut v, j.clone(), None).unwrap();
+    (j["uid"], j["title"]) = (json!(series), json!("Choir, other room"));
+    (j["start"], j["end"]) = (json!("2031-01-14T18:00:00Z"), json!("2031-01-14T20:00:00Z"));
+    j["occurrence"] = json!("2031-01-14T18:00:00Z");
+    // Someone who is no member is refused, and the series stays whole.
+    let mut stranger = j.clone();
+    stranger["attendees"][0]["address"] = json!("eve@z.org");
+    assert!(save_event_in(&mut v, stranger, Some(true)).is_err());
+    assert!(stored_event(&v, &series).exdates.is_empty());
+
+    let one = save_event_in(&mut v, j, Some(true)).unwrap();
+    assert_ne!(one, series);
+    let e = stored_event(&v, &one);
+    assert_eq!((e.host.as_deref(), e.attendees[0].tag.as_str()), (Some("me-tag"), "sam-tag"));
+    assert!(e.concerns("sam-tag") && !e.concerns("kai-tag"));
+}
+
+#[test]
+fn a_guest_cannot_move_a_group_event() {
+    let (_dir, mut v) = group_vault("group-move");
+    let uid = save_event_in(&mut v, group_event_json("Cinema"), None).unwrap();
+    let (from, to) = (ts("2031-01-06T00:00:00Z"), ts("2031-01-09T00:00:00Z"));
+    let editable =
+        |v: &Vault| calendar_items(v, from, to, from).unwrap().iter().find(|i| i.uid == uid).unwrap().editable;
+    assert!(editable(&v), "the host drags it");
+    // The same event as Sam's device has it.
+    v.set_meta("member", b"sam-tag").unwrap();
+    assert!(!editable(&v), "dragging is not offered");
+    let err = move_entry(&mut v, &uid, ts("2031-01-07T10:00:00Z"), ts("2031-01-07T12:00:00Z"), None).unwrap_err();
+    assert_eq!(err, t!("sync.notHost"));
+    assert_eq!(stored_event(&v, &uid).start, ts("2031-01-07T18:00:00Z"));
+}

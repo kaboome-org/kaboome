@@ -261,13 +261,14 @@ impl GoogleCalendar {
             v["guestsCanModify"] = json!(false);
             v["guestsCanInviteOthers"] = json!(false);
         }
-        if insert && ev.invite {
+        if insert {
+            // Only Kaboome's own events are ever inserted: whoever else may read the
+            // calendar sees busy, also for an invitation (its guests get it anyway).
             v["id"] = json!(ev.id);
-        } else if insert {
-            // Only Kaboome's own events are ever inserted: no reminders, nothing for others to see.
-            v["id"] = json!(ev.id);
-            v["reminders"] = json!({ "useDefault": false, "overrides": [] });
             v["visibility"] = json!("private");
+            if !ev.invite {
+                v["reminders"] = json!({ "useDefault": false, "overrides": [] });
+            }
         }
         v
     }
@@ -654,6 +655,12 @@ mod tests {
         assert_eq!((back.start, back.end, back.busy, back.summary.as_str()), (ev.start, ev.end, false, "Busy"));
         assert_eq!(back.marker(), Some("blocker"));
         assert_eq!(v["reminders"]["useDefault"], json!(false));
+
+        // An invitation: its guests get it, others who read the calendar see busy.
+        ev.invite = true;
+        let v = g.to_json(&ev, true);
+        assert_eq!(v["visibility"], json!("private"));
+        assert!(v.get("reminders").is_none());
     }
 
     #[test]

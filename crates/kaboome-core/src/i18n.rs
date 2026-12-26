@@ -84,6 +84,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "The personal calendar is required and cannot be removed",
         "Der private Kalender ist Pflicht und kann nicht entfernt werden",
     ),
+    (
+        "vault.invitationsKept",
+        "{n} invitation(s) sent from {account} stay with the guests, but Kaboome no longer changes or cancels them. The events are now encrypted in your personal calendar with “Nobody notified”.",
+        "{n} Einladung(en) aus {account} bleiben bei den Gästen, aber Kaboome ändert sie nicht mehr und sagt sie nicht mehr ab. Die Termine stehen jetzt verschlüsselt in deinem privaten Kalender mit „Niemand benachrichtigt“.",
+    ),
     ("vault.accountStillSignedIn", "Sign this calendar out first", "Diesen Kalender zuerst abmelden"),
     (
         "vault.missing",
@@ -375,6 +380,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "sync.notHost",
         "only the host changes this group event; answer it instead",
         "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte stattdessen antworten",
+    ),
+    (
+        "sync.inviteCancelled",
+        "the invitation for {when} was cancelled in the calendar; the event stays here with “Nobody notified”",
+        "die Einladung für {when} wurde im Kalender abgesagt; der Termin bleibt hier mit „Niemand benachrichtigt“",
     ),
     ("sync.mirrorNotEvent", "copy {id} is not a calendar event", "Kopie {id} ist kein Kalendertermin"),
     (
