@@ -67,7 +67,7 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Keys are kept in a file on the device, not yet in the keychain of the operating system, and the folder has no
   encrypted volume of its own. Protect your device with disk encryption.
 - Recurring events cannot be sent as Google or Outlook invitations yet.
-- Contacts and mailboxes have not been tested with every kind of account.
+- Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
 [Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...HEAD
