@@ -30,14 +30,15 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Guests on your own events, suggested from your calendars and, if you turn it on, from Google contacts or the people
   you work with in Outlook. (#72)
 - Invitations through Google or Outlook: open (title and time, optionally place and notes) or neutral (titled only
-  "Kaboome"). Kaboome shows who will see what before anything is sent, and the answers come back into the event. (#74)
-- Encrypted invitations for some members of a group. The others only see that you are busy. (#77)
+  "Kaboome"). Kaboome shows who will see what before anything is sent, and the answers come back into the event. (#74, #81)
+- Encrypted invitations for some members of a group. The others only see that you are busy. (#77, #81, #84)
 
 **Meetings**
 - Join links for Zoom, Webex, Google Meet and Teams are recognized, with meeting ID and dial-in numbers. (#51, #58)
 - On Android, meetings open in the installed meeting app, otherwise in the browser. (#52)
 - Desktop: import invitations from ICS and EML files, or let Kaboome look for them in a mailbox (IMAP, Gmail or
-  Outlook; optional and read-only). Every invitation waits for your approval. (#53, #54, #55, #56)
+  Outlook; optional and read-only, only mail that arrives after connecting). Every invitation waits for your
+  approval. (#53, #54, #55, #56, #80)
 
 **Android widget**
 - The agenda scrolls through the whole planning horizon, and tapping an event shows its details. (#76)
@@ -67,6 +68,9 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Keys are kept in a file on the device, not yet in the keychain of the operating system, and the folder has no
   encrypted volume of its own. Protect your device with disk encryption.
 - Recurring events cannot be sent as Google or Outlook invitations yet.
+- If a second device is connected to a different calendar of the same account, it can send open invitations again.
+  Choose the same calendar on every device. (#83)
+- When the host of a group event acknowledges a reminder, it may fall silent for the guests as well. (#85)
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
