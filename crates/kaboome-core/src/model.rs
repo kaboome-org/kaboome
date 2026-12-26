@@ -343,6 +343,15 @@ impl Event {
         }
     }
 
+    /// Guests the provider would tell about this event who were not told about
+    /// `before`: with a native invitation, whoever is new on the guest list.
+    pub fn invites_more_than(&self, before: &Event) -> bool {
+        let address = |a: &Attendee| a.address.trim().to_lowercase().trim_start_matches("mailto:").to_owned();
+        self.origin == Origin::Local
+            && self.invite.is_native()
+            && self.attendees.iter().any(|a| !before.attendees.iter().any(|b| address(b) == address(a)))
+    }
+
     /// How the event shows in `account`: its own calendar is not asked here.
     pub fn visibility_in(&self, account: Account) -> Option<Visibility> {
         self.also.iter().find(|(a, _)| *a == account).map(|(_, v)| *v)

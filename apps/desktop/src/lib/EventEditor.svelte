@@ -19,7 +19,7 @@
   } from "./rrule";
   import { fromDateInput, fromLocalInput, toDateInput, toLocalInput } from "./dates";
   import Checklist from "./Checklist.svelte";
-  import { cycleAlso, newPlaintextTargets, normalizeAlso, revealed } from "./also";
+  import { cycleAlso, newInvitation, newPlaintextTargets, normalizeAlso } from "./also";
   import type { InviteMode } from "./api";
   import PeoplePicker from "./PeoplePicker.svelte";
 
@@ -192,9 +192,8 @@
     const newlyPlain = newTargets.length > 0;
     if (newlyPlain && !confirmPlain) {
       plainTargets = newTargets;
-      const before = isNew ? "private" : (initial.invite ?? "private");
       const mode = out.invite ?? "private";
-      confirmInvite = mode !== "private" && revealed(mode) > revealed(before) ? mode : null;
+      confirmInvite = mode !== "private" && newInvitation(isNew ? null : initial, out) ? mode : null;
       confirmPlain = true;
       return;
     }
@@ -379,6 +378,12 @@
       </div>
       {#if e.attendees.length && inGroup}
         <span></span><span class="hint">{t("event.inviteGroup")}</span>
+      {:else if inGroup && initial.hosted && !guestOnly}
+        <span></span>
+        <div class="guests">
+          <label class="toggle"><input type="checkbox" bind:checked={e.whole_group} aria-describedby="ev-whole-hint" /> {t("event.wholeGroup")}</label>
+          <span class="hint" id="ev-whole-hint">{t(e.whole_group ? "event.wholeGroupOn" : "event.wholeGroupOff")}</span>
+        </div>
       {:else if e.attendees.length}
         <span class="lbl" id="ev-invite">{t("event.invite")}</span>
         <div class="guests">

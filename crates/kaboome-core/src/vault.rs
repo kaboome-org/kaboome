@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::accounts::{AccountInfo, AccountList, Provider};
 use crate::crypto::{AwsLc, CryptoProvider};
-use crate::model::{Account, Block, Item, Kind, Origin, State, Task};
+use crate::model::{Account, Block, Invite, Item, Kind, Origin, State, Task, Visibility};
 use crate::schedule::{self, BusySources, Input, Plan, Settings};
 
 const MAX_FILE_BYTES: u64 = 1 << 20;
@@ -94,9 +94,12 @@ impl Change {
         match self {
             Change::Added(i) => i.wants_plaintext(),
             Change::Modified { before, after } => {
-                // An invitation that shows more than before (neutral → open …).
+                // An invitation that shows more than before (neutral → open …),
+                // or one that reaches someone new.
                 let more = match (before, after) {
-                    (Item::Event(b), Item::Event(a)) => a.invite.revealed() > b.invite.revealed(),
+                    (Item::Event(b), Item::Event(a)) => {
+                        a.invite.revealed() > b.invite.revealed() || a.invites_more_than(b)
+                    }
                     _ => false,
                 };
                 let before = before.plaintext_targets();
@@ -555,7 +558,12 @@ impl Vault {
     /// Removes an account from the list. Kaboome's own items in it (events, tasks,
     /// blocks) move to the private calendar, so nothing is lost; the provider's
     /// native events must have been forgotten before (signing out does that).
-    pub fn remove_account(&mut self, id: Account) -> Result<()> {
+    ///
+    /// Plaintext was released for the removed calendar's provider only: what moves
+    /// is encrypted again, and an invitation goes back to `Private`, so the private
+    /// calendar never invites the guests a second time (from another address).
+    /// Returns how many upcoming or past invitations that concerned.
+    pub fn remove_account(&mut self, id: Account) -> Result<usize> {
         if id.is_private() {
             return Err(VaultError::Invalid(t!("vault.privateRequired")));
         }
@@ -579,21 +587,29 @@ impl Vault {
                 self.db.execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
             }
             self.db.execute("DELETE FROM members WHERE account = ?1", params![id.as_str()])?;
-            return self.tombstone_account(id);
+            self.tombstone_account(id)?;
+            return Ok(0);
         }
+        let mut invitations = 0;
         let moved: Vec<(Item, Item)> = snapshot
             .into_values()
             .filter_map(|i| {
                 let mut n = i.clone();
                 match &mut n {
                     Item::Event(e) if e.account == id => {
+                        if e.invite.is_native() {
+                            invitations += 1;
+                            e.invite = Invite::Private;
+                        }
+                        // Readable in the private calendar only if it already was.
+                        e.encrypt = e.visibility_in(Account::PRIVATE) != Some(Visibility::Details);
                         e.account = Account::PRIVATE;
                         e.also.retain(|(a, _)| *a != id);
                         e.normalize_also();
                     }
                     // The removed calendar no longer gets copies.
                     Item::Event(e) if e.also.iter().any(|(a, _)| *a == id) => e.also.retain(|(a, _)| *a != id),
-                    Item::Task(t) if t.account == id => t.account = Account::PRIVATE,
+                    Item::Task(t) if t.account == id => (t.account, t.encrypt) = (Account::PRIVATE, true),
                     Item::Block(b) if b.account == id => b.account = Account::PRIVATE,
                     _ => return None,
                 }
@@ -614,7 +630,9 @@ impl Vault {
                 self.write_item(new)?;
             }
         }
-        self.tombstone_account(id)
+        self.db.execute("DELETE FROM owned WHERE calendar = ?1", params![format!("invite/{id}")])?;
+        self.tombstone_account(id)?;
+        Ok(invitations)
     }
 
     fn tombstone_account(&mut self, id: Account) -> Result<()> {
@@ -1267,7 +1285,7 @@ pub(crate) fn set_meta(db: &Connection, key: &str, value: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn parse_hlc(s: &str) -> (u64, u32) {
+pub(crate) fn parse_hlc(s: &str) -> (u64, u32) {
     let mut parts = s.split('.');
     let ms = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
     let ctr = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);

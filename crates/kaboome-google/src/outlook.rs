@@ -578,6 +578,7 @@ impl OutlookCalendar {
             v["attendees"] = json!(guests);
             if insert {
                 v["isReminderOn"] = json!(false);
+                v["sensitivity"] = json!("private");
                 v["responseRequested"] = json!(true);
                 v["allowNewTimeProposals"] = json!(false);
             }
@@ -1329,6 +1330,9 @@ mod tests {
         let v = g.to_json(&empty, true, false);
         assert_eq!(props_of(&v).desc.as_deref(), Some(""), "an empty description stays empty");
         assert!(v.get("isReminderOn").is_none(), "only on creation");
+
+        let v = g.to_json(&RemoteEvent { invite: true, ..ev }, true, true);
+        assert_eq!((v["sensitivity"].clone(), v["responseRequested"].clone()), (json!("private"), json!(true)));
     }
 
     #[test]

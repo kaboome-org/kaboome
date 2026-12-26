@@ -502,11 +502,22 @@ fn answer(v: &Vault, uid: &str, status: &str) -> Res<()> {
 
 /// The guests of an event in a group calendar: each must be a member of that
 /// group (their member tag is stored with them). Returns the host: whoever
-/// organized it first, else this person.
-fn group_guests(v: &Vault, account: Account, old_host: Option<String>, guests: &mut [Attendee]) -> Res<Option<String>> {
+/// organized it first, else this person. Without a host an event is the whole
+/// group's, so one that had a host keeps it when its last guest goes (then only
+/// the host sees it) unless the user chose to show it to everyone (`whole_group`).
+fn group_guests(
+    v: &Vault,
+    account: Account,
+    old_host: Option<String>,
+    whole_group: bool,
+    guests: &mut [Attendee],
+) -> Res<Option<String>> {
     let is_group = v.account_list().map_err(err)?.get(account).is_some_and(|i| i.group_key.is_some());
-    if !is_group || guests.is_empty() {
+    if !is_group {
         return Ok(None);
+    }
+    if guests.is_empty() {
+        return Ok(old_host.filter(|_| !whole_group));
     }
     let me = v.member().map_err(err)?.ok_or_else(|| t!("app.syncGroupFirst"))?;
     let members = v.members(account).map_err(err)?;
@@ -618,7 +629,7 @@ fn set_account_provider(state: State<AppState>, account: String, provider: Strin
 /// Removes a calendar: signs it out, removes Kaboome's entries there; Kaboome's
 /// own events and tasks in it move to the private calendar.
 #[tauri::command]
-async fn remove_account(state: State<'_, AppState>, account: String) -> Res<Option<String>> {
+async fn remove_account(state: State<'_, AppState>, account: String) -> Res<kaboome_google::device::Removed> {
     on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
         kaboome_google::device::remove_account(v, a).map_err(err)
@@ -690,6 +701,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
     let mut out = Vec::new();
     let tz = v.tz().clone();
     let snap = v.snapshot_shared().map_err(err)?;
+    let me = v.member().map_err(err)?.unwrap_or_default();
     for item in snap.values() {
         match item {
             // Recurring events appear once per occurrence.
@@ -709,7 +721,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                         encrypted: e.encrypt,
                         pinned: false,
                         recurring: e.rrule.is_some(),
-                        editable: e.editable && e.rrule.is_none(),
+                        editable: e.editable && e.rrule.is_none() && !e.hosted_by_other(&me),
                         invited: e.invited,
                         task_uid: None,
                         status: "",
@@ -1196,6 +1208,12 @@ struct EventDto {
     /// A group event someone else hosts: read-only here, answered instead.
     #[serde(default, skip_deserializing)]
     host_other: bool,
+    /// A group event for its host and guests only (not the whole group's).
+    #[serde(default, skip_deserializing)]
+    hosted: bool,
+    /// From the editor: without guests, show such an event to the whole group.
+    #[serde(default)]
+    whole_group: bool,
     /// This person's answer to such an event, if given on this device.
     #[serde(default, skip_deserializing)]
     my_answer: Option<String>,
@@ -1320,6 +1338,8 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
             .collect(),
         invite: e.invite.as_str().to_ascii_lowercase(),
         host_other,
+        hosted: e.host.is_some(),
+        whole_group: false,
         my_answer,
     })
 }
@@ -1386,6 +1406,8 @@ fn store_event(
             one.account = account_of(v, &event.account)?;
             one.also = also_of(v, &event.also, one.account)?;
             one.attendees = attendees_of(&event.attendees, &one.attendees)?;
+            // Checked and tagged like any other guests, or the occurrence would reach none of them.
+            one.host = group_guests(v, one.account, one.host.take(), event.whole_group, &mut one.attendees)?;
             if one.is_done_at(occurrence.unwrap_or(start)) {
                 one.done = vec![start];
             }
@@ -1433,7 +1455,7 @@ fn store_event(
     let account = account_of(v, &event.account)?;
     let invite = invite_of(&event.invite)?;
     let mut attendees = attendees_of(&event.attendees, &old_attendees)?;
-    let host = group_guests(v, account, old_host, &mut attendees)?;
+    let host = group_guests(v, account, old_host, event.whole_group, &mut attendees)?;
     if host.is_some() && invite.is_native() {
         return Err(t!("app.groupInviteEncrypted"));
     }
@@ -1527,7 +1549,10 @@ fn reschedule(state: State<AppState>, uid: String, start: String, end: String, o
 
 /// The body of `reschedule` (checked: `start` before `end`).
 fn move_entry(v: &mut Vault, uid: &str, start: Timestamp, end: Timestamp, occurrence: Option<Timestamp>) -> Res<()> {
+    let me = v.member().map_err(err)?.unwrap_or_default();
     let item = match v.snapshot().map_err(err)?.remove(uid) {
+        // A group event someone else hosts is answered, not changed.
+        Some(Item::Event(e)) if e.hosted_by_other(&me) => return Err(t!("sync.notHost")),
         Some(Item::Event(e)) if e.origin == Origin::Google && !e.editable => {
             return Err(t!("app.moveInGoogle"));
         }

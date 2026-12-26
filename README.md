@@ -50,7 +50,7 @@ Website: <https://kaboome-org.github.io/kaboome/>
 | Your own events and tasks | when you are busy or have reserved focus time, merged into `Blocked` entries | title, location, notes, priority, deadline, recurrence |
 | Invitations from others | the invitation (it came from Google) | – |
 | The other account | only `Blocked` | anything else |
-| An event you send as an open invitation | title, time, guests (and location and notes if you choose so); the guests get the same by e-mail | – |
+| An event you send as an open invitation | title, time, guests (and location and notes if you choose so); the guests get the same by e-mail (people you share the calendar with see only busy) | – |
 | An event you send as a neutral invitation | time and guests; the title is only "Kaboome" | title, location, notes |
 | An event you also put into another calendar with details | in that calendar: title, time, location, notes (after a confirmation naming it) | anything in your other calendars |
 
