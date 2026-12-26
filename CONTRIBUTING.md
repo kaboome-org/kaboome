@@ -20,6 +20,21 @@ Before submitting, please make sure that:
 Never commit Google client files (`client_secret_*.json`), keys or tokens. The `.gitignore` covers the usual
 locations, but please double-check.
 
+## Releasing
+Versions follow [SemVer](https://semver.org). While we are at 0.x, new features raise the minor version and
+releases with fixes only raise the patch version. The rolling `nightly` pre-release is independent of this.
+
+1. In a pull request, set the new version in every `Cargo.toml` (`crates/*`, `apps/desktop/src-tauri`),
+   `tauri.conf.json` and `package.json`, and update both lock files (`cargo update --workspace`,
+   `npm install --package-lock-only`). Move the entries under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) to a
+   section for that version, with the date. `.github/scripts/release-notes.sh v0.2.0` checks all of this.
+2. Once it is merged and the Build workflow on `main` is green, tag that merge commit and push the tag:
+   `git tag -a v0.2.0 -m "Kaboome v0.2.0" <commit> && git push origin v0.2.0`.
+3. The Build workflow builds all platforms and publishes the release with the notes from the changelog. If a
+   build never got a runner, use "Re-run failed jobs". Then check that the release has all files.
+
+A tag that does not match the versions fails before anything is built. Never move a tag that has been released.
+
 ## Issues
 If you find a bug or have a feature request, please create an issue describing the problem or desired feature. 
 Please include as much detail as possible, including steps to reproduce the issue, and any relevant code or screenshots.

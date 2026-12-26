@@ -1,0 +1,74 @@
+# Changelog
+
+What changed for people who use Kaboome. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+the versions follow [SemVer](https://semver.org).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-26
+
+The first public version of the rebuilt, local-first Kaboome: a calendar that reserves focus time for the tasks you
+commit to and syncs through your own Google or Outlook calendar. What you create in it is encrypted on your device;
+by default the provider only sees `Blocked`. This is an early version, so keep a backup of your Kaboome folder.
+
+### Added
+
+**Planning**
+- A task list by category. Drag a task onto a day, and Kaboome reserves focus time for it around your events.
+- Recurring tasks, checklists, states such as *sick* or *away*, and reminders that repeat until you answer them.
+- Groups: a shared, encrypted task list and calendar for a household or a couple, joined by QR code.
+- A local assistant (desktop, needs [Ollama](https://ollama.com)). It proposes, you approve. If Ollama is missing or
+  not running, the chat now says so and helps to install or start it. (#38)
+
+**Calendars and sync**
+- Any number of Google and Outlook calendars in one view, on several devices, also offline.
+- Setup leads you through connecting your personal calendar. Until then Kaboome keeps your entries on the device
+  instead of reporting sync errors. (#37)
+- Put one event into several of your own calendars, as busy time only or with its details. (#71)
+
+**Guests and invitations**
+- Guests on your own events, suggested from your calendars and, if you turn it on, from Google contacts or the people
+  you work with in Outlook. (#72)
+- Invitations through Google or Outlook: open (title and time, optionally place and notes) or neutral (titled only
+  "Kaboome"). Kaboome shows who will see what before anything is sent, and the answers come back into the event. (#74)
+- Encrypted invitations for some members of a group. The others only see that you are busy. (#77)
+
+**Meetings**
+- Join links for Zoom, Webex, Google Meet and Teams are recognized, with meeting ID and dial-in numbers. (#51, #58)
+- On Android, meetings open in the installed meeting app, otherwise in the browser. (#52)
+- Desktop: import invitations from ICS and EML files, or let Kaboome look for them in a mailbox (IMAP, Gmail or
+  Outlook; optional and read-only). Every invitation waits for your approval. (#53, #54, #55, #56)
+
+**Android widget**
+- The agenda scrolls through the whole planning horizon, and tapping an event shows its details. (#76)
+
+### Changed
+
+- Past entries are darker, and the assistant's input has more room. (#32)
+- After signing in, the browser shows a proper page that says whether it worked. (#43)
+- The Google setup guide explains which links Google asks for before an app can be published. (#41)
+
+### Fixed
+
+- Android: scanning a QR code no longer crashes the app, and the file with your Google client can be selected. (#63)
+- A damaged record in the calendar no longer stops the sync.
+- Android: the system backup no longer copies the Kaboome folder and its keys to Google Drive.
+
+### Known limitations
+
+- **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows:
+  SmartScreen shows a warning.
+- **Android:** the APK is for sideloading. Unless a release key is configured, every build is signed with a new key; an
+  update then means uninstalling the old version first, which deletes the data on that phone. Sync before you do.
+- **iOS:** the file is unsigned and has to be signed again with your own Apple ID (Sideloadly, AltStore). Runners for
+  this build are scarce, so the file can be missing from a release.
+- **Sign-in:** if a build comes without its own Google and Outlook clients, the app asks for your client file on the
+  first sign-in (see the README).
+- Keys are kept in a file on the device, not yet in the keychain of the operating system, and the folder has no
+  encrypted volume of its own. Protect your device with disk encryption.
+- Recurring events cannot be sent as Google or Outlook invitations yet.
+- Contacts and mailboxes have not been tested with every kind of account.
+- Kaboome is an experimental project and is not certified.
+
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/kaboome-org/kaboome/releases/tag/v0.1.0

@@ -66,9 +66,11 @@ APFS volume for the folder. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full 
 
 ## Downloads
 
+Versions are on the [releases page](../../releases), described in the [changelog](CHANGELOG.md).
+
 Every push to `main` builds Kaboome for macOS, Windows (x64, ARM64), Linux (x64, ARM64), Android and iOS
-and publishes the files as the [nightly pre-release](../../releases/tag/nightly). These builds are not
-signed and not necessarily tested; the release notes say how to install each one. The Android and iOS
+and publishes the files as the [nightly pre-release](../../releases/tag/nightly). Neither kind of build is
+signed, and nightlies are not necessarily tested; the release notes say how to install each one. The Android and iOS
 builds are meant for sideloading, not for the app stores.
 
 ## Building
