@@ -10,6 +10,7 @@ use kaboome_core::{
     vault::Vault,
 };
 mod web;
+use kaboome_core::t;
 use serde::{Deserialize, Serialize};
 use std::{
     net::{TcpStream, ToSocketAddrs},
@@ -28,6 +29,14 @@ pub enum Source {
 const SOURCES: &[Source] = &[Source::Imap, Source::Gmail, Source::Outlook];
 
 impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Outlook => "Outlook",
+            Self::Gmail => "Gmail",
+            Self::Imap => "IMAP",
+        }
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::Outlook => "mail.outlook",
@@ -46,6 +55,8 @@ struct Inbox {
     last: u32,
     #[serde(default)]
     seen: Vec<String>,
+    #[serde(default)]
+    connected_at: Option<jiff::Timestamp>,
     drafts: Vec<Draft>,
     #[serde(skip)]
     skipped: usize,
@@ -95,13 +106,22 @@ pub fn dismiss(v: &Vault, source: Source, link: &str) -> Res<()> {
 pub fn connect_imap(v: &Vault, host: String, port: u16, user: String, password: String) -> Res<()> {
     let inbox = Inbox { host, port, user, secret: Zeroizing::new(password), ..Default::default() };
     if inbox.user.is_empty() || inbox.secret.is_empty() || port == 0 {
-        return Err("Missing IMAP settings".into());
+        return Err(t!("mail.settings").into());
     }
-    let mut session = connect(&inbox).map_err(|_| "IMAP TLS connection or login failed")?;
-    session.examine("INBOX").map_err(|_| "Cannot read INBOX")?;
+    let mut session = connect(&inbox).map_err(|_| t!("mail.connect"))?;
+    session.examine("INBOX").map_err(|_| t!("mail.inbox"))?;
     let _ = session.logout();
     save(v, Source::Imap, &inbox)
 }
+
+#[derive(Debug)]
+struct LoginRejected;
+impl std::fmt::Display for LoginRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&t!("mail.login", source = "IMAP"))
+    }
+}
+impl std::error::Error for LoginRejected {}
 
 type Session = imap::Session<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>;
 fn connect(inbox: &Inbox) -> Res<Session> {
@@ -121,7 +141,10 @@ fn connect(inbox: &Inbox) -> Res<Session> {
     let tls = rustls::ClientConnection::new(config.into(), name)?;
     let mut client = imap::Client::new(rustls::StreamOwned::new(tls, socket));
     client.read_greeting()?;
-    client.login(&inbox.user, inbox.secret.as_str()).map_err(|_| "Login failed".into())
+    client.login(&inbox.user, inbox.secret.as_str()).map_err(|(error, _)| match error {
+        imap::error::Error::No(_) => LoginRejected.into(),
+        other => other.into(),
+    })
 }
 
 impl Inbox {
@@ -189,7 +212,18 @@ impl Inbox {
         Ok(())
     }
 }
-pub fn poll(v: &Vault) -> Vec<String> {
+fn warning(source: Source, error: &(dyn std::error::Error + 'static), online: impl FnOnce() -> bool) -> Option<String> {
+    let source = source.name();
+    if error.is::<invitations::PendingReview>() {
+        return Some(t!("mail.pending", source = source));
+    }
+    if error.downcast_ref::<crate::oauth::OAuthError>().is_some_and(|e| e.is_expired()) || error.is::<LoginRejected>() {
+        return Some(t!("mail.login", source = source));
+    }
+    online().then(|| t!("mail.failed", source = source))
+}
+
+pub fn poll(v: &Vault, online: impl Fn() -> bool) -> Vec<String> {
     let mut warnings = Vec::new();
     for &source in SOURCES {
         let mut run = || -> Res<()> {
@@ -199,21 +233,41 @@ pub fn poll(v: &Vault) -> Vec<String> {
                     Source::Gmail | Source::Outlook => web::poll(v, source, &mut inbox)?,
                 }
                 if inbox.skipped > 0 {
-                    warnings.push(format!("{}: {} unsupported messages", source.key(), inbox.skipped));
+                    warnings.push(t!("mail.skipped", source = source.name(), count = inbox.skipped));
                 }
             }
             Ok(())
         };
-        if run().is_err() {
-            warnings.push(format!("{}: check sign-in, invitation format and pending review", source.key()));
+        if let Err(error) = run() {
+            match warning(source, error.as_ref(), &online) {
+                Some(message) => warnings.push(message),
+                None => break, // Lost the network during sync. Retry on the next pass.
+            }
         }
     }
     warnings
 }
 
+pub fn store_login(v: &Vault, source: Source, secret: Zeroizing<String>) -> Res<()> {
+    save(v, source, &Inbox { secret, connected_at: Some(jiff::Timestamp::now()), ..Default::default() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offline_is_quiet_and_warnings_name_the_source() {
+        let offline = std::io::Error::from(std::io::ErrorKind::NetworkUnreachable);
+        assert!(warning(Source::Imap, &offline, || false).is_none());
+        assert_eq!(warning(Source::Imap, &LoginRejected, || true).unwrap(), t!("mail.login", source = "IMAP"));
+        let login = crate::oauth::OAuthError("private diagnostic".into(), true, false);
+        assert_eq!(warning(Source::Outlook, &login, || true).unwrap(), t!("mail.login", source = "Outlook"));
+        assert_eq!(
+            warning(Source::Gmail, &invitations::PendingReview, || true).unwrap(),
+            t!("mail.pending", source = "Gmail")
+        );
+        assert_eq!(warning(Source::Imap, &offline, || true).unwrap(), t!("mail.failed", source = "IMAP"));
+    }
     #[test]
     fn inbox_is_sealed_and_drafts_can_be_dismissed() {
         let dir = std::env::temp_dir().join(Vault::new_uid(&AwsLc).unwrap());
@@ -232,8 +286,4 @@ mod tests {
         forget(&v, Source::Imap).unwrap();
         assert!(status(&v).unwrap().is_empty());
     }
-}
-
-pub fn store_login(v: &Vault, source: Source, secret: Zeroizing<String>) -> Res<()> {
-    save(v, source, &Inbox { secret, ..Default::default() })
 }
