@@ -1574,6 +1574,139 @@ fn a_group_event_reaches_only_invited_members_who_answer_encrypted() {
     assert_eq!(at_alex.summary, "Cinema night");
 }
 
+/// Alex hosts "cinema" for Sam in a group; Sam has a laptop (in the result) and
+/// a phone. `edit` changes the event before it is sent.
+fn cinema_with_sam(shared: &std::path::Path, edit: impl Fn(&mut Event)) -> (Member, Member, Device) {
+    let (mut a, mut b) = (Member::new("ack-alex", "family"), Member::new("ack-sam", "home"));
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    a.set_key(&key);
+    b.set_key(&key);
+    a.sync(shared, NOW);
+    b.sync(shared, NOW);
+    let tag = |m: &Member| m.device.vault.member().unwrap().unwrap();
+    let Item::Event(mut e) = event("cinema") else { unreachable!() };
+    (e.account, e.summary, e.host) = (a.local, "Cinema night".into(), Some(tag(&a)));
+    e.attendees = vec![Attendee { address: "mailto:sam@y.org".into(), tag: tag(&b), ..Default::default() }];
+    edit(&mut e);
+    a.device.add(Item::Event(e));
+    a.sync(shared, NOW);
+    b.sync(shared, NOW);
+    let phone = b.world.device("phone");
+    (a, b, phone)
+}
+
+/// Syncs another device of `m`.
+fn sync_other(m: &mut Member, other: &mut Device, shared: &std::path::Path, now: &str) -> Report {
+    std::mem::swap(&mut m.device, other);
+    let r = m.sync(shared, now);
+    std::mem::swap(&mut m.device, other);
+    r
+}
+
+fn cinema(d: &Device) -> Event {
+    match d.vault.snapshot().unwrap().remove("cinema") {
+        Some(Item::Event(e)) => e,
+        other => panic!("no event: {other:?}"),
+    }
+}
+
+#[test]
+fn a_guests_acknowledged_reminder_reaches_only_their_own_devices() {
+    let dir = World::new("ack");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, mut phone) = cinema_with_sam(&shared, |_| {});
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    let hosts = cinema(&a.device);
+
+    b.device.vault.ack_reminder("cinema", "start", ts(NOW)).unwrap();
+    for _ in 0..2 {
+        let r = b.sync(&shared, NOW);
+        assert!(r.skipped.is_empty(), "no change to the event: {r:?}");
+        let r = sync_other(&mut b, &mut phone, &shared, NOW);
+        assert!(r.skipped.is_empty(), "{r:?}");
+    }
+    assert_eq!(cinema(&b.device).ticks.len(), 1);
+    assert_eq!(cinema(&phone), cinema(&b.device), "the phone falls silent too");
+    let idle = b.sync(&shared, NOW);
+    assert_eq!((idle.owned_written, idle.owned_deleted), (0, 0), "settled: {idle:?}");
+
+    // Both at once: nothing is lost.
+    b.device.vault.ack_reminder("cinema", "note-0", ts("2026-11-02T08:01:00")).unwrap();
+    phone.vault.ack_reminder("cinema", "note-1", ts("2026-11-02T08:01:00")).unwrap();
+    for _ in 0..2 {
+        b.sync(&shared, NOW);
+        sync_other(&mut b, &mut phone, &shared, NOW);
+    }
+    assert_eq!(cinema(&b.device).ticks.len(), 3);
+    assert_eq!(cinema(&phone), cinema(&b.device));
+
+    // A device set up later gets the marks as well.
+    let mut tablet = b.world.device("tablet");
+    sync_other(&mut b, &mut tablet, &shared, NOW);
+    sync_other(&mut b, &mut tablet, &shared, NOW);
+    assert_eq!(cinema(&tablet), cinema(&b.device));
+
+    // Checked off, and unchecked on the other device.
+    let start = cinema(&b.device).start;
+    b.device.vault.set_event_done("cinema", start, true).unwrap();
+    b.sync(&shared, NOW);
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    assert!(cinema(&phone).is_done_at(start));
+    phone.vault.set_event_done("cinema", start, false).unwrap();
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    b.sync(&shared, NOW);
+    assert!(!cinema(&b.device).is_done_at(start));
+
+    // Alex learns nothing, and Alex's changes still arrive and keep the marks.
+    a.sync(&shared, NOW);
+    assert_eq!(cinema(&a.device), hosts);
+    a.device.edit("calendars/family/cinema.ics", |t| t.replace("Cinema night", "Late show"));
+    a.sync(&shared, NOW);
+    assert!(b.sync(&shared, NOW).skipped.is_empty());
+    assert_eq!((cinema(&b.device).summary.as_str(), cinema(&b.device).ticks.len()), ("Late show", 3));
+
+    // Sam's provider sees one more sealed record, the group's calendar nothing.
+    let g = b.world.google();
+    let marks: Vec<RemoteEvent> =
+        g.events(Cal::Data).into_iter().filter(|e| e.marker() == Some("marks") && !e.cancelled).collect();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].start, "2000-01-01T00:00:00Z".parse().unwrap(), "at the dummy date");
+    for text in ["cinema", "note-0", "Late show"] {
+        assert!(!format!("{:?}", g.events(Cal::Data)).contains(text));
+    }
+    let group = MockGoogle::open(&shared).unwrap().events(Cal::Primary(shared_id()));
+    assert!(group.iter().all(|e| e.marker() != Some("marks")));
+
+    // The event is cancelled: the marks go with it.
+    fs::remove_file(a.device.file("calendars/family/cinema.ics")).unwrap();
+    a.device.approve_all();
+    a.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    assert!(b.items().iter().all(|i| i.uid() != "cinema"));
+    assert!(b.world.google().events(Cal::Data).iter().all(|e| e.marker() != Some("marks") || e.cancelled));
+}
+
+#[test]
+fn a_guest_leaves_finished_days_of_a_group_series_to_the_host() {
+    let dir = World::new("ack-series");
+    let shared = dir.root.join("shared.cbor");
+    let (_a, mut b, _) = cinema_with_sam(&shared, |e| e.rrule = Some("FREQ=DAILY".into()));
+    let before = cinema(&b.device);
+    b.device.vault.set_event_done("cinema", before.start, true).unwrap();
+    // Two days later that occurrence is over.
+    for _ in 0..2 {
+        let r = b.sync(&shared, "2026-11-04T08:00:00");
+        assert!(r.skipped.is_empty(), "{r:?}");
+    }
+    let after = cinema(&b.device);
+    assert_eq!(after.exdates, before.exdates, "the series stays the host's");
+    assert!(after.is_done_at(before.start));
+    let own = b.items().iter().filter(|i| matches!(i, Item::Event(e) if e.origin == Origin::Local)).count();
+    assert_eq!(own, 1, "no day taken out of it here");
+}
+
 #[test]
 fn a_group_event_never_puts_plaintext_into_a_members_calendars() {
     let shared_dir = World::new("group-plain");

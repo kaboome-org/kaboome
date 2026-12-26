@@ -489,6 +489,11 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   only) and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
   ID `HMAC(K_id_group, "rsvp" ‖ uid ‖ member tag)`); the host's devices put the answer into `PARTSTAT` and send
   the event again. The provider sees only the encrypted records and "Blocked".
+- **A guest's own marks**: reminders a guest acknowledged and lines or occurrences they checked off in an event
+  someone else hosts stay theirs. They are no change to the event: the guest's devices exchange them as a `marks`
+  record in their own data calendar (sealed with their own key, ID `HMAC(K_id, "marks" ‖ uid)`, merged as a
+  set), so acknowledging on one device silences the others, and a cancellation by the host still removes the event. Host and group learn nothing of it. Finished days of
+  a group series are taken out of it by the host's devices only.
 - **Taking a task on**: committing a group task to a day records who did (`X-KABOOME-BY`); only that member
   reserves focus time for it, the others see it as taken.
 - **Leaving**: turning off the sharing at Google is enough: the data source the key could decrypt is gone.

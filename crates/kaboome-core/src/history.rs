@@ -152,6 +152,7 @@ impl Vault {
         let snap = self.snapshot_shared()?;
         let pending: BTreeSet<String> = self.review()?.iter().map(|c| c.key().to_owned()).collect();
         let tz = self.tz().clone();
+        let me = self.member()?.unwrap_or_default();
         let existing = |uid: &str| match snap.get(uid) {
             Some(Item::Event(e)) => Some(e.clone()),
             _ => None,
@@ -163,6 +164,8 @@ impl Vault {
             }
             let settled = match item {
                 Item::Task(t) if t.is_recurring() => settle_task(t, &existing, &tz, now),
+                // A group's series is settled by its host; a guest cannot change it.
+                Item::Event(e) if e.hosted_by_other(&me) => continue,
                 Item::Event(e) if e.origin == Origin::Local && e.rrule.is_some() => settle_event(e, &existing, now),
                 _ => continue,
             };
