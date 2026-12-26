@@ -37,7 +37,7 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Join links for Zoom, Webex, Google Meet and Teams are recognized, with meeting ID and dial-in numbers. (#51, #58)
 - On Android, meetings open in the installed meeting app, otherwise in the browser. (#52)
 - Desktop: import invitations from ICS and EML files, or let Kaboome look for them in a mailbox (IMAP, Gmail or
-  Outlook; optional and read-only, only mail that arrives after connecting). Every invitation waits for your
+  Outlook; optional and read-only). Every invitation waits for your
   approval. (#53, #54, #55, #56, #80)
 
 **Android widget**
