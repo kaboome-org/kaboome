@@ -675,6 +675,12 @@ fn backend_with(v: &Vault, extra: Option<Account>) -> Res<Box<dyn CalendarApi>> 
     for id in v.accounts()?.into_iter().map(|i| i.id).chain(extra) {
         if let Some(api) = account_api(v, id)? {
             router.accounts.insert(id, api);
+            // Without a chosen calendar there is nothing to tell apart.
+            if let Some((provider, email, cal)) = binding(v, id)?
+                && !cal.is_empty()
+            {
+                router.bindings.insert(id, format!("{}\n{}\n{cal}", provider.as_str(), email.to_lowercase()));
+            }
         }
     }
     Ok(Box::new(router))

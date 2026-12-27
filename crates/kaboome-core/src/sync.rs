@@ -158,6 +158,21 @@ const SENT: &str = "kbf";
 /// Fingerprint (table `owned`) of an invitation cancelled at the provider whose
 /// event could not be changed yet, because folder edits of it wait for review.
 const CANCELLED: &str = "cancelled";
+/// Fingerprint (table `owned`) of an invitation that was sent from another
+/// calendar than the one this device uses for the account now.
+const ELSEWHERE: &str = "elsewhere";
+/// Which calendar an invitation is sent from: a record in the data calendar,
+/// sealed with the own key and written before the guests are invited. The first
+/// device to write it sends, others only if they use the same calendar. Also the
+/// bookkeeping key (table `owned`): the tag of that calendar (see `Syncer::claim`).
+const CLAIM: &str = "claim";
+/// Bookkeeping key: claims whose event this device has had, so it may remove
+/// them once the event is gone or private.
+const CLAIM_SEEN: &str = "claim-seen";
+/// In front of a tag (key `CLAIM`): to be sealed anew after a rotation.
+const RESEAL_TAG: &str = "reseal:";
+/// In place of a tag (key `CLAIM`): nobody can read it any more, so nobody sends.
+const UNREADABLE_TAG: &str = "?";
 /// A group member's record in the group calendar: tag, address, name (sealed with the group key).
 const MEMBER: &str = "member";
 /// A guest's answer to a group event someone else hosts (sealed with the group key).
@@ -190,6 +205,36 @@ const KEEP_ACKS: SignedDuration = SignedDuration::from_hours(24 * 7);
 struct MarksPayload {
     uid: String,
     marks: BTreeSet<String>,
+}
+
+/// Who sends an invitation, as seen from this device (see `Syncer::claim`).
+#[derive(PartialEq)]
+enum Sender {
+    /// The calendar this device uses for the account.
+    Here,
+    /// Another calendar of the account.
+    Elsewhere,
+    /// The claim cannot be read (yet): nothing is sent, changed or cancelled.
+    Unknown,
+}
+
+impl Sender {
+    /// `from`: the tag in the claim, `own`: that of this device's calendar.
+    fn of(from: Option<&str>, own: &str) -> Sender {
+        match from {
+            Some(f) if f == own => Sender::Here,
+            None | Some(LOCKED | UNREADABLE_TAG) => Sender::Unknown,
+            // Still to be sealed anew, but known.
+            Some(f) if f.strip_prefix(RESEAL_TAG) == Some(own) => Sender::Here,
+            Some(_) => Sender::Elsewhere,
+        }
+    }
+}
+
+/// What a claim holds, see `CLAIM`.
+#[derive(Serialize, Deserialize)]
+struct ClaimPayload {
+    from: String,
 }
 
 /// The checklist log of an item, if it can have one.
@@ -511,6 +556,12 @@ impl Syncer<'_> {
                 db.execute("DELETE FROM owned WHERE calendar = ?1 AND fingerprint = ?2", params![MARKS, LOCKED])?;
                 db.execute("UPDATE owned SET fingerprint = ?2 WHERE calendar = ?1", params![MARKS, RESEAL])?;
                 db.execute("UPDATE owned SET fingerprint = '' WHERE calendar = ?1", params![MARKS_BASE])?;
+                db.execute("DELETE FROM owned WHERE calendar = ?1 AND fingerprint = ?2", params![CLAIM, LOCKED])?;
+                db.execute(
+                    "UPDATE owned SET fingerprint = ?2 || fingerprint
+                     WHERE calendar = ?1 AND fingerprint <> ?3 AND fingerprint NOT LIKE ?2 || '%'",
+                    params![CLAIM, RESEAL_TAG, UNREADABLE_TAG],
+                )?;
                 // The account list: overwrite what is there, whatever key sealed it.
                 if self.api.connected(Cal::Data.account()) {
                     let id = self.accounts_id();
@@ -608,6 +659,7 @@ impl Syncer<'_> {
             (Cal::Data, Some(MARKS)) => {
                 self.receive_marks(&ev, report)?;
             }
+            (Cal::Data, Some(CLAIM)) => self.receive_claim(&ev, report)?,
             (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
@@ -1364,6 +1416,7 @@ impl Syncer<'_> {
     /// notifications. Unlike blockers, an invitation is left alone once the event
     /// is over (deleting it would tell the guests it was cancelled).
     fn reconcile_invites(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        self.reseal_claims(report)?;
         let snapshot = self.vault.snapshot_with_clock()?;
         let known = self.accounts()?;
         let groups = self.groups()?;
@@ -1383,6 +1436,8 @@ impl Syncer<'_> {
                 wanted.insert((e.account, id), (e, hlc.as_str(), e.end > now));
             }
         }
+        let claims: BTreeSet<String> =
+            wanted.iter().map(|((account, _), (e, ..))| self.claim_id(*account, &e.uid)).collect();
         let reachable: Vec<Account> = known.into_iter().filter(|a| self.api.connected(*a)).collect();
         for account in reachable {
             let key = invite_key(account);
@@ -1394,12 +1449,26 @@ impl Syncer<'_> {
                 }
                 let ev = self.invite_event(e, id);
                 let fp = self.invite_fingerprint(&ev);
-                let saved = match owned.get(id) {
-                    Some((_, f)) if *f == fp => continue,
-                    Some((etag, f)) if f == CANCELLED => {
-                        self.invite_cancelled(account, id, etag, report)?;
+                if let Some((etag, f)) = owned.get(id)
+                    && f == CANCELLED
+                {
+                    self.invite_cancelled(account, id, etag, report)?;
+                    continue;
+                }
+                match self.claim(account, &e.uid, report)? {
+                    Sender::Here => {}
+                    Sender::Unknown => continue,
+                    Sender::Elsewhere => {
+                        if owned.get(id).is_some_and(|(_, f)| f != ELSEWHERE) {
+                            self.sent_elsewhere(account, id, e, report)?;
+                        }
                         continue;
                     }
+                }
+                let saved = match owned.get(id) {
+                    Some((_, f)) if *f == fp => continue,
+                    // Back at the calendar it was sent from.
+                    Some((_, f)) if f == ELSEWHERE => self.send_invite(cal, &ev, hlc)?,
                     Some((etag, _)) => self.update_invite(cal, &ev, etag)?,
                     None => self.send_invite(cal, &ev, hlc)?,
                 };
@@ -1415,14 +1484,7 @@ impl Syncer<'_> {
                     Some(_) => {}
                     // Gone, back to private, or moved to another calendar: cancelled.
                     None => {
-                        match self.api.cancel(cal, &id, &etag) {
-                            Err(ApiError::PreconditionFailed) => {
-                                let cur = self.api.get(cal, &id)?;
-                                self.api.cancel(cal, &id, &cur.etag)?;
-                            }
-                            Err(ApiError::NotFound) | Ok(()) => {}
-                            Err(e) => return Err(e.into()),
-                        }
+                        self.cancel_invite(cal, &id, &etag)?;
                         report.owned_deleted += 1;
                     }
                 }
@@ -1433,6 +1495,166 @@ impl Syncer<'_> {
                         .execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, id])?;
                 }
             }
+        }
+        self.drop_claims(&claims, report)
+    }
+
+    fn cancel_invite(&mut self, cal: Cal, id: &str, etag: &str) -> Result<()> {
+        match self.api.cancel(cal, id, etag) {
+            Err(ApiError::PreconditionFailed) => {
+                let cur = self.api.get(cal, id)?;
+                self.api.cancel(cal, id, &cur.etag)?;
+            }
+            Err(ApiError::NotFound) | Ok(()) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
+    /// An invitation this device sent, now sent from another calendar. Either it
+    /// is a second one (set to private and open again on another device meanwhile):
+    /// cancelled here. Or this device uses another calendar than before: left alone.
+    fn sent_elsewhere(&mut self, account: Account, id: &str, e: &Event, report: &mut Report) -> Result<()> {
+        let (key, cal) = (invite_key(account), Cal::Primary(account));
+        let here = match self.api.get(cal, id) {
+            Ok(cur) => Some(cur).filter(|c| !c.cancelled && c.marker() == Some(INVITE)),
+            Err(ApiError::NotFound) => None,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(cur) = here {
+            self.cancel_invite(cal, id, &cur.etag)?;
+            report.owned_deleted += 1;
+            self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, id])?;
+            return Ok(());
+        }
+        report.skipped.push(t!("sync.inviteElsewhere", when = crate::diff::local(e.start, self.vault.tz())));
+        self.set_owned_key(&key, id, "", ELSEWHERE)
+    }
+
+    fn claim_id(&self, account: Account, uid: &str) -> String {
+        self.keys.opaque_id(self.provider, CLAIM, &[account.as_str(), uid])
+    }
+
+    fn seal_claim(&self, id: &str, from: &str) -> Result<RemoteEvent> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&ClaimPayload { from: from.to_owned() }, &mut bytes)
+            .map_err(|e| SyncError(e.to_string()))?;
+        self.seal_bytes(CLAIM, id, &bytes)
+    }
+
+    /// Who sends the invitation of event `uid`: another device may
+    /// use another calendar for the same account, and the guests are invited from
+    /// one only. Nobody has claimed it yet: this device does.
+    fn claim(&mut self, account: Account, uid: &str, report: &mut Report) -> Result<Sender> {
+        if !self.api.connected(Cal::Data.account()) {
+            return Ok(Sender::Here);
+        }
+        let Some(binding) = self.api.binding(account) else { return Ok(Sender::Here) };
+        let own = self.keys.opaque_id(self.provider, "calendar", &[&binding]);
+        let id = self.claim_id(account, uid);
+        if let Some((_, from)) = self.owned_by(CLAIM)?.remove(&id) {
+            return Ok(Sender::of(Some(&from), &own));
+        }
+        let ev = self.seal_claim(&id, &own)?;
+        let saved = match self.api.insert(Cal::Data, &ev) {
+            Err(ApiError::Conflict) => {
+                let cur = self.api.get(Cal::Data, &id)?;
+                if !cur.cancelled {
+                    self.receive_claim(&cur, report)?;
+                    let from = self.owned_by(CLAIM)?.remove(&id).map(|(_, from)| from);
+                    return Ok(Sender::of(from.as_deref(), &own));
+                }
+                match self.api.update(Cal::Data, &ev, &cur.etag) {
+                    // Another device was faster: known with the next sync.
+                    Err(ApiError::PreconditionFailed) => return Ok(Sender::Unknown),
+                    other => other?,
+                }
+            }
+            other => other?,
+        };
+        self.set_owned_key(CLAIM, &id, &saved.etag, &own)?;
+        report.owned_written += 1;
+        Ok(Sender::Here)
+    }
+
+    fn receive_claim(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        if ev.cancelled {
+            return self.forget_claim(&ev.id);
+        }
+        if !self.retired_key(ev)? && self.unknown_key(ev, None, report)? {
+            return self.set_owned_key(CLAIM, &ev.id, &ev.etag, LOCKED);
+        }
+        let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
+        let from = sealer
+            .open(CLAIM, &ev.id, &joined_envelope(ev))
+            .ok()
+            .and_then(|b| ciborium::from_reader::<ClaimPayload, _>(b.as_slice()).ok())
+            .map(|p| p.from);
+        let from = match (from, self.owned_by(CLAIM)?.remove(&ev.id)) {
+            (Some(from), _) => from,
+            // Not readable any more, but known here: written again.
+            (None, Some((_, known))) if known != LOCKED && known != UNREADABLE_TAG => {
+                format!("{RESEAL_TAG}{}", known.trim_start_matches(RESEAL_TAG))
+            }
+            (None, _) => UNREADABLE_TAG.to_owned(),
+        };
+        self.set_owned_key(CLAIM, &ev.id, &ev.etag, &from)
+    }
+
+    fn forget_claim(&self, id: &str) -> Result<()> {
+        self.vault.db().execute(
+            "DELETE FROM owned WHERE calendar IN (?1, ?2) AND event_id = ?3",
+            params![CLAIM, CLAIM_SEEN, id],
+        )?;
+        Ok(())
+    }
+
+    /// Claims sealed with a key given up, or damaged, are written again as they were.
+    fn reseal_claims(&mut self, report: &mut Report) -> Result<()> {
+        if !self.api.connected(Cal::Data.account()) {
+            return Ok(());
+        }
+        for (id, (etag, tag)) in self.owned_by(CLAIM)? {
+            let Some(from) = tag.strip_prefix(RESEAL_TAG) else { continue };
+            let ev = self.seal_claim(&id, from)?;
+            match self.api.update(Cal::Data, &ev, &etag) {
+                Ok(saved) => {
+                    self.set_owned_key(CLAIM, &id, &saved.etag, from)?;
+                    report.owned_written += 1;
+                }
+                // Changed meanwhile: what stands there now counts.
+                Err(ApiError::PreconditionFailed) => {
+                    let cur = self.api.get(Cal::Data, &id)?;
+                    self.receive_claim(&cur, report)?;
+                }
+                Err(ApiError::NotFound) => self.forget_claim(&id)?,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes the claims of events that are gone, private or in another calendar
+    /// now (not among `wanted`), if this device knew the event.
+    fn drop_claims(&mut self, wanted: &BTreeSet<String>, report: &mut Report) -> Result<()> {
+        if !self.api.connected(Cal::Data.account()) {
+            return Ok(());
+        }
+        let claims = self.owned_by(CLAIM)?;
+        for id in claims.keys().filter(|id| wanted.contains(*id)) {
+            self.set_owned_key(CLAIM_SEEN, id, "", "")?;
+        }
+        for id in self.owned_by(CLAIM_SEEN)?.into_keys().filter(|id| !wanted.contains(id)) {
+            match claims.get(&id) {
+                // A device that has the key does it.
+                Some((_, tag)) if tag == LOCKED => continue,
+                Some((etag, _)) => {
+                    self.delete_remote(Cal::Data, &id, etag)?;
+                    report.owned_deleted += 1;
+                }
+                None => {}
+            }
+            self.forget_claim(&id)?;
         }
         Ok(())
     }
@@ -1521,7 +1743,7 @@ impl Syncer<'_> {
         let fp = match ev.private.get(SENT) {
             Some(sent) => sent.clone(),
             None => match self.owned_by(&key)?.remove(&ev.id) {
-                Some((_, known)) if known != CANCELLED => known,
+                Some((_, known)) if known != CANCELLED && known != ELSEWHERE => known,
                 _ => self.invite_fingerprint(ev),
             },
         };

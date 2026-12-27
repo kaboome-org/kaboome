@@ -168,6 +168,12 @@ in a single data calendar, at fake dates.
     moves the event to `private` encrypted and as `PRIVATE`, while the guests keep what they got (the app says
     so before and after). Entries are created as private, so others who read the calendar see only busy.
     The home calendar gets no "Blocked" for it.
+    Devices may use different calendars for the same account, so before the guests are invited, a `claim` record
+    in the data calendar (sealed with the own key, ID `HMAC(K_id, "claim" ‖ account ‖ uid)`) says which calendar
+    sends: an HMAC of provider, login and calendar. Google accepts only one such record (Outlook has no
+    self-chosen IDs: there two devices could both write one within the same moment). Devices using another
+    calendar send nothing; their changes reach the guests through a device that uses that one. A device that
+    cannot read the claim does nothing. The record goes when the event is deleted, private or in another account.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
     choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar
