@@ -679,7 +679,10 @@ fn backend_with(v: &Vault, extra: Option<Account>) -> Res<Box<dyn CalendarApi>> 
             if let Some((provider, email, cal)) = binding(v, id)?
                 && !cal.is_empty()
             {
-                router.bindings.insert(id, format!("{}\n{}\n{cal}", provider.as_str(), email.to_lowercase()));
+                // Google's calendar IDs are unique (the default one's is the address),
+                // whatever login reaches them. Outlook's belong to a mailbox.
+                let login = if provider == Provider::Google { String::new() } else { email.to_lowercase() };
+                router.bindings.insert(id, format!("{}\n{login}\n{cal}", provider.as_str()));
             }
         }
     }

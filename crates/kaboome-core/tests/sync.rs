@@ -2421,3 +2421,187 @@ fn a_key_rotation_keeps_who_sends_an_invitation() {
     sync_bound(&mut a, &w, office());
     assert_eq!(mails(&w), ["invite", "update"]);
 }
+
+/// The same calendar, reached under another name: the login's address was
+/// changed, or a shared calendar is used through another login.
+struct Renamed(MockGoogle);
+
+impl CalendarApi for Renamed {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a).map(|b| format!("new-address/{b}"))
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<kaboome_core::google::Page> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+    fn cancel(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.cancel(cal, id, etag)
+    }
+}
+
+fn sync_api(d: &mut Device, api: &mut dyn CalendarApi) -> Report {
+    let mut r = Report::default();
+    let mut s = Syncer { vault: &mut d.vault, api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+    s.pull(&mut r).unwrap();
+    s.push(ts(NOW), &mut r).unwrap();
+    r
+}
+
+#[test]
+fn the_same_calendar_under_another_name_does_not_cancel_the_invitation() {
+    let w = World::new("claim-renamed");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(Item::Event(open_event("x", Account::WORK)));
+    a.sync(&w, NOW);
+    // The device itself after a rename, signed in again, and another one from the start.
+    for _ in 0..2 {
+        assert!(sync_api(&mut a, &mut Renamed(w.google())).skipped.is_empty());
+        sync_api(&mut b, &mut Renamed(w.google()));
+    }
+    Syncer { vault: &mut a.vault, api: &mut Renamed(w.google()), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .forget_account(Account::WORK, true, true)
+        .unwrap();
+    for _ in 0..2 {
+        assert!(sync_api(&mut a, &mut Renamed(w.google())).skipped.is_empty());
+    }
+    assert_eq!(mails(&w), ["invite"], "the guests must not get a cancellation");
+
+    // Both still reach the guests with a change, once.
+    b.edit("calendars/work/x.ics", |t| t.replace("Client workshop", "Workshop"));
+    for _ in 0..2 {
+        sync_api(&mut b, &mut Renamed(w.google()));
+        sync_api(&mut a, &mut Renamed(w.google()));
+    }
+    assert_eq!(mails(&w), ["invite", "update"]);
+
+    // Opened anew under the new name, it does not look like a duplicate under the old one.
+    b.edit("calendars/work/x.ics", |t| t.replace("X-KABOOME-INVITE:OPEN\r\n", ""));
+    sync_api(&mut b, &mut Renamed(w.google()));
+    b.edit("calendars/work/x.ics", |t| t.replace("END:VEVENT", "X-KABOOME-INVITE:OPEN\r\nEND:VEVENT"));
+    sync_api(&mut b, &mut Renamed(w.google()));
+    let before = mails(&w);
+    for _ in 0..2 {
+        a.sync(&w, NOW);
+        sync_api(&mut b, &mut Renamed(w.google()));
+    }
+    assert_eq!(mails(&w), before);
+    assert!(invitation(&w, Account::WORK).is_some());
+}
+
+#[test]
+fn an_invitation_that_does_not_name_its_claim_is_never_cancelled_as_a_duplicate() {
+    let w = World::new("claim-old");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(Item::Event(open_event("x", Account::WORK)));
+    sync_bound(&mut a, &w, office());
+    // As an older version sent it: no claim, and nothing about one in the invitation.
+    let mut g = w.google();
+    let mut sent = invitation(&w, office()).unwrap();
+    sent.private.remove("kbc");
+    sent.invite = false;
+    g.update(Cal::Primary(office()), &sent, &sent.etag).unwrap();
+    let claim = live(&w, Cal::Data).into_iter().find(|e| e.marker() == Some("claim")).unwrap();
+    g.delete(Cal::Data, &claim.id, &claim.etag).unwrap();
+    // Set up anew, so it knows only what the provider has.
+    let mut a = w.device("a-again");
+    sync_bound(&mut b, &w, projects());
+    for _ in 0..2 {
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, projects());
+    }
+    assert!(!mails(&w).contains(&"cancel".to_owned()), "{:?}", mails(&w));
+    assert!(invitation(&w, office()).is_some());
+}
+
+/// A provider like Outlook, which cannot refuse a second record with the same ID
+/// written at the same moment: the second claim is kept next to the first, and
+/// listings bring both, over and over.
+struct Twins<'a> {
+    bound: Bound,
+    twin: &'a std::cell::RefCell<Option<RemoteEvent>>,
+    twin_first: bool,
+}
+
+impl CalendarApi for Twins<'_> {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.bound.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<kaboome_core::google::Page> {
+        let mut page = self.bound.list(cal, token)?;
+        if cal == Cal::Data
+            && let Some(twin) = self.twin.borrow().clone()
+        {
+            page.events.retain(|e| e.id != twin.id);
+            let first = self.bound.get(cal, &twin.id)?;
+            page.events.extend(if self.twin_first { [twin, first] } else { [first, twin] });
+        }
+        Ok(page)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.bound.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        match self.bound.insert(cal, ev) {
+            Err(kaboome_core::google::ApiError::Conflict) if ev.marker() == Some("claim") => {
+                let twin = RemoteEvent { etag: "twin".into(), ..ev.clone() };
+                assert!(self.twin.replace(Some(twin.clone())).is_none(), "one race only");
+                Ok(twin)
+            }
+            other => other,
+        }
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.bound.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.bound.delete(cal, id, etag)
+    }
+    fn cancel(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.bound.cancel(cal, id, etag)
+    }
+}
+
+#[test]
+fn two_claims_of_the_same_moment_leave_exactly_one_invitation() {
+    // Whatever order each device gets them in.
+    for (a_first, b_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let w = World::new("claim-twins");
+        let (mut phone, mut a, mut b) = (w.device("phone"), w.device("a"), w.device("b"));
+        phone.add(Item::Event(open_event("x", Account::WORK)));
+        phone.sync_reaching(&w, NOW, &[Account::PRIVATE]);
+        let twin = std::cell::RefCell::new(None);
+        let api = |to, twin_first| Twins { bound: Bound { google: w.google(), to }, twin: &twin, twin_first };
+        for (d, to) in [(&mut a, office()), (&mut b, projects())] {
+            Syncer { vault: &mut d.vault, api: &mut api(to, false), provider: &AwsLc, keys: &d.keys, ivs: &d.ivs }
+                .pull(&mut Report::default())
+                .unwrap();
+        }
+        for (d, to) in [(&mut a, office()), (&mut b, projects())] {
+            Syncer { vault: &mut d.vault, api: &mut api(to, false), provider: &AwsLc, keys: &d.keys, ivs: &d.ivs }
+                .push(ts(NOW), &mut Report::default())
+                .unwrap();
+        }
+        assert_eq!(mails(&w), ["invite", "invite"], "both were sent");
+        for _ in 0..3 {
+            sync_api(&mut a, &mut api(office(), a_first));
+            sync_api(&mut b, &mut api(projects(), b_first));
+        }
+        assert_eq!(mails(&w), ["invite", "invite", "cancel"], "one of them goes, once");
+        assert!(invitation(&w, office()).is_none(), "the earlier claim");
+        assert!(invitation(&w, projects()).is_some());
+        for d in [&a, &b] {
+            assert_eq!(stored(d, "x").invite, Invite::Open);
+        }
+    }
+}
