@@ -123,6 +123,7 @@
     const s = new Date(h.start);
     return h.all_day ? fmtDayMonth(s) : `${fmtDayMonth(s)} ${fmtTime(s)}`;
   }
+  const android = /Android/i.test(navigator.userAgent);
   let hasEditor = $state(false);
   let editorHint = $state(false);
   let loggingIn = $state<AccountName | null>(null);
@@ -485,6 +486,10 @@
     if (!shared || !status?.open) return;
     const s = shared;
     shared = null;
+    if (s.kind === "mail") {
+      void openReview();
+      return;
+    }
     if (s.kind === "task") {
       editing = { ...emptyTask(), title: s.title, notes: s.notes };
       return;
@@ -1352,7 +1357,12 @@
       <button class="btn wide" onclick={planDay} disabled={!status?.open} title={t("side.planDay")}>
         <span class="label">{t("side.planDay")}</span>
       </button>
-      <!-- Review is for changes in the data folder (agents, VS Code): desktop only. -->
+    {:else if android && status?.open}
+      <button class="btn" class:attention={pending > 0} onclick={openReview} aria-label={t("invite.title")}>
+        ✉{#if pending > 0}<span class="badge">{pending}</span>{/if}
+      </button>
+    {/if}
+    {#if hasEditor}
       <button
         class="btn review"
         class:attention={pending > 0}
@@ -2223,7 +2233,8 @@
 
   {#if showReview}
     <ReviewDrawer
-      items={reviewItems}
+      mobile={android}
+      items={!android ? reviewItems : reviewItems.filter(i => i.key.startsWith("invite-") && i.item_kind === "event")}
       {refresh}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);

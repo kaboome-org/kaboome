@@ -5,6 +5,10 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- Android Mail widget with invitation review, meeting links and an optional list of recent messages. (#73)
+
 ## [0.1.0] - 2026-12-27
 
 The first public version of the rebuilt, local-first Kaboome: a calendar that reserves focus time for the tasks you

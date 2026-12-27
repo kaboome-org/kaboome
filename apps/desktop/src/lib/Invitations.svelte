@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { t } from "./i18n/index.svelte";
 
-  let { refresh }: { refresh: () => Promise<void> } = $props();
+  let recent = $state(false);
+  let { mobile = false, refresh }: { mobile?: boolean; refresh: () => Promise<void> } = $props();
   type Draft = { title: string; link: string; details: string };
   type Source = "imap" | "gmail" | "outlook";
   type Inbox = { source: Source; drafts: Draft[] };
@@ -16,12 +18,15 @@
   let message = $state("");
   let busy = $state(false);
 
+  onMount(() => { if (mobile) void update(); });
+
   async function update(action?: () => Promise<unknown>) {
     busy = true;
     message = "";
     try {
       await action?.();
       inboxes = await invoke<Inbox[]>("mail_status");
+      if (mobile) recent = await invoke<boolean>("recent_mail");
     } catch (e) {
       message = String(e);
     } finally {
@@ -70,12 +75,18 @@
   }
 </script>
 
-<details ontoggle={(e) => { if (e.currentTarget.open) void update(); }}>
+<details open={mobile} ontoggle={(e) => { if (e.currentTarget.open && !busy) void update(); }}>
   <summary>{t("invite.title")}</summary>
   <p>{t("invite.hint")}</p>
   <input type="file" accept=".ics,.eml,text/calendar,message/rfc822" disabled={busy}
     onchange={(e) => { void load(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} />
   <p>{t("invite.mail")}</p>
+  {#if mobile}
+    <label><input type="checkbox" checked={recent} disabled={busy}
+      onchange={(e) => { const enabled = e.currentTarget.checked; void update(() => invoke("recent_mail", { enabled })); }} />
+      {t("invite.recent")}
+    </label>
+  {/if}
   {#if !inboxes.some((i) => i.source === "imap")}
     <details>
       <summary>IMAP · TLS</summary>
