@@ -5,7 +5,7 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-26
+## [0.1.0] - 2026-12-27
 
 The first public version of the rebuilt, local-first Kaboome: a calendar that reserves focus time for the tasks you
 commit to and syncs through your own Google or Outlook calendar. What you create in it is encrypted on your device;
@@ -59,8 +59,9 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 
 - **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows:
   SmartScreen shows a warning.
-- **Android:** the APK is for sideloading. Unless a release key is configured, every build is signed with a new key; an
-  update then means uninstalling the old version first, which deletes the data on that phone. Sync before you do.
+- **Android:** the APK is for sideloading. From this version on it is signed with a permanent key, so later releases
+  install as updates. Nightly builds from before 0.1.0 had throwaway keys: uninstall such a build once before you
+  install this version. That deletes the data on that phone, so sync first.
 - **iOS:** the file is unsigned and has to be signed again with your own Apple ID (Sideloadly, AltStore). Runners for
   this build are scarce, so the file can be missing from a release.
 - **Sign-in:** if a build comes without its own Google and Outlook clients, the app asks for your client file on the

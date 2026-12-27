@@ -12,7 +12,8 @@
 #   (right-click → Open), Windows SmartScreen shows a warning.
 # - Android: signed with the keystore from the secrets ANDROID_KEYSTORE_BASE64
 #   and ANDROID_KEYSTORE_PASSWORD (alias "kaboome") if they are set. Otherwise
-#   with a throwaway key per build, so an update means uninstalling first.
+#   with a throwaway key per build, so an update means uninstalling first; a
+#   version tag fails instead, as releases must install over each other.
 # - OAuth clients: if the secrets KABOOME_GOOGLE_CLIENT_JSON (content of a
 #   client_secret_*.json) and KABOOME_OUTLOOK_CLIENT (client ID) are set, they
 #   are built in (see apps/desktop/src-tauri/build.rs). Without them the app
@@ -208,6 +209,9 @@ jobs:
           unsigned=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk' | head -1)
           if [ -n "$KEYSTORE" ]; then
             printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "A release needs the permanent key: set ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD." >&2
+            exit 1
           else
             echo "No ANDROID_KEYSTORE_BASE64 secret: signing with a throwaway key."
             PASSWORD=$(openssl rand -hex 16)
