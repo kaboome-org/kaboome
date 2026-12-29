@@ -571,6 +571,23 @@
     quick = { type: "event", start: at, end: end ?? null, allDay, at: { x: pointer.x + 24, y: pointer.y - 60 } };
   }
 
+  async function saveFocus(account: string, from: Date, to: Date) {
+    const uid = await api.addFocus(account, from, to);
+    toast(t("toast.focusCreated"), "ok", () => void removeFocus(uid));
+    await refresh();
+  }
+  async function removeFocus(uid: string) {
+    selected = null;
+    try {
+      await api.removeFocus(uid);
+      toast(t("toast.focusRemoved"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
   /** Drag and drop in a view. */
   async function reschedule(item: CalItem, s: Date, e: Date, undoable = true) {
     try {
@@ -1802,6 +1819,9 @@
           <div class="muted">{t("focus.none")}</div>
         {/each}
         <button class="link small" onclick={() => (focusAll = !focusAll)}>{focusAll ? t("focus.onlyDay") : t("focus.allTasks")}</button>
+        {#if item.pinned}
+          <div class="muted">{t("focus.pinned")} <button class="link small danger" onclick={() => removeFocus(item.uid)}>{t("focus.remove")}</button></div>
+        {/if}
       {/if}
       <button class="btn close" onclick={() => (selected = null)}>{t("common.close")}</button>
     </div>
@@ -1873,7 +1893,7 @@
   {#if creating}
     <div class="pop-backdrop dim" role="presentation" onclick={() => (creating = false)}></div>
     <div class="createmenu" role="menu" aria-label={t("create.open")}>
-      {#each [["event", "calendar", "side.newEvent", "create.event"], ["task", "task", "side.newTask", "create.task"], ["state", "home", "strip.state", "create.state"]] as [type, icon, name, hint], i (type)}
+      {#each [["event", "calendar", "side.newEvent", "create.event"], ["task", "task", "side.newTask", "create.task"], ["focus", "focus", "strip.focus", "create.focus"], ["state", "home", "strip.state", "create.state"]] as [type, icon, name, hint], i (type)}
         <!-- svelte-ignore a11y_autofocus -->
         <button role="menuitem" class={type} autofocus={i === 0} onclick={() => add(type as QuickType)}>
           <span class="ic"><Icon name={icon as "task"} /></span>
@@ -1901,6 +1921,7 @@
       {...quick}
       onSaveEvent={(e) => saveEvent(e, false)}
       onSaveTask={(x) => saveTask(x, false)}
+      onSaveFocus={saveFocus}
       onSaveState={saveState}
       onMoreEvent={(e) => { quick = null; editEvent(e); }}
       onMoreTask={(x) => { quick = null; editing = x; }}
@@ -2560,6 +2581,10 @@
   .createmenu .task .ic {
     background: color-mix(in srgb, var(--cal-1) var(--tint), var(--surface));
     color: color-mix(in srgb, var(--cal-1) var(--ink), var(--text));
+  }
+  .createmenu .focus .ic {
+    background: var(--task-free-bg);
+    color: var(--task-free-text);
   }
   .createmenu .state .ic {
     background: var(--state-bg);

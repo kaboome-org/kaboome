@@ -7,6 +7,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- Focus time by hand: choose "Focus time" when creating something, or "Focus" in the quick entry. It counts towards what
+  you committed to that day and stays where you put it. Focus time you created or moved can also be removed again. (#98)
 - The settings show how focus time is planned: the break between two blocks, the shortest and longest block, and from
   which length on free time is announced. All devices plan with these values; a later version will let you change them,
   once all your devices can read them. (#100)

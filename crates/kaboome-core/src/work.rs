@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::checklist::{self, Op, Tick};
 use crate::crypto::AwsLc;
-use crate::model::{Block, BlockStatus, Item, Origin, Task, Transp, split_occurrence};
+use crate::model::{Account, Block, BlockStatus, Item, Origin, Task, Transp, split_occurrence};
 use crate::vault::{Result, Vault, VaultError};
 
 /// Work shorter than this was a slip of the finger and leaves no trace.
@@ -400,6 +400,78 @@ impl Vault {
         Ok(block)
     }
 
+    /// Reserves focus time by hand: a pinned block. It belongs to no task and has no
+    /// title. It counts towards what is committed to its day in that calendar, so
+    /// the planner reserves that much less; what goes beyond, or a day with nothing
+    /// committed to it, changes nothing: the user asked for the block, so it stays.
+    pub fn add_focus(&mut self, account: Account, start: Timestamp, end: Timestamp, now: Timestamp) -> Result<String> {
+        let len = end.duration_since(start);
+        if len < SignedDuration::from_mins(15) || len > SignedDuration::from_hours(24) {
+            return Err(VaultError::Invalid(t!("vault.focusLength")));
+        }
+        if end <= now {
+            return Err(VaultError::Invalid(t!("vault.focusPast")));
+        }
+        // The same time must not count twice. Blocks the planner placed give way.
+        if self.blocks()?.iter().any(|b| b.start < end && start < b.end && self.is_held(b).unwrap_or(false)) {
+            return Err(VaultError::Invalid(t!("vault.focusOverlap")));
+        }
+        let block = Block {
+            uid: Vault::new_uid(&AwsLc)?,
+            task_uid: None,
+            account,
+            summary: crate::schedule::FOCUS_TITLE.into(),
+            start,
+            end,
+            transp: Transp::Free,
+            pinned: true,
+            status: BlockStatus::Planned,
+        };
+        // The planner moves its blocks out of the way, except one already under way:
+        // that one ends where the new one begins.
+        let under_way = |b: &Block| b.is_focus() && b.start < now && b.end > now && b.end > start && b.start < end;
+        for b in self.blocks()?.into_iter().filter(under_way) {
+            if b.start < start {
+                self.save_user_item(&Item::Block(Block { end: start, ..b }), false)?;
+            } else {
+                self.delete_user_item(&b.uid)?;
+            }
+        }
+        let uid = block.uid.clone();
+        self.save_user_item(&Item::Block(block), false)?;
+        self.replan(now)?;
+        Ok(uid)
+    }
+
+    /// Gives up focus time that was created, moved or chosen for a task by hand.
+    /// The tasks stay committed to their day, so the planner reserves anew what
+    /// they still need.
+    pub fn remove_focus(&mut self, uid: &str, now: Timestamp) -> Result<()> {
+        match self.snapshot_shared()?.get(uid) {
+            Some(Item::Block(b)) if b.end > now && self.is_held(b)? => {}
+            _ => return Err(VaultError::Invalid(t!("vault.focusNotHeld"))),
+        }
+        let meant: Vec<Task> = self
+            .snapshot_shared()?
+            .values()
+            .filter_map(|i| if let Item::Task(t) = i { Some(t.clone()) } else { None })
+            .filter(|t| t.block.as_deref() == Some(uid))
+            .collect();
+        for t in meant {
+            let plain = !t.encrypt;
+            self.save_user_item(&Item::Task(Task { block: None, ..t }), plain)?;
+        }
+        self.delete_user_item(uid)?;
+        self.replan(now)?;
+        Ok(())
+    }
+
+    /// Focus time the planner leaves where it is: pinned, or meant for a task.
+    fn is_held(&self, b: &Block) -> Result<bool> {
+        let meant = |i: &Item| matches!(i, Item::Task(t) if t.block.as_deref() == Some(b.uid.as_str()));
+        Ok(b.is_focus() && (b.pinned || self.snapshot_shared()?.values().any(meant)))
+    }
+
     /// Pauses: the running block (if any) becomes worked time up to now.
     /// Returns it, or `None` if nothing ran or it was too short to keep.
     pub fn stop_work(&mut self, now: Timestamp) -> Result<Option<Block>> {
@@ -539,7 +611,7 @@ fn is_plaintext(uid: &str, v: &Vault) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Account, Event};
+    use crate::model::Event;
     use std::path::PathBuf;
 
     struct TempDir(PathBuf);
@@ -605,6 +677,97 @@ mod tests {
     /// Focus time still ahead at `now`, including the rest of blocks under way.
     fn focus_ahead(v: &Vault, now: Timestamp) -> SignedDuration {
         blocks(v).iter().filter(|b| b.is_focus() && b.end > now).map(|b| b.end.duration_since(b.start.max(now))).sum()
+    }
+
+    #[test]
+    fn focus_time_by_hand_counts_towards_the_day_and_stays() {
+        let (_d, mut v) = setup(3);
+        let now = ts("2026-11-02T09:00:00");
+        v.replan(now).unwrap();
+        assert_eq!(focus_ahead(&v, now), SignedDuration::from_hours(3));
+
+        // One hour in the evening: the planner reserves an hour less elsewhere.
+        let uid = v.add_focus(Account::PRIVATE, ts("2026-11-02T20:00:00"), ts("2026-11-02T21:00:00"), now).unwrap();
+        assert_eq!(focus_ahead(&v, now), SignedDuration::from_hours(3), "{:?}", blocks(&v));
+        let mine = blocks(&v).into_iter().find(|b| b.uid == uid).unwrap();
+        assert!(mine.pinned && mine.is_focus() && mine.transp == Transp::Free);
+        // For another calendar it does not count.
+        let work = v.add_focus(Account::WORK, ts("2026-11-02T18:00:00"), ts("2026-11-02T19:00:00"), now).unwrap();
+        assert_eq!(focus_ahead(&v, now), SignedDuration::from_hours(4));
+
+        // More than the day needs, and a day that needs none: both stay, also later on.
+        let long = v.add_focus(Account::PRIVATE, ts("2026-11-02T14:00:00"), ts("2026-11-02T17:00:00"), now).unwrap();
+        assert_eq!(focus_ahead(&v, now), SignedDuration::from_hours(5), "nothing but the three by hand");
+        v.commit_task("t", None, None, now).unwrap();
+        let empty = v.add_focus(Account::PRIVATE, ts("2026-11-05T10:00:00"), ts("2026-11-05T11:00:00"), now).unwrap();
+        v.replan(ts("2026-11-02T15:00:00")).unwrap();
+        let kept = [&uid, &work, &long, &empty].iter().all(|u| blocks(&v).iter().any(|b| b.uid == **u));
+        assert!(kept, "all four are still there");
+    }
+
+    #[test]
+    fn focus_time_by_hand_can_be_given_up_again() {
+        let (_d, mut v) = setup(1);
+        let now = ts("2026-11-02T09:00:00");
+        let uid = v.add_focus(Account::PRIVATE, ts("2026-11-02T20:00:00"), ts("2026-11-02T21:00:00"), now).unwrap();
+        v.commit_task("t", Some("2026-11-02".parse().unwrap()), Some(&uid), now).unwrap();
+        assert_eq!(blocks(&v).len(), 1);
+        v.remove_focus(&uid, now).unwrap();
+        let Item::Task(t) = v.snapshot().unwrap()["t"].clone() else { panic!() };
+        assert_eq!((t.day, t.block), (Some("2026-11-02".parse().unwrap()), None), "still committed");
+        assert_eq!(focus_ahead(&v, now), SignedDuration::from_hours(1), "reserved anew");
+        assert_eq!(blocks(&v)[0].start, now);
+        // What the planner placed itself would only come back.
+        let placed = blocks(&v)[0].uid.clone();
+        assert!(v.remove_focus(&placed, now).is_err());
+        assert!(v.remove_focus("t", now).is_err());
+    }
+
+    #[test]
+    fn focus_time_by_hand_cuts_a_block_under_way() {
+        let focus = |v: &Vault| -> Vec<_> { blocks(v).iter().map(|b| (b.start, b.end)).collect() };
+        let at = |h: &str| ts(&format!("2026-11-02T{h}:00"));
+        // The planner's block has run from nine and would last until eleven.
+        for (from, to, cut) in [("10:00", "11:00", "10:00"), ("09:45", "10:15", "09:45"), ("09:15", "10:00", "09:15")] {
+            let (_d, mut v) = setup(2);
+            v.replan(at("09:00")).unwrap();
+            assert_eq!(focus(&v), [(at("09:00"), at("11:00"))]);
+            v.add_focus(Account::PRIVATE, at(from), at(to), at("09:30")).unwrap();
+            let b = focus(&v);
+            assert_eq!(b[..2], [(at("09:00"), at(cut)), (at(from), at(to))], "{from}: {b:?}");
+            assert!(b.windows(2).all(|w| w[0].1 <= w[1].0), "nothing counts twice: {b:?}");
+        }
+        // From its beginning or earlier: the new one takes its place.
+        let (_d, mut v) = setup(2);
+        v.replan(at("09:00")).unwrap();
+        v.add_focus(Account::PRIVATE, at("08:30"), at("10:00"), at("09:30")).unwrap();
+        let b = focus(&v);
+        assert_eq!(b[0], (at("08:30"), at("10:00")), "{b:?}");
+        assert!(b.windows(2).all(|w| w[0].1 <= w[1].0), "{b:?}");
+    }
+
+    #[test]
+    fn focus_time_by_hand_must_make_sense() {
+        let (_d, mut v) = setup(2);
+        let now = ts("2026-11-02T09:00:00");
+        v.replan(now).unwrap();
+        let mut add = |s: &str, e: &str| v.add_focus(Account::PRIVATE, ts(s), ts(e), now);
+        for (s, e, why) in [
+            ("2026-11-02T12:00:00", "2026-11-02T12:00:00", t!("vault.focusLength")),
+            ("2026-11-02T12:00:00", "2026-11-02T12:10:00", t!("vault.focusLength")),
+            ("2026-11-02T12:00:00", "2026-11-04T12:00:00", t!("vault.focusLength")),
+            ("2026-11-02T07:00:00", "2026-11-02T08:00:00", t!("vault.focusPast")),
+        ] {
+            assert_eq!(add(s, e).unwrap_err().to_string(), why);
+        }
+        // Over a block the planner placed it is fine, that one gives way; over one by hand it is not.
+        let uid = add("2026-11-02T09:30:00", "2026-11-02T10:30:00").unwrap();
+        let again = add("2026-11-02T10:00:00", "2026-11-02T11:00:00").unwrap_err();
+        assert_eq!(again.to_string(), t!("vault.focusOverlap"));
+        let b = blocks(&v);
+        assert_eq!(focus_ahead(&v, now), SignedDuration::from_hours(2));
+        assert!(b.windows(2).all(|w| w[0].end <= w[1].start), "{b:?}");
+        assert!(b.iter().any(|b| b.uid == uid));
     }
 
     #[test]
