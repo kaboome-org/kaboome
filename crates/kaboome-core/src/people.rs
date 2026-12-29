@@ -8,7 +8,9 @@
 //! 3. **Contacts**: the provider's address book, only if the user turned it on
 //!    for that account (Google People API, Microsoft Graph People). Cached in the
 //!    vault (`state.db`, table `contacts`), never written to any calendar.
-//! 4. **Typed**: an address the user types that no source knows.
+//! 4. **Connected**: whose calendar is connected here (a partner's, one shared with
+//!    the user). An event can be written straight into it.
+//! 5. **Typed**: an address the user types that no source knows.
 //!
 //! Nothing here leaves the device.
 
@@ -33,6 +35,7 @@ pub enum Source {
     Calendar,
     Group,
     Contacts,
+    Connected,
     Typed,
 }
 

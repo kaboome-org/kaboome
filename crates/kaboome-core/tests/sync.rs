@@ -1692,6 +1692,78 @@ fn an_event_also_shows_in_further_calendars_busy_or_with_details() {
     assert!(copies(Account::WORK).is_empty());
 }
 
+/// Guests whose calendars are connected here (#69): the event goes into exactly
+/// their calendars, and its plaintext is searched for in all the others.
+#[test]
+fn an_event_for_connected_guests_is_readable_in_their_calendars_only() {
+    let w = World::new("direct");
+    let mut a = w.device("a");
+    let add = |name: &str| a.vault.add_account(name, kaboome_core::accounts::Provider::Google).unwrap();
+    let (kim, lou, club) = (add("Kim"), add("Lou"), add("Club"));
+    let all = [Account::PRIVATE, Account::WORK, kim, lou, club];
+    // Everything a calendar holds, in every field.
+    let text = |cal: Cal| format!("{:?}", live(&w, cal));
+    let secrets = ["Surprise party", "Rooftop bar", "Bring cake", "kim@x.org", "lou@y.org"];
+    let nowhere_else = |of_guests: &[Account]| {
+        let cals = all.iter().map(|c| Cal::Primary(*c)).chain([Cal::Data]);
+        for cal in cals.filter(|c| *c == Cal::Data || !of_guests.contains(&c.account())) {
+            let found = text(cal);
+            for s in secrets {
+                assert!(!found.contains(s), "{s} in {cal:?}");
+            }
+        }
+    };
+
+    let Item::Event(mut party) = event("party") else { unreachable!() };
+    (party.summary, party.location, party.description) =
+        ("Surprise party".into(), "Rooftop bar".into(), "Bring cake".into());
+    party.rrule = Some("FREQ=WEEKLY;COUNT=2".into());
+    party.attendees =
+        ["kim@x.org", "lou@y.org"].map(|e| Attendee { address: format!("mailto:{e}"), ..Default::default() }).to_vec();
+
+    // Only guests: nothing readable anywhere.
+    a.add(Item::Event(party.clone()));
+    a.sync_reaching(&w, NOW, &all);
+    nowhere_else(&[]);
+
+    // Written into their calendars: only after the confirmation.
+    let file = a.file("calendars/private/party.ics");
+    let both = format!("{kim}=DETAILS,{lou}=DETAILS");
+    let shared =
+        fs::read_to_string(&file).unwrap().replace("TRANSP:OPAQUE", &format!("TRANSP:OPAQUE\r\nX-KABOOME-ALSO:{both}"));
+    fs::write(&file, shared).unwrap();
+    assert_eq!(a.vault.review().unwrap().len(), 1);
+    assert!(a.vault.approve(&["party".into()], false).is_err(), "needs the confirmation");
+    a.approve_all();
+    a.sync_reaching(&w, NOW, &all);
+    for guest in [kim, lou] {
+        let there = live(&w, Cal::Primary(guest));
+        assert_eq!(there.len(), 2, "both occurrences and no Blocked on top: {there:?}");
+        for e in &there {
+            assert_eq!((e.summary.as_str(), e.location.as_str()), ("Surprise party", "Rooftop bar"));
+            assert!(e.attendees.is_empty() && !e.invite, "nobody is invited or mailed");
+        }
+        assert!(!text(Cal::Primary(guest)).contains("@"), "nor learns who else is a guest");
+    }
+    nowhere_else(&[kim, lou]);
+    for other in [Account::WORK, club] {
+        assert!(live(&w, Cal::Primary(other)).iter().all(|e| e.marker() == Some("blocker")), "busy only");
+    }
+
+    // A change follows; a guest who is taken off loses the entry.
+    let kims = format!("{kim}=DETAILS");
+    a.edit("calendars/private/party.ics", |t| t.replace("Rooftop bar", "Harbour").replace(&both, &kims));
+    a.sync_reaching(&w, NOW, &all);
+    assert!(live(&w, Cal::Primary(kim)).iter().all(|e| e.location == "Harbour"));
+    nowhere_else(&[kim]);
+
+    fs::remove_file(&file).unwrap();
+    a.approve_all();
+    a.sync_reaching(&w, NOW, &all);
+    assert!(live(&w, Cal::Primary(kim)).is_empty());
+    nowhere_else(&[]);
+}
+
 #[test]
 fn open_and_neutral_invitations_go_through_the_provider_and_answers_come_back() {
     let w = World::new("invite");

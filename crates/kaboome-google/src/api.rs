@@ -397,6 +397,7 @@ impl CalendarApi for GoogleCalendar {
                     id: c["id"].as_str().unwrap_or_default().to_owned(),
                     name: name.to_owned(),
                     primary: c["primary"].as_bool().unwrap_or(false),
+                    owner: None,
                 });
             }
             match v["nextPageToken"].as_str() {
@@ -428,6 +429,7 @@ impl CalendarApi for GoogleCalendar {
                     id: c["id"].as_str().unwrap_or_default().to_owned(),
                     name: name.to_owned(),
                     primary: c["primary"].as_bool().unwrap_or(false),
+                    owner: None,
                 });
             }
             match v["nextPageToken"].as_str() {

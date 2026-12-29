@@ -7,6 +7,9 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- Guests whose calendars are connected in your Kaboome (a login of theirs, or a calendar they share with you): you can
+  write the event straight into their calendars, with details and without an e-mail, after a confirmation. If a guest's
+  calendar is not connected, send an invitation by e-mail as before. (#69)
 - Guests of an encrypted group event can suggest another title, time, place or notes. The host finds the suggestion
   in the review and accepts or rejects it, on the phone too. (#68)
 - Focus time by hand: choose "Focus time" when creating something, or "Focus" in the quick entry. It counts towards what

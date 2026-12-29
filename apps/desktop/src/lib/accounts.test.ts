@@ -32,6 +32,7 @@ const info = (account: string, name: string): AccountInfo => ({
   expired: false,
   group: false,
   contacts: false,
+  person: null,
 });
 
 describe("accountSlot", () => {

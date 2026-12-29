@@ -40,6 +40,10 @@ Kaboome reads your work calendar and creates "Busy" blocks there. Clarify two th
    - `https://www.googleapis.com/auth/calendar.calendarlist`: find the Kaboome calendar again on a second
      device and hide it in the Google UI
 
+   These also cover writing an event into a guest's calendar that is connected here (their own login, or a calendar
+   they share with you with "Make changes to events") and sending invitations by e-mail. Neither needs another scope,
+   nor access to Gmail.
+
    After sign-in, Kaboome checks whether all three were granted. Google lets you uncheck individual boxes.
 
    **Optional** (only for "Suggest contacts" when inviting people; add them if you want the feature):

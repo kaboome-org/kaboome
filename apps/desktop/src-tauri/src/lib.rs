@@ -186,6 +186,8 @@ struct AccountStatus {
     group: bool,
     /// People from this account's address book are suggested when inviting (opt-in).
     contacts: bool,
+    /// Whose calendar it is, if one person's: events for them can be written into it.
+    person: Option<String>,
 }
 
 #[tauri::command]
@@ -236,6 +238,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                 expired: email.is_some() && kaboome_google::device::login_expired(v, a),
                 group: info.group_key.is_some(),
                 contacts: kaboome_google::device::contacts_enabled(v, a).unwrap_or(false),
+                person: kaboome_google::device::person(v, a).ok().flatten(),
                 calendar: chosen
                     .filter(|c| !c.is_empty())
                     .and_then(|_| kaboome_google::device::calendar_name(v, a).ok().flatten()),
@@ -525,7 +528,24 @@ fn people_for(v: &Vault, query: &str) -> Res<Vec<kaboome_core::people::Person>> 
             });
         }
     }
-    Ok(suggest(query, &[calendar, members, contacts], &own, 12))
+    // Whose calendars are connected: the login of another calendar may be a partner's,
+    // so it can be invited. The private calendar's is always the user.
+    let me = kaboome_google::device::email(v, Account::PRIVATE).map_err(err)?.unwrap_or_default().to_lowercase();
+    let mut connected: Vec<Person> = Vec::new();
+    for info in v.accounts().map_err(err)? {
+        if let Some(email) = kaboome_google::device::person(v, info.id).map_err(err)?.filter(|e| *e != me) {
+            connected.push(Person {
+                email,
+                name: String::new(),
+                source: Source::Connected,
+                kaboome: false,
+                seen: 0,
+                groups: vec![],
+            });
+        }
+    }
+    let own: Vec<String> = own.into_iter().filter(|o| !connected.iter().any(|p| p.email == *o)).collect();
+    Ok(suggest(query, &[calendar, members, contacts, connected], &own, 12))
 }
 
 /// Answers a group event someone else hosts (`ACCEPTED`, `TENTATIVE`,

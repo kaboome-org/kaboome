@@ -22,6 +22,12 @@ Many tenants require admin consent (error message "Admin approval required").
 5. **API permissions** → **Microsoft Graph** → **Delegated**: `Calendars.ReadWrite`, `User.Read`,
    `offline_access`.
 
+   These also cover writing an event into a guest's calendar that is connected here (their own login, or a calendar
+   they share with you and let you edit) and sending invitations by e-mail. Neither needs `Calendars.ReadWrite.Shared`
+   or a mail permission, because Kaboome opens shared calendars through your own calendar list. That is what
+   Microsoft documents; it has not been tried with a real shared calendar. Kaboome learns whose shared calendar it is
+   when you choose it: choose one connected with an older version again.
+
    **Optional**: `People.Read`, for "Suggest contacts" when inviting people (the people you work with, from
    Microsoft's people list). Kaboome asks for it only when you tick that option for an account; signing in
    never needs it. Kaboome uses a separate access token for it, so withdrawing it never breaks the calendar.

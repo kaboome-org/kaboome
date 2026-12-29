@@ -258,6 +258,28 @@ pub fn calendar_name(v: &Vault, account: Account) -> Res<Option<String>> {
     meta_str(v, &key("calendar_name", account))
 }
 
+/// Whose calendar is behind the account, if it is one person's: an event for that
+/// person can be written into it. The login's address for its default calendar, the
+/// owner of one shared by someone else. `None` for groups and further calendars
+/// (sports, a project …), and while signed out.
+pub fn person(v: &Vault, account: Account) -> Res<Option<String>> {
+    use kaboome_core::people::normalize_email;
+    if v.account_list()?.get(account).is_none_or(|i| i.group_key.is_some()) {
+        return Ok(None);
+    }
+    let Some(login) = email(v, account)?.and_then(|e| normalize_email(&e)) else { return Ok(None) };
+    Ok(match calendar(v, account)? {
+        None => Some(login),
+        Some(id) => match provider(v, account)? {
+            Provider::Google => normalize_email(&id).filter(|a| !a.ends_with("calendar.google.com")),
+            // The login owns its further calendars too, but they are not where it is invited.
+            Provider::Outlook => meta_str(v, &key("calendar_owner", account))?
+                .and_then(|a| normalize_email(&a))
+                .filter(|a| !id.is_empty() && *a != login),
+        },
+    })
+}
+
 /// (provider, login, calendar) — what must differ between two Kaboome calendars.
 fn binding(v: &Vault, account: Account) -> Res<Option<(Provider, String, String)>> {
     let Some(email) = email(v, account)? else { return Ok(None) };
@@ -520,7 +542,9 @@ pub fn set_calendar(v: &mut Vault, account: Account, choice: &CalendarChoice) ->
     if calendar(v, account)?.as_deref() != Some("") {
         forget(v, account, true, false)?;
     }
-    set_binding(v, account, id, &choice.name)
+    set_binding(v, account, id, &choice.name)?;
+    v.set_meta(&key("calendar_owner", account), choice.owner.as_deref().unwrap_or_default().as_bytes())?;
+    Ok(())
 }
 
 /// Signs `account` out on this device. Kaboome's "Blocked" entries in its calendar
@@ -584,7 +608,7 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Removed> {
         forget(v, account, false, true)?;
         None
     };
-    for what in ["email", "calendar", "calendar_name", "extra"] {
+    for what in ["email", "calendar", "calendar_name", "calendar_owner", "extra"] {
         v.set_meta(&key(what, account), b"")?;
     }
     v.save_contacts(account, &[])?;
@@ -922,6 +946,45 @@ mod tests {
         let v = Vault::init(&dir).unwrap();
         v.set_meta("google", BUILTIN.as_bytes()).unwrap();
         (dir, v)
+    }
+
+    #[test]
+    fn the_person_behind_a_calendar_is_known_only_for_a_persons_calendar() {
+        let (dir, mut v) = vault("person");
+        let choice = |id: &str, owner: Option<&str>| CalendarChoice {
+            id: id.into(),
+            name: "x".into(),
+            primary: false,
+            owner: owner.map(str::to_owned),
+        };
+        let google = add_account(&v, "Kim", Provider::Google).unwrap();
+        let outlook = add_account(&v, "Lou", Provider::Outlook).unwrap();
+        assert_eq!(person(&v, google).unwrap(), None, "signed out");
+        for a in [google, outlook] {
+            write_secret(&token_path(&v, a), "t").unwrap();
+            v.set_meta(&key("email", a), b"Me@Example.org").unwrap();
+            assert_eq!(person(&v, a).unwrap().as_deref(), Some("me@example.org"), "the login's default calendar");
+            // No calendar chosen yet; `set_calendar` then has nothing to clean up either.
+            set_binding(&v, a, "", "").unwrap();
+            assert_eq!(person(&v, a).unwrap(), None);
+        }
+        for (id, who) in [
+            ("Kim@Example.org", Some("kim@example.org")),
+            ("abc123@group.calendar.google.com", None),
+            ("de.german#holiday@group.v.calendar.google.com", None),
+        ] {
+            set_binding(&v, google, "", "").unwrap();
+            set_calendar(&mut v, google, &choice(id, None)).unwrap();
+            assert_eq!(person(&v, google).unwrap().as_deref(), who, "{id}");
+        }
+        for (owner, who) in
+            [(Some("Lou@Example.org"), Some("lou@example.org")), (Some("me@example.org"), None), (None, None)]
+        {
+            set_binding(&v, outlook, "", "").unwrap();
+            set_calendar(&mut v, outlook, &choice("AAMk", owner)).unwrap();
+            assert_eq!(person(&v, outlook).unwrap().as_deref(), who, "{owner:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

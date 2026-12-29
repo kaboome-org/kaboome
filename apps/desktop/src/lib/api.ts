@@ -21,6 +21,8 @@ export interface AccountInfo {
   group: boolean;
   /** People from this account's address book are suggested when inviting (opt-in). */
   contacts: boolean;
+  /** Whose calendar it is (address, lower case), if one person's. */
+  person: string | null;
 }
 
 export interface Status {
@@ -198,7 +200,7 @@ export interface Person {
   /** Lower case, without mailto:. */
   email: string;
   name: string;
-  source: "calendar" | "group" | "contacts" | "typed";
+  source: "calendar" | "group" | "contacts" | "connected" | "typed";
   /** Shares a group with the user: an encrypted invitation is possible. */
   kaboome: boolean;
   /** The user's groups (account ids) this person is a member of. */

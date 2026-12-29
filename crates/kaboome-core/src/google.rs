@@ -168,6 +168,10 @@ pub struct CalendarChoice {
     pub id: String,
     pub name: String,
     pub primary: bool,
+    /// Whose calendar it is, if the provider names a person (Outlook). At Google the
+    /// `id` of a person's calendar is the address already.
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 /// One calendar provider (or several, see `Router`). Kaboome's calendars (`Account`) are logical: which
