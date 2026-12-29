@@ -95,11 +95,11 @@ in this Kaboome folder. It sees in plain text, and passes on to the model behind
 
   - the events of all your calendars, including those from other people
   - your tasks with notes, your states, your focus and worked time
-  - your context files (data/context/*.md and *.txt)
+  - your context files (data/context/*.md and *.txt, except learned.md)
 
 Kaboome cannot see or limit what the client does with it, and what was sent cannot be taken back.
-Not included: earlier chats with the assistant, keys, sign-ins, your mailbox and the text of mails. A task or event
-you made from a mail counts as any other.
+Not included: earlier chats with the assistant and what it noted from them (learned.md), keys, sign-ins, your
+mailbox and the text of mails. A task or event you made from a mail counts as any other.
 A client can never change anything itself. With --allow-proposals it can suggest changes, which wait in the review.
 ";
 
@@ -247,13 +247,18 @@ impl Server {
         };
         let mut tools = Toolbox::new(&vault, &|_| {});
         tools.only(&self.names);
+        tools.without_learned();
         let mut answer = match answer(message, &mut tools) {
             Ok((answer, _)) => answer,
             Err(e) => return error(id, -32603, &e),
         };
-        for tool in answer["result"]["tools"].as_array_mut().into_iter().flatten() {
+        for tool in answer.pointer_mut("/result/tools").and_then(Value::as_array_mut).into_iter().flatten() {
             let reads = tools::READING.iter().any(|r| tool["name"] == *r);
             // Nothing is destroyed by a proposal, and nothing leaves the folder.
+            if tool["name"] == "read_context" {
+                // Without what the assistant learned, see `Toolbox::without_learned`.
+                tool["description"] = json!("The user's notes for planning: event calendars, school holidays …");
+            }
             tool["annotations"] = json!({ "readOnlyHint": reads, "destructiveHint": false, "openWorldHint": false });
         }
         if let Some(Value::String(text)) = answer.pointer_mut("/result/content/0/text") {

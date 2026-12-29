@@ -108,11 +108,13 @@ pub struct Toolbox<'a> {
     proposals: usize,
     /// Only these, for a model that cannot cope with all of them.
     only: Option<&'a [&'a str]>,
+    /// Whether `read_context` includes what the assistant noted from the chats.
+    learned: bool,
 }
 
 impl<'a> Toolbox<'a> {
     pub fn new(vault: &'a Mutex<Option<Vault>>, on_step: &'a dyn Fn(&Step)) -> Self {
-        Toolbox { vault, on_step, steps: vec![], proposals: 0, only: None }
+        Toolbox { vault, on_step, steps: vec![], proposals: 0, only: None, learned: true }
     }
 
     /// The tools there are, in Ollama's format. There are no others.
@@ -127,6 +129,12 @@ impl<'a> Toolbox<'a> {
     /// Leaves only these tools. The others are not offered and do not run.
     pub fn only(&mut self, names: &'a [&'a str]) {
         self.only = Some(names);
+    }
+
+    /// Leaves out what the assistant noted from the chats (`tools::LEARNED`): like the
+    /// chats, that may have been meant for the local model only.
+    pub fn without_learned(&mut self) {
+        self.learned = false;
     }
 
     pub fn steps(&self) -> &[Step] {
@@ -148,7 +156,11 @@ impl<'a> Toolbox<'a> {
         } else {
             let mut guard = self.vault.lock().map_err(|_| "internal error")?;
             let v = guard.as_mut().ok_or("No Kaboome folder open")?;
-            tools::execute(v, name, args, Timestamp::now())
+            if name == "read_context" && !self.learned {
+                Ok(tools::Outcome { text: tools::read_context(v, usize::MAX, false), proposed: false })
+            } else {
+                tools::execute(v, name, args, Timestamp::now())
+            }
         };
         let (text, ok) = match result {
             Ok(o) => {

@@ -141,8 +141,8 @@ The client starts it as a program on your computer; it opens no window and no po
 **Who sees what:** whatever the client looks up goes, in plain text, to that client, to the model behind it and to
 whoever runs that model. That can be the events of all your calendars (including those from other people), your tasks
 and their notes, states, worked time and the files in `data/context/`. Kaboome cannot see or limit what happens to it
-then. Never included: earlier chats with the assistant, keys, sign-ins, your mailbox and the text of mails. A task or
-event made from a mail counts as any other.
+then. Never included: earlier chats with the assistant and what it noted from them (`learned.md`), keys, sign-ins, your
+mailbox and the text of mails. A task or event made from a mail counts as any other.
 
 **From the installed app:** open **Settings → Assistant and folder → Other AI programs (MCP)** and allow it. The settings then show
 the exact command for Claude Code and the configuration for Claude Desktop (Settings → Developer → Edit Config) and
