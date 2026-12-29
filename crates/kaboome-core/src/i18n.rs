@@ -653,6 +653,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("mail.smtp", "Check SMTP settings and sign-in.", "Prüfe SMTP-Einstellungen und Anmeldung."),
     ("mail.rejected", "Message not sent. Check the recipient and account settings.", "Nicht gesendet. Prüfe Empfänger und Kontoeinstellungen."),
     ("mail.sendFailed", "Delivery unconfirmed. Check Sent before trying again.", "Versand unbestätigt. Prüfe vor einem erneuten Versuch den Gesendet-Ordner."),
+    ("mail.reminder", "Email reminder", "E-Mail-Erinnerung"),
     ("mail.consent", "Enable the mail client for this mailbox first.", "Aktiviere zuerst den Mailclient für dieses Postfach."),
     ("mail.folder", "This folder is unavailable.", "Dieser Ordner ist nicht verfügbar."),
     ("mail.stale", "Refresh the folder. The message may be unavailable or larger than 2 MiB.", "Aktualisiere den Ordner. Die Nachricht fehlt möglicherweise oder ist größer als 2 MiB."),

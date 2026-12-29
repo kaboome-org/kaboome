@@ -98,3 +98,12 @@ STARTTLS (usually 587). Saving checks authentication without sending a message.
 SMTP does not guarantee a copy in Sent. If submission times out, check your
 mailbox before resending. Free-time suggestions disclose only the slots you
 insert into the editable draft.
+
+## Organizing messages
+
+Read and unread, archive and move to trash change the original mailbox only
+after a tap. IMAP moves require MOVE and the corresponding server folder.
+Kaboome never expunges a folder. Later reminders are encrypted on this device,
+ring until acknowledged and do not sync. Moving a message to the archive or trash keeps the reminder. IMAP and Outlook may change its ID, so the reminder then keeps only a snapshot without a link. Disconnecting clears reminders. Creating
+a task opens a draft for review. Only the details you save with the task go
+through regular calendar sync.

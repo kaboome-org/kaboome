@@ -743,3 +743,11 @@ validates a single recipient and rejects header control characters. Gmail and
 SMTP use a MIME builder. Graph submits a plain-text message. SMTP credentials
 are sealed with the IMAP mailbox and require TLS. No outbox, automatic send,
 background retry or assistant tool can submit a draft.
+
+### Mail actions
+
+Mail actions target an ID in the selected folder cache. IMAP checks UIDVALIDITY
+and uses UID MOVE or UID STORE. Gmail changes labels and Graph moves messages or
+updates isRead. There is no permanent deletion. Local reminders are sealed per
+mailbox with a new acknowledgement key each time and feed the existing alarm
+loop. Their acknowledgement bypasses the calendar marks record.
