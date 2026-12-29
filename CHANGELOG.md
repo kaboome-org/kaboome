@@ -18,6 +18,10 @@ the versions follow [SemVer](https://semver.org).
   which length on free time is announced. All devices plan with these values; a later version will let you change them,
   once all your devices can read them. (#100)
 
+- `kb mcp`: MCP clients such as Claude Desktop, Claude Code or Cursor can look things up in your calendar, and with
+  `--allow-proposals` suggest changes for the review. Nothing is readable until you allow it with `kb mcp allow`, which
+  says who then sees what. See "Connecting an MCP client" in the README. (#148)
+
 ### Changed
 
 - Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They

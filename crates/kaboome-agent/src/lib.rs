@@ -8,6 +8,7 @@ pub mod chats;
 pub mod claude;
 pub mod device;
 pub mod launch;
+pub mod mcp;
 pub mod ollama;
 pub mod tools;
 

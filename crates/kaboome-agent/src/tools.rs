@@ -14,6 +14,35 @@ use kaboome_core::schedule::{self, BusySources, Interval, NoticeKind, day_of, da
 use kaboome_core::vault::Vault;
 use serde_json::{Value, json};
 
+/// The tools an MCP client gets (`mcp::Server`): these only read …
+pub const READING: &[&str] = &[
+    "list_calendar",
+    "list_tasks",
+    "find_free_time",
+    "list_states",
+    "task_history",
+    "review_yesterday",
+    "read_context",
+];
+
+/// … and these write a pending change into `data/`, which waits for the review.
+/// Not offered to a client at all: `remember`, which writes without a review into a
+/// file the assistant reads in every chat, and `search_chats` and `read_chat`, because
+/// those conversations may have been meant for the local model only. A new tool is in
+/// neither list until somebody decides.
+pub const PROPOSING: &[&str] = &[
+    "propose_new_task",
+    "propose_task_change",
+    "propose_checklist_change",
+    "propose_new_event",
+    "propose_move_block",
+    "propose_delete",
+    "propose_split_task",
+    "propose_log_work",
+    "propose_state",
+    "propose_decline_events",
+];
+
 /// JSON schemas in Ollama's tool format.
 pub fn definitions() -> Value {
     let f = |name: &str, desc: &str, props: Value, required: &[&str]| {
