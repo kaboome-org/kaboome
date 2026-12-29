@@ -88,6 +88,9 @@ fn tools_that_do_not_exist_do_nothing() {
     assert_eq!(turn.steps.len(), names.len());
     assert!(turn.steps.iter().all(|s| !s.ok), "{:?}", turn.steps);
     assert_eq!(turn.proposals, 0);
+    let guard = vault.lock().unwrap();
+    let v = guard.as_ref().unwrap();
+    assert!(v.review().unwrap().is_empty() && v.snapshot().unwrap().is_empty(), "nothing changed");
 }
 
 #[test]
@@ -133,8 +136,30 @@ fn a_model_that_never_answers_is_stopped() {
 fn the_choice_is_kept_and_defaults_to_the_local_model() {
     let (_d, v) = vault("choice");
     assert_eq!(BackendKind::load(&v), BackendKind::Ollama);
-    BackendKind::Ollama.store(&v).unwrap();
+    assert!(BackendKind::Claude.store(&v, false).is_err(), "not without consent");
+    assert_eq!(BackendKind::load(&v), BackendKind::Ollama);
+    BackendKind::Claude.store(&v, true).unwrap();
+    assert_eq!(BackendKind::load(&v), BackendKind::Claude);
+    BackendKind::Ollama.store(&v, false).unwrap();
     assert_eq!(BackendKind::load(&v), BackendKind::Ollama);
     v.set_meta("agent.backend", b"from a newer version").unwrap();
     assert_eq!(BackendKind::load(&v), BackendKind::Ollama);
+}
+
+/// Runs its own loop, and never stops by itself.
+struct Endless;
+
+impl Backend for Endless {
+    fn turn(&self, _: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, String> {
+        loop {
+            tools.call("list_states", &json!({}))?;
+        }
+    }
+}
+
+#[test]
+fn a_backend_with_a_loop_of_its_own_is_stopped_too() {
+    let (_d, v) = vault("endless");
+    let vault = Mutex::new(Some(v));
+    assert!(run_turn(&Endless, &vault, &[], "?", &|_| {}).unwrap_err().contains("too many steps"));
 }

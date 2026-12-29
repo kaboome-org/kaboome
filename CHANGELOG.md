@@ -7,6 +7,10 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- Claude for the assistant on the desktop, instead of the local model. It is off by default: a dialog says what then
+  goes to Anthropic, and the chat always shows it. It needs Claude Code on the computer; you sign in from Kaboome. As
+  before, the assistant only proposes. Not yet tested: Claude on Windows and macOS, and a complete first sign-in from
+  Kaboome. (#97)
 - **Optional mail client** for Gmail, Outlook and IMAP. Existing invitation-only connections keep their permissions.
   Enable full access separately to read and search loaded messages, archive, move to trash, change read status,
   schedule a local reminder or open a task draft. Message lists and opened text stay encrypted on this device.

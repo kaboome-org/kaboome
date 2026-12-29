@@ -814,6 +814,56 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "The selected model is not installed in Ollama ({error}). Choose another model above, or download it in the Ollama app.",
         "Das gewählte Modell ist in Ollama nicht installiert ({error}). Wähle oben ein anderes Modell oder lade es in der Ollama-App herunter.",
     ),
+    (
+        "agent.claudeConsent",
+        "Claude is only used after you have agreed to what is sent to Anthropic.",
+        "Claude wird erst verwendet, wenn du zugestimmt hast, was an Anthropic gesendet wird.",
+    ),
+    (
+        "agent.claudeMissing",
+        "Claude Code was not found on this computer.",
+        "Claude Code wurde auf diesem Computer nicht gefunden.",
+    ),
+    (
+        "agent.claudeStart",
+        "Claude Code could not be started ({error}).",
+        "Claude Code ließ sich nicht starten ({error}).",
+    ),
+    (
+        "agent.claudeOutdated",
+        "This version of Claude Code is too old for Kaboome. Update it with “claude update”, then try again.",
+        "Diese Version von Claude Code ist zu alt für Kaboome. Aktualisiere sie mit „claude update“ und versuche es dann erneut.",
+    ),
+    (
+        "agent.claudeEnded",
+        "Claude Code ended without an answer. Please try again.",
+        "Claude Code hat sich ohne Antwort beendet. Bitte versuche es erneut.",
+    ),
+    (
+        "agent.claudeTimeout",
+        "Claude did not answer within 10 minutes and was stopped.",
+        "Claude hat 10 Minuten lang nicht geantwortet und wurde beendet.",
+    ),
+    (
+        "agent.claudeTools",
+        "Claude Code offered tools that are not Kaboome's. For your safety nothing was run.",
+        "Claude Code hat Werkzeuge angeboten, die nicht von Kaboome sind. Zu deiner Sicherheit wurde nichts ausgeführt.",
+    ),
+    (
+        "agent.claudeFailed",
+        "Claude: {error}",
+        "Claude: {error}",
+    ),
+    (
+        "agent.claudeLogin",
+        "The sign-in to Claude could not be started. Please try again.",
+        "Die Anmeldung bei Claude ließ sich nicht starten. Bitte versuche es erneut.",
+    ),
+    (
+        "agent.claudeCode",
+        "The sign-in did not work. The code may be incomplete or expired; please sign in again.",
+        "Die Anmeldung hat nicht geklappt. Der Code ist vielleicht unvollständig oder abgelaufen; bitte melde dich erneut an.",
+    ),
 ];
 
 #[cfg(test)]
