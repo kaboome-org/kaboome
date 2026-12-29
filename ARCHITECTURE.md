@@ -674,7 +674,7 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   host's devices put it into the review, one per event at a time, naming the guest, also on the phone. It holds
   nothing up as long as it is exactly what the guest sent: whatever the host or the sync does with the event
   happens as usual, and the suggestion is offered again on the new version. The record names the host, whose
-  devices remove it once the host has decided or the event is gone. Any other edit of a guest (guests, repetition, calendar, encryption) is not sent.
+  devices remove it once the host has decided or the event is gone. One written by a newer version is left alone. Any other edit of a guest (guests, repetition, calendar, encryption) is not sent.
 - **A person's own marks**: an acknowledged reminder silences only the devices of whoever acknowledged it. In a
   group's items (with or without a host, tasks too) it is therefore left out of the shared record, and ignored
   there if an older version wrote it. The person's devices exchange it as a `marks` record in their own data

@@ -57,6 +57,9 @@ type Result<T> = std::result::Result<T, SyncError>;
 /// An opened entry, or why a damaged one could not be opened.
 type Opened = std::result::Result<(Item, String), Unopened>;
 
+/// An opened suggestion, if it is one this device can read and trust.
+type OpenedSuggestion = std::result::Result<Option<SuggestPayload>, Unopened>;
+
 /// Why a sealed entry was not opened, without stopping the sync.
 enum Unopened {
     /// Damaged at the provider (see `is_damaged`).
@@ -429,6 +432,7 @@ struct RsvpPayload {
 
 /// What a suggestion record holds.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SuggestPayload {
     uid: String,
     tag: String,
@@ -2346,8 +2350,10 @@ impl Syncer<'_> {
         };
         let edit = match earlier.as_ref().filter(|e| !e.cancelled) {
             Some(ev) => match self.open_suggestion(&keys, ev)? {
-                Some(p) => edit.over(p.edit),
-                None => edit,
+                Ok(Some(p)) => edit.over(p.edit),
+                Ok(None) => edit,
+                // Another device of this person is newer: not over it, the edit waits here.
+                Err(_) => return Ok(Outcome::Skipped(t!("sync.newer", entry = entry_context(cal, ev)))),
             },
             None => edit,
         };
@@ -2387,11 +2393,13 @@ impl Syncer<'_> {
 
     /// `None`: it cannot be read (another key, damaged) or is filed under an ID
     /// that is not its own.
-    fn open_suggestion(&self, keys: &WorkingKeys, ev: &RemoteEvent) -> Result<Option<SuggestPayload>> {
+    fn open_suggestion(&self, keys: &WorkingKeys, ev: &RemoteEvent) -> Result<OpenedSuggestion> {
         let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
-        let Ok(bytes) = sealer.open(SUGGEST, &ev.id, &joined_envelope(ev)) else { return Ok(None) };
-        let Ok(p) = ciborium::from_reader::<SuggestPayload, _>(bytes.as_slice()) else { return Ok(None) };
-        Ok((keys.opaque_id(self.provider, SUGGEST, &[&p.uid, &p.tag]) == ev.id).then_some(p))
+        let Ok(bytes) = sealer.open(SUGGEST, &ev.id, &joined_envelope(ev)) else { return Ok(Ok(None)) };
+        let Ok(p) = ciborium::from_reader::<SuggestPayload, _>(bytes.as_slice()) else {
+            return Ok(Err(Unopened::Newer));
+        };
+        Ok(Ok((keys.opaque_id(self.provider, SUGGEST, &[&p.uid, &p.tag]) == ev.id).then_some(p)))
     }
 
     /// A guest's suggestion: remembered here, offered once everything is pulled
@@ -2404,7 +2412,17 @@ impl Syncer<'_> {
         let payload = if ev.cancelled || self.unknown_key(ev, Some(g), report)? {
             None
         } else {
-            self.group_keys(g)?.map(|keys| self.open_suggestion(&keys, ev)).transpose()?.flatten()
+            match self.group_keys(g)?.map(|keys| self.open_suggestion(&keys, ev)).transpose()? {
+                Some(Err(why)) => {
+                    self.unopened_record(Cal::Primary(g), ev, &why, report)?;
+                    None
+                }
+                Some(Ok(p)) => {
+                    self.set_newer(&ev.id, false)?;
+                    p
+                }
+                None => None,
+            }
         };
         // Decided on another device of the host, or replaced by a newer one.
         if let Some(k) = &known {

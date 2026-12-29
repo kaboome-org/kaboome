@@ -2025,6 +2025,39 @@ fn a_suggested_time_for_an_event_that_keeps_its_time_is_pointed_out() {
 }
 
 #[test]
+fn a_suggestion_of_a_newer_version_is_left_alone() {
+    let dir = World::new("suggest-newer");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _phone) = cinema_with_sam(&shared, |_| {});
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+    b.sync(&shared, NOW);
+    // Sam's other device suggests something this version knows nothing of.
+    let sealed = a.device.vault.account_list().unwrap().get(a.local).unwrap().group_key.clone().unwrap();
+    let key = kaboome_core::group::open_key(&AwsLc, &a.device.keys, &a.device.ivs, a.local, &sealed).unwrap();
+    let key = key.derive(&AwsLc).unwrap();
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &key, ivs: &a.device.ivs };
+    let mut ev = suggestions_at(&shared).remove(0);
+    let bytes = sealer.open("suggest", &ev.id, &ev.description).unwrap();
+    let mut payload: std::collections::BTreeMap<String, ciborium::Value> =
+        ciborium::from_reader(bytes.as_slice()).unwrap();
+    let ciborium::Value::Map(edit) = payload.get_mut("edit").unwrap() else { panic!() };
+    edit.push(("colour".into(), "green".into()));
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&payload, &mut bytes).unwrap();
+    ev.description = sealer.seal_compressed("suggest", &ev.id, &bytes).unwrap();
+    let etag = ev.etag.clone();
+    MockGoogle::open(&shared).unwrap().update(Cal::Primary(shared_id()), &ev, &etag).unwrap();
+
+    let r = a.sync(&shared, NOW);
+    assert_eq!((r.newer.len(), a.device.vault.review().unwrap().len()), (1, 0), "not offered in part");
+    // Nor does Sam's older device write over it: its edit waits there.
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Karaoke"));
+    assert!(!b.sync(&shared, NOW).skipped.is_empty());
+    assert_eq!(suggestions_at(&shared)[0].description, ev.description);
+    assert_eq!(cinema(&b.device).summary, "Karaoke");
+}
+
+#[test]
 fn a_suggestion_goes_with_its_event() {
     for early in [true, false] {
         let dir = World::new("suggest-deleted");

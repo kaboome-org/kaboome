@@ -13,6 +13,7 @@ use crate::vault::{Change, Result, Vault};
 /// The fields a guest may suggest, only those they changed. Guests, host,
 /// repetition and above all who gets to read the event are not among them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)] // nobody decides on part of what a newer version suggests
 pub struct Edit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
