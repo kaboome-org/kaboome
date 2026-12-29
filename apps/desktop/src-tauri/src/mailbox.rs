@@ -74,3 +74,17 @@ pub fn mail_smtp_ready(state: State<AppState>) -> Res<bool> {
 pub fn mail_send(state: State<AppState>, source: Source, draft: send::DraftMail) -> Res<()> {
     run(&state, source, |v| send::send(v, source, draft)).map_err(|_| t!("mail.sendFailed"))
 }
+
+use client::actions::{self, Action, Reminder};
+#[tauri::command(async)]
+pub fn mail_action(state: State<AppState>, source: Source, folder: Folder, id: String, action: Action) -> Res<()> {
+    run(&state, source, |v| actions::apply(v, source, folder, &id, action))
+}
+#[tauri::command(async)]
+pub fn mail_later(state: State<AppState>, source: Source, folder: Folder, id: String, at: String) -> Res<()> {
+    run(&state, source, |v| actions::later(v, source, folder, &id, at.parse()?))
+}
+#[tauri::command(async)]
+pub fn mail_reminders(state: State<AppState>) -> Res<Vec<Reminder>> {
+    with_vault_wait(&state, |v| actions::reminders(v).map_err(err))
+}

@@ -1,6 +1,7 @@
 //! Device-only mail reader. Keep the calendar importer and its cursor independent.
 //! No HTML reaches a WebView. Fetch bounded MIME only after a message is selected.
 pub use super::web::authorize_full;
+pub mod actions;
 use super::{widget::Header, *};
 use crate::http::url_encode;
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
