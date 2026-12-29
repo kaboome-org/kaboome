@@ -550,6 +550,9 @@ struct WidgetRow {
     /// "day" (a heading) or "item"
     kind: &'static str,
     text: String,
+    /// Headings of the agenda: their day, `YYYY-MM-DD` (the week strip scrolls there).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<String>,
     time: String,
     /// The calendar's colour, `#rrggbb`.
     color: String,
@@ -676,7 +679,7 @@ struct WidgetAction {
 /// The calendar colours of the UI (app.css `--cal-*`), by the same rule as
 /// `accountSlot` in accounts.svelte.ts.
 fn account_color(id: &str) -> &'static str {
-    const COLORS: [&str; 8] = ["#039be5", "#0b8043", "#f4511e", "#7986cb", "#e67c73", "#616161", "#c0ca33", "#3f51b5"];
+    const COLORS: [&str; 8] = ["#2b7de0", "#d9592f", "#2b8f63", "#8659d0", "#cc4585", "#6b7285", "#a57a10", "#178a99"];
     let slot = match id {
         "private" => 0,
         "work" => 1,
@@ -829,7 +832,12 @@ fn widget_data(
         let day = s.to_zoned_datetime(tz.clone()).date().max(today);
         if current != Some(day) {
             current = Some(day);
-            rows.push(WidgetRow { kind: "day", text: day_label(day, today), ..Default::default() });
+            rows.push(WidgetRow {
+                kind: "day",
+                text: day_label(day, today),
+                date: Some(day.to_string()),
+                ..Default::default()
+            });
         }
         rows.push(row);
     }
@@ -1251,11 +1259,11 @@ mod tests {
 
     #[test]
     fn account_colours_follow_the_rule_of_the_ui() {
-        assert_eq!(account_color("private"), "#039be5");
-        assert_eq!(account_color("work"), "#0b8043");
+        assert_eq!(account_color("private"), "#2b7de0");
+        assert_eq!(account_color("work"), "#d9592f");
         // h = h * 31 + c over the characters (wrapping), slot 2 + h % 6.
         let slot = |id: &str| 2 + (id.chars().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32)) % 6) as usize;
-        let colors = ["#039be5", "#0b8043", "#f4511e", "#7986cb", "#e67c73", "#616161", "#c0ca33", "#3f51b5"];
+        let colors = ["#2b7de0", "#d9592f", "#2b8f63", "#8659d0", "#cc4585", "#6b7285", "#a57a10", "#178a99"];
         for id in ["club", "family-calendar-with-a-long-name", "äöü", ""] {
             assert_eq!(account_color(id), colors[slot(id)], "{id}");
         }
@@ -1361,7 +1369,8 @@ mod tests {
             dentist.check.as_ref().is_some_and(|c| c.op == "event" && c.uid == "e"),
             "own events can be checked off"
         );
-        assert!(w.rows.iter().any(|r| r.kind == "day"), "under a day heading");
+        let heading = w.rows.iter().find(|r| r.kind == "day").expect("under a day heading");
+        assert_eq!(heading.date.as_deref().map(str::len), Some("2027-01-01".len()), "the week strip finds the day");
         let tasks: Vec<_> = w.tasks.iter().map(|r| (r.kind, r.text.as_str())).collect();
         assert!(tasks.contains(&("item", "Buy milk")), "{tasks:?}");
         assert!(tasks.iter().any(|(k, t)| *k == "day" && *t == "Errands"), "grouped by category: {tasks:?}");

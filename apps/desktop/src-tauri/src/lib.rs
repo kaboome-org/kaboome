@@ -10,7 +10,8 @@ use kaboome_core::accounts::Provider;
 use kaboome_core::crypto::AwsLc;
 use kaboome_core::diff;
 use kaboome_core::model::{
-    Account, Attendee, Block, BlockStatus, Event, Invite, Item, Origin, Rule, Task, Transp, Visibility,
+    Account, Attendee, Block, BlockStatus, Event, FOCUS_HOURS_UID, FocusHours, Invite, Item, Origin, Rule, Task,
+    Transp, Visibility, hour_min, parse_hour_min,
 };
 use kaboome_core::schedule::NoticeKind;
 use kaboome_core::vault::{Change, Vault};
@@ -26,6 +27,7 @@ mod habits;
 mod mailbox;
 #[cfg(test)]
 mod tests;
+mod updates;
 
 /// The Google client of the app (a "Desktop app" client; its secret is not
 /// confidential, see Google's docs on installed apps). Empty if the build had none.
@@ -772,6 +774,8 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
             }),
             // States are a calendar of their own ("states"): long or open ones
             // in the all-day row, short ones at their time.
+            // Working hours are a setting, not an entry of a day.
+            Item::State(st) if st.uid == FOCUS_HOURS_UID => {}
             Item::State(st) => {
                 for (s, end) in st.occurrences(&tz, from, to) {
                     let end = end.unwrap_or(to.max(s));
@@ -862,7 +866,7 @@ fn find_events(v: &Vault, words: &[String], now: Timestamp) -> Res<Vec<EventHit>
                     });
                 }
             }
-            Item::State(st) if fits(&[&st.summary, &st.description]) => {
+            Item::State(st) if st.uid != FOCUS_HOURS_UID && fits(&[&st.summary, &st.description]) => {
                 let occ = st.occurrences(&tz, back, ahead).into_iter().map(|(s, e)| (s, e.unwrap_or(ahead))).collect();
                 if let Some((s, end)) = pick(occ) {
                     hits.push(EventHit {
@@ -1686,6 +1690,7 @@ fn state_dtos(v: &Vault, now: Timestamp) -> Res<Vec<StateDto>> {
     let mut out: Vec<StateDto> = snap
         .values()
         .filter_map(|i| if let Item::State(s) = i { Some(s) } else { None })
+        .filter(|s| s.uid != FOCUS_HOURS_UID)
         .filter(|s| s.rrule.is_some() || s.end.is_none_or(|e| e > now - SignedDuration::from_hours(24 * 7)))
         .map(|s| StateDto {
             uid: s.uid.clone(),
@@ -1703,6 +1708,13 @@ fn state_dtos(v: &Vault, now: Timestamp) -> Res<Vec<StateDto>> {
                     Rule::Effort(u, d) => t!("app.ruleEffort", task = title(u), mins = d.as_mins()),
                     Rule::NoFocus => t!("app.ruleNoFocus"),
                     Rule::FocusMax(d) => t!("app.ruleFocusMax", mins = d.as_mins()),
+                    Rule::FocusHours(h) => {
+                        let names = t!("date.weekdays");
+                        let names: Vec<&str> = names.split(',').collect();
+                        let days: Vec<&str> = h.days().filter_map(|d| names.get(d as usize).copied()).collect();
+                        let (from, to) = h.span();
+                        t!("app.ruleFocusHours", days = days.join(", "), from = hour_min(from), to = hour_min(to))
+                    }
                 })
                 .collect(),
             active: s.covers(now, &tz),
@@ -1710,6 +1722,72 @@ fn state_dtos(v: &Vault, now: Timestamp) -> Res<Vec<StateDto>> {
         .collect();
     out.sort_by(|a, b| a.start.cmp(&b.start));
     Ok(out)
+}
+
+/// The hours focus time is kept to, if the user set any (`FOCUS_HOURS_UID`).
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct FocusHoursDto {
+    /// 0 is Monday.
+    days: Vec<u8>,
+    /// `09:00`
+    from: String,
+    to: String,
+}
+
+/// `None`: any free time will do, the default.
+#[tauri::command(async)]
+fn focus_hours(state: State<AppState>) -> Res<Option<FocusHoursDto>> {
+    with_vault_wait(&state, stored_focus_hours)
+}
+
+fn stored_focus_hours(v: &mut Vault) -> Res<Option<FocusHoursDto>> {
+    let snap = v.snapshot_shared().map_err(err)?;
+    let Some(Item::State(s)) = snap.get(FOCUS_HOURS_UID) else { return Ok(None) };
+    // The settings show one span; more of them can only come from the folder.
+    Ok(s.rules.iter().find_map(|r| match r {
+        Rule::FocusHours(h) => {
+            Some(FocusHoursDto { days: h.days().collect(), from: hour_min(h.span().0), to: hour_min(h.span().1) })
+        }
+        _ => None,
+    }))
+}
+
+#[tauri::command(async)]
+fn set_focus_hours(state: State<AppState>, hours: Option<FocusHoursDto>) -> Res<()> {
+    with_vault_wait(&state, |v| store_focus_hours(v, hours, Timestamp::now()))
+}
+
+fn store_focus_hours(v: &mut Vault, hours: Option<FocusHoursDto>, now: Timestamp) -> Res<()> {
+    let old = match v.snapshot_shared().map_err(err)?.get(FOCUS_HOURS_UID) {
+        Some(Item::State(s)) => Some(s.clone()),
+        _ => None,
+    };
+    match hours {
+        Some(h) => {
+            let hours = parse_hour_min(&h.from)
+                .zip(parse_hour_min(&h.to))
+                .and_then(|(from, to)| FocusHours::new(h.days, from, to))
+                .ok_or_else(|| t!("app.badHours"))?;
+            let s = kaboome_core::model::State {
+                uid: FOCUS_HOURS_UID.into(),
+                summary: t!("app.focusHours"),
+                description: String::new(),
+                // From the beginning of the day on, and the same on every change.
+                start: old.map_or_else(
+                    || kaboome_core::schedule::day_start(kaboome_core::schedule::day_of(now, v.tz()), v.tz()),
+                    |s| s.start,
+                ),
+                end: None,
+                rrule: None,
+                rules: vec![Rule::FocusHours(hours)],
+            };
+            v.save_user_item(&Item::State(s), false).map_err(err)?;
+        }
+        None if old.is_some() => v.delete_user_item(FOCUS_HOURS_UID).map_err(err)?,
+        None => return Ok(()),
+    }
+    v.replan(now).map_err(err)?;
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -2426,7 +2504,7 @@ pub fn run() {
     kaboome_google::device::set_builtin_outlook_client(OUTLOOK_CLIENT);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(meetings());
+    let builder = builder.plugin(meetings()).plugin(updates::plugin());
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
@@ -2452,6 +2530,7 @@ pub fn run() {
             }
             habits::start_reminders(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
             autosync::start(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
+            updates::start(&handle);
             Ok(())
         })
         // On macOS, closing the window keeps Kaboome running (for reminders), like
@@ -2536,6 +2615,8 @@ pub fn run() {
             states,
             save_state,
             delete_state,
+            focus_hours,
+            set_focus_hours,
             make_group,
             group_invite,
             group_join,
@@ -2555,6 +2636,14 @@ pub fn run() {
             set_event_done,
             set_locale,
             open_url,
+            updates::update_status,
+            updates::update_enable,
+            updates::update_check,
+            updates::update_dismiss,
+            updates::update_install,
+            updates::update_allowed,
+            updates::update_settings,
+            updates::update_cancel,
             qr_svg,
             habits::check_line,
             habits::set_task_done,

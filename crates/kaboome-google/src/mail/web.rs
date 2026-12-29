@@ -211,6 +211,11 @@ pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
     Ok(())
 }
 
+fn display_sender<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    let name = crate::invitations::sender(values.into_iter().map(mailparse::addrparse));
+    if name.is_empty() { t!("invite.senderUnclear") } else { name }
+}
+
 // A separate, read-only view of current headers. Never feed these IDs to the
 // invitation cursor, even when archived messages move back into the window.
 pub(super) fn headers(
@@ -255,18 +260,21 @@ pub(super) fn headers(
                 );
                 let Some(bytes) = get(agent, access, &url, 65536)? else { continue };
                 let msg: Value = serde_json::from_slice(&bytes)?;
-                let header = |name: &str| {
+                let values = |name: &'static str| {
                     msg["payload"]["headers"]
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-                        .map(|h| short(&h["value"]))
-                        .unwrap_or_default()
+                        .filter(move |h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                        .filter_map(|h| h["value"].as_str())
                 };
                 (
-                    header(party),
-                    header("Subject"),
+                    if folder == Folder::Sent {
+                        values("To").next().unwrap_or_default().chars().take(200).collect()
+                    } else {
+                        display_sender(values("From"))
+                    },
+                    values("Subject").next().unwrap_or_default().chars().take(200).collect(),
                     msg["internalDate"].as_str().unwrap_or_default().parse()?,
                     msg["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "UNREAD")),
                 )
@@ -275,7 +283,7 @@ pub(super) fn headers(
                 if folder == Folder::Sent {
                     short(&m["toRecipients"][0]["emailAddress"]["address"])
                 } else {
-                    short(&m["from"]["emailAddress"]["address"])
+                    display_sender(m["from"]["emailAddress"]["address"].as_str())
                 },
                 short(&m["subject"]),
                 m["receivedDateTime"].as_str().unwrap_or_default().parse::<Timestamp>()?.as_millisecond(),
@@ -296,6 +304,12 @@ pub(super) fn headers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reader_preserves_sender_domain_and_marks_missing_addresses() {
+        let header = format!("{} <actual@example.org>", "Display name ".repeat(40));
+        assert!(display_sender([header.as_str()]).ends_with("<actual@example.org>"));
+        assert_eq!(display_sender([]), t!("invite.senderUnclear"));
+    }
     #[test]
     fn legacy_connection_time_survives_empty_polls() {
         let dir = std::env::temp_dir().join(Vault::new_uid(&AwsLc).unwrap());

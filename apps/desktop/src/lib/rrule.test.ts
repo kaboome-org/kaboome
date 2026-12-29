@@ -6,6 +6,9 @@ import { i18n } from "./i18n/index.svelte";
 import {
   build,
   defaultForm,
+  describeForm,
+  describeRule,
+  firstDays,
   matchSuggestion,
   monthlyLabel,
   parse,
@@ -315,5 +318,50 @@ describe("rules the editor cannot show without changing them", () => {
 
   test("an interval between one and two does not become INTERVAL=1", () => {
     expect(build(form(thu22, { freq: "DAILY", interval: 1.5 }), thu22)).toBe("FREQ=DAILY");
+  });
+});
+
+describe("describeForm", () => {
+  const cases: [Partial<RuleForm>, Date, string, string][] = [
+    [{ freq: "DAILY" }, thu22, "Daily", "Täglich"],
+    [{ freq: "WEEKLY", interval: 2, byDay: [1, 3], end: "count", count: 10 }, thu22, "Every 2 weeks on Tuesday and Thursday, 10 times", "Alle 2 Wochen am Dienstag und Donnerstag, 10-mal"],
+    [{ freq: "MONTHLY" }, thu22, "Monthly on day 22", "Monatlich am 22."],
+    [{ freq: "MONTHLY", monthly: "last" }, thu29, "Monthly on the last Thursday", "Monatlich am letzten Donnerstag"],
+    [{ freq: "YEARLY", end: "until", until: "2030-01-22" }, thu22, "Annually on 22 January, until 22 Jan 2030", "Jährlich am 22. Januar, bis 22.01.2030"],
+  ];
+  test.each(cases)("%o", (patch, start, en, de) => {
+    expect(describeForm(form(start, patch), start)).toBe(en);
+    i18n.set("de");
+    expect(describeForm(form(start, patch), start)).toBe(de);
+  });
+
+  test("a rule the form cannot show stays as it is", () => {
+    expect(describeRule("FREQ=WEEKLY;BYDAY=TH", thu22)).toBe("Weekly on Thursday");
+    expect(describeRule("FREQ=MONTHLY;BYSETPOS=1", thu22)).toBe("FREQ=MONTHLY;BYSETPOS=1");
+  });
+});
+
+describe("firstDays", () => {
+  const days = (start: Date, patch: Partial<RuleForm>, max = 4) => firstDays(form(start, patch), start, max).map((d) => `${d.getDate()}.${d.getMonth() + 1}.`);
+
+  test("weekly: weeks count from Monday, days before the start are left out", () => {
+    expect(days(thu22, { interval: 2, byDay: [1, 3] })).toEqual(["22.1.", "3.2.", "5.2.", "17.2."]);
+    // The start itself does not count when its weekday is not chosen, as in the core.
+    expect(days(thu22, { byDay: [0] }, 2)).toEqual(["26.1.", "2.2."]);
+  });
+
+  test("monthly: months without the day are skipped", () => {
+    expect(days(new Date(2026, 0, 31, 9), { freq: "MONTHLY" })).toEqual(["31.1.", "31.3.", "31.5.", "31.7."]);
+    expect(days(thu22, { freq: "MONTHLY", monthly: "nth" })).toEqual(["22.1.", "26.2.", "26.3.", "23.4."]);
+    expect(days(sun25, { freq: "MONTHLY", monthly: "last" })).toEqual(["25.1.", "22.2.", "29.3.", "26.4."]);
+  });
+
+  test("yearly: 29 February falls on the 28th in other years", () => {
+    expect(firstDays(form(new Date(2028, 1, 29), { freq: "YEARLY" }), new Date(2028, 1, 29), 2)).toEqual([new Date(2028, 1, 29), new Date(2029, 1, 28)]);
+  });
+
+  test("ends after a number or on a day, that day included", () => {
+    expect(days(thu22, { freq: "DAILY", end: "count", count: 2 })).toEqual(["22.1.", "23.1."]);
+    expect(days(thu22, { freq: "DAILY", end: "until", until: "2026-01-24" }, 9)).toEqual(["22.1.", "23.1.", "24.1."]);
   });
 });

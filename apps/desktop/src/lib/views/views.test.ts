@@ -62,6 +62,7 @@ describe("VIEWS", () => {
     expect(view("week").startFor(sunday)).toEqual(new Date(2026, 2, 23));
     expect(view("3days").startFor(sunday)).toEqual(new Date(2026, 2, 29));
     expect(view("day").startFor(sunday)).toEqual(new Date(2026, 2, 29));
+    expect(view("agenda").startFor(sunday)).toEqual(new Date(2026, 2, 29));
   });
 });
 
@@ -84,7 +85,7 @@ describe("initialView", () => {
   });
 
   test("ignores a remembered view that no longer exists", () => {
-    localStorage.setItem("kaboome.view", "month");
+    localStorage.setItem("kaboome.view", "year");
     expect(initialView().id).toBe("week");
   });
 

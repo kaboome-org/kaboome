@@ -386,6 +386,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "the invitation for {when} was cancelled in the calendar; the event stays here with “Nobody notified”",
         "die Einladung für {when} wurde im Kalender abgesagt; der Termin bleibt hier mit „Niemand benachrichtigt“",
     ),
+    (
+        "sync.inviteElsewhere",
+        "the invitation for {when} was sent from another calendar; the guests hear of changes only through a device that uses that calendar",
+        "die Einladung für {when} wurde aus einem anderen Kalender verschickt; Änderungen erfahren die Gäste nur über ein Gerät, das diesen Kalender nutzt",
+    ),
     ("sync.mirrorNotEvent", "copy {id} is not a calendar event", "Kopie {id} ist kein Kalendertermin"),
     (
         "sync.mirrorReadOnly",
@@ -639,6 +644,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("invite.invalid", "Invalid invitation", "Ungültige Einladung"),
     ("invite.pending", "Review the pending invitation first", "Prüfe zuerst die ausstehende Einladung."),
     ("invite.sequence", "Invalid invitation sequence number", "Ungültige Versionsnummer der Einladung"),
+    ("invite.senders", "{n} senders: {list}", "{n} Absender: {list}"),
+    ("invite.senderUnclear", "Sender unclear", "Absender unklar"),
     ("invite.mime", "Could not read the email.", "Die E-Mail konnte nicht gelesen werden."),
     ("mail.operation", "Could not complete the request for {source}. Check your connection, mailbox permissions and message size (2 MiB maximum).", "Anfrage für {source} fehlgeschlagen. Prüfe Verbindung, Postfachrechte und Nachrichtengröße (maximal 2 MiB)."),
     ("mail.address", "Check the email address.", "Prüfe die E-Mail-Adresse."),
@@ -702,6 +709,13 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("app.ruleEffort", "“{task}” takes {mins} min", "„{task}“ dauert {mins} min"),
     ("app.ruleNoFocus", "no focus time", "keine Fokuszeit"),
     ("app.ruleFocusMax", "at most {mins} min focus time a day", "höchstens {mins} min Fokuszeit am Tag"),
+    ("app.ruleFocusHours", "focus time only {days} {from}–{to}", "Fokuszeit nur {days} {from}–{to}"),
+    ("app.focusHours", "Working hours", "Arbeitszeiten"),
+    (
+        "app.badHours",
+        "Choose at least one day, and an end after the start",
+        "Wähle mindestens einen Tag und ein Ende nach dem Beginn",
+    ),
     ("app.badRule", "unknown rule {rule}", "unbekannte Regel {rule}"),
     (
         "app.stateRepeatEnd",
@@ -749,6 +763,46 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("app.entryNotFound", "Entry not found", "Eintrag nicht gefunden"),
     ("app.desktopOnly", "Only available on the desktop", "Nur auf dem Desktop verfügbar"),
     ("app.noVsCode", "VS Code not found", "VS Code nicht gefunden"),
+    // Updates
+    (
+        "update.failed",
+        "GitHub could not be asked for updates: {error}",
+        "GitHub ließ sich nicht nach Updates fragen: {error}",
+    ),
+    (
+        "update.limited",
+        "GitHub allows no more requests from this network right now. Please try again later.",
+        "GitHub erlaubt aus diesem Netz gerade keine weiteren Anfragen. Bitte später noch einmal versuchen.",
+    ),
+    ("update.gone", "This update is no longer offered", "Dieses Update wird nicht mehr angeboten"),
+    ("update.running", "The update is already being downloaded", "Das Update wird bereits heruntergeladen"),
+    ("update.download", "The download failed: {error}", "Der Download ist fehlgeschlagen: {error}"),
+    (
+        "update.checksum",
+        "The downloaded file does not match the release's checksum and was deleted. Please try again.",
+        "Die heruntergeladene Datei passt nicht zur Prüfsumme der Version und wurde gelöscht. Bitte noch einmal versuchen.",
+    ),
+    (
+        "update.signature",
+        "The update is not signed with the same key as the installed app. Kaboome does not install it.",
+        "Das Update ist nicht mit demselben Schlüssel signiert wie die installierte App. Kaboome installiert es nicht.",
+    ),
+    (
+        "update.wrongApp",
+        "The downloaded file is not a newer version of this app. Kaboome does not install it.",
+        "Die heruntergeladene Datei ist keine neuere Version dieser App. Kaboome installiert sie nicht.",
+    ),
+    ("update.storage", "Not enough storage for the update", "Zu wenig Speicherplatz für das Update"),
+    (
+        "update.blocked",
+        "This device does not allow the installation (for example because of a policy)",
+        "Dieses Gerät erlaubt die Installation nicht (zum Beispiel wegen einer Richtlinie)",
+    ),
+    (
+        "update.install",
+        "Android could not install the update: {error}",
+        "Android konnte das Update nicht installieren: {error}",
+    ),
     // Assistant
     (
         "agent.ollamaUnreachable",

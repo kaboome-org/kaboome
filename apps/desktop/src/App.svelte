@@ -8,18 +8,38 @@
   import EventEditor from "./lib/EventEditor.svelte";
   import ReviewDrawer from "./lib/ReviewDrawer.svelte";
   import Setup from "./lib/Setup.svelte";
-  import EventDetails from "./lib/EventDetails.svelte";
-  import NativeRemove from "./lib/NativeRemove.svelte";
+  import AddCalendar from "./lib/AddCalendar.svelte";
+  import SettingRow from "./lib/SettingRow.svelte";
+  import Settings, { type SettingsTab } from "./lib/Settings.svelte";
+  import Tour, { tourSeen } from "./lib/Tour.svelte";
+  import EventCard from "./lib/EventCard.svelte";
+  import FocusHours from "./lib/FocusHours.svelte";
+  import { mailInvitations } from "./lib/mail/found";
+  import MailView from "./lib/MailView.svelte";
+  import MomentField from "./lib/MomentField.svelte";
+  import PlanDay from "./lib/PlanDay.svelte";
+  import QuickAdd, { type QuickType } from "./lib/QuickAdd.svelte";
+  import StateEditor from "./lib/StateEditor.svelte";
+  import WeekReview from "./lib/WeekReview.svelte";
+  import Dialog from "./lib/Dialog.svelte";
   // The one logo (brand/logo.svg); native icons and the website derive from it (brand/sync.sh).
   import logoUrl from "../../../brand/logo.svg";
   import TaskEditor from "./lib/TaskEditor.svelte";
-  import Checklist from "./lib/Checklist.svelte";
+  import Icon from "./lib/Icon.svelte";
+  import MiniMonth from "./lib/MiniMonth.svelte";
+  import TaskList from "./lib/TaskList.svelte";
+  import WeekStrip from "./lib/WeekStrip.svelte";
+  import { canUndoCommit } from "./lib/tasks";
+  import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
+  import { THEMES, theme } from "./lib/theme.svelte";
+  import UpdateBanner from "./lib/UpdateBanner.svelte";
+  import UpdateSettings from "./lib/UpdateSettings.svelte";
+  import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
-  import { matchSuggestion, suggestions } from "./lib/rrule";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
 
@@ -35,63 +55,97 @@
   let showReview = $state(false);
   let editing = $state<TaskDto | null>(null);
   let editingEvent = $state<EventDto | null>(null);
-  /** A Google event shown read-only (no right to change it). */
-  let viewingEvent = $state<EventDto | null>(null);
+  /** The editor opens to delete: it asks which events of the series. */
+  let deletingEvent = $state(false);
+  type Point = { x: number; y: number };
+  /** An event shown at a glance, next to where it was clicked. */
+  let viewing = $state<{ event: EventDto; at: Point } | null>(null);
+  /** The short form for a new entry. */
+  let quick = $state<{ type: QuickType; start: Date; end: Date | null; allDay: boolean; at: Point } | null>(null);
+  let draft = $state<{ start: Date; end: Date; title: string } | null>(null);
+  let creating = $state(false);
+  let planning = $state(false);
+  let weekReview = $state(false);
+  let settings = $state<SettingsTab | null>(null);
+  let accountMenu = $state(false);
+  let adding = $state(false);
+  /** Joining a group starts with the calendar shared with it. */
+  let joining = $state(false);
+  let touring = $state(false);
   let highlight = $state<string | null>(null);
   let selected = $state<{ item: CalItem; x: number; y: number } | null>(null);
   let syncing = $state(false);
   /** The background sync is running (the folder answers "busy" meanwhile). */
   let bgSyncing = $state(false);
   let lastSync = $state<Date | null>(null);
-  let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info" }[]>([]);
+  let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info"; undo?: () => void }[]>([]);
   let hidden = $state<Record<string, boolean>>({});
-  let showDone = $state(false);
-  // Three panels: task list, calendar, assistant. Any combination on wide
-  // screens (at least one), one at a time on phones and narrow windows.
-  type Panel = "tasks" | "calendar" | "chat";
-  const PANELS_KEY = "kaboome.panels";
-  function loadPanels(): Record<Panel, boolean> {
-    try {
-      const p = JSON.parse(localStorage.getItem(PANELS_KEY) ?? "null");
-      if (p && typeof p === "object" && (p.tasks || p.calendar || p.chat)) return { tasks: !!p.tasks, calendar: !!p.calendar, chat: !!p.chat };
-    } catch {
-      // Unreadable: the default.
-    }
-    return { tasks: true, calendar: true, chat: false };
-  }
-  let panels = $state<Record<Panel, boolean>>(loadPanels());
-  /** Phones: the one panel shown. */
-  let solo = $state<Panel>("calendar");
+  let hasEditor = $state(false);
+  // Beside the calendar: the task list or the assistant. On phones and in narrow
+  // windows one of the three at a time, chosen in the bar at the bottom.
+  let panel = $state<PanelState>(loadPanel());
+  let solo = $state<"calendar" | "mail" | PanelState["tab"]>("calendar");
+  /** Wide windows: the mail instead of the calendar and its panel. */
+  let mail = $state(false);
   let narrow = $state(window.matchMedia("(max-width: 760px)").matches);
-  $effect(() => localStorage.setItem(PANELS_KEY, JSON.stringify(panels)));
+  /** No room for the side bar: the month in the header opens it. */
+  let tight = $state(window.matchMedia("(max-width: 1000px)").matches);
+  $effect(() => savePanel($state.snapshot(panel)));
   const show = $derived.by(() => {
-    const want = narrow ? { tasks: solo === "tasks", calendar: solo === "calendar", chat: solo === "chat" } : { ...panels };
-    want.chat = want.chat && hasEditor;
-    if (!want.tasks && !want.chat) want.calendar = true;
-    return want;
-  });
-  const showChat = $derived(show.chat);
-  function togglePanel(p: Panel) {
+    // The assistant exists on the desktop only.
+    const tab = hasEditor ? panel.tab : "tasks";
+    if (hasMail && (narrow ? solo === "mail" : mail)) return { tasks: false, calendar: false, chat: false, mail: true };
     if (narrow) {
-      solo = solo === p ? "calendar" : p;
-      return;
+      const only = (solo === "chat" && !hasEditor) || solo === "mail" ? "calendar" : solo;
+      return { tasks: only === "tasks", calendar: only === "calendar", chat: only === "chat", mail: false };
     }
-    const next = { ...panels, [p]: !panels[p] };
-    if (!hasEditor) next.chat = false;
-    if (next.tasks || next.calendar || next.chat) panels = next;
+    return { tasks: panel.open && tab === "tasks", calendar: !(panel.open && panel.wide), chat: panel.open && tab === "chat", mail: false };
+  });
+  /** Loaded with its first use, then kept: a chat goes on behind the task list. */
+  let chatUsed = $state(false);
+  $effect(() => {
+    if (show.chat) chatUsed = true;
+  });
+  function openPanel(tab: PanelState["tab"]) {
+    panel = { ...panel, open: true, tab };
+    solo = tab;
+    mail = false;
   }
-  function openPanel(p: Panel) {
-    panels = { ...panels, [p]: true };
-    solo = p;
+  function openMail() {
+    solo = "mail";
+    mail = true;
+    showSide = false;
   }
-  function closePanel(p: Panel) {
-    panels = { ...panels, [p]: false };
-    if (solo === p) solo = "calendar";
+  function closePanel() {
+    panel = { ...panel, open: false };
+    solo = "calendar";
+  }
+  function toggleChat() {
+    if (!hasEditor) return;
+    if (show.chat) closePanel();
+    else openPanel("chat");
+  }
+  function showCalendar() {
+    solo = "calendar";
+    mail = false;
+    panel = { ...panel, wide: false };
   }
 
   // Event search (title, place, notes), from the header.
   type Hit = Awaited<ReturnType<typeof api.searchEvents>>[number];
   let searching = $state<{ query: string; hits: Hit[]; busy: boolean } | null>(null);
+  /** Shown before anything is typed. */
+  let upcoming = $state<Hit[]>([]);
+  async function openSearch() {
+    searching ??= { query: "", hits: [], busy: false };
+    try {
+      const now = new Date();
+      const next = await api.calendar(now, addDays(now, 14));
+      upcoming = next.filter((i) => i.kind === "event" && Date.parse(i.end) > now.getTime()).sort((a, b) => Date.parse(a.start) - Date.parse(b.start)).slice(0, 6) as Hit[];
+    } catch {
+      upcoming = [];
+    }
+  }
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   function onSearchInput() {
     clearTimeout(searchTimer);
@@ -111,10 +165,7 @@
   }
   function jumpTo(hit: Hit) {
     searching = null;
-    if (!show.calendar) {
-      if (narrow) solo = "calendar";
-      else panels = { ...panels, calendar: true };
-    }
+    if (!show.calendar) showCalendar();
     start = view.startFor(new Date(hit.start));
     highlight = hit.uid;
     setTimeout(() => (highlight = null), 4000);
@@ -124,7 +175,8 @@
     return h.all_day ? fmtDayMonth(s) : `${fmtDayMonth(s)} ${fmtTime(s)}`;
   }
   const android = /Android/i.test(navigator.userAgent);
-  let hasEditor = $state(false);
+  /** Mailboxes exist on the desktop and on Android. */
+  const hasMail = $derived(hasEditor || android);
   let editorHint = $state(false);
   let loggingIn = $state<AccountName | null>(null);
   /** Sign-in was asked for, but the app has no OAuth client for the provider yet. */
@@ -149,7 +201,7 @@
   function openConnect() {
     setupStart = "connect";
     onboarding = true;
-    openPanel("calendar");
+    showCalendar();
   }
   const HINT_KEY = "kaboome.editorHintSeen";
 
@@ -168,78 +220,12 @@
    *  recurring task's occurrence that is done drops out until the next one. */
   const openTasks = $derived(tasks.filter((t) => !t.done));
   const categories = $derived([...new Set(tasks.filter((t) => !t.group && t.category).map((t) => t.category))].sort((a, b) => a.localeCompare(b)));
-  /** How the list is split: by day (today, tomorrow, later; the default) or by category. */
-  const LIST_MODE_KEY = "kaboome.taskListMode";
-  let listMode = $state<"days" | "categories">(localStorage.getItem(LIST_MODE_KEY) === "categories" ? "categories" : "days");
-  $effect(() => localStorage.setItem(LIST_MODE_KEY, listMode));
-  type TaskGroup = { key: string; label: string; group: boolean; day: Date | null; tasks: TaskDto[] };
-  /** The task list by category: own categories, then "Other", then one per group. */
-  const byCategory = $derived.by(() => {
-    const m = new Map<string, TaskGroup>();
-    const seen = new Set<string>();
-    for (const task of openTasks) {
-      // A routine once, with its first open occurrence.
-      if (seen.has(task.uid)) continue;
-      seen.add(task.uid);
-      const key = task.group ? `group:${task.account}` : `cat:${task.category}`;
-      const label = task.group ? accountLabel(task.account) : task.category || t("side.uncategorized");
-      if (!m.has(key)) m.set(key, { key, label, group: task.group, day: null, tasks: [] });
-      m.get(key)!.tasks.push(task);
-    }
-    const rank = (g: { key: string; group: boolean }) => (g.group ? 2 : g.key === "cat:" ? 1 : 0);
-    const list = [...m.values()].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label));
-    // Within a category: committed ones by day first, then the rest as before.
-    for (const g of list) g.tasks.sort((a, b) => (a.day ?? "~").localeCompare(b.day ?? "~"));
-    return list;
-  });
-  /** The task list by day: today (and what is left from earlier days or running), tomorrow, later. */
-  const byDay = $derived.by(() => {
-    const today = startOfDay(new Date(clock));
-    const tomorrow = addDays(today, 1);
-    const [todayKey, tomorrowKey] = [dayKey(today), dayKey(tomorrow)];
-    const groups: TaskGroup[] = [
-      { key: "today", label: t("side.today"), group: false, day: today, tasks: [] },
-      { key: "tomorrow", label: t("side.tomorrow"), group: false, day: tomorrow, tasks: [] },
-      { key: "later", label: t("side.later"), group: false, day: null, tasks: [] },
-    ];
-    for (const task of openTasks) {
-      const d = task.day;
-      const i = task.running_since || (d && d <= todayKey) ? 0 : d === tomorrowKey ? 1 : 2;
-      groups[i].tasks.push(task);
-    }
-    // Later: committed ones by day first, then the rest as before.
-    groups[2].tasks.sort((a, b) => (a.day ?? "~").localeCompare(b.day ?? "~"));
-    return groups;
-  });
-  const taskGroups = $derived(listMode === "days" ? byDay : byCategory);
-  /** Dropping a task on "today" or "tomorrow" in the list commits it to that day. */
-  let dropTarget = $state<string | null>(null);
-  function dropOnGroup(e: DragEvent, g: TaskGroup) {
-    dropTarget = null;
-    const uid = e.dataTransfer?.getData("text/x-kaboome-task");
-    const task = uid ? tasks.find((x) => x.work_uid === uid) : undefined;
-    if (!task) return;
-    e.preventDefault();
-    if (g.day) void commit(task, g.day);
-    else if (task.repeat ? task.moved : task.day) void commit(task, null);
-  }
   let states = $state<StateDto[]>([]);
   const activeStates = $derived(states.filter((s) => s.active).map((s) => s.title));
   let alarms = $state<Alarms>({ reminders: [], free_window: null, overrun: null });
-  /** The task whose day menu is open. */
-  let commitMenu = $state<string | null>(null);
   let logging = $state<{ task: TaskDto; from: string; to: string; done: boolean } | null>(null);
   let splitting = $state<{ task: TaskDto; steps: { title: string; min: number }[] } | null>(null);
-  let stateEdit = $state<{ item: StateDto; until: string; from: string; repeat: string; noFocus: boolean; focusMax: string; paused: string[] } | null>(null);
-  /** Repetition choices for the state being edited; a rule they do not cover stays as it is. */
-  const stateRepeats = $derived.by(() => {
-    if (!stateEdit) return [];
-    const from = new Date(fromLocalInput(stateEdit.from) ?? stateEdit.item.start);
-    const opts = suggestions(from).map((o) => ({ rrule: o.rrule, label: o.label }));
-    const cur = stateEdit.item.repeat;
-    if (cur && !opts.some((o) => o.rrule === cur)) opts.push({ rrule: cur, label: t("state.repeatOther") });
-    return opts;
-  });
+  let stateEdit = $state<StateDto | null>(null);
   let groupDialog = $state<{ kind: "invite" | "join"; account: AccountName; code: string; check: string } | null>(null);
   let keyDialog = $state<{ kind: "code" | "rekey"; value: string } | null>(null);
   /** Re-encrypting after a new personal key: the dialog shows it is busy. */
@@ -254,23 +240,27 @@
     asking?.resolve(yes);
     asking = null;
   }
-  let planChat = $state(false);
+  /** Counts the "Plan my day" requests to the assistant. */
+  let planChat = $state(0);
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
-  /** The next days to commit a task to, from the menu. */
-  const nextDays = $derived(Array.from({ length: 8 }, (_, i) => addDays(startOfDay(new Date(clock)), i)));
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
-  const invitations = $derived(reviewItems.filter(i => i.key.startsWith("invite-") && i.item_kind === "event"));
+  const invitations = $derived(mailInvitations(reviewItems));
+  const fromMail = $derived(pending > 0 ? invitations.length : 0);
+  const mailLabel = $derived(fromMail ? `${t("mail.nav")}, ${tn("mail.waiting", fromMail)}` : t("mail.nav"));
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
-  const runningMin = (task: TaskDto) =>
-    task.running_since ? Math.max(0, Math.floor((clock - Date.parse(task.running_since)) / 60_000)) : 0;
 
   let toastId = 0;
-  function toast(text: string, kind: "ok" | "error" | "info" = "info") {
+  const undoLabel = $derived(t("common.undo"));
+  /** `undo`: offered as a button, for changes that can be taken back exactly. */
+  function toast(text: string, kind: "ok" | "error" | "info" = "info", undo?: () => void) {
     const id = ++toastId;
-    toasts = [...toasts, { id, text, kind }];
-    setTimeout(() => (toasts = toasts.filter((t) => t.id !== id)), kind === "error" ? 9000 : 4500);
+    toasts = [...toasts, { id, text, kind, undo }];
+    setTimeout(() => dismiss(id), kind === "error" || undo ? 9000 : 4500);
+  }
+  function dismiss(id: number) {
+    toasts = toasts.filter((t) => t.id !== id);
   }
 
   /** Answers to older requests are dropped (fast clicking on ‹ › overtakes them). */
@@ -414,6 +404,13 @@
     start = view.startFor(new Date());
   }
 
+  /** A day picked in the month or in the week strip. */
+  function goTo(day: Date) {
+    start = view.startFor(day);
+    showSide = false;
+    if (!show.calendar) showCalendar();
+  }
+
   /** Switching keeps today in view if it is visible, otherwise the first visible day. */
   function setView(v: CalendarView) {
     const today = startOfDay(new Date());
@@ -449,8 +446,7 @@
       api
         .getEvent(item.uid, item.recurring ? item.start : null)
         .then((ev) => {
-          if (ev.origin === "local" || ev.editable) editingEvent = ev;
-          else viewingEvent = ev;
+          viewing = { event: ev, at: beside(rect) };
         })
         .catch((e) => toast(String(e), "error"));
       return;
@@ -489,7 +485,7 @@
     const s = shared;
     shared = null;
     if (s.kind === "mail") {
-      void openReview();
+      openMail();
       return;
     }
     if (s.kind === "task") {
@@ -510,18 +506,31 @@
     editingEvent = ev;
   });
 
-  function newEvent(at?: Date, allDay = false, end?: Date) {
-    const s = at ?? new Date(Math.ceil(Date.now() / 1_800_000) * 1_800_000);
-    const ev = emptyEvent(s, allDay);
-    if (end && !allDay) ev.end = end.toISOString();
-    editingEvent = ev;
+  /** Where the pointer went down last: the short form opens next to it. */
+  let pointer: Point = { x: 280, y: 90 };
+  const nextHalfHour = () => new Date(Math.ceil(Date.now() / 1_800_000) * 1_800_000);
+
+  function add(type: QuickType, at: Point = { x: 276, y: 84 }) {
+    creating = false;
+    // On a day being looked at rather than today, at a plain hour.
+    const now = nextHalfHour();
+    const shown = new Date() >= start && new Date() < addDays(lastShown, 1);
+    const from = shown ? now : new Date(start.getFullYear(), start.getMonth(), start.getDate(), 10);
+    quick = { type, start: from, end: null, allDay: type === "state", at };
+  }
+  /** Free time clicked or marked in the calendar. */
+  function newEvent(at: Date, allDay = false, end?: Date) {
+    quick = { type: "event", start: at, end: end ?? null, allDay, at: { x: pointer.x + 24, y: pointer.y - 60 } };
   }
 
   /** Drag and drop in a view. */
-  async function reschedule(item: CalItem, s: Date, e: Date) {
+  async function reschedule(item: CalItem, s: Date, e: Date, undoable = true) {
     try {
       await api.reschedule(item.uid, s, e, item.recurring ? item.start : null);
-      toast(t(item.kind === "block" ? "toast.blockMoved" : "toast.eventMoved"), "ok");
+      // A moved block stays pinned and a moved occurrence leaves its series:
+      // moving those back would not restore what was there.
+      const undo = undoable && item.kind === "event" && !item.recurring ? () => void reschedule(item, new Date(item.start), new Date(item.end), false) : undefined;
+      toast(t(item.kind === "block" ? "toast.blockMoved" : "toast.eventMoved"), "ok", undo);
     } catch (err) {
       toast(String(err), "error");
     } finally {
@@ -535,6 +544,36 @@
     await refresh();
   }
 
+  /** Next to an entry: to its right, or to its left where that is too narrow. */
+  function beside(rect: DOMRect): Point {
+    const x = rect.right + 8;
+    return { x: x + 400 > window.innerWidth ? Math.max(12, rect.left - 408) : x, y: rect.top - 20 };
+  }
+
+  function editEvent(event: EventDto, toDelete = false) {
+    viewing = null;
+    deletingEvent = toDelete;
+    editingEvent = event;
+  }
+
+  /** Also the question about deleting ends, or the next event would open with it. */
+  function closeEditor() {
+    editingEvent = null;
+    deletingEvent = false;
+  }
+
+  /** Delete from the card. For a series the editor asks which events. */
+  async function deleteViewed(ev: EventDto) {
+    if (ev.occurrence && ev.repeat) return editEvent(ev, true);
+    if (!(await ask(t("card.deleteTitle"), t("card.deleteText", { title: ev.title || t("common.untitledPlain") }), t("common.delete"), true))) return;
+    viewing = null;
+    try {
+      await deleteEvent(ev);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
   /** Native events are removed at the provider right away (declined if they are an invitation). */
   async function deleteEvent(ev: EventDto, onlyThis = false) {
     await api.deleteEvent(ev.uid, onlyThis ? (ev.occurrence ?? null) : null);
@@ -543,11 +582,11 @@
   }
 
   async function removeViewed() {
-    const ev = viewingEvent;
+    const ev = viewing?.event;
     if (!ev) return;
     // Closes at once: the next invitation can be declined while this one still
     // waits for a running sync; the badge on Sync counts what is under way.
-    viewingEvent = null;
+    viewing = null;
     try {
       await deleteEvent(ev);
     } catch (e) {
@@ -718,12 +757,13 @@
     await commit(task, day, on ? item.uid : null);
   }
 
-  async function commit(task: TaskDto, day: Date | null, block: string | null = null) {
-    commitMenu = null;
+  async function commit(task: TaskDto, day: Date | null, block: string | null = null, undoable = true) {
+    const before = { day: task.day ? parseDay(task.day) : null, block: task.block };
     try {
       // For a routine: only this occurrence moves.
       await api.commitTask(task.work_uid, day ? dayKey(day) : null, block);
-      toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok");
+      toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok",
+        undoable && canUndoCommit(task) ? () => void commit(task, before.day, before.block, false) : undefined);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -790,49 +830,14 @@
     }
   }
 
-  /** A stored rule as the suggestion it matches (same text as the choice), else as it is. */
-  function suggestedRule(rrule: string | null | undefined, start: Date): string {
-    if (!rrule) return "";
-    const id = matchSuggestion(rrule, start);
-    return suggestions(start).find((o) => o.id === id)?.rrule ?? rrule;
-  }
-
   function editState(item: StateDto | null) {
-    const now = new Date();
-    const it: StateDto = item ?? { uid: "", title: "", notes: "", start: startOfDay(now).toISOString(), end: null, rules: [] };
-    const focusMax = it.rules.find((r) => r.startsWith("focusmax="));
-    const mins = focusMax ? /PT(?:(\d+)H)?(?:(\d+)M)?/.exec(focusMax.slice(9)) : null;
-    stateEdit = {
-      item: { ...it },
-      from: toLocalInput(it.start),
-      until: toLocalInput(it.end),
-      repeat: suggestedRule(it.repeat, new Date(it.start)),
-      noFocus: it.rules.includes("nofocus"),
-      focusMax: mins ? String(Number(mins[1] ?? 0) * 60 + Number(mins[2] ?? 0)) : "",
-      paused: it.rules.filter((r) => r.startsWith("pause=")).map((r) => r.slice(6)),
-    };
+    stateEdit = item ?? { uid: "", title: "", notes: "", start: startOfDay(new Date()).toISOString(), end: null, rules: [] };
   }
 
-  async function saveState() {
-    if (!stateEdit) return;
-    const e = stateEdit;
-    // Rules the form does not show (learned by the assistant) stay as they are.
-    const kept = e.item.rules.filter((r) => !r.startsWith("pause=") && r !== "nofocus" && !r.startsWith("focusmax="));
-    const rules = [
-      ...kept,
-      ...e.paused.map((uid) => `pause=${uid}`),
-      ...(e.noFocus ? ["nofocus"] : []),
-      ...(Number(e.focusMax) > 0 ? [`focusmax=PT${Math.round(Number(e.focusMax))}M`] : []),
-    ];
-    try {
-      await api.saveState({ ...e.item, start: fromLocalInput(e.from) ?? e.item.start, end: fromLocalInput(e.until), repeat: e.repeat || null, rules });
-      stateEdit = null;
-      toast(t("toast.stateSaved"), "ok");
-    } catch (err) {
-      toast(String(err), "error");
-    } finally {
-      await refresh();
-    }
+  async function saveState(item: StateDto) {
+    await api.saveState(item);
+    toast(t("toast.stateSaved"), "ok");
+    await refresh();
   }
 
   async function deleteState(item: StateDto) {
@@ -870,6 +875,7 @@
   }
 
   async function invite(account: AccountName) {
+    settings = null;
     try {
       const inv = await api.groupInvite(account);
       groupDialog = { kind: "invite", account, code: inv.code, check: inv.check };
@@ -1019,9 +1025,23 @@
     editingEvent = ev;
   }
 
-  function planDay() {
-    planChat = true;
+  /** The planning routine of the assistant. */
+  function planWithAssistant() {
+    planning = false;
+    planChat++;
     openPanel("chat");
+  }
+
+  async function applyPlan(list: { task: TaskDto; day: Date | null }[]) {
+    try {
+      for (const { task, day } of list) await api.commitTask(task.work_uid, day ? dayKey(day) : null, null);
+      const day = list.find((c) => c.day)?.day;
+      toast(day ? tn("toast.planned", list.length, { day: fmtDay(day) }) : t("toast.taskSaved"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
   }
 
   async function openReview() {
@@ -1052,6 +1072,7 @@
   async function login(account: AccountName) {
     const provider = status?.accounts.find((a) => a.account === account)?.provider;
     if (provider && status && !status.clients[provider]) {
+      settings = null;
       clientSetup = { account, provider };
       return;
     }
@@ -1156,19 +1177,41 @@
 
   const accountName = (a: AccountName) => accountLabel(a);
 
-  let newAccount = $state<{ name: string; provider: Provider } | null>(null);
-
-  async function addAccount() {
-    if (!newAccount || !newAccount.name.trim()) return;
+  /** Adds a calendar and goes right on to its sign-in. */
+  async function addAccount(name: string, provider: Provider) {
     try {
-      const id = await api.addAccount(newAccount.name.trim(), newAccount.provider);
-      newAccount = null;
+      const id = await api.addAccount(name, provider);
+      adding = false;
       await refresh();
       toast(t("toast.accountAdded", { account: accountName(id) }), "ok");
+      if (status?.backend !== "Mock") void login(id);
     } catch (e) {
       toast(String(e), "error");
     }
   }
+  /** Calendars a group can live in: a further Google calendar that is signed in. */
+  const joinable = $derived((status?.accounts ?? []).filter((a) => !a.private && !a.group && a.provider === "google" && (a.email || status?.backend === "Mock")));
+  /** `undefined` until it is known: then the choice is not shown yet. */
+  let hours = $state<Hours | null | undefined>(undefined);
+  async function setHours(next: Hours | null) {
+    const before = hours;
+    hours = next;
+    try {
+      await api.setFocusHours(next);
+      await refresh();
+    } catch (e) {
+      hours = before;
+      toast(String(e), "error");
+    }
+  }
+  function openSettings(tab: SettingsTab = "general") {
+    if (status?.open) api.focusHours().then((h) => (hours = h)).catch((e) => toast(String(e), "error"));
+    accountMenu = false;
+    showSide = false;
+    settings = tab;
+  }
+  /** Without a name to go by: the first letter of the personal account. */
+  const initial = $derived((status?.accounts.find((a) => a.private)?.email ?? "").slice(0, 1).toUpperCase());
 
   async function removeAccount(account: AccountName) {
     if (!(await ask(t("side.removeTitle"), t("side.removeConfirm", { account: accountName(account) }), t("side.removeOk"), true))) return;
@@ -1184,36 +1227,40 @@
     }
   }
 
-  function prioLabel(p: number): string {
-    if (p === 0) return "";
-    return p <= 2 ? "P1" : p <= 4 ? "P2" : p <= 6 ? "P3" : "P4";
-  }
-
   function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape" && asking) return answer(false);
+    // It has the keyboard to itself (Dialog.svelte).
+    if (asking) return;
     if (e.key === "Escape" && searching) {
       searching = null;
       return;
     }
     if (e.key === "Escape") {
-      selected = null;
-      showSide = false;
+      // Dialogs built on Dialog.svelte close themselves.
+      if (!dialogOpen) {
+        selected = null;
+        showSide = false;
+      }
       deviceCode = null;
-      viewingEvent = null;
+      creating = false;
+      accountMenu = false;
     }
-    if (asking || editing || editingEvent || viewingEvent || showReview || deviceCode || (e.target as HTMLElement).closest("input, textarea, select")) return;
+    if (onboarding || touring || dialogOpen || showReview || deviceCode || (e.target as HTMLElement).closest("input, textarea, select")) return;
     if (e.key === "t") goToday();
     if (e.key === "ArrowLeft" || e.key === "j") move(-1);
     if (e.key === "ArrowRight" || e.key === "k") move(1);
-    if (e.key === "c") editing = emptyTask();
-    if (e.key === "e") newEvent();
+    if (e.key === "c" || e.key === "e") {
+      // The editor takes the focus at once: the key must not land in its title.
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      add(e.key === "c" ? "task" : "event");
+    }
     if (e.key === "a") {
       e.preventDefault();
-      togglePanel("chat");
+      toggleChat();
     }
     if (e.key === "/" || (e.key === "f" && (e.metaKey || e.ctrlKey))) {
       e.preventDefault();
-      searching ??= { query: "", hits: [], busy: false };
+      void openSearch();
     }
   }
 
@@ -1225,9 +1272,12 @@
 
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
+  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
-    [!!asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
-      .length,
+    [
+      !!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
+    ].filter(Boolean).length,
   );
   let historyDepth = 0;
   let ignorePops = 0;
@@ -1245,15 +1295,28 @@
 
   function closeTopLayer() {
     if (asking) answer(false);
+    else if (updates.asking) void cancelPermission();
     else if (searching) searching = null;
-    else if (editingEvent) editingEvent = null;
+    else if (editingEvent) closeEditor();
     else if (editing) editing = null;
-    else if (viewingEvent) viewingEvent = null;
+    else if (stateEdit) stateEdit = null;
+    else if (logging) logging = null;
+    else if (splitting) splitting = null;
+    else if (quick) quick = null;
+    else if (creating) creating = false;
+    else if (accountMenu) accountMenu = false;
+    else if (touring) touring = false;
+    else if (viewing) viewing = null;
     else if (deviceCode) deviceCode = null;
     else if (clientSetup) clientSetup = null;
     else if (editorHint) editorHint = false;
     else if (showReview) showReview = false;
     else if (selected) selected = null;
+    else if (planning) planning = false;
+    else if (joining) joining = false;
+    else if (adding) adding = false;
+    else if (settings) settings = null;
+    else if (weekReview) weekReview = false;
     else if (showSide) showSide = false;
   }
 
@@ -1270,6 +1333,12 @@
     const mq = window.matchMedia("(max-width: 760px)");
     const onNarrow = () => (narrow = mq.matches);
     mq.addEventListener("change", onNarrow);
+    const mqTight = window.matchMedia("(max-width: 1000px)");
+    const onTight = () => {
+      tight = mqTight.matches;
+      if (!tight) showSide = false;
+    };
+    mqTight.addEventListener("change", onTight);
     api.hasEditor().then((h) => (hasEditor = h));
     void loadContext();
     api.deviceAlerts().then((r) => (deviceRings = r)).catch(() => {});
@@ -1294,7 +1363,10 @@
     const unlistenSynced = listen<{ result: SyncResult | null; error: string | null }>("synced", (e) => onAutoSynced(e.payload));
     const unlistenRunning = listen<boolean>("sync-running", (e) => (bgSyncing = e.payload));
     // Back in front (a phone waking up): sync right away if one is due.
+    const unwatchUpdates = watchUpdates();
+    void resumeUpdate();
     const focus = () => {
+      void resumeUpdate();
       void api.syncIfDue();
       void refresh();
     };
@@ -1308,9 +1380,11 @@
       clearInterval(tick);
       window.removeEventListener("focus", focus);
       document.removeEventListener("visibilitychange", visible);
+      unwatchUpdates();
       unlistenSynced.then((f) => f());
       unlistenRunning.then((f) => f());
       mq.removeEventListener("change", onNarrow);
+      mqTight.removeEventListener("change", onTight);
       unlisten.then((f) => f());
       unlistenShare.then((f) => f());
       unlistenAlarms.then((f) => f());
@@ -1320,51 +1394,55 @@
   });
 </script>
 
-<svelte:window onkeydown={onKey} onpopstate={onPopState} />
+<svelte:window onkeydown={onKey} onpopstate={onPopState} onpointerupcapture={(e) => (pointer = { x: e.clientX, y: e.clientY })} />
 
 <div class="app">
+  {#if onboarding}
+    <Setup
+      start={setupStart}
+      onDone={async () => {
+        onboarding = false;
+        await refresh();
+        if (status?.ready) void sync(true);
+        if (setupStart !== "connect" && !tourSeen()) touring = true;
+      }}
+    />
+  {:else}
   <header class="top">
-    <button
-      class="icon-btn menu"
-      onclick={() => (showSide = !showSide)}
-      aria-label={t("header.sidebar")}
-      aria-expanded={showSide}
-      aria-controls="sidebar"
-    >☰</button>
     <div class="brand">
       <img class="logo" src={logoUrl} alt="" />
       <span>Kaboome</span>
-    </div>
-    <button class="btn" onclick={goToday} aria-label={t("header.todayLabel")} title={t("header.todayKey")}>{t("header.today")}</button>
-    <button class="icon-btn" onclick={() => move(-1)} aria-label={view.step === 1 ? t("header.prevDay") : t("header.prevDays", { n: view.step })} title={t("header.prevKey")}>‹</button>
-    <button class="icon-btn" onclick={() => move(1)} aria-label={view.step === 1 ? t("header.nextDay") : t("header.nextDays", { n: view.step })} title={t("header.nextKey")}>›</button>
-    <h1 aria-live="polite">{fmtMonthRange(start, lastShown)}</h1>
-    <span class="spacer"></span>
-
-    <button class="icon-btn" class:on={!!searching} onclick={() => (searching = searching ? null : { query: "", hits: [], busy: false })} aria-label={t("search.open")} title={t("search.openKey")}>🔍</button>
-    <div class="panels" role="group" aria-label={t("panels.label")}>
-      <button class="btn" class:on={show.tasks} onclick={() => togglePanel("tasks")} aria-pressed={show.tasks} aria-label={t("panels.tasks")} title={t("panels.tasks")}>
-        <span aria-hidden="true">☑</span><span class="label" aria-hidden="true">{t("panels.tasks")}</span>
-      </button>
-      <button class="btn" class:on={show.calendar} onclick={() => togglePanel("calendar")} aria-pressed={show.calendar} aria-label={t("panels.calendar")} title={t("panels.calendar")}>
-        <span aria-hidden="true">▦</span><span class="label" aria-hidden="true">{t("panels.calendar")}</span>
-      </button>
-      {#if hasEditor}
-        <button class="btn" class:on={show.chat} onclick={() => togglePanel("chat")} aria-pressed={show.chat} aria-label={t("header.assistant")} title={t("header.assistantKey")}>
-          <span aria-hidden="true">✦</span><span class="label" aria-hidden="true">{t("header.assistant")}</span>
-        </button>
+      {#if hasMail && !narrow}
+        <div class="segmented areas" role="group" aria-label={t("nav.label")}>
+          <button class:on={!mail} aria-pressed={!mail} onclick={showCalendar} aria-label={t("main.calendar")} title={t("main.calendar")}><Icon name="calendar" /></button>
+          <button class:on={mail} aria-pressed={mail} onclick={openMail} aria-label={mailLabel} title={mailLabel}><Icon name="mail" />{#if fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</button>
+        </div>
       {/if}
     </div>
-    {#if hasEditor}
-      <button class="btn wide" onclick={planDay} disabled={!status?.open} title={t("side.planDay")}>
-        <span class="label">{t("side.planDay")}</span>
-      </button>
-    {:else if android && status?.open}
-      <button class="btn" class:attention={invitations.length > 0} onclick={openReview} aria-label={t("invite.title")}>
-        ✉{#if invitations.length > 0}<span class="badge">{invitations.length}</span>{/if}
-      </button>
+    {#if !narrow && !mail}
+      <button class="btn" onclick={goToday} aria-label={t("header.todayLabel")} title={t("header.todayKey")}>{t("header.today")}</button>
+      <button class="icon-btn" onclick={() => move(-1)} aria-label={view.step === 1 ? t("header.prevDay") : t("header.prevDays", { n: view.step })} title={t("header.prevKey")}><Icon name="left" /></button>
+      <button class="icon-btn next" onclick={() => move(1)} aria-label={view.step === 1 ? t("header.nextDay") : t("header.nextDays", { n: view.step })} title={t("header.nextKey")}><Icon name="right" /></button>
     {/if}
+    {#if narrow && solo !== "calendar"}
+      <h1>{t(solo === "tasks" ? "panels.tasks" : solo === "mail" ? "mail.nav" : "header.assistant")}</h1>
+    {:else if mail && !narrow}
+      <h1>{t("mail.nav")}</h1>
+    {:else if tight}
+      <h1>
+        <button class="month-btn" onclick={() => (showSide = !showSide)} aria-expanded={showSide} aria-controls="sidebar" aria-label={t("month.open", { month: fmtMonthRange(start, lastShown) })}>
+          <span>{fmtMonthRange(start, lastShown)}</span><Icon name="down" size={18} stroke={2.2} />
+        </button>
+      </h1>
+    {:else}
+      <h1 aria-live="polite">{fmtMonthRange(start, lastShown)}</h1>
+      <span class="weeks">{weeks}</span>
+    {/if}
+    <span class="spacer"></span>
+
+    <button class="icon-btn" class:on={!!searching} onclick={() => (searching ? (searching = null) : void openSearch())} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
     {#if hasEditor}
+      <!-- Review is for changes in the data folder (agents, VS Code): desktop only. -->
       <button
         class="btn review"
         class:attention={pending > 0}
@@ -1375,37 +1453,37 @@
         {#if pending > 0}<span class="badge" aria-hidden="true">{pending}</span>{/if}
       </button>
     {/if}
-    <button
-      class="btn sync"
-      onclick={() => sync(false)}
-      disabled={syncing || !status?.open}
-      aria-busy={syncing || bgSyncing}
-      aria-label={syncing ? t("header.syncing") : t("header.syncLabel")}
-    >
-      <span class:spin={syncing || bgSyncing} aria-hidden="true">⟳</span>
-      <span class="label" aria-hidden="true">{syncing ? t("header.syncing") : t("header.sync")}</span>
-      {#if changes.changed + changes.waiting > 0}
-        <span class="badge" title={tn("header.unsynced", changes.changed + changes.waiting)} aria-hidden="true">{changes.changed + changes.waiting}</span>
-      {/if}
-    </button>
+    {#if !narrow && !mail}
+      {@render viewSwitch()}
+      <button class="icon-btn" class:on={panel.open} onclick={() => (panel = { ...panel, open: !panel.open })} aria-pressed={panel.open} aria-label={t("panels.toggle")} title={t("panels.toggle")}><Icon name="panel" size={21} /></button>
+    {/if}
+    <button class="icon-btn account" onclick={() => (accountMenu = !accountMenu)} aria-haspopup="menu" aria-expanded={accountMenu} aria-label={t("account.menu")} title={t("account.menu")}><span>{#if initial}{initial}{:else}<Icon name="settings" />{/if}</span></button>
   </header>
+
+  {#snippet viewSwitch()}
+    <div class="segmented" role="radiogroup" aria-label={t("view.label")}>
+      {#each VIEWS as v (v.id)}
+        <button role="radio" aria-checked={view.id === v.id} class:on={view.id === v.id} onclick={() => setView(v)}>{t(v.label)}</button>
+      {/each}
+    </div>
+  {/snippet}
 
   {#if alarms.free_window || alarms.reminders.length || alarms.overrun}
     <div class="alarms" role="alert">
       {#if ringing}
         <div class="alarm ringing">
-          <strong>📞 {t("alarm.ringing")}</strong>
+          <strong>{t("alarm.ringing")}</strong>
           <button class="btn small" onclick={stopRing}>{t("alarm.silence")}</button>
         </div>
       {/if}
       {#if alarms.free_window}
         {@const today = tasksOn(new Date(clock))}
         <div class="alarm free">
-          <strong>⏰ {t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
+          <strong><Icon name="clock" />{t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
           <span>{t("alarm.freeBody")}</span>
           <span class="picks">
             {#each today.slice(0, 4) as task (task.work_uid)}
-              <button class="btn small primary" onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>▶ {task.title}</button>
+              <button class="btn small primary" onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>{task.title}</button>
             {:else}
               <span class="muted">{t("alarm.nothingToday")}</span>
             {/each}
@@ -1416,20 +1494,20 @@
       {#if alarms.overrun}
         {@const o = alarms.overrun}
         <div class="alarm">
-          <strong>⏱ {o.task}</strong>
+          <strong><Icon name="clock" />{o.task}</strong>
           <span>{t("alarm.overrunBody", { mins: o.estimate_min })}</span>
           <span class="picks">
             <!-- svelte-ignore a11y_autofocus -->
             <button class="btn small primary" autofocus onclick={() => overrunMore(5)}>{t("alarm.more5")}</button>
             <button class="btn small" onclick={() => overrunMore(15)}>{t("alarm.more15")}</button>
-            <button class="btn small" onclick={(e) => finishTask({ uid: o.task_uid, title: o.task }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>✓ {t("alarm.overrunDone")}</button>
+            <button class="btn small" onclick={(e) => finishTask({ uid: o.task_uid, title: o.task }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>{t("alarm.overrunDone")}</button>
             <button class="btn small" onclick={() => overrunMore(null)}>{t("alarm.mute")}</button>
           </span>
         </div>
       {/if}
       {#each alarms.reminders as a (a.task_uid + a.key + a.at)}
         <div class="alarm">
-          <strong>🔔 {a.task}</strong>
+          <strong><Icon name="bell" />{a.task}</strong>
           <span>{a.text}</span>
           <button class="btn small primary" onclick={() => ack(a)} aria-label={t("alarm.ackLabel", { text: a.text })}>{t("alarm.ack")}</button>
         </div>
@@ -1442,412 +1520,58 @@
     </div>
   {/if}
 
+  <UpdateBanner />
+
   <div class="main">
     {#if showSide}
       <div class="side-backdrop" role="presentation" onclick={() => (showSide = false)}></div>
     {/if}
-    <aside class="side" class:open={showSide} id="sidebar" aria-label={t("side.label")}>
-      <div class="creates">
-        <button class="create" onclick={() => (editing = emptyTask())} title={t("side.newTaskKey")} disabled={!status?.open}>
-          <span class="plus" aria-hidden="true">＋</span> {t("side.newTask")}
-        </button>
-        <button class="create small" onclick={() => newEvent()} title={t("side.newEventKey")} disabled={!status?.open}>
-          <span class="plus" aria-hidden="true">＋</span> {t("side.newEvent")}
-        </button>
-      </div>
-
-      <section aria-labelledby="view-title">
-        <h3 id="view-title">{t("side.view")} <span class="count">{weeks}</span></h3>
-        <div class="views" role="radiogroup" aria-labelledby="view-title">
-          {#each VIEWS as v (v.id)}
-            <button role="radio" aria-checked={view.id === v.id} class:on={view.id === v.id} onclick={() => setView(v)}>{t(v.label)}</button>
-          {/each}
-        </div>
-      </section>
-
-      <section aria-labelledby="lang-title">
-        <h3 id="lang-title">{t("side.language")}</h3>
-        <div class="views" role="radiogroup" aria-labelledby="lang-title">
-          {#each LOCALES as l (l.id)}
-            <button role="radio" aria-checked={i18n.locale === l.id} class:on={i18n.locale === l.id} onclick={() => i18n.set(l.id)} lang={l.id}>{l.label}</button>
-          {/each}
-        </div>
-      </section>
+    <aside class="side" hidden={show.mail} class:open={showSide} id="sidebar" aria-label={t("side.label")}>
+      {#if !narrow}
+        <button class="btn tonal create" onclick={() => (creating = true)} aria-haspopup="menu" aria-expanded={creating} title={t("side.newEventKey")} disabled={!status?.open}><Icon name="plus" size={24} />{t("create.open")}</button>
+      {/if}
+      <MiniMonth {start} days={view.days} now={new Date(clock)} big={narrow} onPick={goTo} />
 
       <section aria-labelledby="cal-title">
-        <h3 id="cal-title">{t("side.calendars")}</h3>
-        <ul class="accs">
-          {#each status?.accounts ?? [] as a (a.account)}
-            <li class="acc">
-              <input
-                type="checkbox"
-                id="show-{a.account}"
-                checked={!hidden[a.account]}
-                onchange={() => (hidden[a.account] = !hidden[a.account])}
-              />
-              <label for="show-{a.account}">
-                <i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>
-                <span>
-                  {accountName(a.account)}{#if a.group} <span class="chip">👥 {t("side.group")}</span>{/if}
-                  <small>{t(a.provider === "outlook" ? "side.outlook" : "side.google")} · {a.email ?? t("side.notSignedIn")}{#if a.expired}<span class="expired"> · {t("side.expired")}</span>{/if}</small>
-                </span>
-              </label>
-              {#if a.email}
-                <button
-                  class="calpick"
-                  class:needs={a.needs_calendar}
-                  onclick={() => pickCalendar(a.account)}
-                  aria-expanded={picking?.account === a.account}
-                  aria-controls="calendars-{a.account}"
-                  aria-label={t("side.calendarForChange", { account: accountName(a.account), calendar: calendarLabel(a) })}
-                >{calendarLabel(a)} <span aria-hidden="true">▾</span></button>
-              {/if}
-              <div class="acts">
-                {#if status?.backend === "Mock"}
-                  <!-- The mock needs no login. -->
-                {:else if a.email}
-                  {#if a.expired}
-                    <!-- Same login flow: keeps the calendar and Kaboome's entries in it. -->
-                    <button
-                      class="btn small primary"
-                      onclick={() => login(a.account)}
-                      disabled={loggingIn !== null}
-                      aria-label={t("side.signInAgainLabel", { account: accountName(a.account) })}
-                      aria-busy={loggingIn === a.account}
-                    >{loggingIn === a.account ? t("side.waiting") : t("side.signInAgain")}</button>
-                  {/if}
-                  <button class="link small" onclick={() => logout(a.account)} aria-label={t("side.signOutLabel", { account: accountName(a.account) })}>{t("side.signOut")}</button>
-                {:else}
-                  <button
-                    class="btn small primary"
-                    onclick={() => login(a.account)}
-                    disabled={loggingIn !== null}
-                    aria-label={t("side.signInLabel", { account: accountName(a.account) })}
-                    aria-busy={loggingIn === a.account}
-                  >{loggingIn === a.account ? t("side.waiting") : t("side.signIn")}</button>
-                {/if}
-                {#if !a.private}
-                  <button
-                    class="link small danger"
-                    onclick={() => removeAccount(a.account)}
-                    aria-label={t("side.removeLabel", { account: accountName(a.account) })}
-                    title={t("side.removeLabel", { account: accountName(a.account) })}
-                  >✕</button>
-                {/if}
-              </div>
-              {#if a.email && status?.backend !== "Mock"}
-                <label class="contacts" title={t(a.provider === "outlook" ? "people.contactsHintOutlook" : "people.contactsHintGoogle")}>
-                  <input
-                    type="checkbox"
-                    checked={a.contacts}
-                    disabled={loggingIn !== null}
-                    onchange={(ev) => toggleContacts(a.account, (ev.target as HTMLInputElement).checked)}
-                  />
-                  {t("people.contacts")}
-                </label>
-              {/if}
-              {#if !a.private && a.provider === "google" && (a.email || status?.backend === "Mock")}
-                <!-- Own row under the calendar choice, so it never crowds the name. -->
-                <div class="grp" role="group" aria-label={t("side.groupFor", { account: accountName(a.account) })}>
-                  {#if a.group}
-                    <button class="link small" onclick={() => invite(a.account)}>{t("side.invite")}</button>
-                    <button class="link small" onclick={() => rotateGroup(a.account)}>{t("side.rotateGroup")}</button>
-                  {:else}
-                    <button class="link small" onclick={() => makeGroup(a.account)}>{t("side.makeGroup")}</button>
-                    <button class="link small" onclick={() => (groupDialog = { kind: "join", account: a.account, code: "", check: "" })}>{t("side.join")}</button>
-                  {/if}
-                </div>
-              {/if}
-            </li>
-            {#if picking?.account === a.account}
-              <li class="choices" id="calendars-{a.account}">
-                {#if picking.choices === null}
-                  <span class="muted" role="status">{t("side.loadingCalendars")}</span>
-                {:else if picking.forGroup}
-                  <fieldset>
-                    <legend>{t("side.groupCalendarFor", { account: accountName(a.account) })}</legend>
-                    {#each picking.choices.filter((c) => !c.primary) as c (c.id)}
-                      <label>
-                        <input type="radio" name="gcal-{a.account}" onchange={() => finishGroup(a.account, c)} />
-                        {c.name}
-                      </label>
-                    {:else}
-                      <p class="muted">{t("side.noSharedCalendar")}</p>
-                    {/each}
-                  </fieldset>
-                  <p class="muted">{t("side.groupCalendarHint")}</p>
-                  <button class="link small" onclick={() => (picking = null)}>{t("common.cancel")}</button>
-                {:else}
-                  <fieldset>
-                    <legend>{t("side.calendarFor", { account: accountName(a.account) })}</legend>
-                    {#each picking.choices as c (c.id)}
-                      <label>
-                        <input
-                          type="radio"
-                          name="cal-{a.account}"
-                          checked={!a.needs_calendar && (a.calendar === null ? c.primary : a.calendar === c.name)}
-                          onchange={() => chooseCalendar(a.account, c)}
-                        />
-                        {c.name}{c.primary ? t("side.primarySuffix") : ""}
-                      </label>
-                    {/each}
-                  </fieldset>
-                  <p class="muted">{t("side.switchHint")}</p>
-                {/if}
-              </li>
-            {/if}
-          {/each}
-          {#if status?.open}
-            <!-- States (sick, away, kids at home …) are a calendar of their own. -->
-            <li class="acc">
-              <input type="checkbox" id="show-{STATES}" checked={!hidden[STATES]} onchange={() => (hidden[STATES] = !hidden[STATES])} />
-              <label for="show-{STATES}">
-                <i class="dot" style={accountStyle(STATES)} aria-hidden="true"></i>
-                <span>
-                  {t("side.states")}
-                  <small>{activeStates.length ? t("side.statesNow", { names: activeStates.join(", ") }) : t("side.statesHint")}</small>
-                </span>
-              </label>
-              <div class="acts">
-                <button class="link small" onclick={() => editState(null)} aria-label={t("side.addState")} title={t("side.addState")}>+</button>
-              </div>
-            </li>
-          {/if}
-        </ul>
-        {#if status?.open}
-          {#if newAccount}
-            <form class="addacc" onsubmit={(e) => { e.preventDefault(); addAccount(); }}>
-              <input
-                type="text"
-                bind:value={newAccount.name}
-                placeholder={t("side.newCalendarName")}
-                aria-label={t("side.newCalendarName")}
-                maxlength="80"
-                required
-              />
-              <select bind:value={newAccount.provider} aria-label={t("side.provider")}>
-                <option value="google">{t("side.google")}</option>
-                <option value="outlook">{t("side.outlook")}</option>
-              </select>
-              <button class="btn small primary" type="submit">{t("side.add")}</button>
-              <button class="link small" type="button" onclick={() => (newAccount = null)}>{t("common.cancel")}</button>
-            </form>
-          {:else}
-            <button class="link small" onclick={() => (newAccount = { name: "", provider: "google" })}>+ {t("side.addCalendar")}</button>
-          {/if}
-        {/if}
-        {#if status?.open}
-          <h4 class="cat">{t("ctx.title")}</h4>
-          <p class="muted ctx-hint">{t("ctx.hint")}</p>
-          <ul class="ctxlist">
-            {#each contextCals as c (c.id)}
-              <li>
-                <span class="ctxname" title={c.fetched ? t("ctx.fetched", { when: new Date(c.fetched).toLocaleString() }) : ""}>📎 {c.name}</span>
-                {#if c.error}<span class="warn" title={c.error}>⚠</span>{/if}
-                <button class="link small" onclick={() => removeContext(c)} aria-label={t("ctx.remove", { name: c.name })}>✕</button>
-              </li>
-            {/each}
-          </ul>
-          {#if newContext}
-            <div class="ctxpick">
-              {#if contextAccounts.length > 1}
-                <select value={newContext.account} onchange={(e) => pickContextAccount((e.currentTarget as HTMLSelectElement).value)} aria-label={t("ctx.account")}>
-                  {#each contextAccounts as a (a.account)}<option value={a.account}>{a.name}</option>{/each}
-                </select>
-              {/if}
-              {#if newContext.choices === null}
-                <p class="muted">…</p>
-              {:else if newContext.choices.length === 0}
-                <p class="muted">{t("ctx.none")}</p>
-              {:else}
-                <ul class="ctxlist">
-                  {#each newContext.choices as c (c.id)}
-                    {@const taken = contextCals.some((x) => x.account === newContext?.account && x.calendar === c.id)}
-                    <li>
-                      <span class="ctxname">{c.name}</span>
-                      {#if taken}<span class="muted">✓</span>{:else}
-                        <button class="link small" disabled={addingContext !== null} onclick={() => addContext(c)}>{addingContext === c.id ? "…" : "+ " + t("side.add")}</button>
-                      {/if}
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
-              <button class="link small" type="button" onclick={() => (newContext = null)}>{t("common.close")}</button>
-            </div>
-          {:else if contextAccounts.length}
-            <button class="link small" onclick={() => pickContextAccount(contextAccounts[0].account)}>+ {t("ctx.add")}</button>
-          {/if}
-        {/if}
-        <div class="legend" aria-label={t("side.legend")}>
-          <span><i class="sw block-focus" aria-hidden="true"></i>{t("side.legendFocus")}</span>
-          <span><i class="sw block-worked" aria-hidden="true"></i>✅ {t("side.taskWorked")}</span>
-          <span><i class="sw block-missed" aria-hidden="true"></i>{t("side.taskMissed")}</span>
+        <div class="calhead">
+          <h3 id="cal-title">{t("side.calendars")}</h3>
+          <button class="icon-btn" onclick={() => { showSide = false; adding = true; }} disabled={!status?.open} aria-label={t("side.addCalendar")} title={t("side.addCalendar")}><Icon name="plus" size={18} /></button>
         </div>
+        <ul class="cals">
+          {#each [...(status?.accounts ?? []).map((a) => ({ id: a.account, note: a.expired ? t("side.expired") : status?.backend === "Mock" ? "" : !a.email ? t("side.notSignedIn") : a.needs_calendar ? t("side.chooseCalendar") : "" })), ...(status?.open ? [{ id: STATES, note: "" }] : [])] as c (c.id)}
+            <li>
+              <label style={accountStyle(c.id)}>
+                <input type="checkbox" checked={!hidden[c.id]} onchange={() => (hidden[c.id] = !hidden[c.id])} />
+                <span>{accountName(c.id)}{#if c.id === STATES && activeStates.length}<small>{t("side.statesNow", { names: activeStates.join(", ") })}</small>{/if}</span>
+              </label>
+              {#if c.note}<button class="note" onclick={() => openSettings("calendars")}>{c.note}</button>{/if}
+            </li>
+          {/each}
+        </ul>
       </section>
-
-      <footer class="muted">
-        {#if status?.open}
-          <label class="devring" title={t("device.ringHint")}>
-            <input type="checkbox" checked={deviceRings} onchange={(e) => setDeviceRings((e.currentTarget as HTMLInputElement).checked)} />
-            {deviceRings ? "🔔" : "🔕"} {t("device.ring")}
-          </label>
-          <br />
-          <button class="link" onclick={showDeviceCode}>{t("side.addDevice")}</button>
-          <br />
-          <button class="link" onclick={rotateOwnKey} disabled={rotating}>{t("side.rotateOwn")}</button>
-          <br />
-          <button class="link" onclick={() => (keyDialog = { kind: "rekey", value: "" })}>{t("side.rekey")}</button>
-          <br />
-          {#if hasEditor}
-            <button class="link" onclick={() => openEditor()} title={t("header.vscodeTitle")}>{t("header.vscode")} …</button>
-            <br />
+      {#if status}
+        <div class="sideend">
+        <button class="sync" onclick={() => sync(false)} disabled={syncing || !status.open} aria-busy={syncing || bgSyncing} aria-label={syncing ? t("header.syncing") : t("header.syncLabel")} title={status.backend === "-" ? t("side.notConnected") : status.backend}>
+          <span class:spin={syncing || bgSyncing}><Icon name="sync" size={17} /></span>
+          {syncing ? t("header.syncing") : lastSync ? t("side.lastSyncAt", { time: fmtTime(lastSync) }) : t("side.neverSynced")}
+          {#if changes.changed + changes.waiting > 0}
+            <span class="badge" title={tn("header.unsynced", changes.changed + changes.waiting)} aria-hidden="true">{changes.changed + changes.waiting}</span>
           {/if}
-        {/if}
-        {#if status}
-          {status.backend === "-" ? t("side.notConnected") : status.backend} · {lastSync ? t("side.lastSync", { time: fmtTime(lastSync) }) : t("side.neverSynced")}
-          {#if hasEditor}<br /><span class="path" title={status.dir}>{status.dir}</span>{/if}
-        {/if}
-      </footer>
+        </button>
+        </div>
+      {/if}
     </aside>
 
-    {#if show.tasks && status?.open}
-      <section class="panel tasklist" class:fill={!show.calendar && !show.chat} aria-labelledby="tasks-title">
-        <div class="panel-head">
-          <h3 id="tasks-title">{t("side.tasks")} <span class="count">{openTasks.length}</span></h3>
-          <button class="btn small" onclick={() => (editing = emptyTask())} disabled={!status?.open} title={t("side.newTaskKey")}>＋ {t("side.newTask")}</button>
-        </div>
-        {#if openTasks.length === 0}
-          <p class="muted">{t("side.noTasks")} <kbd>c</kbd>.</p>
-        {/if}
-        <div class="listmode" role="group" aria-label={t("side.listMode")}>
-          <button class="btn small" class:primary={listMode === "days"} aria-pressed={listMode === "days"} onclick={() => (listMode = "days")}>{t("side.byDay")}</button>
-          <button class="btn small" class:primary={listMode === "categories"} aria-pressed={listMode === "categories"} onclick={() => (listMode = "categories")}>{t("side.byCategory")}</button>
-        </div>
-        <p class="muted hint-line">{t("side.dragHint")}</p>
-        <div class="cats" class:days={listMode === "days"}>
-        {#each taskGroups as g, gi (g.key)}
-          {#if listMode === "days" && gi > 0}<hr class="dayrule" />{/if}
-          <div
-            class="catgroup"
-            class:drop={dropTarget === g.key}
-            role="list"
-            aria-label={g.label}
-            ondragover={(e) => {
-              if (listMode !== "days" || !e.dataTransfer?.types.includes("text/x-kaboome-task")) return;
-              e.preventDefault();
-              dropTarget = g.key;
-            }}
-            ondragleave={() => (dropTarget = null)}
-            ondrop={(e) => listMode === "days" && dropOnGroup(e, g)}
-          >
-          <h4 class="cat">{#if g.group}<span aria-hidden="true">👥 </span>{/if}{g.label} <span class="count">{g.tasks.length}</span></h4>
-          {#if listMode === "days" && g.tasks.length === 0}<p class="muted empty-day">{t("side.nothingYet")}</p>{/if}
-          <ul class="tasks">
-            {#each g.tasks as task (task.work_uid)}
-              <li
-                class:late={task.notice === "overdue" || task.notice === "dayAfterDue"}
-                class:running={!!task.running_since}
-                class:other={task.taken_by_other}
-                draggable="true"
-                ondragstart={(e) => {
-                  e.dataTransfer?.setData("text/x-kaboome-task", task.work_uid);
-                  if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={task.done}
-                  onchange={(e) => toggleDone(task, (e.currentTarget as HTMLElement).getBoundingClientRect())}
-                  aria-label={t("side.taskDone", { title: task.title })}
-                />
-                <button class="task" onclick={() => (editing = task)} aria-label={t("side.editTask", { title: task.title })}>
-                  <span class="tt">
-                    {#if prioLabel(task.priority)}<span class="prio p{prioLabel(task.priority)}">{prioLabel(task.priority)}</span>{/if}
-                    {task.title}
-                  </span>
-                  <span class="meta">
-                    <i class="dot {task.account}"></i>
-                    {#if task.repeat}↻ {/if}{fmtMinutes(task.duration_min)}
-                    {#if task.due && !task.repeat}· {t("side.due", { date: fmtDayMonth(new Date(task.due)) })}{/if}
-                    {#if task.running_since}· <b class="run">{t("work.running", { time: fmtMinutes(runningMin(task)) })}</b>{/if}
-                    {#if task.worked_min > 0 && !task.running_since}· {t("work.worked", { time: fmtMinutes(task.worked_min) })}{/if}
-                    {#if task.taken_by_other}· {t("side.takenByOther")}{/if}
-                    {#if task.notice === "noDay"}· <b class="warn">{t("side.noticeNoDay")}</b>{/if}
-                    {#if task.notice === "dayAfterDue"}· <b>{t("side.noticeDayAfterDue")}</b>{/if}
-                    {#if task.notice === "overdue"}· <b>{t("side.noticeOverdue")}</b>{/if}
-                  </span>
-                </button>
-                <button
-                  class="daychip"
-                  class:set={task.repeat ? !!task.moved : !!task.day}
-                  onclick={() => (commitMenu = commitMenu === task.work_uid ? null : task.work_uid)}
-                  aria-expanded={commitMenu === task.work_uid}
-                  aria-label={t("side.commit", { title: task.title })}
-                  title={t("side.commit", { title: task.title })}
-                >📌 {task.day && (listMode === "categories" || task.moved || !["today", "tomorrow"].includes(g.key)) ? fmtDay(parseDay(task.day)) : ""}</button>
-                {#if task.running_since}
-                  <button class="play pause" onclick={() => pauseTask(task.title)} title={t("work.pauseLabel", { title: task.title })} aria-label={t("work.pauseLabel", { title: task.title })}>⏸</button>
-                {:else}
-                  <button
-                    class="play"
-                    onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}
-                    title={t("work.start")}
-                    aria-label={t("work.startLabel", { title: task.title })}
-                  >▶</button>
-                {/if}
-                {#if commitMenu === task.work_uid}
-                  <div class="daymenu" role="group" aria-label={t("side.commit", { title: task.title })}>
-                    {#each nextDays as d (d.getTime())}
-                      <button class="btn small" class:primary={task.day === dayKey(d)} onclick={() => commit(task, d)}>{fmtDay(d)}</button>
-                    {/each}
-                    {#if task.repeat ? task.moved : task.day}<button class="link small" onclick={() => commit(task, null)}>{t(task.repeat ? "side.unmove" : "side.uncommit")}</button>{/if}
-                  </div>
-                {/if}
-                {#if task.notice === "overdue"}
-                  <div class="followup">
-                    <button class="btn small" onclick={() => startLog(task)}>{t("side.log")}</button>
-                    <button class="btn small" onclick={() => startSplit(task)}>{t("side.split")}</button>
-                  </div>
-                {/if}
-                {#if task.checklist.lines.length || task.checklist.error}
-                  <div class="lines">
-                    <Checklist
-                      checklist={task.checklist}
-                      compact
-                      onStep={async (key, delta) => {
-                        await api.checkLine(task.work_uid, key, delta);
-                        await refresh();
-                      }}
-                      onLeft={async (key, minutes) => {
-                        await api.setLineRemaining(task.work_uid, key, minutes);
-                        await refresh();
-                      }}
-                      onError={(m) => toast(m, "error")}
-                    />
-                  </div>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-          </div>
-        {/each}
-        </div>
-      </section>
-
+    {#if show.mail}
+      <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview} />
     {/if}
-
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
-      {#if onboarding}
-        <Setup
-          start={setupStart}
-          onDone={async () => {
-            onboarding = false;
-            await refresh();
-            if (status?.ready) void sync(true);
-          }}
-        />
-      {:else if status && !status.open}
+      {#if narrow && status?.open}
+        <WeekStrip {start} now={new Date(clock)} items={visible} onPick={(d) => (start = d)} />
+      {/if}
+      <div class="card">
+      {#if status && !status.open}
         <div class="setup">
           <h2>{t("main.cannotOpen")}</h2>
           <p>{status.error}</p>
@@ -1860,6 +1584,9 @@
             <button class="btn small primary" onclick={openConnect}>{t("banner.connect")}</button>
           </div>
         {/if}
+        {#if narrow}
+          <div class="viewbar">{@render viewSwitch()}<button class="btn text" onclick={goToday} aria-label={t("header.todayLabel")}>{t("header.today")}</button></div>
+        {/if}
         <div class="calview">
         <view.component
           {start}
@@ -1868,6 +1595,7 @@
           {tasks}
           {lateDays}
           {highlight}
+          {draft}
           onSelect={selectItem}
           onCreate={newEvent}
           onStart={(d) => (start = d)}
@@ -1878,23 +1606,85 @@
         />
         </div>
       {/if}
+      </div>
     </main>
     {/if}
-    {#if show.chat}
-      <ChatPanel
-        plan={planChat}
-        onProposals={async () => {
-          await refresh();
-          reviewItems = await api.review();
-        }}
-        fill={!show.calendar}
-        onClose={() => {
-          closePanel("chat");
-          planChat = false;
-        }}
-      />
+    {#if status?.open}
+      <section class="panel" class:wide={!show.calendar} hidden={!show.tasks && !show.chat} aria-label={t(show.chat ? "header.assistant" : "panels.tasks")}>
+        {#if !narrow}
+          <div class="panel-head">
+            {#if hasEditor}
+              <div class="segmented" role="group" aria-label={t("panels.toggle")}>
+                <button class:on={show.tasks} aria-pressed={show.tasks} onclick={() => openPanel("tasks")}>{t("panels.tasks")}</button>
+                <button class:on={show.chat} aria-pressed={show.chat} onclick={() => openPanel("chat")} title={t("header.assistantKey")}>{t("header.assistant")}</button>
+              </div>
+            {:else}
+              <h2>{t("panels.tasks")}</h2>
+            {/if}
+            <button class="icon-btn" class:on={panel.wide} aria-pressed={panel.wide} onclick={() => (panel = { ...panel, wide: !panel.wide })} aria-label={t(panel.wide ? "panels.shrink" : "panels.expand")} title={t(panel.wide ? "panels.shrink" : "panels.expand")}><Icon name="expand" size={18} /></button>
+          </div>
+        {/if}
+        {#if show.tasks}
+          <div class="tasks">
+            {#if narrow}
+              <button class="plancard" onclick={() => (planning = true)}><span><strong>{t("plan.title")}</strong>{t("plan.card")}</span><Icon name="forward" size={22} /></button>
+            {/if}
+            <TaskList
+              tasks={openTasks}
+              {clock}
+              onEdit={(task) => (editing = task)}
+              onNew={() => add("task", { x: window.innerWidth - 760, y: 200 })}
+              onStart={(task, at) => startTask({ uid: task.work_uid, title: task.title }, at)}
+              onPause={(task) => pauseTask(task.title)}
+              onDone={toggleDone}
+              onCommit={commit}
+              onLog={startLog}
+              onSplit={startSplit}
+              onStep={async (task, key, delta) => {
+                await api.checkLine(task.work_uid, key, delta);
+                await refresh();
+              }}
+              onLeft={async (task, key, minutes) => {
+                await api.setLineRemaining(task.work_uid, key, minutes);
+                await refresh();
+              }}
+              onError={(m) => toast(m, "error")}
+            />
+            {#if narrow}<button class="btn text" onclick={() => (weekReview = true)}>{t("week.title")}</button>{/if}
+          </div>
+          {#if !narrow}
+            <div class="panel-foot"><button class="btn primary" onclick={() => (planning = true)}>{t("plan.title")}</button><button class="btn text" onclick={() => (weekReview = true)}>{t("week.open")}</button></div>
+          {/if}
+        {/if}
+        {#if hasEditor && chatUsed}
+          <ChatPanel
+            plan={planChat}
+            shown={show.chat}
+            onProposals={async () => {
+              await refresh();
+              reviewItems = await api.review();
+            }}
+            fill={!show.calendar}
+          />
+        {/if}
+      </section>
     {/if}
   </div>
+
+  {#if narrow && status?.open}
+    <nav class="tabs" aria-label={t("nav.label")}>
+      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"]] : []), ...(hasMail ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
+        <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} aria-label={id === "mail" ? mailLabel : undefined} onclick={() => (solo = id as typeof solo)}>
+          <span><Icon name={icon as "task"} size={22} />{#if id === "mail" && fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</span>{t(label as "panels.tasks")}
+        </button>
+      {/each}
+    </nav>
+    {#if solo === "calendar" || solo === "tasks"}
+      <button class="fab" onclick={() => (solo === "tasks" ? add("task") : (creating = true))} aria-label={t(solo === "tasks" ? "tasks.add" : "create.open")}><Icon name="plus" size={26} stroke={2.2} /></button>
+    {/if}
+  {/if}
+
+  {/if}
 
   {#if selected && selected.item.kind === "block" && !selected.item.task_uid}
     {@const item = selected.item}
@@ -1968,19 +1758,102 @@
     </div>
   {/if}
 
-  {#if viewingEvent}
-    <div class="hint-backdrop" role="presentation" onclick={() => (viewingEvent = null)}></div>
-    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="view-title">
-      <h2 id="view-title">{viewingEvent.title || t("common.untitled")}</h2>
-      <p>{fmtRange(new Date(viewingEvent.start), new Date(viewingEvent.end))}</p>
-      <p class="muted">{t("details.readOnly")}</p>
-      <EventDetails event={viewingEvent} onError={(m) => toast(m, "error")} />
-      <div class="row">
-        <NativeRemove event={viewingEvent} onRemove={removeViewed} />
-        <span class="spacer"></span>
-        <button class="btn primary" onclick={() => (viewingEvent = null)}>{t("common.close")}</button>
-      </div>
+  {#if accountMenu}
+    <div class="pop-backdrop" role="presentation" onclick={() => (accountMenu = false)}></div>
+    <div class="createmenu accountmenu" role="menu" aria-label={t("account.menu")}>
+      <!-- svelte-ignore a11y_autofocus -->
+      <button role="menuitem" autofocus onclick={() => openSettings()}><Icon name="settings" />{t("settings.title")}</button>
+      <button role="menuitem" onclick={() => { theme.set(theme.shown === "dark" ? "light" : "dark"); accountMenu = false; }}><Icon name="moon" />{t(theme.shown === "dark" ? "account.light" : "account.dark")}</button>
+      {#if status?.open}
+        <button role="menuitem" onclick={() => { accountMenu = false; void showDeviceCode(); }}><Icon name="devices" />{t("account.device")}</button>
+      {/if}
+      <button role="menuitem" onclick={() => { accountMenu = false; showCalendar(); touring = true; }}><Icon name="help" />{t("account.tour")}</button>
     </div>
+  {/if}
+
+  {#if settings}
+    <Settings tab={settings} tabs={hasEditor ? ["general", "calendars", "assistant", "devices"] : ["general", "calendars", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
+  {/if}
+
+  {#if adding}
+    <AddCalendar
+      canContext={contextAccounts.length > 0}
+      onAdd={addAccount}
+      onJoin={() => { adding = false; joining = true; }}
+      onContext={() => { adding = false; openSettings("calendars"); void pickContextAccount(contextAccounts[0].account); }}
+      onClose={() => (adding = false)}
+    />
+  {/if}
+
+  {#if joining}
+    <Dialog label={t("join.title")} title={t("join.title")} width={480} onClose={() => (joining = false)}>
+      {#if joinable.length}
+        <p class="lead">{t("join.which")}</p>
+        {#each joinable as a (a.account)}
+          <button class="pickrow" onclick={() => { joining = false; groupDialog = { kind: "join", account: a.account, code: "", check: "" }; }}><i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i><span>{accountName(a.account)}<small>{a.email ?? ""}</small></span><Icon name="right" size={18} /></button>
+        {/each}
+      {:else}
+        <p class="lead">{t("join.none")}</p>
+        <button class="btn tonal left" onclick={() => { joining = false; adding = true; }}>{t("join.add")}</button>
+      {/if}
+    </Dialog>
+  {/if}
+
+  {#if touring && !onboarding}
+    <Tour {narrow} onClose={() => (touring = false)} />
+  {/if}
+
+  {#if creating}
+    <div class="pop-backdrop dim" role="presentation" onclick={() => (creating = false)}></div>
+    <div class="createmenu" role="menu" aria-label={t("create.open")}>
+      {#each [["event", "calendar", "side.newEvent", "create.event"], ["task", "task", "side.newTask", "create.task"], ["state", "home", "strip.state", "create.state"]] as [type, icon, name, hint], i (type)}
+        <!-- svelte-ignore a11y_autofocus -->
+        <button role="menuitem" class={type} autofocus={i === 0} onclick={() => add(type as QuickType)}>
+          <span class="ic"><Icon name={icon as "task"} /></span>
+          <span><strong>{t(name as "strip.state")}</strong><small>{t(hint as "create.state")}</small></span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if viewing}
+    {@const ev = viewing.event}
+    <EventCard
+      event={ev}
+      at={viewing.at}
+      onEdit={() => editEvent(ev)}
+      onDelete={() => deleteViewed(ev)}
+      onRemoveNative={removeViewed}
+      onError={(m) => toast(m, "error")}
+      onClose={() => (viewing = null)}
+    />
+  {/if}
+
+  {#if quick}
+    <QuickAdd
+      {...quick}
+      onSaveEvent={(e) => saveEvent(e, false)}
+      onSaveTask={(x) => saveTask(x, false)}
+      onSaveState={saveState}
+      onMoreEvent={(e) => { quick = null; editEvent(e); }}
+      onMoreTask={(x) => { quick = null; editing = x; }}
+      onMoreState={(x) => { quick = null; stateEdit = x; }}
+      onDraft={(d) => (draft = d)}
+      onClose={() => (quick = null)}
+    />
+  {/if}
+
+  {#if planning}
+    <PlanDay tasks={openTasks} onApply={applyPlan} onAssistant={hasEditor ? planWithAssistant : undefined} onClose={() => (planning = false)} />
+  {/if}
+
+  {#if weekReview}
+    <WeekReview
+      version={items}
+      onFollowUp={(item, at) => { weekReview = false; selectItem(item, at); }}
+      onError={(m) => toast(m, "error")}
+      onClose={() => (weekReview = false)}
+    />
   {/if}
 
   {#if deviceCode}
@@ -2042,74 +1915,39 @@
   {/if}
 
   {#if logging}
-    <div class="hint-backdrop" role="presentation" onclick={() => (logging = null)}></div>
-    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="log-title">
-      <form onsubmit={(e) => { e.preventDefault(); saveLog(); }}>
-      <h2 id="log-title">{t("log.title", { title: logging.task.title })}</h2>
-      <div class="row"><label>{t("log.from")} <input type="datetime-local" bind:value={logging.from} required /></label></div>
-      <div class="row"><label>{t("log.to")} <input type="datetime-local" bind:value={logging.to} required /></label></div>
-      <div class="row"><label><input type="checkbox" bind:checked={logging.done} /> {t("log.done")}</label></div>
-      <div class="row">
-        <span class="spacer"></span>
-        <button class="btn" type="button" onclick={() => (logging = null)}>{t("common.cancel")}</button>
-        <button class="btn primary" type="submit">{t("log.save")}</button>
-      </div>
-      </form>
-    </div>
+    {@const log = logging}
+    <Dialog label={t("log.title", { title: log.task.title })} title={t("log.title", { title: log.task.title })} width={480} onClose={() => (logging = null)} onSubmit={saveLog}>
+      <section class="stack"><h3>{t("log.from")}</h3><MomentField value={log.from} label={t("log.from")} onChange={(v) => (log.from = v)} /></section>
+      <section class="stack"><h3>{t("log.to")}</h3><MomentField value={log.to} label={t("log.to")} onChange={(v) => (log.to = v)} /></section>
+      <label class="checkline"><input type="checkbox" bind:checked={log.done} /> {t("log.done")}</label>
+      {#snippet footer()}
+        <button class="btn text" onclick={() => (logging = null)}>{t("common.cancel")}</button>
+        <button class="btn primary" onclick={saveLog}>{t("log.save")}</button>
+      {/snippet}
+    </Dialog>
   {/if}
 
   {#if splitting}
-    <div class="hint-backdrop" role="presentation" onclick={() => (splitting = null)}></div>
-    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="split-title">
-      <form onsubmit={(e) => { e.preventDefault(); saveSplit(); }}>
-      <h2 id="split-title">{t("split.title", { title: splitting.task.title })}</h2>
-      <p>{t("split.hint")}</p>
-      {#each splitting.steps as step, i (i)}
-        <div class="row">
+    {@const split = splitting}
+    {@const enough = split.steps.filter((x) => x.title.trim()).length >= 2}
+    <Dialog label={t("split.title", { title: split.task.title })} title={t("split.title", { title: split.task.title })} width={520} onClose={() => (splitting = null)} onSubmit={() => enough && saveSplit()}>
+      <p class="lead">{t("split.hint")}</p>
+      {#each split.steps as step, i (i)}
+        <div class="checkline">
           <input class="grow" placeholder={t("split.step", { n: i + 1 })} aria-label={t("split.step", { n: i + 1 })} bind:value={step.title} />
           <input type="number" min="5" step="5" style="width: 5em" aria-label={t("split.minutes")} bind:value={step.min} /> min
         </div>
       {/each}
-      <div class="row">
-        <button class="link" type="button" onclick={() => splitting && (splitting.steps = [...splitting.steps, { title: "", min: 30 }])}>{t("split.add")}</button>
-        <span class="spacer"></span>
-        <button class="btn" type="button" onclick={() => (splitting = null)}>{t("common.cancel")}</button>
-        <button class="btn primary" type="submit" disabled={splitting.steps.filter((x) => x.title.trim()).length < 2}>{t("split.save")}</button>
-      </div>
-      </form>
-    </div>
+      <button class="btn text left" onclick={() => (split.steps = [...split.steps, { title: "", min: 30 }])}>{t("split.add")}</button>
+      {#snippet footer()}
+        <button class="btn text" onclick={() => (splitting = null)}>{t("common.cancel")}</button>
+        <button class="btn primary" onclick={saveSplit} disabled={!enough}>{t("split.save")}</button>
+      {/snippet}
+    </Dialog>
   {/if}
 
   {#if stateEdit}
-    <div class="hint-backdrop" role="presentation" onclick={() => (stateEdit = null)}></div>
-    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="state-title">
-      <form onsubmit={(e) => { e.preventDefault(); saveState(); }}>
-      <h2 id="state-title">{t("state.title")}</h2>
-      <div class="row"><input class="grow" placeholder={t("state.namePlaceholder")} aria-label={t("state.name")} bind:value={stateEdit.item.title} required /></div>
-      <div class="row"><label>{t("state.from")} <input type="datetime-local" bind:value={stateEdit.from} required /></label></div>
-      <div class="row"><label>{t("state.until")} <input type="datetime-local" bind:value={stateEdit.until} required={!!stateEdit.repeat} /></label></div>
-      <div class="row"><label>{t("event.repeat")}
-        <select bind:value={stateEdit.repeat}>
-          <option value="">{t("rrule.none")}</option>
-          {#each stateRepeats as o (o.rrule)}<option value={o.rrule}>{o.label}</option>{/each}
-        </select></label></div>
-      <div class="row"><label><input type="checkbox" bind:checked={stateEdit.noFocus} /> {t("state.noFocus")}</label></div>
-      <div class="row"><label>{t("state.focusMax")} <input type="number" min="0" step="15" style="width: 5em" bind:value={stateEdit.focusMax} /></label></div>
-      {#if recurringTasks.length}
-        <p>{t("state.pause")}</p>
-        {#each recurringTasks as r (r.uid)}
-          <div class="row"><label><input type="checkbox" value={r.uid} bind:group={stateEdit.paused} /> {r.title}</label></div>
-        {/each}
-      {/if}
-      <div class="row"><textarea class="grow" rows="2" placeholder={t("state.notes")} aria-label={t("state.notes")} bind:value={stateEdit.item.notes}></textarea></div>
-      <div class="row">
-        {#if stateEdit.item.uid}<button class="btn danger" type="button" onclick={() => stateEdit && deleteState(stateEdit.item)}>{t("common.delete")}</button>{/if}
-        <span class="spacer"></span>
-        <button class="btn" type="button" onclick={() => (stateEdit = null)}>{t("common.cancel")}</button>
-        <button class="btn primary" type="submit">{t("common.save")}</button>
-      </div>
-      </form>
-    </div>
+    <StateEditor item={stateEdit} routines={recurringTasks} onSave={saveState} onDelete={deleteState} onClose={() => (stateEdit = null)} />
   {/if}
 
   {#if groupDialog}
@@ -2143,7 +1981,7 @@
   {/if}
 
   {#if searching}
-    <div class="pop-backdrop" role="presentation" onclick={() => (searching = null)}></div>
+    <div class="hint-backdrop" role="presentation" onclick={() => (searching = null)}></div>
     <div class="search" role="dialog" aria-label={t("search.title")}>
       <!-- svelte-ignore a11y_autofocus -->
       <input
@@ -2154,11 +1992,13 @@
         bind:value={searching.query}
         oninput={onSearchInput}
         onkeydown={(e) => {
-          if (e.key === "Enter" && searching?.hits[0]) jumpTo(searching.hits[0]);
+          const first = searching?.query.trim() ? searching.hits[0] : upcoming[0];
+          if (e.key === "Enter" && first) jumpTo(first);
         }}
       />
-      <ul role="listbox" aria-label={t("search.results")}>
-        {#each searching.hits as h (h.kind + h.uid)}
+      {#if !searching.query.trim() && upcoming.length}<h3>{t("search.upcoming")}</h3>{/if}
+      <ul aria-label={t("search.results")}>
+        {#each searching.query.trim() ? searching.hits : upcoming as h (h.kind + h.uid + h.start)}
           <li>
             <button class="hit" onclick={() => jumpTo(h)}>
               <i class="dot" style={accountStyle(h.account)} aria-hidden="true"></i>
@@ -2174,17 +2014,14 @@
   {/if}
 
   {#if asking}
-    <div class="hint-backdrop" role="presentation" onclick={() => answer(false)}></div>
-    <div class="hint" role="alertdialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-text">
-      <h2 id="ask-title">{asking.title}</h2>
-      <p id="ask-text">{asking.text}</p>
-      <div class="row">
-        <span class="spacer"></span>
-        <button class="btn" onclick={() => answer(false)}>{t("common.cancel")}</button>
+    <Dialog role="alertdialog" label={asking.title} title={asking.title} width={480} above onClose={() => answer(false)}>
+      <p class="lead">{asking.text}</p>
+      {#snippet footer()}
+        <button class="btn text" onclick={() => answer(false)}>{t("common.cancel")}</button>
         <!-- svelte-ignore a11y_autofocus -->
-        <button class="btn primary" class:danger={asking.danger} autofocus onclick={() => answer(true)}>{asking.ok}</button>
-      </div>
-    </div>
+        <button class="btn primary" class:danger={asking?.danger} autofocus onclick={() => answer(true)}>{asking?.ok}</button>
+      {/snippet}
+    </Dialog>
   {/if}
 
   {#if rotating && !keyDialog}
@@ -2218,7 +2055,7 @@
   {/if}
 
   {#if editingEvent}
-    <EventEditor event={editingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={() => (editingEvent = null)} />
+    <EventEditor event={editingEvent} deleting={deletingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={closeEditor} />
   {/if}
 
   {#if editing}
@@ -2235,9 +2072,7 @@
 
   {#if showReview}
     <ReviewDrawer
-      mobile={android}
       items={android ? invitations : reviewItems}
-      {refresh}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
         toast(tn("toast.approved", keys.length), "ok");
@@ -2257,10 +2092,233 @@
   <Cheer />
   <div class="toasts" role="status" aria-live="polite">
     {#each toasts as t (t.id)}
-      <div class="toast {t.kind}" role={t.kind === "error" ? "alert" : undefined}>{t.text}</div>
+      <div class="toast {t.kind}" role={t.kind === "error" ? "alert" : undefined}><span>{t.text}</span>{#if t.undo}<button onclick={() => { t.undo?.(); dismiss(t.id); }}>{undoLabel}</button>{/if}</div>
     {/each}
   </div>
 </div>
+
+{#snippet settingsPage(tab: SettingsTab)}
+  {#if tab === "general"}
+    <SettingRow title={t("side.language")} hint={t("settings.languageHint")} stacked>
+      <div class="segmented" role="radiogroup" aria-label={t("side.language")}>
+        {#each LOCALES as l (l.id)}<button role="radio" aria-checked={i18n.locale === l.id} class:on={i18n.locale === l.id} onclick={() => i18n.set(l.id)} lang={l.id}>{l.label}</button>{/each}
+      </div>
+    </SettingRow>
+    <SettingRow title={t("theme.title")} hint={t("settings.themeHint")} stacked>
+      <div class="segmented" role="radiogroup" aria-label={t("theme.title")}>
+        {#each THEMES as x (x)}<button role="radio" aria-checked={theme.choice === x} class:on={theme.choice === x} onclick={() => theme.set(x)}>{t(`theme.${x}`)}</button>{/each}
+      </div>
+    </SettingRow>
+    {#if status?.open}
+      <SettingRow title={t("device.ring")} hint={t("device.ringHint")}>
+        <input type="checkbox" class="switch" checked={deviceRings} onchange={(e) => setDeviceRings(e.currentTarget.checked)} aria-label={t("device.ring")} />
+      </SettingRow>
+    {/if}
+    {#if status?.open && hours !== undefined}
+      <div class="hoursrow"><strong>{t("hours.title")}</strong><FocusHours value={hours} onChange={setHours} /></div>
+    {/if}
+    <UpdateSettings onResult={toast} />
+    <SettingRow title={t("settings.blocks")} stacked>
+      <div class="legend" aria-label={t("side.legend")}>
+        <span><i class="sw block-focus" aria-hidden="true"></i>{t("side.legendFocus")}</span>
+        <span><i class="sw block-worked" aria-hidden="true"><Icon name="check" size={13} stroke={2.6} /></i>{t("side.taskWorked")}</span>
+        <span><i class="sw block-missed" aria-hidden="true"></i>{t("side.taskMissed")}</span>
+      </div>
+    </SettingRow>
+  {:else if tab === "calendars"}
+    <ul class="accs">
+      {#each status?.accounts ?? [] as a (a.account)}
+        <li class="acc">
+          <input
+            type="checkbox"
+            id="show-{a.account}"
+            checked={!hidden[a.account]}
+            onchange={() => (hidden[a.account] = !hidden[a.account])}
+          />
+          <label for="show-{a.account}">
+            <i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>
+            <span>
+              {accountName(a.account)}{#if a.group} <span class="chip"><Icon name="people" size={13} />{t("side.group")}</span>{/if}
+              <small>{t(a.provider === "outlook" ? "side.outlook" : "side.google")} · {a.email ?? t("side.notSignedIn")}{#if a.expired}<span class="expired"> · {t("side.expired")}</span>{/if}</small>
+            </span>
+          </label>
+          {#if a.email}
+            <button
+              class="calpick"
+              class:needs={a.needs_calendar}
+              onclick={() => pickCalendar(a.account)}
+              aria-expanded={picking?.account === a.account}
+              aria-controls="calendars-{a.account}"
+              aria-label={t("side.calendarForChange", { account: accountName(a.account), calendar: calendarLabel(a) })}
+            >{calendarLabel(a)} <span aria-hidden="true">▾</span></button>
+          {/if}
+          <div class="acts">
+            {#if status?.backend === "Mock"}
+              <!-- The mock needs no login. -->
+            {:else if a.email}
+              {#if a.expired}
+                <!-- Same login flow: keeps the calendar and Kaboome's entries in it. -->
+                <button
+                  class="btn small primary"
+                  onclick={() => login(a.account)}
+                  disabled={loggingIn !== null}
+                  aria-label={t("side.signInAgainLabel", { account: accountName(a.account) })}
+                  aria-busy={loggingIn === a.account}
+                >{loggingIn === a.account ? t("side.waiting") : t("side.signInAgain")}</button>
+              {/if}
+              <button class="link small" onclick={() => logout(a.account)} aria-label={t("side.signOutLabel", { account: accountName(a.account) })}>{t("side.signOut")}</button>
+            {:else}
+              <button
+                class="btn small primary"
+                onclick={() => login(a.account)}
+                disabled={loggingIn !== null}
+                aria-label={t("side.signInLabel", { account: accountName(a.account) })}
+                aria-busy={loggingIn === a.account}
+              >{loggingIn === a.account ? t("side.waiting") : t("side.signIn")}</button>
+            {/if}
+            {#if !a.private}
+              <button
+                class="link small danger"
+                onclick={() => removeAccount(a.account)}
+                aria-label={t("side.removeLabel", { account: accountName(a.account) })}
+                title={t("side.removeLabel", { account: accountName(a.account) })}
+              >✕</button>
+            {/if}
+          </div>
+          {#if a.email && status?.backend !== "Mock"}
+            <label class="contacts" title={t(a.provider === "outlook" ? "people.contactsHintOutlook" : "people.contactsHintGoogle")}>
+              <input
+                type="checkbox"
+                checked={a.contacts}
+                disabled={loggingIn !== null}
+                onchange={(ev) => toggleContacts(a.account, (ev.target as HTMLInputElement).checked)}
+              />
+              {t("people.contacts")}
+            </label>
+          {/if}
+          {#if !a.private && a.provider === "google" && (a.email || status?.backend === "Mock")}
+            <!-- Own row under the calendar choice, so it never crowds the name. -->
+            <div class="grp" role="group" aria-label={t("side.groupFor", { account: accountName(a.account) })}>
+              {#if a.group}
+                <button class="link small" onclick={() => invite(a.account)}>{t("side.invite")}</button>
+                <button class="link small" onclick={() => rotateGroup(a.account)}>{t("side.rotateGroup")}</button>
+              {:else}
+                <button class="link small" onclick={() => makeGroup(a.account)}>{t("side.makeGroup")}</button>
+                <button class="link small" onclick={() => { settings = null; groupDialog = { kind: "join", account: a.account, code: "", check: "" }; }}>{t("side.join")}</button>
+              {/if}
+            </div>
+          {/if}
+        </li>
+        {#if picking?.account === a.account}
+          <li class="choices" id="calendars-{a.account}">
+            {#if picking.choices === null}
+              <span class="muted" role="status">{t("side.loadingCalendars")}</span>
+            {:else if picking.forGroup}
+              <fieldset>
+                <legend>{t("side.groupCalendarFor", { account: accountName(a.account) })}</legend>
+                {#each picking.choices.filter((c) => !c.primary) as c (c.id)}
+                  <label>
+                    <input type="radio" name="gcal-{a.account}" onchange={() => finishGroup(a.account, c)} />
+                    {c.name}
+                  </label>
+                {:else}
+                  <p class="muted">{t("side.noSharedCalendar")}</p>
+                {/each}
+              </fieldset>
+              <p class="muted">{t("side.groupCalendarHint")}</p>
+              <button class="link small" onclick={() => (picking = null)}>{t("common.cancel")}</button>
+            {:else}
+              <fieldset>
+                <legend>{t("side.calendarFor", { account: accountName(a.account) })}</legend>
+                {#each picking.choices as c (c.id)}
+                  <label>
+                    <input
+                      type="radio"
+                      name="cal-{a.account}"
+                      checked={!a.needs_calendar && (a.calendar === null ? c.primary : a.calendar === c.name)}
+                      onchange={() => chooseCalendar(a.account, c)}
+                    />
+                    {c.name}{c.primary ? t("side.primarySuffix") : ""}
+                  </label>
+                {/each}
+              </fieldset>
+              <p class="muted">{t("side.switchHint")}</p>
+            {/if}
+          </li>
+        {/if}
+      {/each}
+      {#if status?.open}
+        <!-- States (sick, away, kids at home …) are a calendar of their own. -->
+        <li class="acc">
+          <input type="checkbox" id="show-{STATES}" checked={!hidden[STATES]} onchange={() => (hidden[STATES] = !hidden[STATES])} />
+          <label for="show-{STATES}">
+            <i class="dot" style={accountStyle(STATES)} aria-hidden="true"></i>
+            <span>
+              {t("side.states")}
+              <small>{activeStates.length ? t("side.statesNow", { names: activeStates.join(", ") }) : t("side.statesHint")}</small>
+            </span>
+          </label>
+          <div class="acts">
+            <button class="link small" onclick={() => { settings = null; editState(null); }} aria-label={t("side.addState")} title={t("side.addState")}>+</button>
+          </div>
+        </li>
+      {/if}
+    </ul>
+    <button class="btn tonal addcal" onclick={() => { settings = null; adding = true; }} disabled={!status?.open}><Icon name="plus" size={18} />{t("side.addCalendar")}</button>
+    {#if status?.open}
+      <h4>{t("ctx.title")}</h4>
+      <p class="muted ctx-hint">{t("ctx.hint")}</p>
+      <ul class="ctxlist">
+        {#each contextCals as c (c.id)}
+          <li>
+            <span class="ctxname" title={c.fetched ? t("ctx.fetched", { when: new Date(c.fetched).toLocaleString() }) : ""}>{c.name}</span>
+            {#if c.error}<span class="warn" title={c.error}>⚠</span>{/if}
+            <button class="link small" onclick={() => removeContext(c)} aria-label={t("ctx.remove", { name: c.name })}>✕</button>
+          </li>
+        {/each}
+      </ul>
+      {#if newContext}
+        <div class="ctxpick">
+          {#if contextAccounts.length > 1}
+            <select value={newContext.account} onchange={(e) => pickContextAccount((e.currentTarget as HTMLSelectElement).value)} aria-label={t("ctx.account")}>
+              {#each contextAccounts as a (a.account)}<option value={a.account}>{a.name}</option>{/each}
+            </select>
+          {/if}
+          {#if newContext.choices === null}
+            <p class="muted">…</p>
+          {:else if newContext.choices.length === 0}
+            <p class="muted">{t("ctx.none")}</p>
+          {:else}
+            <ul class="ctxlist">
+              {#each newContext.choices as c (c.id)}
+                {@const taken = contextCals.some((x) => x.account === newContext?.account && x.calendar === c.id)}
+                <li>
+                  <span class="ctxname">{c.name}</span>
+                  {#if taken}<span class="muted">✓</span>{:else}
+                    <button class="link small" disabled={addingContext !== null} onclick={() => addContext(c)}>{addingContext === c.id ? "…" : "+ " + t("side.add")}</button>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <button class="link small" type="button" onclick={() => (newContext = null)}>{t("common.close")}</button>
+        </div>
+      {:else if contextAccounts.length}
+        <button class="link small" onclick={() => pickContextAccount(contextAccounts[0].account)}>+ {t("ctx.add")}</button>
+      {/if}
+    {/if}
+  {:else if tab === "assistant"}
+    <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
+      <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>
+    </SettingRow>
+    {#if status}<SettingRow title={t("settings.folder")} hint={status.dir}><span></span></SettingRow>{/if}
+    <p class="muted">{t("settings.model")}</p>
+  {:else if status?.open}
+    <SettingRow title={t("settings.addDevice")} hint={t("settings.addDeviceHint")}><button class="btn text" onclick={() => { settings = null; void showDeviceCode(); }}>{t("settings.show")}</button></SettingRow>
+    <SettingRow title={t("settings.rotate")} hint={t("settings.rotateHint")}><button class="btn text" onclick={() => { settings = null; void rotateOwnKey(); }} disabled={rotating}>{t("settings.create")}</button></SettingRow>
+    <SettingRow title={t("settings.rekey")} hint={t("settings.rekeyHint")}><button class="btn text" onclick={() => { settings = null; keyDialog = { kind: "rekey", value: "" }; }}>{t("settings.enter")}</button></SettingRow>
+  {/if}
+{/snippet}
 
 <style>
   .app {
@@ -2269,54 +2327,66 @@
     height: 100%;
   }
   .top {
-    height: 64px;
     flex: none;
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 0 16px;
-    border-bottom: 1px solid var(--line);
+    padding: 10px 16px;
   }
   .brand {
     display: flex;
     align-items: center;
-    gap: 10px;
-    font-size: 20px;
-    width: 232px;
-    color: var(--text-soft);
+    gap: 12px;
+    flex: none;
+    min-width: 240px;
+    padding-left: 4px;
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
   }
   .logo {
     width: 36px;
     height: 36px;
     flex: none;
   }
-  h1 {
-    margin: 0 0 0 8px;
-    font-size: 22px;
-    font-weight: 400;
-    white-space: nowrap;
-  }
   .top .btn {
     white-space: nowrap;
   }
-  .wide .label {
-    margin-left: 6px;
+  .top .next {
+    margin-left: -8px;
   }
-  @media (max-width: 1180px) {
-    .brand {
-      width: auto;
-    }
-    .brand span:last-child,
-    .wide .label {
-      display: none;
-    }
+  .top .icon-btn.on {
+    color: var(--accent);
+  }
+  h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .areas {
+    margin-left: auto;
+    padding: 3px;
+  }
+  .areas > button {
+    width: 44px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+  }
+  .areas > button.on {
+    color: var(--accent);
+  }
+  .weeks {
+    color: var(--text-soft);
+    white-space: nowrap;
+    padding-top: 3px;
   }
   .spacer {
     flex: 1;
-  }
-  .btn.on {
-    background: var(--accent-soft);
-    border-color: var(--accent-soft);
   }
   .review.attention {
     border-color: var(--warn);
@@ -2324,15 +2394,14 @@
     color: var(--warn);
   }
   .badge {
+    display: inline-block;
     background: var(--warn);
     color: var(--bg);
     border-radius: 999px;
     padding: 0 7px;
     margin-left: 6px;
     font-size: 12px;
-  }
-  .sync span {
-    display: inline-block;
+    font-weight: 600;
   }
   .spin {
     animation: spin 1s linear infinite;
@@ -2345,138 +2414,276 @@
   .main {
     flex: 1;
     display: flex;
+    gap: 12px;
     min-height: 0;
+    padding: 0 12px 12px;
+  }
+  .create {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    align-self: flex-start;
+    flex: none;
+    min-height: 56px;
+    border-radius: 18px;
+    padding: 0 22px 0 18px;
+    font-size: 16px;
+  }
+  .createmenu {
+    position: fixed;
+    z-index: 21;
+    left: 16px;
+    top: 72px;
+    width: 320px;
+    padding: 8px;
+    background: var(--surface);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow);
+  }
+  .createmenu button {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    min-height: 60px;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    padding: 8px 14px;
+    text-align: left;
+  }
+  .createmenu button:hover {
+    background: var(--bg-hover);
+  }
+  .createmenu .ic {
+    width: 40px;
+    height: 40px;
+    flex: none;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--cal-0) var(--tint), var(--surface));
+    color: color-mix(in srgb, var(--cal-0) var(--ink), var(--text));
+  }
+  .createmenu .task .ic {
+    background: color-mix(in srgb, var(--cal-1) var(--tint), var(--surface));
+    color: color-mix(in srgb, var(--cal-1) var(--ink), var(--text));
+  }
+  .createmenu .state .ic {
+    background: var(--state-bg);
+    color: var(--state-text);
+  }
+  .accountmenu {
+    left: auto;
+    right: 16px;
+    top: 66px;
+    width: 288px;
+  }
+  .accountmenu button {
+    min-height: 48px;
+    font-weight: 500;
+  }
+  .account span {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--cal-1) var(--tint), var(--surface));
+    color: color-mix(in srgb, var(--cal-1) var(--ink), var(--text));
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .hoursrow {
+    padding: 16px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .hoursrow strong {
+    display: block;
+    margin-bottom: 10px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .calhead {
+    display: flex;
+    align-items: center;
+    padding-left: 8px;
+  }
+  .calhead h3 {
+    flex: 1;
+    margin: 0;
+    font-size: 14px;
+  }
+  .cals {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .cals li {
+    display: flex;
+    align-items: center;
+    border-radius: var(--radius);
+  }
+  .cals li:hover {
+    background: var(--bg-hover);
+  }
+  .cals label {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 40px;
+    padding: 4px 8px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .cals input {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    flex: none;
+    accent-color: var(--acc);
+  }
+  .cals small {
+    display: block;
+    font-weight: 400;
+    font-size: 12px;
+    color: var(--text-soft);
+  }
+  .note {
+    border: 0;
+    background: none;
+    padding: 6px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--danger);
+    text-align: right;
+  }
+  .sideend {
+    margin-top: auto;
+  }
+  .addcal {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0 20px;
+  }
+  .pickrow {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    min-height: 56px;
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--bg-hover);
+    padding: 8px 16px;
+    text-align: left;
+    font-weight: 600;
+  }
+  .pickrow span {
+    flex: 1;
+  }
+  .pickrow small {
+    display: block;
+    font-weight: 400;
+    color: var(--text-soft);
+  }
+  .createmenu strong {
+    display: block;
+    font-weight: 600;
+    font-size: 15px;
+  }
+  .createmenu small {
+    font-size: 13px;
+    color: var(--text-soft);
+  }
+  .plancard {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border: 0;
+    border-radius: 24px;
+    background: var(--accent-soft);
+    color: var(--on-accent-soft);
+    padding: 16px 20px;
+    margin-bottom: 12px;
+    text-align: left;
+  }
+  .plancard span {
+    flex: 1;
+  }
+  .plancard strong {
+    display: block;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .stack h3 {
+    margin: 0;
+    color: var(--text-soft);
+  }
+  .lead {
+    margin: 0;
+    color: var(--text-soft);
+    line-height: 1.5;
+  }
+  .checkline {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .checkline .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .left {
+    align-self: flex-start;
   }
   .side {
-    width: 264px;
+    width: 244px;
     flex: none;
-    padding: 12px 12px 12px 16px;
+    padding: 4px 8px 0 4px;
     display: flex;
     flex-direction: column;
     gap: 18px;
     overflow-y: auto;
-  }
-  .creates {
-    display: flex;
-    gap: 8px;
-  }
-  .create.small {
-    padding: 14px 16px 14px 12px;
-  }
-  .create {
-    align-self: flex-start;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    border: 0;
-    border-radius: 16px;
-    padding: 14px 20px 14px 16px;
-    background: var(--surface);
-    box-shadow: var(--shadow);
-    font-weight: 500;
-  }
-  .create:hover {
-    background: var(--bg-hover);
-  }
-  .plus {
-    font-size: 22px;
-    color: var(--accent);
+    scrollbar-width: thin;
   }
   h3 {
     margin: 0 0 6px;
     font-size: 13px;
     font-weight: 600;
   }
-  .count {
-    color: var(--text-soft);
-    font-weight: 400;
-  }
   .muted {
     color: var(--text-soft);
-    font-size: 12px;
-  }
-  .tasks {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .tasks li {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: 6px;
-    border-radius: 8px;
-    padding: 4px 4px;
-  }
-  .tasks li .lines {
-    order: 3;
-    flex-basis: 100%;
-    padding: 0 4px 2px 24px;
-  }
-  .tasks li:hover {
-    background: var(--bg-hover);
-  }
-  .cat {
-    margin: 10px 0 2px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-soft);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-  .hint-line {
-    margin: 0 0 4px;
-  }
-  .tasks li[draggable="true"] {
-    cursor: grab;
-  }
-  .tasks li.other {
-    opacity: 0.6;
-  }
-  .daychip {
-    flex: none;
-    border: 1px dashed var(--line);
-    background: none;
-    border-radius: 12px;
-    padding: 2px 6px;
-    font-size: 11px;
-    color: var(--text-soft);
-    white-space: nowrap;
-  }
-  .daychip.set {
-    border-style: solid;
-    color: var(--text);
-    background: var(--accent-soft);
-  }
-  .daymenu,
-  .followup {
-    order: 4;
-    flex-basis: 100%;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 2px 4px 4px 24px;
-  }
-  .meta .warn {
-    color: var(--danger);
+    font-size: 13px;
   }
   .alarms {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 6px 12px;
+    gap: 8px;
+    margin: 0 12px 12px;
+    padding: 12px 18px;
+    border-radius: 20px;
     background: var(--danger-soft);
-    border-bottom: 1px solid var(--line);
   }
   .alarm {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    gap: 10px;
+  }
+  .alarm strong {
+    display: inline-flex;
+    align-items: center;
     gap: 8px;
-    font-size: 13px;
   }
   .alarm .picks {
     display: flex;
@@ -2504,56 +2711,7 @@
   .hint .grow {
     flex: 1;
   }
-  .tasks li.late {
-    background: var(--danger-soft);
-  }
-  .tasks li.running {
-    background: var(--accent-soft);
-  }
-  .meta .run {
-    color: var(--accent);
-  }
   /* ▶ / ⏸ next to an open task: always there, also on phones (no hover). */
-  .play {
-    flex: none;
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--text-soft);
-    font-size: 11px;
-    line-height: 1;
-    padding: 0;
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    transition:
-      transform 0.12s ease,
-      background 0.12s ease;
-  }
-  .play:hover,
-  .play.pause {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--bg);
-  }
-  .play:active {
-    transform: scale(0.9);
-  }
-  .tasks input {
-    margin-top: 3px;
-  }
-  .task {
-    border: 0;
-    background: none;
-    text-align: left;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    flex: 1;
-  }
   .tt {
     font-size: 13px;
     overflow: hidden;
@@ -2563,45 +2721,15 @@
     font-size: 11px;
     color: var(--text-soft);
   }
-  .late .meta b {
-    color: var(--danger);
-  }
-  .prio {
-    font-size: 10px;
-    font-weight: 700;
-    border-radius: 4px;
-    padding: 0 4px;
-    margin-right: 4px;
-    background: var(--bg-hover);
-  }
-  .pP1 {
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-  .pP2 {
-    background: var(--warn-soft);
-    color: var(--warn);
-  }
   .dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
+    width: 12px;
+    height: 12px;
+    border-radius: 4px;
     display: inline-block;
     flex: none;
   }
   .dot {
     background: var(--acc, var(--cal-0));
-  }
-  .addacc {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
-    margin: 4px 0 8px;
-  }
-  .addacc input {
-    flex: 1 1 120px;
-    min-width: 0;
   }
   .danger,
   .expired {
@@ -2622,6 +2750,11 @@
   .views button.on {
     background: var(--accent-soft);
     border-color: var(--accent-soft);
+    font-weight: 600;
+  }
+  h4 {
+    margin: 8px 0 4px;
+    font-size: 15px;
     font-weight: 600;
   }
   .accs {
@@ -2647,6 +2780,11 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     column-gap: 8px;
+  }
+  .acc {
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line);
+    row-gap: 6px;
   }
   .acc > .acts {
     grid-column: 3;
@@ -2683,7 +2821,7 @@
     border: 0;
     background: none;
     padding: 0 0 2px;
-    font-size: 11px;
+    font-size: 13px;
     color: var(--text-soft);
   }
   .calpick.needs {
@@ -2718,22 +2856,26 @@
     font-size: 12px;
   }
   .link.small {
+    min-height: 32px;
     padding: 4px 0;
   }
   .acc label > span {
     display: flex;
     flex-direction: column;
-    font-size: 13px;
+    font-size: 15px;
+    font-weight: 600;
   }
   .acc small {
     color: var(--text-soft);
-    font-size: 11px;
+    font-weight: 400;
+    font-size: 13px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .acc label > span {
     min-width: 0;
+    align-items: flex-start;
   }
   .legend {
     display: flex;
@@ -2743,29 +2885,41 @@
     font-size: 12px;
     color: var(--text-soft);
   }
+  .legend span {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
   .sw {
-    display: inline-block;
-    width: 22px;
-    height: 12px;
-    border-radius: 3px;
-    margin-right: 8px;
-    vertical-align: -1px;
+    width: 32px;
+    height: 20px;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
   }
-  .sw.block-focus {
-    background: repeating-linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--task) 14%, var(--bg)),
-      color-mix(in srgb, var(--task) 14%, var(--bg)) 4px,
-      color-mix(in srgb, var(--task) 22%, var(--bg)) 4px,
-      color-mix(in srgb, var(--task) 22%, var(--bg)) 8px
-    );
-  }
+  .sw.block-focus,
   .sw.block-worked {
-    background: var(--task);
-    border-left: 3px solid color-mix(in srgb, var(--task) 70%, #000);
+    background: var(--task-free-bg);
+    color: var(--task-free-text);
   }
   .sw.block-missed {
-    border: 1px dashed color-mix(in srgb, var(--task) 60%, transparent);
+    border: 1.5px dashed var(--text-soft);
+  }
+  .sync {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 40px;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    padding: 8px;
+    font-size: 13px;
+    color: var(--text-soft);
+  }
+  .sync:hover {
+    background: var(--bg-hover);
   }
   .link {
     border: 0;
@@ -2773,10 +2927,6 @@
     color: var(--text-soft);
     font-size: 12px;
     padding: 6px 0;
-  }
-  footer {
-    margin-top: auto;
-    line-height: 1.6;
   }
   .path {
     display: block;
@@ -2787,9 +2937,73 @@
   .cal {
     flex: 1;
     min-width: 0;
-    border-left: 1px solid var(--line);
     display: flex;
     flex-direction: column;
+  }
+  .card,
+  .panel {
+    background: var(--surface);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .card {
+    flex: 1;
+  }
+  .panel {
+    width: 336px;
+    flex: none;
+  }
+  .panel.wide {
+    width: auto;
+    flex: 1;
+  }
+  .panel-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 14px 8px 6px 14px;
+  }
+  .panel-head h2 {
+    flex: 1;
+    margin: 0 8px;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .panel-head .segmented {
+    flex: 1;
+  }
+  .panel-head .on.icon-btn {
+    color: var(--accent);
+  }
+  .panel-foot {
+    flex: none;
+    display: flex;
+    gap: 8px;
+    padding: 12px 14px 14px;
+    border-top: 1px solid var(--line);
+  }
+  .panel-foot .btn {
+    flex: 1;
+    min-height: 44px;
+  }
+  .tasks {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 10px 12px;
+    scrollbar-width: thin;
+  }
+  /* Alone, the list gets the room: categories in columns. */
+  .panel.wide .tasks {
+    padding-inline: 24px;
+  }
+  .panel.wide .tasks :global(.groups:not(.days)) {
+    columns: 340px;
+    column-gap: 28px;
   }
   .calview {
     flex: 1;
@@ -2801,11 +3015,12 @@
     align-items: center;
     gap: 12px;
     flex-wrap: wrap;
-    padding: 8px 16px;
+    margin: 12px 12px 0;
+    padding: 10px 16px;
+    border-radius: 16px;
     background: var(--warn-soft);
     color: var(--warn);
-    border-bottom: 1px solid var(--line);
-    font-size: 13px;
+    font-weight: 500;
   }
   .connect-banner span {
     flex: 1;
@@ -2819,16 +3034,10 @@
     user-select: text;
     color: var(--text-soft);
   }
-  kbd {
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 0 4px;
-    font-size: 11px;
-  }
   .hint-backdrop {
     position: fixed;
     inset: 0;
-    background: rgb(0 0 0 / 32%);
+    background: var(--scrim);
     z-index: 20;
   }
   .hint {
@@ -2841,14 +3050,15 @@
     max-height: calc(100vh - 48px);
     overflow-y: auto;
     background: var(--surface);
-    border-radius: 16px;
+    border-radius: 28px;
     box-shadow: var(--shadow);
-    padding: 20px 24px;
+    padding: 24px 28px;
   }
   .hint h2 {
     margin: 0 0 8px;
-    font-size: 20px;
-    font-weight: 500;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
   }
   .hint p {
     color: var(--text-soft);
@@ -2873,18 +3083,21 @@
   .popover {
     position: fixed;
     z-index: 11;
-    width: 320px;
+    width: 340px;
+    max-width: calc(100vw - 24px);
     background: var(--surface);
-    border-radius: 12px;
+    border-radius: var(--radius-card);
     box-shadow: var(--shadow);
-    padding: 16px;
+    padding: 20px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     user-select: text;
   }
   .pop-title {
-    font-size: 18px;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
     display: flex;
     gap: 10px;
     align-items: center;
@@ -2896,31 +3109,47 @@
   }
   .toasts {
     position: fixed;
-    left: 24px;
-    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 28px;
     z-index: 30;
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: 8px;
+    max-width: calc(100vw - 24px);
   }
   .toast {
-    background: #323232;
-    color: #fff;
-    border-radius: 6px;
-    padding: 12px 16px;
-    max-width: 480px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--text);
+    color: var(--bg);
+    font-weight: 500;
+    border-radius: 16px;
+    padding: 14px 20px;
+    max-width: 520px;
     box-shadow: var(--shadow);
   }
+  .toast button {
+    border: 0;
+    background: none;
+    padding: 0 4px;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
   .toast.error {
-    background: #8c1d18;
+    background: var(--danger);
+    color: var(--on-accent);
   }
   .toast.ok {
-    background: #1e5631;
+    background: var(--text);
   }
   .code {
     display: block;
     font: 600 15px/1.6 ui-monospace, "SF Mono", Menlo, monospace;
-    word-break: break-all;
+    overflow-wrap: anywhere;
     background: var(--bg-hover);
     border-radius: 8px;
     padding: 12px 14px;
@@ -2928,48 +3157,6 @@
   }
   .popover .close {
     align-self: flex-end;
-  }
-  .menu,
-  .side-backdrop {
-    display: none;
-  }
-
-  /* The panels: task list, calendar, assistant side by side. */
-  .panels {
-    display: flex;
-    gap: 2px;
-  }
-  .panels .btn {
-    padding-inline: 10px;
-  }
-  .panel {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    min-width: 0;
-    overflow-y: auto;
-    border-left: 1px solid var(--line);
-  }
-  .tasklist {
-    width: 340px;
-    flex: none;
-    padding: 12px 12px 24px;
-  }
-  .tasklist.fill {
-    width: auto;
-    flex: 1;
-    padding: 16px 24px 32px;
-  }
-  /* Without the calendar the list gets the room: categories in columns. */
-  .tasklist.fill .cats {
-    columns: 340px;
-    column-gap: 28px;
-  }
-  .devring {
-    display: inline-flex;
-    gap: 6px;
-    align-items: center;
-    cursor: pointer;
   }
   .ctx-hint {
     margin: 0 0 4px;
@@ -3002,59 +3189,32 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .catgroup {
-    break-inside: avoid;
-    border-radius: 6px;
-  }
-  .catgroup.drop {
-    outline: 2px dashed var(--accent, #4f7cff);
-    outline-offset: 2px;
-  }
-  /* By day: today, tomorrow and later one below the other, split by a rule. */
-  .tasklist.fill .cats.days {
-    columns: auto;
-  }
-  .dayrule {
-    border: 0;
-    border-top: 1px solid var(--line);
-    margin: 12px 0 4px;
-  }
-  .empty-day {
-    margin: 2px 0 4px;
-    font-size: 12px;
-  }
-  .listmode {
-    display: flex;
-    gap: 4px;
-    margin: 2px 0 6px;
-  }
-  .panel-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 4px;
-  }
-  .panel-head h3 {
-    flex: 1;
-    margin: 0;
-  }
   .search {
     position: fixed;
     z-index: 30;
-    top: 60px;
-    right: 16px;
-    width: min(460px, calc(100vw - 24px));
+    top: 88px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(600px, calc(100vw - 24px));
     max-height: min(70vh, 560px);
     display: flex;
     flex-direction: column;
     background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: 28px;
     box-shadow: var(--shadow);
     overflow: hidden;
+    padding: 10px;
   }
   .search input {
-    margin: 10px;
+    min-height: 48px;
+    padding: 0 16px;
+    border-radius: 20px;
+    font-size: 17px;
+    flex: none;
+  }
+  .search h3 {
+    margin: 12px 14px 4px;
+    color: var(--text-soft);
   }
   .search ul {
     list-style: none;
@@ -3097,103 +3257,228 @@
     white-space: nowrap;
   }
 
-  /* Phones and narrow windows: the sidebar becomes a drawer. */
+  .side-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 14;
+    background: var(--scrim);
+  }
+  /* Phones: what is beside the calendar moves into the bar at the bottom. */
+  .viewbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 12px 12px 8px;
+  }
+  .viewbar :global(.segmented) {
+    flex: 1;
+    min-width: 0;
+  }
+  .viewbar :global(.segmented > button) {
+    padding: 0 4px;
+    font-size: 13px;
+  }
+  .viewbar .btn {
+    padding-inline: 10px;
+  }
+  .month-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    min-height: 44px;
+    border: 0;
+    background: none;
+    padding: 0;
+    font-weight: inherit;
+    letter-spacing: inherit;
+  }
+  .month-btn span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tabs {
+    flex: none;
+    display: flex;
+    padding: 8px 12px 10px;
+    border-top: 1px solid var(--line);
+  }
+  .tabs button {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    border: 0;
+    background: none;
+    padding: 0;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  /* At the corner of the icon, wherever one is on the page. */
+  .areas > button,
+  .tabs span {
+    position: relative;
+  }
+  .areas .badge,
+  .tabs .badge {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    min-width: 18px;
+    margin-left: 5px;
+    padding: 0 5px;
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .tabs span {
+    width: 64px;
+    height: 32px;
+    border-radius: 16px;
+    display: grid;
+    place-items: center;
+    color: var(--text-soft);
+  }
+  .tabs .on span {
+    background: var(--accent-soft);
+    color: var(--on-accent-soft);
+  }
+  .fab {
+    position: fixed;
+    right: calc(16px + env(safe-area-inset-right));
+    bottom: calc(94px + env(safe-area-inset-bottom));
+    z-index: 8;
+    width: 60px;
+    height: 60px;
+    border: 0;
+    border-radius: 20px;
+    background: var(--accent);
+    color: var(--on-accent);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 6px 18px rgb(40 30 140 / 35%);
+  }
+  @media (max-width: 1240px) {
+    .brand {
+      min-width: 0;
+    }
+    .brand > span,
+    .weeks {
+      display: none;
+    }
+  }
+  @media (max-width: 1000px) and (min-width: 761px) {
+    .side {
+      position: fixed;
+      z-index: 15;
+      left: 12px;
+      top: 64px;
+      bottom: 12px;
+      width: 290px;
+      padding: 18px;
+      background: var(--surface);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow);
+      /* Hidden also for screen readers and UI automation while closed. */
+      visibility: hidden;
+      opacity: 0;
+      transition: opacity 0.15s;
+    }
+    .side.open {
+      visibility: visible;
+      opacity: 1;
+    }
+    .panel:not(.wide) {
+      width: 300px;
+    }
+  }
   @media (max-width: 760px) {
     .top {
-      height: 56px;
-      padding: 0 8px;
+      padding: 8px 8px 2px 16px;
       gap: 4px;
     }
-    .menu {
-      display: inline-grid;
-    }
-    .brand,
-    .wide,
-    .sync .label {
+    .brand {
       display: none;
     }
     h1 {
-      font-size: 16px;
-      margin: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
+      font-size: 24px;
+      letter-spacing: -0.4px;
     }
-    .btn {
-      padding: 7px 10px;
+    .main {
+      padding: 0;
+    }
+    .card {
+      border-radius: 28px 28px 0 0;
+    }
+    .panel,
+    .panel.wide {
+      width: auto;
+      flex: 1;
+      background: none;
+      border-radius: 0;
+    }
+    .tasks,
+    .panel.wide .tasks {
+      padding: 4px 12px 100px;
     }
     .side {
       position: fixed;
       z-index: 15;
-      top: 0;
-      bottom: 0;
       left: 0;
-      width: min(300px, 85vw);
-      background: var(--bg);
+      right: 0;
+      bottom: 0;
+      width: auto;
+      max-height: 88%;
+      padding: 22px 20px calc(20px + env(safe-area-inset-bottom));
+      background: var(--surface);
+      border-radius: 28px 28px 0 0;
       box-shadow: var(--shadow);
-      transform: translateX(-105%);
+      transform: translateY(105%);
       /* Hidden also for screen readers and UI automation while closed. */
       visibility: hidden;
       transition:
         transform 0.2s,
         visibility 0.2s;
-      padding-top: calc(12px + env(safe-area-inset-top));
     }
     .side.open {
       transform: none;
       visibility: visible;
     }
-    .side-backdrop {
-      display: block;
-      position: fixed;
-      inset: 0;
-      z-index: 14;
-      background: rgb(0 0 0 / 32%);
-    }
-    .cal {
-      border-left: 0;
-    }
-    .panel {
-      border-left: 0;
-    }
-    .tasklist,
-    .tasklist.fill {
+    /* Dialogs and menus come from below. */
+    .hint,
+    .popover,
+    .createmenu {
+      left: 0 !important;
+      right: 0;
+      top: auto !important;
+      bottom: 0;
       width: auto;
-      flex: 1;
-      padding: 12px 14px 24px;
+      max-width: none;
+      max-height: calc(100% - 32px);
+      overflow-y: auto;
+      transform: none;
+      border-radius: 28px 28px 0 0;
+      padding: 22px 20px calc(22px + env(safe-area-inset-bottom));
     }
-    .panels .label {
-      display: none;
+    .popover,
+    .accountmenu {
+      z-index: 21;
+    }
+    .search {
+      top: calc(12px + env(safe-area-inset-top));
+      max-height: 80vh;
+    }
+    .pop-backdrop {
+      z-index: 20;
+      background: var(--scrim);
     }
     .toasts {
-      left: 12px;
-      right: 12px;
-      bottom: 12px;
-    }
-  }
-  @media (max-width: 480px) {
-    .top {
-      gap: 2px;
-      padding: 0 4px;
-    }
-    .top .btn {
-      padding: 6px 9px;
-      font-size: 13px;
-    }
-    .top .icon-btn {
-      width: 30px;
-    }
-    h1 {
-      font-size: 15px;
-      flex: 1 1 0;
-    }
-    /* Buttons keep their size; only the month title gives way (ellipsis). */
-    .top > :not(h1) {
-      flex-shrink: 0;
-    }
-    .spacer {
-      display: none;
+      bottom: calc(90px + env(safe-area-inset-bottom));
+      width: calc(100vw - 24px);
     }
   }
 </style>

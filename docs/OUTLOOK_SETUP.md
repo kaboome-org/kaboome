@@ -47,7 +47,7 @@ variable at runtime.
 
 ## 3. Add a calendar and sign in
 
-In the app: sidebar → **Add calendar** → name and provider "Outlook" → **Sign in**.
+In the app: **+** beside "Calendars" → **Outlook** → name → **Sign in**.
 For the private calendar, switch the selection field to "Outlook" before the first sign-in.
 
 ```
