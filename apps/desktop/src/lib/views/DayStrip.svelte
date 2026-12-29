@@ -759,7 +759,7 @@
   }
   .today .num {
     background: var(--accent);
-    color: var(--bg);
+    color: var(--on-accent);
   }
   .adcell {
     border-left: 1px solid var(--line);
@@ -934,12 +934,12 @@
   }
   .dayhead.drop,
   .col.drop {
-    background: color-mix(in srgb, var(--accent, #1a73e8) 12%, transparent);
-    outline: 2px dashed color-mix(in srgb, var(--accent, #1a73e8) 60%, transparent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    outline: 2px dashed color-mix(in srgb, var(--accent) 60%, transparent);
     outline-offset: -2px;
   }
   .dayhead.late .committed {
-    color: var(--danger, #d93025);
+    color: var(--danger);
     font-weight: 600;
   }
   .committed {
@@ -1000,7 +1000,7 @@
   }
   .act.play:hover {
     background: var(--accent);
-    color: var(--bg);
+    color: var(--on-accent);
   }
   /* Touch screens: a bigger target, without growing the drawing. */
   @media (pointer: coarse) {
@@ -1039,7 +1039,7 @@
   }
   .ev.ghost.marked {
     background: var(--accent);
-    color: var(--bg);
+    color: var(--on-accent);
   }
   .ev.ghost {
     z-index: 7;

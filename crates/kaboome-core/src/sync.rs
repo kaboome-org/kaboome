@@ -115,6 +115,10 @@ fn entry_context(cal: Cal, ev: &RemoteEvent) -> String {
 
 #[derive(Debug, Default)]
 pub struct Report {
+    /// Pending imports whose files must remain untouched until review.
+    pub protected: BTreeSet<String>,
+    /// Leave the cursor in place if a remote revision of a protected item arrived.
+    pub deferred: usize,
     /// Items taken over from Google (other devices, native events).
     pub received: usize,
     /// Items removed here because they were deleted elsewhere.
@@ -438,13 +442,14 @@ impl Syncer<'_> {
         };
         let seen: BTreeSet<String> = page.events.iter().map(|e| e.id.clone()).collect();
         let unreadable = report.unreadable;
+        let deferred = report.deferred;
         for ev in page.events {
             self.receive(cal, ev, report)?;
         }
         // Something was sealed with a key this device lacks (rotated on another
         // device or by another member): keep the old position, so it is read
         // again once the key is here.
-        if report.unreadable > unreadable {
+        if report.unreadable > unreadable || report.deferred > deferred {
             return Ok(());
         }
         // A full listing is the whole truth about a calendar's native events: what
@@ -471,7 +476,9 @@ impl Syncer<'_> {
         }
         drop(stmt);
         for uid in uids {
-            self.push_item(&uid, report)?;
+            if !report.protected.contains(&uid) {
+                self.push_item(&uid, report)?;
+            }
         }
         self.reconcile_owned(now, report)?;
         self.reconcile_mirrors(now, report)?;
@@ -887,6 +894,10 @@ impl Syncer<'_> {
         ev: &RemoteEvent,
         report: &mut Report,
     ) -> Result<()> {
+        if report.protected.contains(uid) {
+            report.deferred += 1;
+            return Ok(());
+        }
         // Local edits may arrive meanwhile on another connection (the app's).
         let _gate = self.vault.exclusive();
         let base = self.row(uid)?.and_then(|r| r.base).map(|b| without_acks(cal, b));

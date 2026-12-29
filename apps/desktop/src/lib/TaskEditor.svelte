@@ -301,7 +301,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgb(0 0 0 / 32%);
+    background: var(--scrim);
     z-index: 20;
   }
   .dialog {
@@ -314,17 +314,20 @@
     max-height: calc(100vh - 48px);
     overflow-y: auto;
     background: var(--surface);
-    border-radius: 16px;
+    border-radius: 28px;
     box-shadow: var(--shadow);
-    padding: 20px 24px;
+    padding: 24px 28px;
     display: flex;
     flex-direction: column;
     gap: 16px;
   }
   .title {
-    font-size: 22px;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+    background: none;
     border: 0;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 2px solid var(--line);
     border-radius: 0;
     padding: 6px 2px;
   }

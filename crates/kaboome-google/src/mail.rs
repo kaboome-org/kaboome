@@ -5,11 +5,12 @@ use crate::{
     invitations::{self, Draft, MAX_BYTES},
 };
 use kaboome_core::{
-    crypto::{AwsLc, IvSequence, Sealer},
+    crypto::{AwsLc, IvSequence, MasterKeys, Sealer},
     keystore::Keystore,
     vault::Vault,
 };
 mod web;
+pub mod widget;
 use kaboome_core::t;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -57,6 +58,8 @@ struct Inbox {
     seen: Vec<String>,
     #[serde(default)]
     connected_at: Option<jiff::Timestamp>,
+    #[serde(default)]
+    recent: Vec<widget::Header>,
     drafts: Vec<Draft>,
     #[serde(skip)]
     skipped: usize,
@@ -67,20 +70,51 @@ pub struct Status {
     pub drafts: Vec<Draft>,
 }
 
+/// All mail.* entries are sealed. Prepare the entire batch before changing
+/// anything, including review records and inboxes that have no drafts.
+pub(crate) fn reseal(v: &mut Vault, old: &MasterKeys, new: &MasterKeys) -> Res<()> {
+    let (old, new) = (old.derive(&AwsLc)?, new.derive(&AwsLc)?);
+    let ivs = IvSequence::new(&AwsLc)?;
+    let from = Sealer { provider: &AwsLc, keys: &old, ivs: &ivs };
+    let to = Sealer { provider: &AwsLc, keys: &new, ivs: &ivs };
+    let mut updates = Vec::new();
+    for key in v.meta_keys("mail.")? {
+        let Some(bytes) = v.meta(&key)? else { continue };
+        // A 0.1.0 rotation could leave the mailbox under an earlier key.
+        // Leave inaccessible bytes intact. They must not lock out recovery.
+        let Ok(envelope) = std::str::from_utf8(&bytes) else { continue };
+        let raw = match from.open("mail", &key, envelope) {
+            Ok(raw) => raw,
+            Err(_) if to.open("mail", &key, envelope).is_ok() => continue,
+            Err(kaboome_core::crypto::CryptoError::Provider(e)) => return Err(e.into()),
+            Err(_) => continue,
+        };
+        let sealed = to.seal("mail", &key, &raw)?;
+        updates.push((key, sealed));
+    }
+    Ok(v.set_meta_batch(&updates)?)
+}
+
 fn save(v: &Vault, source: Source, inbox: &Inbox) -> Res<()> {
+    seal(v, source.key(), inbox)
+}
+fn seal(v: &Vault, key: &str, value: &impl Serialize) -> Res<()> {
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let sealer = Sealer { provider: &AwsLc, keys: &keys, ivs: &ivs };
-    let raw = Zeroizing::new(serde_json::to_vec(inbox)?);
-    let sealed = sealer.seal("mail", source.key(), &raw)?;
-    Ok(v.set_meta(source.key(), sealed.as_bytes())?)
+    let raw = Zeroizing::new(serde_json::to_vec(value)?);
+    let sealed = sealer.seal("mail", key, &raw)?;
+    Ok(v.set_meta(key, sealed.as_bytes())?)
 }
 fn load(v: &Vault, source: Source) -> Res<Option<Inbox>> {
-    let Some(bytes) = v.meta(source.key())?.filter(|b| !b.is_empty()) else { return Ok(None) };
+    unseal(v, source.key())
+}
+fn unseal<T: serde::de::DeserializeOwned>(v: &Vault, key: &str) -> Res<Option<T>> {
+    let Some(bytes) = v.meta(key)?.filter(|b| !b.is_empty()) else { return Ok(None) };
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let sealer = Sealer { provider: &AwsLc, keys: &keys, ivs: &ivs };
-    let raw = sealer.open("mail", source.key(), std::str::from_utf8(&bytes)?)?;
+    let raw = sealer.open("mail", key, std::str::from_utf8(&bytes)?)?;
     Ok(Some(serde_json::from_slice(&raw)?))
 }
 pub fn status(v: &Vault) -> Res<Vec<Status>> {
@@ -176,6 +210,12 @@ impl Inbox {
         if self.validity != validity {
             self.last = 0;
             self.validity = validity;
+        }
+        if widget::enabled(v)?
+            && let Ok(recent) = widget::imap_headers(&mut session, folder.exists)
+        {
+            self.recent = recent;
+            save(v, Source::Imap, self)?;
         }
         if folder.exists == 0 {
             return Ok(());

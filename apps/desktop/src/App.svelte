@@ -15,6 +15,10 @@
   import TaskEditor from "./lib/TaskEditor.svelte";
   import Checklist from "./lib/Checklist.svelte";
   import Qr from "./lib/Qr.svelte";
+  import { THEMES, theme } from "./lib/theme.svelte";
+  import UpdateBanner from "./lib/UpdateBanner.svelte";
+  import UpdateSettings from "./lib/UpdateSettings.svelte";
+  import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
@@ -123,6 +127,7 @@
     const s = new Date(h.start);
     return h.all_day ? fmtDayMonth(s) : `${fmtDayMonth(s)} ${fmtTime(s)}`;
   }
+  const android = /Android/i.test(navigator.userAgent);
   let hasEditor = $state(false);
   let editorHint = $state(false);
   let loggingIn = $state<AccountName | null>(null);
@@ -259,6 +264,7 @@
   const nextDays = $derived(Array.from({ length: 8 }, (_, i) => addDays(startOfDay(new Date(clock)), i)));
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
+  const invitations = $derived(reviewItems.filter(i => i.key.startsWith("invite-") && i.item_kind === "event"));
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
   const runningMin = (task: TaskDto) =>
@@ -302,6 +308,7 @@
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
       if (showReview || status.pending > 0) reviewItems = await api.review();
+      else reviewItems = [];
     } catch (e) {
       // "Sync is running" is expected while syncing.
       if (!syncing && !bgSyncing) toast(String(e), "error");
@@ -348,7 +355,7 @@
     }
     clearTimeout(syncTimer);
     const taken = changes.changed;
-    if (pending > 0) {
+    if (!android && pending > 0) {
       if (!auto) {
         reviewItems = await api.review();
         showReview = true;
@@ -372,7 +379,7 @@
       syncing = false;
       await refresh();
       // Changes made while it ran go out with the next one.
-      if (changes.changed > 0 && pending === 0) syncSoon();
+      if (changes.changed > 0 && (android || pending === 0)) syncSoon();
     }
   }
 
@@ -485,6 +492,10 @@
     if (!shared || !status?.open) return;
     const s = shared;
     shared = null;
+    if (s.kind === "mail") {
+      void openReview();
+      return;
+    }
     if (s.kind === "task") {
       editing = { ...emptyTask(), title: s.title, notes: s.notes };
       return;
@@ -1184,6 +1195,7 @@
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape" && asking) return answer(false);
+    if (e.key === "Escape" && updates.asking) return void cancelPermission();
     if (e.key === "Escape" && searching) {
       searching = null;
       return;
@@ -1198,8 +1210,13 @@
     if (e.key === "t") goToday();
     if (e.key === "ArrowLeft" || e.key === "j") move(-1);
     if (e.key === "ArrowRight" || e.key === "k") move(1);
-    if (e.key === "c") editing = emptyTask();
-    if (e.key === "e") newEvent();
+    if (e.key === "c" || e.key === "e") {
+      // The editor takes the focus at once: the key must not land in its title.
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      if (e.key === "c") editing = emptyTask();
+      else newEvent();
+    }
     if (e.key === "a") {
       e.preventDefault();
       togglePanel("chat");
@@ -1219,7 +1236,7 @@
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
   const layers = $derived(
-    [!!asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
+    [!!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
       .length,
   );
   let historyDepth = 0;
@@ -1238,6 +1255,7 @@
 
   function closeTopLayer() {
     if (asking) answer(false);
+    else if (updates.asking) void cancelPermission();
     else if (searching) searching = null;
     else if (editingEvent) editingEvent = null;
     else if (editing) editing = null;
@@ -1287,7 +1305,10 @@
     const unlistenSynced = listen<{ result: SyncResult | null; error: string | null }>("synced", (e) => onAutoSynced(e.payload));
     const unlistenRunning = listen<boolean>("sync-running", (e) => (bgSyncing = e.payload));
     // Back in front (a phone waking up): sync right away if one is due.
+    const unwatchUpdates = watchUpdates();
+    void resumeUpdate();
     const focus = () => {
+      void resumeUpdate();
       void api.syncIfDue();
       void refresh();
     };
@@ -1301,6 +1322,7 @@
       clearInterval(tick);
       window.removeEventListener("focus", focus);
       document.removeEventListener("visibilitychange", visible);
+      unwatchUpdates();
       unlistenSynced.then((f) => f());
       unlistenRunning.then((f) => f());
       mq.removeEventListener("change", onNarrow);
@@ -1352,7 +1374,12 @@
       <button class="btn wide" onclick={planDay} disabled={!status?.open} title={t("side.planDay")}>
         <span class="label">{t("side.planDay")}</span>
       </button>
-      <!-- Review is for changes in the data folder (agents, VS Code): desktop only. -->
+    {:else if android && status?.open}
+      <button class="btn" class:attention={invitations.length > 0} onclick={openReview} aria-label={t("invite.title")}>
+        ✉{#if invitations.length > 0}<span class="badge">{invitations.length}</span>{/if}
+      </button>
+    {/if}
+    {#if hasEditor}
       <button
         class="btn review"
         class:attention={pending > 0}
@@ -1430,6 +1457,8 @@
     </div>
   {/if}
 
+  <UpdateBanner />
+
   <div class="main">
     {#if showSide}
       <div class="side-backdrop" role="presentation" onclick={() => (showSide = false)}></div>
@@ -1458,6 +1487,15 @@
         <div class="views" role="radiogroup" aria-labelledby="lang-title">
           {#each LOCALES as l (l.id)}
             <button role="radio" aria-checked={i18n.locale === l.id} class:on={i18n.locale === l.id} onclick={() => i18n.set(l.id)} lang={l.id}>{l.label}</button>
+          {/each}
+        </div>
+      </section>
+
+      <section aria-labelledby="theme-title">
+        <h3 id="theme-title">{t("theme.title")}</h3>
+        <div class="views" role="radiogroup" aria-labelledby="theme-title">
+          {#each THEMES as x (x)}
+            <button role="radio" aria-checked={theme.choice === x} class:on={theme.choice === x} onclick={() => theme.set(x)}>{t(`theme.${x}`)}</button>
           {/each}
         </div>
       </section>
@@ -1672,6 +1710,8 @@
           <span><i class="sw block-missed" aria-hidden="true"></i>{t("side.taskMissed")}</span>
         </div>
       </section>
+
+      <UpdateSettings onResult={toast} />
 
       <footer class="muted">
         {#if status?.open}
@@ -2223,7 +2263,8 @@
 
   {#if showReview}
     <ReviewDrawer
-      items={reviewItems}
+      mobile={android}
+      items={android ? invitations : reviewItems}
       {refresh}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
@@ -2280,7 +2321,8 @@
   h1 {
     margin: 0 0 0 8px;
     font-size: 22px;
-    font-weight: 400;
+    font-weight: 600;
+    letter-spacing: -0.3px;
     white-space: nowrap;
   }
   .top .btn {
@@ -2523,7 +2565,7 @@
   .play.pause {
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--bg);
+    color: var(--on-accent);
   }
   .play:active {
     transform: scale(0.9);
@@ -2815,7 +2857,7 @@
   .hint-backdrop {
     position: fixed;
     inset: 0;
-    background: rgb(0 0 0 / 32%);
+    background: var(--scrim);
     z-index: 20;
   }
   .hint {
@@ -2828,14 +2870,15 @@
     max-height: calc(100vh - 48px);
     overflow-y: auto;
     background: var(--surface);
-    border-radius: 16px;
+    border-radius: 28px;
     box-shadow: var(--shadow);
-    padding: 20px 24px;
+    padding: 24px 28px;
   }
   .hint h2 {
     margin: 0 0 8px;
-    font-size: 20px;
-    font-weight: 500;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
   }
   .hint p {
     color: var(--text-soft);
@@ -2891,18 +2934,20 @@
     gap: 8px;
   }
   .toast {
-    background: #323232;
-    color: #fff;
-    border-radius: 6px;
+    background: var(--text);
+    color: var(--bg);
+    font-weight: 500;
+    border-radius: 16px;
     padding: 12px 16px;
     max-width: 480px;
     box-shadow: var(--shadow);
   }
   .toast.error {
-    background: #8c1d18;
+    background: var(--danger);
+    color: var(--on-accent);
   }
   .toast.ok {
-    background: #1e5631;
+    background: var(--ok);
   }
   .code {
     display: block;
@@ -2994,7 +3039,7 @@
     border-radius: 6px;
   }
   .catgroup.drop {
-    outline: 2px dashed var(--accent, #4f7cff);
+    outline: 2px dashed var(--accent);
     outline-offset: 2px;
   }
   /* By day: today, tomorrow and later one below the other, split by a rule. */
@@ -3136,7 +3181,7 @@
       position: fixed;
       inset: 0;
       z-index: 14;
-      background: rgb(0 0 0 / 32%);
+      background: var(--scrim);
     }
     .cal {
       border-left: 0;

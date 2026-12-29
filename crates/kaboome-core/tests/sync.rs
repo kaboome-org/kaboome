@@ -2662,3 +2662,37 @@ fn two_claims_of_the_same_moment_leave_exactly_one_invitation() {
         }
     }
 }
+
+#[test]
+fn a_protected_import_defers_only_its_own_remote_revision() {
+    let world = World::new("deferred");
+    let mut phone = world.device("phone");
+    let mut desktop = world.device("desktop");
+    phone.sync(&world, NOW);
+    let uid = "invite-pending";
+    phone.vault.propose(&event(uid)).unwrap();
+    let Item::Event(mut remote) = event(uid) else { unreachable!() };
+    remote.summary = "Remote revision".into();
+    desktop.add(Item::Event(remote));
+    desktop.add(event("unrelated"));
+    desktop.sync(&world, NOW);
+    let mut report = Report::default();
+    report.protected.insert(uid.into());
+    let mut api = world.google();
+    let mut sync = Syncer {
+        vault: &mut phone.vault,
+        api: &mut api,
+        provider: &AwsLc,
+        keys: &phone.keys,
+        ivs: &phone.ivs,
+    };
+    sync.pull(&mut report).unwrap();
+    sync.push(ts(NOW), &mut report).unwrap();
+    assert!(report.deferred > 0);
+    assert!(phone.vault.snapshot().unwrap().contains_key("unrelated"));
+    assert!(!phone.vault.snapshot().unwrap().contains_key(uid));
+    assert_eq!(phone.vault.review().unwrap()[0].key(), uid);
+    phone.vault.reject(&[uid.into()]).unwrap();
+    phone.sync(&world, NOW);
+    assert_eq!(phone.vault.snapshot().unwrap()[uid].summary(), "Remote revision");
+}

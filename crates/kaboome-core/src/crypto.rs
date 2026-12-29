@@ -57,6 +57,8 @@ pub trait CryptoProvider: Send + Sync {
     fn sha384(&self, msg: &[u8]) -> [u8; 48];
     /// Only where a protocol prescribes it (OAuth PKCE S256), never for own constructions.
     fn sha256(&self, msg: &[u8]) -> [u8; 32];
+    /// `sha256` of a whole file (a release's `SHA256SUMS`), read piece by piece.
+    fn sha256_reader(&self, data: &mut dyn std::io::Read) -> std::io::Result<[u8; 32]>;
 }
 
 /// AWS-LC. Built in FIPS mode (`aws-lc-rs/fips`) it is the validated module on
@@ -132,6 +134,18 @@ impl CryptoProvider for AwsLc {
     fn sha256(&self, msg: &[u8]) -> [u8; 32] {
         use aws_lc_rs::digest::{SHA256, digest};
         digest(&SHA256, msg).as_ref().try_into().expect("SHA-256 yields 32 bytes")
+    }
+
+    fn sha256_reader(&self, data: &mut dyn std::io::Read) -> std::io::Result<[u8; 32]> {
+        use aws_lc_rs::digest::{Context, SHA256};
+        let mut hash = Context::new(&SHA256);
+        let mut buf = vec![0; 64 * 1024];
+        loop {
+            match data.read(&mut buf)? {
+                0 => return Ok(hash.finish().as_ref().try_into().expect("SHA-256 yields 32 bytes")),
+                n => hash.update(&buf[..n]),
+            }
+        }
     }
 }
 

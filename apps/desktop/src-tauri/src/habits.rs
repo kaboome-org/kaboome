@@ -365,7 +365,7 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
             if cfg!(mobile)
                 && let Ok(mut guard) = vault.try_lock()
                 && let Some(v) = guard.as_mut()
-                && apply_widget_actions(&app, v)
+                && (apply_widget_actions(&app, v) | apply_mail_actions(&app, v))
             {
                 write_widget(&app, v, &mut widget);
                 let _ = app.emit("changed", ());
@@ -659,7 +659,7 @@ struct WidgetAction {
 /// The calendar colours of the UI (app.css `--cal-*`), by the same rule as
 /// `accountSlot` in accounts.svelte.ts.
 fn account_color(id: &str) -> &'static str {
-    const COLORS: [&str; 8] = ["#039be5", "#0b8043", "#f4511e", "#7986cb", "#e67c73", "#616161", "#c0ca33", "#3f51b5"];
+    const COLORS: [&str; 8] = ["#2b7de0", "#d9592f", "#2b8f63", "#8659d0", "#cc4585", "#6b7285", "#a57a10", "#178a99"];
     let slot = match id {
         "private" => 0,
         "work" => 1,
@@ -885,6 +885,8 @@ fn widget_tasks(
 pub struct WidgetFiles {
     rows: Option<String>,
     details: Option<String>,
+    mail: Option<String>,
+    mail_failed: bool,
 }
 
 /// Writes the widget's agenda (`widget.json`) and the details of its events
@@ -896,10 +898,9 @@ pub fn write_widget(app: &tauri::AppHandle, v: &Vault, last: &mut WidgetFiles) {
     // The keys for the deep links, if this device has them.
     let keys = kaboome_google::device::keystore(v).load(&AwsLc).ok().and_then(|k| k.derive(&AwsLc).ok());
     let link = |uid: &str| keys.as_ref().map(|k| kaboome_core::sync::deep_link(k, &AwsLc, uid));
-    let Some((data, details)) = widget_data(v, Timestamp::now(), &link) else { return };
     let Ok(dir) = app.path().app_data_dir() else { return };
     let write = |name: &str, json: String, last: &mut Option<String>| {
-        if last.as_deref() == Some(json.as_str()) {
+        if last.as_deref() == Some(json.as_str()) && dir.join(name).exists() {
             return;
         }
         let tmp = dir.join(format!(".{name}.tmp"));
@@ -907,6 +908,24 @@ pub fn write_widget(app: &tauri::AppHandle, v: &Vault, last: &mut WidgetFiles) {
             *last = Some(json);
         }
     };
+    if dir.join("mail-widget.enabled").exists() {
+        match kaboome_google::mail::widget::snapshot(v) {
+            Ok(data) => {
+                last.mail_failed = false;
+                write("mail-widget.json", data.to_string(), &mut last.mail);
+            }
+            Err(_) if !last.mail_failed => {
+                last.mail_failed = true;
+                crate::log_error(app, "mail widget", "Snapshot unavailable");
+            }
+            Err(_) => {}
+        }
+    } else {
+        last.mail = None;
+        last.mail_failed = false;
+        let _ = std::fs::remove_file(dir.join("mail-widget.json"));
+    }
+    let Some((data, details)) = widget_data(v, Timestamp::now(), &link) else { return };
     // The details first: a row never points to details not written yet.
     if let Ok(json) = serde_json::to_string(&details) {
         write("widget-details.json", json, &mut last.details);
@@ -914,6 +933,36 @@ pub fn write_widget(app: &tauri::AppHandle, v: &Vault, last: &mut WidgetFiles) {
     if let Ok(json) = serde_json::to_string(&data) {
         write("widget.json", json, &mut last.rows);
     }
+}
+
+// Mail taps wait for any active mailbox poll without delaying agenda actions.
+// Each tap is an atomically published file; replay after a crash is harmless.
+fn apply_mail_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
+    use tauri::Manager;
+    let Ok(dir) = app.path().app_data_dir() else { return false };
+    let Ok(files) = std::fs::read_dir(dir.join("mail-actions")) else { return false };
+    let Some(_sync) = crate::autosync::try_exclusive() else { return false };
+    let mut changed = false;
+    for file in files.flatten() {
+        let path = file.path();
+        if path.extension().is_none_or(|ext| ext != "tap") {
+            continue;
+        }
+        let Ok(line) = std::fs::read_to_string(&path) else { continue };
+        if let Some((op, token)) = line.split_once(' ')
+            && matches!(op, "accept" | "decline")
+        {
+            match kaboome_google::mail::widget::decide(v, token, op == "accept") {
+                Ok(applied) => changed |= applied,
+                Err(e) => crate::log_error(app, "mail widget", &e.to_string()),
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    if changed {
+        crate::autosync::request();
+    }
+    changed
 }
 
 /// One check mark from the widget: the action, the state it asks for, and when.
@@ -1178,11 +1227,11 @@ mod tests {
 
     #[test]
     fn account_colours_follow_the_rule_of_the_ui() {
-        assert_eq!(account_color("private"), "#039be5");
-        assert_eq!(account_color("work"), "#0b8043");
+        assert_eq!(account_color("private"), "#2b7de0");
+        assert_eq!(account_color("work"), "#d9592f");
         // h = h * 31 + c over the characters (wrapping), slot 2 + h % 6.
         let slot = |id: &str| 2 + (id.chars().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32)) % 6) as usize;
-        let colors = ["#039be5", "#0b8043", "#f4511e", "#7986cb", "#e67c73", "#616161", "#c0ca33", "#3f51b5"];
+        let colors = ["#2b7de0", "#d9592f", "#2b8f63", "#8659d0", "#cc4585", "#6b7285", "#a57a10", "#178a99"];
         for id in ["club", "family-calendar-with-a-long-name", "äöü", ""] {
             assert_eq!(account_color(id), colors[slot(id)], "{id}");
         }

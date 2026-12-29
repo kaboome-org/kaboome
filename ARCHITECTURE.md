@@ -124,6 +124,10 @@ In the Google description: `kaboome:<v1|v2>:<key-id>:<base64url(iv12 ‖ ciphert
   - Hybrid post-quantum key exchange `X25519MLKEM768`.
   - Pinning to the Google Trust Services root certificates.
   - This is not fully CNSA 2.0 compliant, because Google offers neither ML-KEM-1024 nor P-384. Like the metadata, this cannot be avoided.
+- **TLS to GitHub** (updates on Android, see [Android](#android)): as above, plus `X25519`, because
+  `api.github.com` and `github.com` refuse ML-KEM and P-384 (checked 2026-12). Only for these two hosts; the
+  downloads come from a host that accepts the strict profile. Such a connection is not post-quantum. That is
+  acceptable only because it carries public data, never anything about the user.
 - **Runtime**:
   - Keys are held in memory only while the app is unlocked, and are zeroed after use (`zeroize`).
   - `mlock`, no core dumps, auto-lock after inactivity.
@@ -222,9 +226,9 @@ in a single data calendar, at fake dates.
   The data calendar cannot be hidden in Outlook. TLS: Microsoft offers no ML-KEM, the connection
   ends at P-384. Setup: [docs/OUTLOOK_SETUP.md](docs/OUTLOOK_SETUP.md).
 
-### Optional mailboxes (desktop only)
+### Optional mailboxes (desktop and Android)
 
-After calendar sync the desktop reads new Inbox messages over IMAP with implicit TLS
+After calendar sync the app reads new Inbox messages over IMAP with implicit TLS
 or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in grants
 no mailbox access. Kaboome parses MIME locally and discards the raw messages.
 It seals the app password or refresh token, connection time, cursors and undated
@@ -233,6 +237,21 @@ that state syncs. The development keystore still keeps those keys on disk.
 Calendar invitations already known by UID stay with their provider. Other invitations,
 changes and cancellations go through folder review. Approval syncs an encrypted
 personal event by default and sends no RSVP. See [Invitation setup](docs/INVITATIONS.md).
+
+On Android, placing the Mail widget enables a private `mail-widget.json` snapshot.
+It holds pending invitation summaries, sender, times and join links. With a separate
+opt-in, the app reads recent headers independently of the import cursor and keeps
+a sealed cache per inbox. The widget shows the newest ten across accounts.
+No message bodies, calendar notes or credentials enter this snapshot. Removing the
+last widget deletes it. Android backup is disabled.
+Taps go through private, atomically renamed files under `mail-actions/`. The app
+checks the keyed digest of the pending change against the sealed import record
+under the vault lock before applying the normal review action. A stale tap cannot
+approve a newer proposal. Link-only drafts need times in the app.
+Authenticated pending mobile invitations leave calendar sync running. Pull and
+push skip those UIDs and retain the pull cursor for deferred remote changes.
+Other unreviewed folder edits still block sync. Personal key changes reseal the
+local inboxes and review records.
 
 ## Local folder (vdir)
 
@@ -332,6 +351,19 @@ The home screen widget shows the coming agenda and, when it is wide enough, the 
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
+
+**Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
+- **Check**: `releases/latest` of the GitHub repository, at the start and after a background sync, at most once a
+  day (after a failure at most once an hour), with `If-None-Match`, and not before GitHub's rate limit allows it. It
+  can be turned off. GitHub sees the IP address and `User-Agent: Kaboome/<version>`. Only a higher SemVer
+  version with an APK and `SHA256SUMS` is offered; pre-releases (the nightly) never are.
+- **Download** into the private cache, only over https from the hosts named in `releases::agent_for`; redirects
+  are followed by hand and checked against the same list. Size and SHA-256 must match the release.
+- **Installation**: the package name, the offered version and the same signing certificate as the installed app
+  are checked before Android is asked to install (`PackageInstaller`). The checksums come from the same place
+  as the APK, so they only catch damage; the certificate is what proves the origin.
+- **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in
+  `update.json` for at most half an hour, because Android may restart the app when it is granted.
 
 ## Assistant (local model)
 

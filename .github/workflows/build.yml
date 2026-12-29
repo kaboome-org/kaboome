@@ -1,7 +1,8 @@
 # Builds Kaboome for desktop and Android on every push to main (and by hand)
 # and publishes the result as the rolling pre-release "nightly". A version tag
 # (v1.2.3) builds the same files and publishes them as a regular release with
-# the notes from CHANGELOG.md; "nightly" is left alone (see CONTRIBUTING.md).
+# the notes from CHANGELOG.md and a SHA256SUMS, which the Android app needs to
+# update itself; "nightly" is left alone (see CONTRIBUTING.md).
 #
 # - macOS (universal: Apple silicon and Intel), Windows x64 and ARM64,
 #   Linux x64 and ARM64, Android (ARM64 and ARMv7), iOS (unsigned).
@@ -347,6 +348,10 @@ jobs:
           TAG: ${{ github.ref_name }}
           IOS: ${{ needs.ios.result }}
         run: |
+          # The app compares an update with these before it installs it.
+          (cd assets && sha256sum -- * > ../SHA256SUMS)
+          mv SHA256SUMS assets/
+          cat assets/SHA256SUMS
           ls -l assets
           .github/scripts/release-notes.sh "$TAG" > notes.md
           if [ "$IOS" != success ]; then

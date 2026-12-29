@@ -5,12 +5,14 @@
   import { fmtDayMonth, fmtRange, fmtTime } from "./dates";
 
   let {
+    mobile = false,
     items,
     refresh,
     onApprove,
     onReject,
     onClose,
   }: {
+    mobile?: boolean;
     items: ReviewItem[];
     refresh: () => Promise<void>;
     onApprove: (keys: string[], allowPlaintext: boolean) => Promise<void>;
@@ -77,7 +79,7 @@
     <button class="icon-btn" onclick={onClose} aria-label={t("review.close")}>✕</button>
   </header>
 
-  <Invitations {refresh} />
+  <Invitations {refresh} {mobile} />
 
   {#if items.length === 0}
     <div class="empty">{t("review.none")}</div>
@@ -179,7 +181,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgb(0 0 0 / 24%);
+    background: var(--scrim);
     z-index: 20;
   }
   .drawer {
