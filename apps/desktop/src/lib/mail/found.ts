@@ -1,4 +1,12 @@
-import type { MailDraft, MailSource, MailStatus } from "./api";
+import type { MailDraft, MailSource, MailStatus } from "../api";
+
+export const NAMES: Record<MailSource, string> = { gmail: "Gmail", outlook: "Outlook", imap: "IMAP" };
+
+/** What the last action led to. */
+export interface Message {
+  text: string;
+  bad: boolean;
+}
 
 /** A meeting link that needs a time, and every place it was found in. */
 export interface Found {
