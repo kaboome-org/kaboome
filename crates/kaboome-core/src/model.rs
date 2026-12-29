@@ -735,6 +735,69 @@ pub enum Rule {
     NoFocus,
     /// `focusmax=<duration>`: at most this much focus time per day.
     FocusMax(SignedDuration),
+    /// `focushours=<weekdays>/<from>-<to>`: focus time only within these hours.
+    /// Several of them add up; days none of them names get no focus time.
+    FocusHours(FocusHours),
+}
+
+/// The UID of the working hours a user set in the app: a state without an end
+/// whose rules are `focushours`. One UID for every device, so that it stays one
+/// record; the app shows it in the settings instead of the calendar.
+pub const FOCUS_HOURS_UID: &str = "focus-hours";
+
+/// Hours of the day on some weekdays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusHours {
+    /// Bit 0 is Monday, bit 6 Sunday.
+    days: u8,
+    /// Minutes after midnight, `from < to <= 1440`.
+    from: u16,
+    to: u16,
+}
+
+const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+
+impl FocusHours {
+    /// `days`: 0 is Monday. `None` without a day, or if the end is not after the start.
+    pub fn new(days: impl IntoIterator<Item = u8>, from: u16, to: u16) -> Option<FocusHours> {
+        let days = days.into_iter().filter(|d| *d < 7).fold(0u8, |m, d| m | 1 << d);
+        (days != 0 && from < to && to <= 1440).then_some(FocusHours { days, from, to })
+    }
+
+    pub fn days(&self) -> impl Iterator<Item = u8> + '_ {
+        (0..7).filter(|d| self.days & 1 << d != 0)
+    }
+
+    /// From and to in minutes after midnight.
+    pub fn span(&self) -> (u16, u16) {
+        (self.from, self.to)
+    }
+
+    fn encode(&self) -> String {
+        let days: Vec<&str> = self.days().map(|d| WEEKDAYS[d as usize]).collect();
+        format!("{}/{}-{}", days.join(","), hour_min(self.from), hour_min(self.to))
+    }
+
+    fn decode(s: &str) -> Option<FocusHours> {
+        let (days, hours) = s.split_once('/')?;
+        let (from, to) = hours.split_once('-')?;
+        let days = days
+            .split(',')
+            .map(|d| WEEKDAYS.iter().position(|w| w.eq_ignore_ascii_case(d.trim())).map(|i| i as u8))
+            .collect::<Option<Vec<u8>>>()?;
+        FocusHours::new(days, parse_hour_min(from)?, parse_hour_min(to)?)
+    }
+}
+
+/// `09:30`; the end of a day is `24:00`.
+pub fn hour_min(m: u16) -> String {
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+pub fn parse_hour_min(s: &str) -> Option<u16> {
+    let (h, m) = s.trim().split_once(':')?;
+    let (h, m): (u16, u16) = (h.parse().ok()?, m.parse().ok()?);
+    (h <= 24 && m < 60 && h * 60 + m <= 1440).then_some(h * 60 + m)
 }
 
 impl Rule {
@@ -744,6 +807,7 @@ impl Rule {
             Rule::Effort(uid, d) => format!("effort={uid}/{}", fmt_duration(*d)),
             Rule::NoFocus => "nofocus".into(),
             Rule::FocusMax(d) => format!("focusmax={}", fmt_duration(*d)),
+            Rule::FocusHours(h) => format!("focushours={}", h.encode()),
         }
     }
 
@@ -761,6 +825,7 @@ impl Rule {
                 (!uid.trim().is_empty() && d > SignedDuration::ZERO).then(|| Rule::Effort(uid.trim().to_owned(), d))
             }
             "focusmax" => parse_duration(v).map(Rule::FocusMax),
+            "focushours" => FocusHours::decode(v).map(Rule::FocusHours),
             _ => None,
         }
     }
@@ -1895,5 +1960,24 @@ mod tests {
         assert_eq!(parse_duration("PT"), None);
         assert_eq!(parse_duration("P1H"), None);
         assert_eq!(fmt_duration(SignedDuration::from_mins(90)), "PT1H30M");
+    }
+
+    #[test]
+    fn focus_hours_are_written_and_read_back() {
+        let r = Rule::decode("focushours=mo, FR/9:00-17:30").unwrap();
+        assert_eq!(r.encode(), "focushours=MO,FR/09:00-17:30");
+        assert_eq!(Rule::decode(&r.encode()), Some(r));
+        assert!(Rule::decode("focushours=SU/00:00-24:00").is_some());
+        for bad in [
+            "/09:00-17:00",
+            "XX/09:00-17:00",
+            "MO/17:00-09:00",
+            "MO/09:00-09:00",
+            "MO/09:00-24:01",
+            "MO/09:60-10:00",
+            "MO",
+        ] {
+            assert_eq!(Rule::decode(&format!("focushours={bad}")), None, "{bad}");
+        }
     }
 }

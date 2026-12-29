@@ -330,6 +330,13 @@ export interface Chat {
   messages: AgentMessage[];
 }
 
+/** The hours focus time is kept to; days: 0 is Monday, times `HH:MM` up to `24:00`. */
+export interface FocusHours {
+  days: number[];
+  from: string;
+  to: string;
+}
+
 export type MailSource = "imap" | "gmail" | "outlook";
 
 /** A meeting link from a mail that names no time. */
@@ -458,6 +465,9 @@ export const api = {
   states: () => invoke<StateDto[]>("states"),
   saveState: (item: StateDto) => change(() => invoke<string>("save_state", { item })),
   deleteState: (uid: string) => change(() => invoke<void>("delete_state", { uid })),
+  /** Null: any free time will do (the default). */
+  focusHours: () => invoke<FocusHours | null>("focus_hours"),
+  setFocusHours: (hours: FocusHours | null) => change(() => invoke<void>("set_focus_hours", { hours })),
   alarms: () => invoke<Alarms>("alarms"),
   ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
   extendOverrun: (uid: string, minutes: number) => change(() => invoke<void>("extend_overrun", { uid, minutes })),
