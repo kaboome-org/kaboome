@@ -250,6 +250,8 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
                 unload()
                 invoke.reject("run")
             } finally {
+                // Stopped by the user or the time limit, not ended by a driver.
+                if (stopping) prefs.edit().remove("trying-gpu").apply()
                 main.removeCallbacks(limit)
                 // Two gigabytes are not kept longer than the conversation needs them.
                 main.postDelayed(idle, IDLE_MS)
