@@ -10,6 +10,8 @@
   import { addDays, fmtDayMonth, fmtRange, fmtTime, fmtWeekday, sameDay, startOfDay } from "../dates";
   import { STRIP_BUFFER } from "./strip";
   import type { ViewProps } from "./types";
+  import Icon from "../Icon.svelte";
+  import { CHECK_LABEL, actions, isFocus, readable } from "./entries";
 
   let {
     start,
@@ -60,12 +62,11 @@
     const target = (e.target as HTMLElement).closest<HTMLElement>("[data-focus]");
     onCommit(uid, startOfDay(day), target?.dataset.focus ?? null);
   }
-  const isFocus = (i: CalItem) => i.kind === "block" && !i.task_uid;
 
   const HOUR = 48;
-  const GUTTER = 64;
+  const GUTTER = 56;
   /** Narrower than this, fewer days fit and the strip shows what fits. */
-  const MIN_COL = 112;
+  const MIN_COL = 100;
   /** Drag steps. */
   const SNAP_MIN = 15;
   const LONG_PRESS_MS = 450;
@@ -213,7 +214,12 @@
   function allDay(day: Date): CalItem[] {
     const d0 = startOfDay(day).getTime();
     const d1 = addDays(startOfDay(day), 1).getTime();
-    return items.filter((i) => i.all_day && Date.parse(i.end) > d0 && Date.parse(i.start) < d1);
+    return (
+      items
+        .filter((i) => i.all_day && Date.parse(i.end) > d0 && Date.parse(i.start) < d1)
+        // States first, so that a bar over several days keeps its line.
+        .sort((a, b) => Number(b.kind === "state") - Number(a.kind === "state") || Date.parse(a.start) - Date.parse(b.start))
+    );
   }
 
   /** Per column, computed once per change of days or data (not per render). */
@@ -251,6 +257,7 @@
       accountLabel(i.account),
       t(i.busy ? "common.busy" : "common.free"),
     ];
+    if (readable(i)) parts.push(t("strip.plain"));
     if (i.location) parts.push(t("pop.location", { location: i.location }));
     if (i.recurring) parts.push(t("strip.recurring"));
     if (i.pinned) parts.push(t("strip.pinned"));
@@ -263,32 +270,11 @@
   }
 
   // ---- Doing the work ----------------------------------------------------------
-  /** The buttons an entry carries: ▶/⏸ for task blocks still ahead or running,
-   *  ✓ to finish, confirm a missed block, or check off an own event that began. */
-  function actions(i: CalItem, s: Date): { play: "start" | "pause" | null; check: "finish" | "confirm" | "check" | "uncheck" | null } {
-    if (isFocus(i)) {
-      // What to do in focus time is chosen when it begins (click it); passed
-      // focus time can be logged afterwards.
-      return { play: null, check: i.status === "missed" ? "confirm" : null };
-    }
-    if (i.kind === "block") {
-      if (i.status === "running") return { play: "pause", check: "finish" };
-      if (i.status === "planned") return { play: "start", check: "finish" };
-      if (i.status === "missed") return { play: null, check: "confirm" };
-      return { play: null, check: null };
-    }
-    if (i.kind === "state") return { play: null, check: null };
-    if (i.origin === "local" && s <= now) return { play: null, check: i.done ? "uncheck" : "check" };
-    return { play: null, check: null };
-  }
-
   function act(e: MouseEvent, f: (anchor: DOMRect) => void) {
     e.stopPropagation();
     const box = (e.currentTarget as HTMLElement).closest(".acts")?.previousElementSibling ?? e.currentTarget;
     f((box as HTMLElement).getBoundingClientRect());
   }
-
-  const checkLabel = { finish: "work.finishLabel", confirm: "work.confirmLabel", check: "work.checkLabel", uncheck: "work.uncheckLabel" } as const;
 
   // ---- Drag and drop -------------------------------------------------------
   interface Drag {
@@ -554,12 +540,14 @@
                 {#each allDays[col] as item (keyOf(item))}
                   <button
                     class={classes(item)}
+                    class:from={Date.parse(item.start) >= day.getTime()}
+                    class:to={Date.parse(item.end) <= addDays(day, 1).getTime()}
                     style={accountStyle(item.account)}
                     data-uid={item.uid}
                     onclick={(e) => click(e, item)}
                     onpointerdown={(e) => pointerDown(e, item)}
                     aria-label={describe(item, new Date(item.start), new Date(item.end))}
-                  >{item.title || t("common.untitled")}</button>
+                  >{#if Date.parse(item.start) >= day.getTime() || col === STRIP_BUFFER || day.getDay() === 1}{item.title || t("common.untitled")}{/if}</button>
                 {/each}
                 {#if ghost && ghost.item.all_day && sameDay(ghost.day, day)}
                   <div class="ev ghost {ghost.item.kind}" style={accountStyle(ghost.item.account)} aria-hidden="true">{ghost.item.title}</div>
@@ -605,20 +593,26 @@
                   title={p.item.title}
                   aria-label={describe(p.item, p.start, p.end)}
                 >
-                  <span class="t" aria-hidden="true">
-                    {#if p.item.done}✅ {:else if p.item.status === "running"}▶ {/if}{#if p.item.kind === "block" && p.item.status === "planned"}{p.item.pinned ? "📌 " : ""}{/if}{#if p.item.encrypted && p.item.kind === "event" && p.item.origin === "local"}🔒 {/if}{#if p.item.recurring}↻ {/if}{p.item.title || t("common.untitled")}{#if p.height < SHORT_PX}<span class="at">, {fmtTime(p.start)}</span>{/if}
-                  </span>
+                  <span class="t" aria-hidden="true">{#if p.height < SHORT_PX && readable(p.item)}<span class="open"><Icon name="unlock" size={12} stroke={2.4} /></span>{/if}{p.item.title || t("common.untitled")}{#if p.height < SHORT_PX}<span class="at">, {fmtTime(p.start)}</span>{/if}</span>
                   {#if p.height >= SHORT_PX}
                     <span class="when" aria-hidden="true">{fmtTime(p.start)} – {fmtTime(p.end)}{p.item.location ? ` · ${p.item.location}` : ""}</span>
                   {/if}
                   {#if p.item.kind === "block" && p.item.lines_total > 0 && p.height >= 2 * SHORT_PX}
                     <span class="when lines" aria-hidden="true">{t("checklist.progress", { done: p.item.lines_done, total: p.item.lines_total })}{p.item.next_line && p.item.status !== "worked" ? ` · ${t("checklist.next", { line: p.item.next_line.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") })}` : ""}</span>
                   {/if}
+                  {#if p.height >= SHORT_PX}
+                    <span class="marks" aria-hidden="true">
+                      {#if readable(p.item)}<Icon name="unlock" size={13} stroke={2.2} />{/if}
+                      {#if p.item.recurring}<Icon name="repeat" size={13} stroke={2.2} />{/if}
+                      {#if p.item.pinned && p.item.status === "planned"}<Icon name="pin" size={13} stroke={2.2} />{/if}
+                      {#if p.item.done}<Icon name="check" size={14} stroke={2.6} />{/if}
+                    </span>
+                  {/if}
                   {#if editable(p.item) && p.end <= addDays(startOfDay(day), 1)}
                     <span class="handle" aria-hidden="true"></span>
                   {/if}
                 </button>
-                {@const a = actions(p.item, p.start)}
+                {@const a = actions(p.item, p.start, now)}
                 {#if (a.play || a.check) && !(drag?.moved && drag.key === keyOf(p.item))}
                   <!-- Next to the entry, not inside it: buttons cannot nest. -->
                   <div
@@ -633,7 +627,7 @@
                         onclick={(e) => act(e, (r) => onPlay(p.item, r))}
                         title={a.play === "start" ? t("work.start") : t("work.pauseLabel", { title: p.item.title })}
                         aria-label={t(a.play === "start" ? "work.startLabel" : "work.pauseLabel", { title: p.item.title })}
-                      >{a.play === "start" ? "▶" : "⏸"}</button>
+                      ><Icon name={a.play === "start" ? "play" : "pause"} size={12} stroke={2.6} /></button>
                     {/if}
                     {#if a.check}
                       <button
@@ -641,9 +635,9 @@
                         class:on={a.check === "uncheck"}
                         onclick={(e) => act(e, (r) => onCheck(p.item, p.start, r))}
                         aria-pressed={a.check === "uncheck" ? true : undefined}
-                        title={t(checkLabel[a.check], { title: p.item.title })}
-                        aria-label={t(checkLabel[a.check], { title: p.item.title })}
-                      >✓</button>
+                        title={t(CHECK_LABEL[a.check], { title: p.item.title })}
+                        aria-label={t(CHECK_LABEL[a.check], { title: p.item.title })}
+                      ><Icon name="check" size={12} stroke={3} /></button>
                     {/if}
                   </div>
                 {/if}
@@ -680,7 +674,7 @@
 
 <style>
   .grid {
-    --gutter: 64px;
+    --gutter: 56px;
     height: 100%;
     min-width: 0;
   }
@@ -704,23 +698,26 @@
   .top {
     position: sticky;
     top: 0;
-    z-index: 6;
-    background: var(--bg);
+    z-index: 8;
+    background: var(--surface);
   }
   .gutter {
     position: sticky;
     left: 0;
-    z-index: 5;
-    background: var(--bg);
+    /* Above everything in the columns: days scroll away under it. */
+    z-index: 7;
+    background: var(--surface);
   }
   .head,
   .allday {
     display: grid;
     grid-template-columns: var(--gutter) repeat(var(--cols), var(--col));
+  }
+  .top {
     border-bottom: 1px solid var(--line);
   }
   .tz {
-    font-size: 10px;
+    font-size: 11px;
     color: var(--text-soft);
     display: flex;
     align-items: flex-end;
@@ -735,19 +732,19 @@
     gap: 2px;
     border: 0;
     background: none;
-    border-radius: 8px;
+    border-radius: var(--radius);
   }
   .dayhead:hover {
     background: var(--bg-hover);
   }
   .wd {
-    font-size: 11px;
-    font-weight: 500;
+    font-size: 13px;
+    font-weight: 600;
     color: var(--text-soft);
-    letter-spacing: 0.04em;
   }
   .num {
-    font-size: 24px;
+    font-size: 22px;
+    font-weight: 500;
     width: 44px;
     height: 44px;
     display: grid;
@@ -760,10 +757,10 @@
   .today .num {
     background: var(--accent);
     color: var(--on-accent);
+    font-weight: 600;
   }
   .adcell {
-    border-left: 1px solid var(--line);
-    padding: 2px;
+    padding: 0 0 4px;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -771,7 +768,26 @@
   }
   .adcell .ev {
     position: static;
+    display: block;
     height: 22px;
+    margin: 0;
+    padding: 0 8px;
+    line-height: 22px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    border-radius: 0;
+  }
+  .adcell .ev.from {
+    margin-left: 3px;
+    border-radius: 8px 0 0 8px;
+  }
+  .adcell .ev.to {
+    margin-right: 3px;
+    border-radius: 0 8px 8px 0;
+  }
+  .adcell .ev.from.to {
+    border-radius: 8px;
   }
   .body {
     position: relative;
@@ -785,7 +801,8 @@
     position: absolute;
     right: 8px;
     transform: translateY(-50%);
-    font-size: 10px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
     color: var(--text-soft);
   }
   /* Hour lines as a background instead of 24 elements per column (fewer
@@ -799,23 +816,25 @@
     background-image: repeating-linear-gradient(to bottom, var(--line-soft) 0 1px, transparent 1px var(--hour));
   }
   .col.weekend {
-    background-color: var(--bg-soft);
+    background-color: color-mix(in srgb, var(--bg) 55%, var(--surface));
   }
   .ev {
+    --fill: color-mix(in srgb, var(--acc, var(--cal-0)) var(--tint), var(--surface));
     position: absolute;
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
     text-align: left;
     overflow: hidden;
     border: 0;
-    border-radius: 6px;
-    padding: 2px 6px;
+    border-radius: 10px;
+    padding: 4px 8px;
     font-size: 12px;
-    line-height: 1.25;
-    color: #fff;
-    background: var(--acc, var(--cal-0));
-    box-shadow: 0 0 0 1px var(--bg);
+    line-height: 1.3;
+    /* Dark text in the calendar's own hue: readable on every tint. */
+    color: color-mix(in srgb, var(--acc, var(--cal-0)) var(--ink), var(--text));
+    background: var(--fill);
+    box-shadow: 0 0 0 1px var(--surface);
   }
   .ev.editable {
     cursor: grab;
@@ -826,22 +845,37 @@
     z-index: 4;
   }
   .ev:hover {
-    filter: brightness(1.06);
+    box-shadow: 0 4px 14px rgb(27 27 60 / 22%);
     z-index: 2;
   }
   .ev .t {
-    font-weight: 500;
+    font-weight: 600;
+    font-size: 13px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     max-width: 100%;
   }
+  .open {
+    display: inline-block;
+    vertical-align: -1px;
+    margin-right: 4px;
+  }
+  .marks {
+    position: absolute;
+    right: 6px;
+    bottom: 5px;
+    display: flex;
+    gap: 3px;
+  }
   /* One line that fills the box; font shrinks with very short entries. */
   .ev.short {
     justify-content: center;
     padding: 0 6px;
-    font-size: min(12px, calc(var(--h) - 1px));
     line-height: 1.1;
+  }
+  .ev.short .t {
+    font-size: min(12px, calc(var(--h) - 1px));
   }
   .ev .lines {
     white-space: nowrap;
@@ -866,68 +900,43 @@
   .ev.event.free {
     background: var(--surface);
     color: var(--text);
-    border: 1px solid var(--line);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--acc) 55%, var(--surface));
   }
-  /* States lie behind the day rather than taking time: pale, with a bar. */
+  /* States lie behind the day rather than taking time. */
   .ev.state {
-    background: color-mix(in srgb, var(--acc) 22%, var(--bg));
-    color: var(--text);
-    border-left: 3px solid var(--acc);
+    background: var(--state-bg);
+    color: var(--state-text);
     cursor: pointer;
   }
-  .ev.block.busy {
-    background: var(--task);
-  }
-  .ev.block.free {
-    background: repeating-linear-gradient(
-      -45deg,
-      var(--task-free-bg),
-      var(--task-free-bg) 6px,
-      color-mix(in srgb, var(--task-free-bg) 85%, var(--task)) 6px,
-      color-mix(in srgb, var(--task-free-bg) 85%, var(--task)) 12px
-    );
+  .ev.block {
+    background: var(--task-free-bg);
     color: var(--task-free-text);
-    border-left: 4px solid var(--task);
+  }
+  /* Focus time under pressure is busy for others too. */
+  .ev.block.focus.busy:not(.missed) {
+    box-shadow:
+      inset 4px 0 0 var(--accent),
+      0 0 0 1px var(--surface);
   }
   .ev.late {
     outline: 2px solid var(--danger);
     outline-offset: -2px;
   }
-  /* Reality: worked time is solid, the work going on grows and breathes, a
-     missed plan is only an outline. */
-  .ev.block.worked {
-    background: var(--task);
-    color: #fff;
-    border-left: 4px solid color-mix(in srgb, var(--task) 70%, #000);
-  }
+  /* Reality: worked time carries a check mark, the work going on is
+     filled, grows and breathes, a missed plan is only an outline. */
   .ev.block.running {
-    background: var(--task);
-    color: #fff;
-    box-shadow:
-      0 0 0 1px var(--bg),
-      0 3px 0 -1px var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
     animation: breathe 2.4s ease-in-out infinite;
   }
   .ev.block.missed {
-    background: transparent;
+    background: var(--surface);
     color: var(--text-soft);
-    border: 1px dashed color-mix(in srgb, var(--task) 60%, transparent);
+    border: 1.5px dashed var(--text-soft);
     box-shadow: none;
   }
   .ev.block.missed .t {
     text-decoration: line-through;
-    font-weight: 400;
-  }
-  /* Focus time: reserved for the tasks committed to the day, for none in particular. */
-  .ev.block.focus {
-    background: repeating-linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--task) 14%, var(--bg)),
-      color-mix(in srgb, var(--task) 14%, var(--bg)) 6px,
-      color-mix(in srgb, var(--task) 22%, var(--bg)) 6px,
-      color-mix(in srgb, var(--task) 22%, var(--bg)) 12px
-    );
-    color: var(--text);
   }
   .ev.block.focus.missed .t {
     text-decoration: none;
@@ -943,11 +952,8 @@
     font-weight: 600;
   }
   .committed {
-    font-size: 10px;
+    font-size: 11px;
     color: var(--text-soft);
-  }
-  .ev.event.checked {
-    filter: saturate(0.7);
   }
   @keyframes breathe {
     50% {
@@ -957,7 +963,7 @@
   /* ▶ / ⏸ / ✓ at the top right of an entry. */
   .acts {
     position: absolute;
-    z-index: 5;
+    z-index: 4;
     display: flex;
     gap: 2px;
     transform: translateX(-100%);
@@ -1018,13 +1024,21 @@
       animation: none;
     }
   }
-  /* Everything that is over is drawn darker, whatever its kind or state. */
-  .ev.past,
-  .ev.event.checked.past {
-    filter: brightness(0.7) saturate(0.75);
+  /* What is over steps back, whatever its kind. */
+  /* Everything that is over, whatever its kind or state. */
+  .ev.past {
+    filter: var(--past);
+  }
+  /* On the darker ground only the plain text colour is easy to read. */
+  .ev.past:is(.event, .block, .state) {
+    color: var(--text);
+  }
+  .ev.past .when,
+  .ev.past .at {
+    opacity: 1;
   }
   .ev.past:hover {
-    filter: brightness(0.8) saturate(0.75);
+    filter: var(--past-hover);
   }
   .ev.highlight {
     z-index: 4;
@@ -1042,7 +1056,7 @@
     color: var(--on-accent);
   }
   .ev.ghost {
-    z-index: 7;
+    z-index: 6;
     pointer-events: none;
     box-shadow: var(--shadow);
     opacity: 0.95;
@@ -1052,7 +1066,7 @@
     touch-action: none;
     z-index: 4;
     box-shadow:
-      0 0 0 2px var(--bg),
+      0 0 0 2px var(--surface),
       0 0 0 4px var(--accent);
     overflow: visible;
   }
@@ -1098,5 +1112,35 @@
     height: 12px;
     border-radius: 50%;
     background: var(--now);
+  }
+  /* Phones: the week strip above already names the days. */
+  @media (max-width: 760px) {
+    .dayhead {
+      flex-direction: row;
+      justify-content: center;
+      align-items: baseline;
+      gap: 5px;
+      padding: 4px 0 6px;
+    }
+    .num,
+    .today .num {
+      width: auto;
+      height: auto;
+      display: inline;
+      background: none;
+      font-size: 13px;
+      font-weight: 600;
+      color: inherit;
+    }
+    .today .num {
+      color: var(--accent);
+    }
+    .tz {
+      color: transparent;
+    }
+    /* Room for the round button over the last hours. */
+    .body {
+      padding-bottom: 96px;
+    }
   }
 </style>

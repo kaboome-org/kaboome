@@ -487,9 +487,9 @@ The future is the plan, the past is what really happened (`work.rs`).
 
 ## Task list and commitment
 
-- The desktop app has three panels side by side: **task list**, **calendar** and **assistant**. Any
-  combination can be shown (at least one); the task list alone gets the full width, its categories in columns.
-  Phones and narrow windows show one panel at a time. A search (🔍, `/`) finds events and states by title,
+- The desktop app shows the calendar and beside it one panel with two tabs, **task list** and **assistant**. The
+  panel can be hidden, or fill the window (the task list then shows its categories in columns). Phones and narrow
+  windows show one of the three at a time, chosen in a bar at the bottom. A search (magnifier, `/`) finds events and states by title,
   place or notes and jumps there.
 - The task list is ordered **by category**: the categories the user names (`CATEGORIES`), then
   "Other", then one per group.

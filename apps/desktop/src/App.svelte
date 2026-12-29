@@ -13,7 +13,12 @@
   // The one logo (brand/logo.svg); native icons and the website derive from it (brand/sync.sh).
   import logoUrl from "../../../brand/logo.svg";
   import TaskEditor from "./lib/TaskEditor.svelte";
-  import Checklist from "./lib/Checklist.svelte";
+  import Icon from "./lib/Icon.svelte";
+  import MiniMonth from "./lib/MiniMonth.svelte";
+  import TaskList from "./lib/TaskList.svelte";
+  import WeekStrip from "./lib/WeekStrip.svelte";
+  import { canUndoCommit } from "./lib/tasks";
+  import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
   import { THEMES, theme } from "./lib/theme.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
@@ -47,50 +52,48 @@
   /** The background sync is running (the folder answers "busy" meanwhile). */
   let bgSyncing = $state(false);
   let lastSync = $state<Date | null>(null);
-  let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info" }[]>([]);
+  let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info"; undo?: () => void }[]>([]);
   let hidden = $state<Record<string, boolean>>({});
-  let showDone = $state(false);
-  // Three panels: task list, calendar, assistant. Any combination on wide
-  // screens (at least one), one at a time on phones and narrow windows.
-  type Panel = "tasks" | "calendar" | "chat";
-  const PANELS_KEY = "kaboome.panels";
-  function loadPanels(): Record<Panel, boolean> {
-    try {
-      const p = JSON.parse(localStorage.getItem(PANELS_KEY) ?? "null");
-      if (p && typeof p === "object" && (p.tasks || p.calendar || p.chat)) return { tasks: !!p.tasks, calendar: !!p.calendar, chat: !!p.chat };
-    } catch {
-      // Unreadable: the default.
-    }
-    return { tasks: true, calendar: true, chat: false };
-  }
-  let panels = $state<Record<Panel, boolean>>(loadPanels());
-  /** Phones: the one panel shown. */
-  let solo = $state<Panel>("calendar");
+  // Beside the calendar: the task list or the assistant. On phones and in narrow
+  // windows one of the three at a time, chosen in the bar at the bottom.
+  let panel = $state<PanelState>(loadPanel());
+  let solo = $state<"calendar" | PanelState["tab"]>("calendar");
   let narrow = $state(window.matchMedia("(max-width: 760px)").matches);
-  $effect(() => localStorage.setItem(PANELS_KEY, JSON.stringify(panels)));
+  /** No room for the side bar: the month in the header opens it. */
+  let tight = $state(window.matchMedia("(max-width: 1000px)").matches);
+  $effect(() => savePanel($state.snapshot(panel)));
   const show = $derived.by(() => {
-    const want = narrow ? { tasks: solo === "tasks", calendar: solo === "calendar", chat: solo === "chat" } : { ...panels };
-    want.chat = want.chat && hasEditor;
-    if (!want.tasks && !want.chat) want.calendar = true;
-    return want;
-  });
-  const showChat = $derived(show.chat);
-  function togglePanel(p: Panel) {
+    // The assistant exists on the desktop only.
+    const tab = hasEditor ? panel.tab : "tasks";
     if (narrow) {
-      solo = solo === p ? "calendar" : p;
-      return;
+      const only = solo === "chat" && !hasEditor ? "calendar" : solo;
+      return { tasks: only === "tasks", calendar: only === "calendar", chat: only === "chat" };
     }
-    const next = { ...panels, [p]: !panels[p] };
-    if (!hasEditor) next.chat = false;
-    if (next.tasks || next.calendar || next.chat) panels = next;
+    // During the setup its page needs the room.
+    if (onboarding) return { tasks: false, calendar: true, chat: false };
+    return { tasks: panel.open && tab === "tasks", calendar: !(panel.open && panel.wide), chat: panel.open && tab === "chat" };
+  });
+  /** Loaded with its first use, then kept: a chat goes on behind the task list. */
+  let chatUsed = $state(false);
+  $effect(() => {
+    if (show.chat) chatUsed = true;
+  });
+  function openPanel(tab: PanelState["tab"]) {
+    panel = { ...panel, open: true, tab };
+    solo = tab;
   }
-  function openPanel(p: Panel) {
-    panels = { ...panels, [p]: true };
-    solo = p;
+  function closePanel() {
+    panel = { ...panel, open: false };
+    solo = "calendar";
   }
-  function closePanel(p: Panel) {
-    panels = { ...panels, [p]: false };
-    if (solo === p) solo = "calendar";
+  function toggleChat() {
+    if (!hasEditor) return;
+    if (show.chat) closePanel();
+    else openPanel("chat");
+  }
+  function showCalendar() {
+    solo = "calendar";
+    panel = { ...panel, wide: false };
   }
 
   // Event search (title, place, notes), from the header.
@@ -115,10 +118,7 @@
   }
   function jumpTo(hit: Hit) {
     searching = null;
-    if (!show.calendar) {
-      if (narrow) solo = "calendar";
-      else panels = { ...panels, calendar: true };
-    }
+    if (!show.calendar) showCalendar();
     start = view.startFor(new Date(hit.start));
     highlight = hit.uid;
     setTimeout(() => (highlight = null), 4000);
@@ -153,7 +153,7 @@
   function openConnect() {
     setupStart = "connect";
     onboarding = true;
-    openPanel("calendar");
+    showCalendar();
   }
   const HINT_KEY = "kaboome.editorHintSeen";
 
@@ -172,66 +172,9 @@
    *  recurring task's occurrence that is done drops out until the next one. */
   const openTasks = $derived(tasks.filter((t) => !t.done));
   const categories = $derived([...new Set(tasks.filter((t) => !t.group && t.category).map((t) => t.category))].sort((a, b) => a.localeCompare(b)));
-  /** How the list is split: by day (today, tomorrow, later; the default) or by category. */
-  const LIST_MODE_KEY = "kaboome.taskListMode";
-  let listMode = $state<"days" | "categories">(localStorage.getItem(LIST_MODE_KEY) === "categories" ? "categories" : "days");
-  $effect(() => localStorage.setItem(LIST_MODE_KEY, listMode));
-  type TaskGroup = { key: string; label: string; group: boolean; day: Date | null; tasks: TaskDto[] };
-  /** The task list by category: own categories, then "Other", then one per group. */
-  const byCategory = $derived.by(() => {
-    const m = new Map<string, TaskGroup>();
-    const seen = new Set<string>();
-    for (const task of openTasks) {
-      // A routine once, with its first open occurrence.
-      if (seen.has(task.uid)) continue;
-      seen.add(task.uid);
-      const key = task.group ? `group:${task.account}` : `cat:${task.category}`;
-      const label = task.group ? accountLabel(task.account) : task.category || t("side.uncategorized");
-      if (!m.has(key)) m.set(key, { key, label, group: task.group, day: null, tasks: [] });
-      m.get(key)!.tasks.push(task);
-    }
-    const rank = (g: { key: string; group: boolean }) => (g.group ? 2 : g.key === "cat:" ? 1 : 0);
-    const list = [...m.values()].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label));
-    // Within a category: committed ones by day first, then the rest as before.
-    for (const g of list) g.tasks.sort((a, b) => (a.day ?? "~").localeCompare(b.day ?? "~"));
-    return list;
-  });
-  /** The task list by day: today (and what is left from earlier days or running), tomorrow, later. */
-  const byDay = $derived.by(() => {
-    const today = startOfDay(new Date(clock));
-    const tomorrow = addDays(today, 1);
-    const [todayKey, tomorrowKey] = [dayKey(today), dayKey(tomorrow)];
-    const groups: TaskGroup[] = [
-      { key: "today", label: t("side.today"), group: false, day: today, tasks: [] },
-      { key: "tomorrow", label: t("side.tomorrow"), group: false, day: tomorrow, tasks: [] },
-      { key: "later", label: t("side.later"), group: false, day: null, tasks: [] },
-    ];
-    for (const task of openTasks) {
-      const d = task.day;
-      const i = task.running_since || (d && d <= todayKey) ? 0 : d === tomorrowKey ? 1 : 2;
-      groups[i].tasks.push(task);
-    }
-    // Later: committed ones by day first, then the rest as before.
-    groups[2].tasks.sort((a, b) => (a.day ?? "~").localeCompare(b.day ?? "~"));
-    return groups;
-  });
-  const taskGroups = $derived(listMode === "days" ? byDay : byCategory);
-  /** Dropping a task on "today" or "tomorrow" in the list commits it to that day. */
-  let dropTarget = $state<string | null>(null);
-  function dropOnGroup(e: DragEvent, g: TaskGroup) {
-    dropTarget = null;
-    const uid = e.dataTransfer?.getData("text/x-kaboome-task");
-    const task = uid ? tasks.find((x) => x.work_uid === uid) : undefined;
-    if (!task) return;
-    e.preventDefault();
-    if (g.day) void commit(task, g.day);
-    else if (task.repeat ? task.moved : task.day) void commit(task, null);
-  }
   let states = $state<StateDto[]>([]);
   const activeStates = $derived(states.filter((s) => s.active).map((s) => s.title));
   let alarms = $state<Alarms>({ reminders: [], free_window: null, overrun: null });
-  /** The task whose day menu is open. */
-  let commitMenu = $state<string | null>(null);
   let logging = $state<{ task: TaskDto; from: string; to: string; done: boolean } | null>(null);
   let splitting = $state<{ task: TaskDto; steps: { title: string; min: number }[] } | null>(null);
   let stateEdit = $state<{ item: StateDto; until: string; from: string; repeat: string; noFocus: boolean; focusMax: string; paused: string[] } | null>(null);
@@ -258,23 +201,25 @@
     asking?.resolve(yes);
     asking = null;
   }
-  let planChat = $state(false);
+  /** Counts the "Plan my day" requests to the assistant. */
+  let planChat = $state(0);
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
-  /** The next days to commit a task to, from the menu. */
-  const nextDays = $derived(Array.from({ length: 8 }, (_, i) => addDays(startOfDay(new Date(clock)), i)));
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
   const invitations = $derived(reviewItems.filter(i => i.key.startsWith("invite-") && i.item_kind === "event"));
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
-  const runningMin = (task: TaskDto) =>
-    task.running_since ? Math.max(0, Math.floor((clock - Date.parse(task.running_since)) / 60_000)) : 0;
 
   let toastId = 0;
-  function toast(text: string, kind: "ok" | "error" | "info" = "info") {
+  const undoLabel = $derived(t("common.undo"));
+  /** `undo`: offered as a button, for changes that can be taken back exactly. */
+  function toast(text: string, kind: "ok" | "error" | "info" = "info", undo?: () => void) {
     const id = ++toastId;
-    toasts = [...toasts, { id, text, kind }];
-    setTimeout(() => (toasts = toasts.filter((t) => t.id !== id)), kind === "error" ? 9000 : 4500);
+    toasts = [...toasts, { id, text, kind, undo }];
+    setTimeout(() => dismiss(id), kind === "error" || undo ? 9000 : 4500);
+  }
+  function dismiss(id: number) {
+    toasts = toasts.filter((t) => t.id !== id);
   }
 
   /** Answers to older requests are dropped (fast clicking on ‹ › overtakes them). */
@@ -418,6 +363,13 @@
     start = view.startFor(new Date());
   }
 
+  /** A day picked in the month or in the week strip. */
+  function goTo(day: Date) {
+    start = view.startFor(day);
+    showSide = false;
+    if (!show.calendar) showCalendar();
+  }
+
   /** Switching keeps today in view if it is visible, otherwise the first visible day. */
   function setView(v: CalendarView) {
     const today = startOfDay(new Date());
@@ -522,10 +474,13 @@
   }
 
   /** Drag and drop in a view. */
-  async function reschedule(item: CalItem, s: Date, e: Date) {
+  async function reschedule(item: CalItem, s: Date, e: Date, undoable = true) {
     try {
       await api.reschedule(item.uid, s, e, item.recurring ? item.start : null);
-      toast(t(item.kind === "block" ? "toast.blockMoved" : "toast.eventMoved"), "ok");
+      // A moved block stays pinned and a moved occurrence leaves its series:
+      // moving those back would not restore what was there.
+      const undo = undoable && item.kind === "event" && !item.recurring ? () => void reschedule(item, new Date(item.start), new Date(item.end), false) : undefined;
+      toast(t(item.kind === "block" ? "toast.blockMoved" : "toast.eventMoved"), "ok", undo);
     } catch (err) {
       toast(String(err), "error");
     } finally {
@@ -722,12 +677,13 @@
     await commit(task, day, on ? item.uid : null);
   }
 
-  async function commit(task: TaskDto, day: Date | null, block: string | null = null) {
-    commitMenu = null;
+  async function commit(task: TaskDto, day: Date | null, block: string | null = null, undoable = true) {
+    const before = { day: task.day ? parseDay(task.day) : null, block: task.block };
     try {
       // For a routine: only this occurrence moves.
       await api.commitTask(task.work_uid, day ? dayKey(day) : null, block);
-      toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok");
+      toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok",
+        undoable && canUndoCommit(task) ? () => void commit(task, before.day, before.block, false) : undefined);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -1024,7 +980,7 @@
   }
 
   function planDay() {
-    planChat = true;
+    planChat++;
     openPanel("chat");
   }
 
@@ -1188,11 +1144,6 @@
     }
   }
 
-  function prioLabel(p: number): string {
-    if (p === 0) return "";
-    return p <= 2 ? "P1" : p <= 4 ? "P2" : p <= 6 ? "P3" : "P4";
-  }
-
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape" && asking) return answer(false);
     if (e.key === "Escape" && updates.asking) return void cancelPermission();
@@ -1219,7 +1170,7 @@
     }
     if (e.key === "a") {
       e.preventDefault();
-      togglePanel("chat");
+      toggleChat();
     }
     if (e.key === "/" || (e.key === "f" && (e.metaKey || e.ctrlKey))) {
       e.preventDefault();
@@ -1281,6 +1232,12 @@
     const mq = window.matchMedia("(max-width: 760px)");
     const onNarrow = () => (narrow = mq.matches);
     mq.addEventListener("change", onNarrow);
+    const mqTight = window.matchMedia("(max-width: 1000px)");
+    const onTight = () => {
+      tight = mqTight.matches;
+      if (!tight) showSide = false;
+    };
+    mqTight.addEventListener("change", onTight);
     api.hasEditor().then((h) => (hasEditor = h));
     void loadContext();
     api.deviceAlerts().then((r) => (deviceRings = r)).catch(() => {});
@@ -1326,6 +1283,7 @@
       unlistenSynced.then((f) => f());
       unlistenRunning.then((f) => f());
       mq.removeEventListener("change", onNarrow);
+      mqTight.removeEventListener("change", onTight);
       unlisten.then((f) => f());
       unlistenShare.then((f) => f());
       unlistenAlarms.then((f) => f());
@@ -1339,47 +1297,37 @@
 
 <div class="app">
   <header class="top">
-    <button
-      class="icon-btn menu"
-      onclick={() => (showSide = !showSide)}
-      aria-label={t("header.sidebar")}
-      aria-expanded={showSide}
-      aria-controls="sidebar"
-    >☰</button>
     <div class="brand">
       <img class="logo" src={logoUrl} alt="" />
       <span>Kaboome</span>
     </div>
-    <button class="btn" onclick={goToday} aria-label={t("header.todayLabel")} title={t("header.todayKey")}>{t("header.today")}</button>
-    <button class="icon-btn" onclick={() => move(-1)} aria-label={view.step === 1 ? t("header.prevDay") : t("header.prevDays", { n: view.step })} title={t("header.prevKey")}>‹</button>
-    <button class="icon-btn" onclick={() => move(1)} aria-label={view.step === 1 ? t("header.nextDay") : t("header.nextDays", { n: view.step })} title={t("header.nextKey")}>›</button>
-    <h1 aria-live="polite">{fmtMonthRange(start, lastShown)}</h1>
+    {#if !narrow}
+      <button class="btn" onclick={goToday} aria-label={t("header.todayLabel")} title={t("header.todayKey")}>{t("header.today")}</button>
+      <button class="icon-btn" onclick={() => move(-1)} aria-label={view.step === 1 ? t("header.prevDay") : t("header.prevDays", { n: view.step })} title={t("header.prevKey")}><Icon name="left" /></button>
+      <button class="icon-btn next" onclick={() => move(1)} aria-label={view.step === 1 ? t("header.nextDay") : t("header.nextDays", { n: view.step })} title={t("header.nextKey")}><Icon name="right" /></button>
+    {/if}
+    {#if narrow && solo !== "calendar"}
+      <h1>{t(solo === "tasks" ? "panels.tasks" : "header.assistant")}</h1>
+    {:else if tight}
+      <h1>
+        <button class="month-btn" onclick={() => (showSide = !showSide)} aria-expanded={showSide} aria-controls="sidebar" aria-label={t("month.open", { month: fmtMonthRange(start, lastShown) })}>
+          <span>{fmtMonthRange(start, lastShown)}</span><Icon name="down" size={18} stroke={2.2} />
+        </button>
+      </h1>
+    {:else}
+      <h1 aria-live="polite">{fmtMonthRange(start, lastShown)}</h1>
+      <span class="weeks">{weeks}</span>
+    {/if}
     <span class="spacer"></span>
 
-    <button class="icon-btn" class:on={!!searching} onclick={() => (searching = searching ? null : { query: "", hits: [], busy: false })} aria-label={t("search.open")} title={t("search.openKey")}>🔍</button>
-    <div class="panels" role="group" aria-label={t("panels.label")}>
-      <button class="btn" class:on={show.tasks} onclick={() => togglePanel("tasks")} aria-pressed={show.tasks} aria-label={t("panels.tasks")} title={t("panels.tasks")}>
-        <span aria-hidden="true">☑</span><span class="label" aria-hidden="true">{t("panels.tasks")}</span>
-      </button>
-      <button class="btn" class:on={show.calendar} onclick={() => togglePanel("calendar")} aria-pressed={show.calendar} aria-label={t("panels.calendar")} title={t("panels.calendar")}>
-        <span aria-hidden="true">▦</span><span class="label" aria-hidden="true">{t("panels.calendar")}</span>
-      </button>
-      {#if hasEditor}
-        <button class="btn" class:on={show.chat} onclick={() => togglePanel("chat")} aria-pressed={show.chat} aria-label={t("header.assistant")} title={t("header.assistantKey")}>
-          <span aria-hidden="true">✦</span><span class="label" aria-hidden="true">{t("header.assistant")}</span>
-        </button>
-      {/if}
-    </div>
-    {#if hasEditor}
-      <button class="btn wide" onclick={planDay} disabled={!status?.open} title={t("side.planDay")}>
-        <span class="label">{t("side.planDay")}</span>
-      </button>
-    {:else if android && status?.open}
-      <button class="btn" class:attention={invitations.length > 0} onclick={openReview} aria-label={t("invite.title")}>
-        ✉{#if invitations.length > 0}<span class="badge">{invitations.length}</span>{/if}
+    <button class="icon-btn" class:on={!!searching} onclick={() => (searching = searching ? null : { query: "", hits: [], busy: false })} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
+    {#if android && !hasEditor && status?.open}
+      <button class="btn review" class:attention={invitations.length > 0} onclick={openReview} aria-label={t("invite.title")} title={t("invite.title")}>
+        <Icon name="mail" />{#if invitations.length > 0}<span class="badge">{invitations.length}</span>{/if}
       </button>
     {/if}
     {#if hasEditor}
+      <!-- Review is for changes in the data folder (agents, VS Code): desktop only. -->
       <button
         class="btn review"
         class:attention={pending > 0}
@@ -1390,37 +1338,36 @@
         {#if pending > 0}<span class="badge" aria-hidden="true">{pending}</span>{/if}
       </button>
     {/if}
-    <button
-      class="btn sync"
-      onclick={() => sync(false)}
-      disabled={syncing || !status?.open}
-      aria-busy={syncing || bgSyncing}
-      aria-label={syncing ? t("header.syncing") : t("header.syncLabel")}
-    >
-      <span class:spin={syncing || bgSyncing} aria-hidden="true">⟳</span>
-      <span class="label" aria-hidden="true">{syncing ? t("header.syncing") : t("header.sync")}</span>
-      {#if changes.changed + changes.waiting > 0}
-        <span class="badge" title={tn("header.unsynced", changes.changed + changes.waiting)} aria-hidden="true">{changes.changed + changes.waiting}</span>
-      {/if}
-    </button>
+    {#if !narrow}
+      {@render viewSwitch()}
+      <button class="icon-btn" class:on={panel.open} onclick={() => (panel = { ...panel, open: !panel.open })} aria-pressed={panel.open} aria-label={t("panels.toggle")} title={t("panels.toggle")}><Icon name="panel" size={21} /></button>
+    {/if}
   </header>
+
+  {#snippet viewSwitch()}
+    <div class="segmented" role="radiogroup" aria-label={t("view.label")}>
+      {#each VIEWS as v (v.id)}
+        <button role="radio" aria-checked={view.id === v.id} class:on={view.id === v.id} onclick={() => setView(v)}>{t(v.label)}</button>
+      {/each}
+    </div>
+  {/snippet}
 
   {#if alarms.free_window || alarms.reminders.length || alarms.overrun}
     <div class="alarms" role="alert">
       {#if ringing}
         <div class="alarm ringing">
-          <strong>📞 {t("alarm.ringing")}</strong>
+          <strong>{t("alarm.ringing")}</strong>
           <button class="btn small" onclick={stopRing}>{t("alarm.silence")}</button>
         </div>
       {/if}
       {#if alarms.free_window}
         {@const today = tasksOn(new Date(clock))}
         <div class="alarm free">
-          <strong>⏰ {t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
+          <strong><Icon name="clock" />{t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
           <span>{t("alarm.freeBody")}</span>
           <span class="picks">
             {#each today.slice(0, 4) as task (task.work_uid)}
-              <button class="btn small primary" onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>▶ {task.title}</button>
+              <button class="btn small primary" onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>{task.title}</button>
             {:else}
               <span class="muted">{t("alarm.nothingToday")}</span>
             {/each}
@@ -1431,20 +1378,20 @@
       {#if alarms.overrun}
         {@const o = alarms.overrun}
         <div class="alarm">
-          <strong>⏱ {o.task}</strong>
+          <strong><Icon name="clock" />{o.task}</strong>
           <span>{t("alarm.overrunBody", { mins: o.estimate_min })}</span>
           <span class="picks">
             <!-- svelte-ignore a11y_autofocus -->
             <button class="btn small primary" autofocus onclick={() => overrunMore(5)}>{t("alarm.more5")}</button>
             <button class="btn small" onclick={() => overrunMore(15)}>{t("alarm.more15")}</button>
-            <button class="btn small" onclick={(e) => finishTask({ uid: o.task_uid, title: o.task }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>✓ {t("alarm.overrunDone")}</button>
+            <button class="btn small" onclick={(e) => finishTask({ uid: o.task_uid, title: o.task }, (e.currentTarget as HTMLElement).getBoundingClientRect())}>{t("alarm.overrunDone")}</button>
             <button class="btn small" onclick={() => overrunMore(null)}>{t("alarm.mute")}</button>
           </span>
         </div>
       {/if}
       {#each alarms.reminders as a (a.task_uid + a.key + a.at)}
         <div class="alarm">
-          <strong>🔔 {a.task}</strong>
+          <strong><Icon name="bell" />{a.task}</strong>
           <span>{a.text}</span>
           <button class="btn small primary" onclick={() => ack(a)} aria-label={t("alarm.ackLabel", { text: a.text })}>{t("alarm.ack")}</button>
         </div>
@@ -1464,23 +1411,13 @@
       <div class="side-backdrop" role="presentation" onclick={() => (showSide = false)}></div>
     {/if}
     <aside class="side" class:open={showSide} id="sidebar" aria-label={t("side.label")}>
-      <div class="creates">
-        <button class="create" onclick={() => (editing = emptyTask())} title={t("side.newTaskKey")} disabled={!status?.open}>
-          <span class="plus" aria-hidden="true">＋</span> {t("side.newTask")}
-        </button>
-        <button class="create small" onclick={() => newEvent()} title={t("side.newEventKey")} disabled={!status?.open}>
-          <span class="plus" aria-hidden="true">＋</span> {t("side.newEvent")}
-        </button>
-      </div>
-
-      <section aria-labelledby="view-title">
-        <h3 id="view-title">{t("side.view")} <span class="count">{weeks}</span></h3>
-        <div class="views" role="radiogroup" aria-labelledby="view-title">
-          {#each VIEWS as v (v.id)}
-            <button role="radio" aria-checked={view.id === v.id} class:on={view.id === v.id} onclick={() => setView(v)}>{t(v.label)}</button>
-          {/each}
+      {#if !narrow}
+        <div class="creates">
+          <button class="btn tonal create" onclick={() => newEvent()} title={t("side.newEventKey")} disabled={!status?.open}><Icon name="plus" size={22} />{t("side.newEvent")}</button>
+          <button class="btn tonal create" onclick={() => (editing = emptyTask())} title={t("side.newTaskKey")} disabled={!status?.open}><Icon name="plus" size={22} />{t("side.newTask")}</button>
         </div>
-      </section>
+      {/if}
+      <MiniMonth {start} days={view.days} now={new Date(clock)} big={narrow} onPick={goTo} />
 
       <section aria-labelledby="lang-title">
         <h3 id="lang-title">{t("side.language")}</h3>
@@ -1732,140 +1669,24 @@
           {/if}
         {/if}
         {#if status}
-          {status.backend === "-" ? t("side.notConnected") : status.backend} · {lastSync ? t("side.lastSync", { time: fmtTime(lastSync) }) : t("side.neverSynced")}
-          {#if hasEditor}<br /><span class="path" title={status.dir}>{status.dir}</span>{/if}
+          <button class="sync" onclick={() => sync(false)} disabled={syncing || !status.open} aria-busy={syncing || bgSyncing} aria-label={syncing ? t("header.syncing") : t("header.syncLabel")} title={status.backend === "-" ? t("side.notConnected") : status.backend}>
+            <span class:spin={syncing || bgSyncing}><Icon name="sync" size={17} /></span>
+            {syncing ? t("header.syncing") : lastSync ? t("side.lastSyncAt", { time: fmtTime(lastSync) }) : t("side.neverSynced")}
+            {#if changes.changed + changes.waiting > 0}
+              <span class="badge" title={tn("header.unsynced", changes.changed + changes.waiting)} aria-hidden="true">{changes.changed + changes.waiting}</span>
+            {/if}
+          </button>
+          {#if hasEditor}<span class="path" title={status.dir}>{status.dir}</span>{/if}
         {/if}
       </footer>
     </aside>
 
-    {#if show.tasks && status?.open}
-      <section class="panel tasklist" class:fill={!show.calendar && !show.chat} aria-labelledby="tasks-title">
-        <div class="panel-head">
-          <h3 id="tasks-title">{t("side.tasks")} <span class="count">{openTasks.length}</span></h3>
-          <button class="btn small" onclick={() => (editing = emptyTask())} disabled={!status?.open} title={t("side.newTaskKey")}>＋ {t("side.newTask")}</button>
-        </div>
-        {#if openTasks.length === 0}
-          <p class="muted">{t("side.noTasks")} <kbd>c</kbd>.</p>
-        {/if}
-        <div class="listmode" role="group" aria-label={t("side.listMode")}>
-          <button class="btn small" class:primary={listMode === "days"} aria-pressed={listMode === "days"} onclick={() => (listMode = "days")}>{t("side.byDay")}</button>
-          <button class="btn small" class:primary={listMode === "categories"} aria-pressed={listMode === "categories"} onclick={() => (listMode = "categories")}>{t("side.byCategory")}</button>
-        </div>
-        <p class="muted hint-line">{t("side.dragHint")}</p>
-        <div class="cats" class:days={listMode === "days"}>
-        {#each taskGroups as g, gi (g.key)}
-          {#if listMode === "days" && gi > 0}<hr class="dayrule" />{/if}
-          <div
-            class="catgroup"
-            class:drop={dropTarget === g.key}
-            role="list"
-            aria-label={g.label}
-            ondragover={(e) => {
-              if (listMode !== "days" || !e.dataTransfer?.types.includes("text/x-kaboome-task")) return;
-              e.preventDefault();
-              dropTarget = g.key;
-            }}
-            ondragleave={() => (dropTarget = null)}
-            ondrop={(e) => listMode === "days" && dropOnGroup(e, g)}
-          >
-          <h4 class="cat">{#if g.group}<span aria-hidden="true">👥 </span>{/if}{g.label} <span class="count">{g.tasks.length}</span></h4>
-          {#if listMode === "days" && g.tasks.length === 0}<p class="muted empty-day">{t("side.nothingYet")}</p>{/if}
-          <ul class="tasks">
-            {#each g.tasks as task (task.work_uid)}
-              <li
-                class:late={task.notice === "overdue" || task.notice === "dayAfterDue"}
-                class:running={!!task.running_since}
-                class:other={task.taken_by_other}
-                draggable="true"
-                ondragstart={(e) => {
-                  e.dataTransfer?.setData("text/x-kaboome-task", task.work_uid);
-                  if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={task.done}
-                  onchange={(e) => toggleDone(task, (e.currentTarget as HTMLElement).getBoundingClientRect())}
-                  aria-label={t("side.taskDone", { title: task.title })}
-                />
-                <button class="task" onclick={() => (editing = task)} aria-label={t("side.editTask", { title: task.title })}>
-                  <span class="tt">
-                    {#if prioLabel(task.priority)}<span class="prio p{prioLabel(task.priority)}">{prioLabel(task.priority)}</span>{/if}
-                    {task.title}
-                  </span>
-                  <span class="meta">
-                    <i class="dot {task.account}"></i>
-                    {#if task.repeat}↻ {/if}{fmtMinutes(task.duration_min)}
-                    {#if task.due && !task.repeat}· {t("side.due", { date: fmtDayMonth(new Date(task.due)) })}{/if}
-                    {#if task.running_since}· <b class="run">{t("work.running", { time: fmtMinutes(runningMin(task)) })}</b>{/if}
-                    {#if task.worked_min > 0 && !task.running_since}· {t("work.worked", { time: fmtMinutes(task.worked_min) })}{/if}
-                    {#if task.taken_by_other}· {t("side.takenByOther")}{/if}
-                    {#if task.notice === "noDay"}· <b class="warn">{t("side.noticeNoDay")}</b>{/if}
-                    {#if task.notice === "dayAfterDue"}· <b>{t("side.noticeDayAfterDue")}</b>{/if}
-                    {#if task.notice === "overdue"}· <b>{t("side.noticeOverdue")}</b>{/if}
-                  </span>
-                </button>
-                <button
-                  class="daychip"
-                  class:set={task.repeat ? !!task.moved : !!task.day}
-                  onclick={() => (commitMenu = commitMenu === task.work_uid ? null : task.work_uid)}
-                  aria-expanded={commitMenu === task.work_uid}
-                  aria-label={t("side.commit", { title: task.title })}
-                  title={t("side.commit", { title: task.title })}
-                >📌 {task.day && (listMode === "categories" || task.moved || !["today", "tomorrow"].includes(g.key)) ? fmtDay(parseDay(task.day)) : ""}</button>
-                {#if task.running_since}
-                  <button class="play pause" onclick={() => pauseTask(task.title)} title={t("work.pauseLabel", { title: task.title })} aria-label={t("work.pauseLabel", { title: task.title })}>⏸</button>
-                {:else}
-                  <button
-                    class="play"
-                    onclick={(e) => startTask({ uid: task.work_uid, title: task.title }, (e.currentTarget as HTMLElement).getBoundingClientRect())}
-                    title={t("work.start")}
-                    aria-label={t("work.startLabel", { title: task.title })}
-                  >▶</button>
-                {/if}
-                {#if commitMenu === task.work_uid}
-                  <div class="daymenu" role="group" aria-label={t("side.commit", { title: task.title })}>
-                    {#each nextDays as d (d.getTime())}
-                      <button class="btn small" class:primary={task.day === dayKey(d)} onclick={() => commit(task, d)}>{fmtDay(d)}</button>
-                    {/each}
-                    {#if task.repeat ? task.moved : task.day}<button class="link small" onclick={() => commit(task, null)}>{t(task.repeat ? "side.unmove" : "side.uncommit")}</button>{/if}
-                  </div>
-                {/if}
-                {#if task.notice === "overdue"}
-                  <div class="followup">
-                    <button class="btn small" onclick={() => startLog(task)}>{t("side.log")}</button>
-                    <button class="btn small" onclick={() => startSplit(task)}>{t("side.split")}</button>
-                  </div>
-                {/if}
-                {#if task.checklist.lines.length || task.checklist.error}
-                  <div class="lines">
-                    <Checklist
-                      checklist={task.checklist}
-                      compact
-                      onStep={async (key, delta) => {
-                        await api.checkLine(task.work_uid, key, delta);
-                        await refresh();
-                      }}
-                      onLeft={async (key, minutes) => {
-                        await api.setLineRemaining(task.work_uid, key, minutes);
-                        await refresh();
-                      }}
-                      onError={(m) => toast(m, "error")}
-                    />
-                  </div>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-          </div>
-        {/each}
-        </div>
-      </section>
-
-    {/if}
-
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
+      {#if narrow && !onboarding && status?.open}
+        <WeekStrip {start} now={new Date(clock)} items={visible} onPick={(d) => (start = d)} />
+      {/if}
+      <div class="card">
       {#if onboarding}
         <Setup
           start={setupStart}
@@ -1888,6 +1709,9 @@
             <button class="btn small primary" onclick={openConnect}>{t("banner.connect")}</button>
           </div>
         {/if}
+        {#if narrow}
+          <div class="viewbar">{@render viewSwitch()}<button class="btn text" onclick={goToday} aria-label={t("header.todayLabel")}>{t("header.today")}</button></div>
+        {/if}
         <div class="calview">
         <view.component
           {start}
@@ -1906,23 +1730,80 @@
         />
         </div>
       {/if}
+      </div>
     </main>
     {/if}
-    {#if show.chat}
-      <ChatPanel
-        plan={planChat}
-        onProposals={async () => {
-          await refresh();
-          reviewItems = await api.review();
-        }}
-        fill={!show.calendar}
-        onClose={() => {
-          closePanel("chat");
-          planChat = false;
-        }}
-      />
+    {#if status?.open}
+      <section class="panel" class:wide={!show.calendar} hidden={!show.tasks && !show.chat} aria-label={t(show.chat ? "header.assistant" : "panels.tasks")}>
+        {#if !narrow}
+          <div class="panel-head">
+            {#if hasEditor}
+              <div class="segmented" role="group" aria-label={t("panels.toggle")}>
+                <button class:on={show.tasks} aria-pressed={show.tasks} onclick={() => openPanel("tasks")}>{t("panels.tasks")}</button>
+                <button class:on={show.chat} aria-pressed={show.chat} onclick={() => openPanel("chat")} title={t("header.assistantKey")}>{t("header.assistant")}</button>
+              </div>
+            {:else}
+              <h2>{t("panels.tasks")}</h2>
+            {/if}
+            <button class="icon-btn" class:on={panel.wide} aria-pressed={panel.wide} onclick={() => (panel = { ...panel, wide: !panel.wide })} aria-label={t(panel.wide ? "panels.shrink" : "panels.expand")} title={t(panel.wide ? "panels.shrink" : "panels.expand")}><Icon name="expand" size={18} /></button>
+          </div>
+        {/if}
+        {#if show.tasks}
+          <div class="tasks">
+            <TaskList
+              tasks={openTasks}
+              {clock}
+              onEdit={(task) => (editing = task)}
+              onNew={() => (editing = emptyTask())}
+              onStart={(task, at) => startTask({ uid: task.work_uid, title: task.title }, at)}
+              onPause={(task) => pauseTask(task.title)}
+              onDone={toggleDone}
+              onCommit={commit}
+              onLog={startLog}
+              onSplit={startSplit}
+              onStep={async (task, key, delta) => {
+                await api.checkLine(task.work_uid, key, delta);
+                await refresh();
+              }}
+              onLeft={async (task, key, minutes) => {
+                await api.setLineRemaining(task.work_uid, key, minutes);
+                await refresh();
+              }}
+              onError={(m) => toast(m, "error")}
+            />
+          </div>
+          {#if hasEditor}
+            <div class="panel-foot"><button class="btn primary" onclick={planDay}>{t("side.planDay")}</button></div>
+          {/if}
+        {/if}
+        {#if hasEditor && chatUsed}
+          <ChatPanel
+            plan={planChat}
+            shown={show.chat}
+            onProposals={async () => {
+              await refresh();
+              reviewItems = await api.review();
+            }}
+            fill={!show.calendar}
+            onClose={closePanel}
+          />
+        {/if}
+      </section>
     {/if}
   </div>
+
+  {#if narrow && !onboarding && status?.open}
+    <nav class="tabs" aria-label={t("nav.label")}>
+      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"]] : [])] as [id, icon, label] (id)}
+        <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} onclick={() => (solo = id as typeof solo)}>
+          <span><Icon name={icon as "task"} size={22} /></span>{t(label as "panels.tasks")}
+        </button>
+      {/each}
+    </nav>
+    {#if solo !== "chat"}
+      <button class="fab" onclick={() => (solo === "tasks" ? (editing = emptyTask()) : newEvent())} aria-label={t(solo === "tasks" ? "tasks.add" : "side.newEvent")}><Icon name="plus" size={26} stroke={2.2} /></button>
+    {/if}
+  {/if}
 
   {#if selected && selected.item.kind === "block" && !selected.item.task_uid}
     {@const item = selected.item}
@@ -2285,7 +2166,7 @@
   <Cheer />
   <div class="toasts" role="status" aria-live="polite">
     {#each toasts as t (t.id)}
-      <div class="toast {t.kind}" role={t.kind === "error" ? "alert" : undefined}>{t.text}</div>
+      <div class="toast {t.kind}" role={t.kind === "error" ? "alert" : undefined}><span>{t.text}</span>{#if t.undo}<button onclick={() => { t.undo?.(); dismiss(t.id); }}>{undoLabel}</button>{/if}</div>
     {/each}
   </div>
 </div>
@@ -2297,55 +2178,52 @@
     height: 100%;
   }
   .top {
-    height: 64px;
     flex: none;
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 0 16px;
-    border-bottom: 1px solid var(--line);
+    padding: 10px 16px;
   }
   .brand {
     display: flex;
     align-items: center;
-    gap: 10px;
-    font-size: 20px;
-    width: 232px;
-    color: var(--text-soft);
+    gap: 12px;
+    width: 240px;
+    padding-left: 4px;
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
   }
   .logo {
     width: 36px;
     height: 36px;
     flex: none;
   }
+  .top .btn {
+    white-space: nowrap;
+  }
+  .top .next {
+    margin-left: -8px;
+  }
+  .top .icon-btn.on {
+    color: var(--accent);
+  }
   h1 {
-    margin: 0 0 0 8px;
+    margin: 0;
     font-size: 22px;
     font-weight: 600;
     letter-spacing: -0.3px;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .top .btn {
+  .weeks {
+    color: var(--text-soft);
     white-space: nowrap;
-  }
-  .wide .label {
-    margin-left: 6px;
-  }
-  @media (max-width: 1180px) {
-    .brand {
-      width: auto;
-    }
-    .brand span:last-child,
-    .wide .label {
-      display: none;
-    }
+    padding-top: 3px;
   }
   .spacer {
     flex: 1;
-  }
-  .btn.on {
-    background: var(--accent-soft);
-    border-color: var(--accent-soft);
   }
   .review.attention {
     border-color: var(--warn);
@@ -2353,15 +2231,14 @@
     color: var(--warn);
   }
   .badge {
+    display: inline-block;
     background: var(--warn);
     color: var(--bg);
     border-radius: 999px;
     padding: 0 7px;
     margin-left: 6px;
     font-size: 12px;
-  }
-  .sync span {
-    display: inline-block;
+    font-weight: 600;
   }
   .spin {
     animation: spin 1s linear infinite;
@@ -2374,138 +2251,61 @@
   .main {
     flex: 1;
     display: flex;
+    gap: 12px;
     min-height: 0;
-  }
-  .side {
-    width: 264px;
-    flex: none;
-    padding: 12px 12px 12px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-    overflow-y: auto;
+    padding: 0 12px 12px;
   }
   .creates {
     display: flex;
     gap: 8px;
   }
-  .create.small {
-    padding: 14px 16px 14px 12px;
-  }
   .create {
-    align-self: flex-start;
     display: flex;
     align-items: center;
-    gap: 10px;
-    border: 0;
-    border-radius: 16px;
-    padding: 14px 20px 14px 16px;
-    background: var(--surface);
-    box-shadow: var(--shadow);
-    font-weight: 500;
+    gap: 8px;
+    min-height: 52px;
+    border-radius: 18px;
+    padding: 0 18px 0 14px;
+    font-size: 15px;
   }
-  .create:hover {
-    background: var(--bg-hover);
-  }
-  .plus {
-    font-size: 22px;
-    color: var(--accent);
+  .side {
+    width: 244px;
+    flex: none;
+    padding: 4px 8px 0 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    overflow-y: auto;
+    scrollbar-width: thin;
   }
   h3 {
     margin: 0 0 6px;
     font-size: 13px;
     font-weight: 600;
   }
-  .count {
-    color: var(--text-soft);
-    font-weight: 400;
-  }
   .muted {
     color: var(--text-soft);
-    font-size: 12px;
-  }
-  .tasks {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .tasks li {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: 6px;
-    border-radius: 8px;
-    padding: 4px 4px;
-  }
-  .tasks li .lines {
-    order: 3;
-    flex-basis: 100%;
-    padding: 0 4px 2px 24px;
-  }
-  .tasks li:hover {
-    background: var(--bg-hover);
-  }
-  .cat {
-    margin: 10px 0 2px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-soft);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-  .hint-line {
-    margin: 0 0 4px;
-  }
-  .tasks li[draggable="true"] {
-    cursor: grab;
-  }
-  .tasks li.other {
-    opacity: 0.6;
-  }
-  .daychip {
-    flex: none;
-    border: 1px dashed var(--line);
-    background: none;
-    border-radius: 12px;
-    padding: 2px 6px;
-    font-size: 11px;
-    color: var(--text-soft);
-    white-space: nowrap;
-  }
-  .daychip.set {
-    border-style: solid;
-    color: var(--text);
-    background: var(--accent-soft);
-  }
-  .daymenu,
-  .followup {
-    order: 4;
-    flex-basis: 100%;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 2px 4px 4px 24px;
-  }
-  .meta .warn {
-    color: var(--danger);
+    font-size: 13px;
   }
   .alarms {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 6px 12px;
+    gap: 8px;
+    margin: 0 12px 12px;
+    padding: 12px 18px;
+    border-radius: 20px;
     background: var(--danger-soft);
-    border-bottom: 1px solid var(--line);
   }
   .alarm {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    gap: 10px;
+  }
+  .alarm strong {
+    display: inline-flex;
+    align-items: center;
     gap: 8px;
-    font-size: 13px;
   }
   .alarm .picks {
     display: flex;
@@ -2533,56 +2333,7 @@
   .hint .grow {
     flex: 1;
   }
-  .tasks li.late {
-    background: var(--danger-soft);
-  }
-  .tasks li.running {
-    background: var(--accent-soft);
-  }
-  .meta .run {
-    color: var(--accent);
-  }
   /* ▶ / ⏸ next to an open task: always there, also on phones (no hover). */
-  .play {
-    flex: none;
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--text-soft);
-    font-size: 11px;
-    line-height: 1;
-    padding: 0;
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    transition:
-      transform 0.12s ease,
-      background 0.12s ease;
-  }
-  .play:hover,
-  .play.pause {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--on-accent);
-  }
-  .play:active {
-    transform: scale(0.9);
-  }
-  .tasks input {
-    margin-top: 3px;
-  }
-  .task {
-    border: 0;
-    background: none;
-    text-align: left;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    flex: 1;
-  }
   .tt {
     font-size: 13px;
     overflow: hidden;
@@ -2592,29 +2343,10 @@
     font-size: 11px;
     color: var(--text-soft);
   }
-  .late .meta b {
-    color: var(--danger);
-  }
-  .prio {
-    font-size: 10px;
-    font-weight: 700;
-    border-radius: 4px;
-    padding: 0 4px;
-    margin-right: 4px;
-    background: var(--bg-hover);
-  }
-  .pP1 {
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-  .pP2 {
-    background: var(--warn-soft);
-    color: var(--warn);
-  }
   .dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
+    width: 12px;
+    height: 12px;
+    border-radius: 4px;
     display: inline-block;
     flex: none;
   }
@@ -2796,6 +2528,22 @@
   .sw.block-missed {
     border: 1px dashed color-mix(in srgb, var(--task) 60%, transparent);
   }
+  .sync {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 40px;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    padding: 8px;
+    font-size: 13px;
+    color: var(--text-soft);
+  }
+  .sync:hover {
+    background: var(--bg-hover);
+  }
   .link {
     border: 0;
     background: none;
@@ -2816,9 +2564,73 @@
   .cal {
     flex: 1;
     min-width: 0;
-    border-left: 1px solid var(--line);
     display: flex;
     flex-direction: column;
+  }
+  .card,
+  .panel {
+    background: var(--surface);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .card {
+    flex: 1;
+  }
+  .panel {
+    width: 336px;
+    flex: none;
+  }
+  .panel.wide {
+    width: auto;
+    flex: 1;
+  }
+  .panel-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 14px 8px 6px 14px;
+  }
+  .panel-head h2 {
+    flex: 1;
+    margin: 0 8px;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .panel-head .segmented {
+    flex: 1;
+  }
+  .panel-head .on.icon-btn {
+    color: var(--accent);
+  }
+  .panel-foot {
+    flex: none;
+    display: flex;
+    gap: 8px;
+    padding: 12px 14px 14px;
+    border-top: 1px solid var(--line);
+  }
+  .panel-foot .btn {
+    flex: 1;
+    min-height: 44px;
+  }
+  .tasks {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 10px 12px;
+    scrollbar-width: thin;
+  }
+  /* Alone, the list gets the room: categories in columns. */
+  .panel.wide .tasks {
+    padding-inline: 24px;
+  }
+  .panel.wide .tasks :global(.groups:not(.days)) {
+    columns: 340px;
+    column-gap: 28px;
   }
   .calview {
     flex: 1;
@@ -2830,11 +2642,12 @@
     align-items: center;
     gap: 12px;
     flex-wrap: wrap;
-    padding: 8px 16px;
+    margin: 12px 12px 0;
+    padding: 10px 16px;
+    border-radius: 16px;
     background: var(--warn-soft);
     color: var(--warn);
-    border-bottom: 1px solid var(--line);
-    font-size: 13px;
+    font-weight: 500;
   }
   .connect-banner span {
     flex: 1;
@@ -2847,12 +2660,6 @@
   .setup .path {
     user-select: text;
     color: var(--text-soft);
-  }
-  kbd {
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 0 4px;
-    font-size: 11px;
   }
   .hint-backdrop {
     position: fixed;
@@ -2903,18 +2710,21 @@
   .popover {
     position: fixed;
     z-index: 11;
-    width: 320px;
+    width: 340px;
+    max-width: calc(100vw - 24px);
     background: var(--surface);
-    border-radius: 12px;
+    border-radius: var(--radius-card);
     box-shadow: var(--shadow);
-    padding: 16px;
+    padding: 20px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     user-select: text;
   }
   .pop-title {
-    font-size: 18px;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
     display: flex;
     gap: 10px;
     align-items: center;
@@ -2926,28 +2736,42 @@
   }
   .toasts {
     position: fixed;
-    left: 24px;
-    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 28px;
     z-index: 30;
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: 8px;
+    max-width: calc(100vw - 24px);
   }
   .toast {
+    display: flex;
+    align-items: center;
+    gap: 12px;
     background: var(--text);
     color: var(--bg);
     font-weight: 500;
     border-radius: 16px;
-    padding: 12px 16px;
-    max-width: 480px;
+    padding: 14px 20px;
+    max-width: 520px;
     box-shadow: var(--shadow);
+  }
+  .toast button {
+    border: 0;
+    background: none;
+    padding: 0 4px;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .toast.error {
     background: var(--danger);
     color: var(--on-accent);
   }
   .toast.ok {
-    background: var(--ok);
+    background: var(--text);
   }
   .code {
     display: block;
@@ -2960,42 +2784,6 @@
   }
   .popover .close {
     align-self: flex-end;
-  }
-  .menu,
-  .side-backdrop {
-    display: none;
-  }
-
-  /* The panels: task list, calendar, assistant side by side. */
-  .panels {
-    display: flex;
-    gap: 2px;
-  }
-  .panels .btn {
-    padding-inline: 10px;
-  }
-  .panel {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    min-width: 0;
-    overflow-y: auto;
-    border-left: 1px solid var(--line);
-  }
-  .tasklist {
-    width: 340px;
-    flex: none;
-    padding: 12px 12px 24px;
-  }
-  .tasklist.fill {
-    width: auto;
-    flex: 1;
-    padding: 16px 24px 32px;
-  }
-  /* Without the calendar the list gets the room: categories in columns. */
-  .tasklist.fill .cats {
-    columns: 340px;
-    column-gap: 28px;
   }
   .devring {
     display: inline-flex;
@@ -3033,42 +2821,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .catgroup {
-    break-inside: avoid;
-    border-radius: 6px;
-  }
-  .catgroup.drop {
-    outline: 2px dashed var(--accent);
-    outline-offset: 2px;
-  }
-  /* By day: today, tomorrow and later one below the other, split by a rule. */
-  .tasklist.fill .cats.days {
-    columns: auto;
-  }
-  .dayrule {
-    border: 0;
-    border-top: 1px solid var(--line);
-    margin: 12px 0 4px;
-  }
-  .empty-day {
-    margin: 2px 0 4px;
-    font-size: 12px;
-  }
-  .listmode {
-    display: flex;
-    gap: 4px;
-    margin: 2px 0 6px;
-  }
-  .panel-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 4px;
-  }
-  .panel-head h3 {
-    flex: 1;
-    margin: 0;
   }
   .search {
     position: fixed;
@@ -3129,103 +2881,181 @@
     white-space: nowrap;
   }
 
-  /* Phones and narrow windows: the sidebar becomes a drawer. */
+  .side-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 14;
+    background: var(--scrim);
+  }
+  /* Phones: what is beside the calendar moves into the bar at the bottom. */
+  .viewbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 12px 12px 8px;
+  }
+  .viewbar :global(.segmented) {
+    flex: 1;
+    min-width: 0;
+  }
+  .viewbar :global(.segmented > button) {
+    padding: 0 4px;
+    font-size: 13px;
+  }
+  .viewbar .btn {
+    padding-inline: 10px;
+  }
+  .month-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    min-height: 44px;
+    border: 0;
+    background: none;
+    padding: 0;
+    font-weight: inherit;
+    letter-spacing: inherit;
+  }
+  .month-btn span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tabs {
+    flex: none;
+    display: flex;
+    padding: 8px 12px 10px;
+    border-top: 1px solid var(--line);
+  }
+  .tabs button {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    border: 0;
+    background: none;
+    padding: 0;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .tabs span {
+    width: 64px;
+    height: 32px;
+    border-radius: 16px;
+    display: grid;
+    place-items: center;
+    color: var(--text-soft);
+  }
+  .tabs .on span {
+    background: var(--accent-soft);
+    color: var(--on-accent-soft);
+  }
+  .fab {
+    position: fixed;
+    right: calc(16px + env(safe-area-inset-right));
+    bottom: calc(94px + env(safe-area-inset-bottom));
+    z-index: 8;
+    width: 60px;
+    height: 60px;
+    border: 0;
+    border-radius: 20px;
+    background: var(--accent);
+    color: var(--on-accent);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 6px 18px rgb(40 30 140 / 35%);
+  }
+  @media (max-width: 1240px) {
+    .brand {
+      width: auto;
+    }
+    .brand span,
+    .weeks {
+      display: none;
+    }
+  }
+  @media (max-width: 1000px) and (min-width: 761px) {
+    .side {
+      position: fixed;
+      z-index: 15;
+      left: 12px;
+      top: 64px;
+      bottom: 12px;
+      width: 290px;
+      padding: 18px;
+      background: var(--surface);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow);
+      /* Hidden also for screen readers and UI automation while closed. */
+      visibility: hidden;
+      opacity: 0;
+      transition: opacity 0.15s;
+    }
+    .side.open {
+      visibility: visible;
+      opacity: 1;
+    }
+    .panel:not(.wide) {
+      width: 300px;
+    }
+  }
   @media (max-width: 760px) {
     .top {
-      height: 56px;
-      padding: 0 8px;
+      padding: 8px 8px 2px 16px;
       gap: 4px;
     }
-    .menu {
-      display: inline-grid;
-    }
-    .brand,
-    .wide,
-    .sync .label {
+    .brand {
       display: none;
     }
     h1 {
-      font-size: 16px;
-      margin: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
+      font-size: 24px;
+      letter-spacing: -0.4px;
     }
-    .btn {
-      padding: 7px 10px;
+    .main {
+      padding: 0;
+    }
+    .card {
+      border-radius: 28px 28px 0 0;
+    }
+    .panel,
+    .panel.wide {
+      width: auto;
+      flex: 1;
+      background: none;
+      border-radius: 0;
+    }
+    .tasks,
+    .panel.wide .tasks {
+      padding: 4px 12px 100px;
     }
     .side {
       position: fixed;
       z-index: 15;
-      top: 0;
-      bottom: 0;
       left: 0;
-      width: min(300px, 85vw);
-      background: var(--bg);
+      right: 0;
+      bottom: 0;
+      width: auto;
+      max-height: 88%;
+      padding: 22px 20px calc(20px + env(safe-area-inset-bottom));
+      background: var(--surface);
+      border-radius: 28px 28px 0 0;
       box-shadow: var(--shadow);
-      transform: translateX(-105%);
+      transform: translateY(105%);
       /* Hidden also for screen readers and UI automation while closed. */
       visibility: hidden;
       transition:
         transform 0.2s,
         visibility 0.2s;
-      padding-top: calc(12px + env(safe-area-inset-top));
     }
     .side.open {
       transform: none;
       visibility: visible;
     }
-    .side-backdrop {
-      display: block;
-      position: fixed;
-      inset: 0;
-      z-index: 14;
-      background: var(--scrim);
-    }
-    .cal {
-      border-left: 0;
-    }
-    .panel {
-      border-left: 0;
-    }
-    .tasklist,
-    .tasklist.fill {
-      width: auto;
-      flex: 1;
-      padding: 12px 14px 24px;
-    }
-    .panels .label {
-      display: none;
-    }
     .toasts {
-      left: 12px;
-      right: 12px;
-      bottom: 12px;
-    }
-  }
-  @media (max-width: 480px) {
-    .top {
-      gap: 2px;
-      padding: 0 4px;
-    }
-    .top .btn {
-      padding: 6px 9px;
-      font-size: 13px;
-    }
-    .top .icon-btn {
-      width: 30px;
-    }
-    h1 {
-      font-size: 15px;
-      flex: 1 1 0;
-    }
-    /* Buttons keep their size; only the month title gives way (ellipsis). */
-    .top > :not(h1) {
-      flex-shrink: 0;
-    }
-    .spacer {
-      display: none;
+      bottom: calc(90px + env(safe-area-inset-bottom));
+      width: calc(100vw - 24px);
     }
   }
 </style>
