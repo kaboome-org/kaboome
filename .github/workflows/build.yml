@@ -354,7 +354,7 @@ jobs:
   release-tag:
     needs: [version, desktop, android, ios]
     if: >-
-      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag'
+      always() && github.event_name == 'push' && github.ref_type == 'tag'
       && needs.version.result == 'success' && needs.desktop.result == 'success' && needs.android.result == 'success'
       && (needs.ios.result == 'success' || needs.ios.result == 'cancelled')
     runs-on: ubuntu-latest
