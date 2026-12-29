@@ -69,7 +69,9 @@
 </div>
 
 <style>
-  .lock {
+  .title .lock {
+    display: inline-flex;
+    vertical-align: -1px;
     margin-left: 6px;
     color: var(--text-soft);
   }
