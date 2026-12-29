@@ -29,10 +29,15 @@ fn dir(name: &str) -> Dir {
     Dir(d)
 }
 
-/// A `claude` that runs `body`. `$HERE` is its own folder, for notes. Another process
+/// A `claude` that is new enough and runs `body`. `$HERE` is its own folder, for notes. Another process
 /// writes it: a file this one had open for writing could still be held by the fork of
 /// another test, and then does not start ("text file busy").
 fn fake(d: &Dir, body: &str) -> PathBuf {
+    fake_version(d, "echo '2.1.358 (Claude Code)'", body)
+}
+
+/// The same with an own answer to `--version`.
+fn fake_version(d: &Dir, version: &str, body: &str) -> PathBuf {
     let cli = d.0.join("claude");
     let mut sh = Command::new("sh")
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
@@ -40,7 +45,12 @@ fn fake(d: &Dir, body: &str) -> PathBuf {
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    write!(sh.stdin.take().unwrap(), "#!/bin/sh\nHERE='{}'\n{body}\n", d.0.display()).unwrap();
+    write!(
+        sh.stdin.take().unwrap(),
+        "#!/bin/sh\nHERE='{}'\nif [ \"$1\" = --version ]; then {version}; exit; fi\n{body}\n",
+        d.0.display()
+    )
+    .unwrap();
     assert!(sh.wait().unwrap().success());
     cli
 }
@@ -58,7 +68,7 @@ fn mcp_call(id: u32, tool: &str, args: &str) -> String {
 
 fn turn(d: &Dir, cli: &Path, history: &[Message], user: &str) -> (Result<Turn, String>, Mutex<Option<Vault>>) {
     let vault = Mutex::new(Some(Vault::init(&d.0.join("vault")).unwrap()));
-    let backend = ClaudeBackend { cli: cli.to_owned(), model: "haiku".into() };
+    let backend = ClaudeBackend { chosen: Some(cli.to_owned()), model: "haiku".into() };
     let r = run_turn(&backend, &vault, history, user, &|_| {});
     (r, vault)
 }
@@ -181,10 +191,47 @@ fn a_sign_in_lost_after_a_proposal_does_not_propose_twice() {
 }
 
 #[test]
-fn an_old_or_broken_cli_says_so() {
+fn an_old_cli_is_named_with_its_version_and_not_started() {
     let d = dir("old");
-    let cli = fake(&d, "echo \"error: unknown option '--restricted'\" >&2; exit 1");
-    assert!(turn(&d, &cli, &[], "Hi").0.unwrap_err().contains("claude update"));
+    let cli = fake_version(&d, "echo '2.1.258 (Claude Code)'", "echo x >> \"$HERE/runs\"");
+    let e = turn(&d, &cli, &[], "Hi").0.unwrap_err();
+    for part in [&*cli.display().to_string(), "2.1.258", &claude::REQUIRED.to_string(), "claude update"] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    let (status, info) = claude::status(Some(&cli));
+    assert_eq!(status, Status::Outdated, "before any sign-in is offered");
+    let info = info.unwrap();
+    assert_eq!((info.version.as_deref(), info.chosen), (Some("2.1.258"), true));
+    assert_eq!((info.path, info.required), (cli.display().to_string(), claude::REQUIRED.to_string()));
+    assert!(!d.0.join("runs").exists(), "only its version was asked");
+}
+
+#[test]
+fn an_option_the_cli_does_not_know_is_not_called_too_old() {
+    let refuse = "echo \"error: unknown option '--restricted'\" >&2; exit 1";
+    // New enough by its number.
+    let d = dir("option");
+    let e = turn(&d, &fake(&d, refuse), &[], "Hi").0.unwrap_err();
+    assert!(e.contains("--restricted") && e.contains("2.1.358") && !e.contains("too old"), "{e}");
+}
+
+#[test]
+fn a_cli_that_does_not_say_its_version_is_not_started() {
+    for silent in ["exit 3", "echo SECRET-TOKEN"] {
+        let d = dir("silent");
+        // It would take all options, like 2.1.259 to 2.1.294 do.
+        let cli = fake_version(&d, silent, &format!("echo x >> \"$HERE/runs\"; echo '{INIT}'; echo '{DONE}'"));
+        let e = turn(&d, &cli, &[], "Hi").0.unwrap_err();
+        assert!(e.contains(&*cli.display().to_string()) && e.contains(&claude::REQUIRED.to_string()), "{e}");
+        assert!(!e.contains("SECRET-TOKEN"), "{e}");
+        let (status, info) = claude::status(Some(&cli));
+        assert_eq!((status, info.unwrap().version), (Status::Unknown, None));
+        assert!(!d.0.join("runs").exists(), "only its version was asked");
+    }
+}
+
+#[test]
+fn a_broken_cli_says_so_without_its_output() {
     let d = dir("broken");
     let e = turn(&d, &fake(&d, "echo SECRET-TOKEN >&2; exit 3"), &[], "Hi").0.unwrap_err();
     assert!(!e.contains("SECRET-TOKEN"), "{e}");
@@ -194,10 +241,10 @@ fn an_old_or_broken_cli_says_so() {
 fn status_reads_what_the_cli_says() {
     let d = dir("status");
     let cli = fake(&d, r#"echo '{"loggedIn": true}'"#);
-    assert_eq!(claude::status(Some(&cli)), Status::SignedIn);
+    assert_eq!(claude::status(Some(&cli)).0, Status::SignedIn);
     // Signed out: the same JSON with exit code 1.
     let cli = fake(&d, r#"echo '{"loggedIn": false}'; exit 1"#);
-    assert_eq!(claude::status(Some(&cli)), Status::SignedOut);
+    assert_eq!(claude::status(Some(&cli)).0, Status::SignedOut);
 }
 
 const LOGIN: &str = r#"[ "$1 $2 $3" = "auth login --claudeai" ] || exit 9
