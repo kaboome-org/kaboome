@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use kaboome_core::crypto::{AwsLc, CryptoProvider};
 use kaboome_core::t;
 use serde_json::{Value, json};
 
-use super::cli::command;
+use super::cli::{Kill, REQUIRED, Version, command, find, version};
 use super::{MODELS, SIGNED_OUT};
 use crate::Message;
 use crate::backend::{Backend, Request, Toolbox};
@@ -25,7 +25,8 @@ const MAX_HISTORY_BYTES: usize = 48 * 1024;
 
 /// The assistant on Claude.
 pub struct ClaudeBackend {
-    pub cli: PathBuf,
+    /// Where the user said the CLI is; `None`: it is looked for when a turn starts.
+    pub chosen: Option<PathBuf>,
     /// One of [`MODELS`].
     pub model: String,
 }
@@ -34,6 +35,8 @@ pub struct ClaudeBackend {
 enum Failure {
     /// Not signed in, or the sign-in is no longer accepted.
     Auth,
+    /// The CLI does not know this option of ours.
+    Option(String),
     Other(String),
 }
 
@@ -45,25 +48,42 @@ impl From<String> for Failure {
 
 impl Backend for ClaudeBackend {
     fn turn(&self, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, String> {
+        let cli = find(self.chosen.as_deref()).ok_or_else(|| t!("agent.claudeMissing"))?;
+        let version = usable(&cli)?;
         let before = tools.steps().len();
-        let mut result = self.run(request, tools);
+        let mut result = self.run(&cli, request, tools);
         // Once more: another program may just have refreshed the same sign-in. Not
         // after a tool ran, or its proposals would be there twice.
         if matches!(result, Err(Failure::Auth)) && tools.steps().len() == before {
-            result = self.run(request, tools);
+            result = self.run(&cli, request, tools);
         }
         result.map_err(|f| match f {
             Failure::Auth => SIGNED_OUT.into(),
+            Failure::Option(option) => {
+                t!("agent.claudeOption", path = cli.display(), version = version, option = option, required = REQUIRED)
+            }
             Failure::Other(e) => e,
         })
     }
 }
 
+/// The version of `cli`, if a turn may be started with it. One that does not say may be
+/// one whose other tools our options do not take away: some of those know every option.
+fn usable(cli: &Path) -> Result<Version, String> {
+    match version(cli) {
+        None => Err(t!("agent.claudeUnknown", path = cli.display(), required = REQUIRED)),
+        Some(v) if v < REQUIRED => {
+            Err(t!("agent.claudeOutdated", path = cli.display(), version = v, required = REQUIRED))
+        }
+        Some(v) => Ok(v),
+    }
+}
+
 impl ClaudeBackend {
-    fn run(&self, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, Failure> {
+    fn run(&self, cli: &Path, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, Failure> {
         let names = tool_names(&tools.definitions());
         let dir = EmptyDir::new()?;
-        let mut cmd = command(&self.cli);
+        let mut cmd = command(cli);
         cmd.args(arguments(&self.model, &names)?);
         let mut child = cmd
             .current_dir(&dir.0)
@@ -261,7 +281,8 @@ impl Session {
         }
     }
 
-    /// The CLI ended without a result: too old for our flags, or broken.
+    /// The CLI ended without a result: it does not know our options, or is broken. Of what
+    /// it printed only the name of an option of ours is passed on.
     fn ended(&mut self) -> Failure {
         let until = Instant::now() + Duration::from_secs(2);
         while !self.errors.is_finished() && Instant::now() < until {
@@ -272,12 +293,19 @@ impl Session {
         } else {
             String::new()
         };
-        Failure::Other(if errors.contains("unknown option") {
-            t!("agent.claudeOutdated")
-        } else {
-            t!("agent.claudeEnded")
-        })
+        match unknown_option(&errors) {
+            Some(option) => Failure::Option(option),
+            None => Failure::Other(t!("agent.claudeEnded")),
+        }
     }
+}
+
+/// The option of ours the CLI complains about: `error: unknown option '--restricted'`.
+fn unknown_option(errors: &str) -> Option<String> {
+    let rest = errors.split_once("unknown option")?.1.trim_start_matches([' ', '\'', '"', '`']);
+    let name = rest.split(|c: char| c != '-' && !c.is_ascii_alphanumeric()).next()?;
+    let ours = arguments("default", &[]).ok()?;
+    ours.iter().any(|a| a.split('=').next() == Some(name)).then(|| name.to_owned())
 }
 
 /// Kaboome's side of MCP: one server, only tools.
@@ -333,29 +361,6 @@ fn lines(out: impl Read + Send + 'static) -> Receiver<String> {
     rx
 }
 
-/// Ends the CLI with the turn, however that ends.
-struct Kill(Child);
-
-impl Drop for Kill {
-    fn drop(&mut self) {
-        // `claude.cmd` is only a wrapper: end what it started as well.
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let _ = std::process::Command::new("taskkill")
-                .args(["/T", "/F", "/PID", &self.0.id().to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// A new, empty working directory, removed afterwards.
 struct EmptyDir(PathBuf);
 
@@ -396,6 +401,19 @@ mod tests {
         assert!(args.contains(&"--allowedTools=mcp__kaboome__list_tasks,mcp__kaboome__propose_new_task".to_owned()));
         assert!(!args.iter().any(|a| a.contains("dangerously") || a.contains("bypass")));
         assert!(arguments("--dangerously-skip-permissions", &[]).is_err());
+    }
+
+    #[test]
+    fn only_options_of_ours_are_repeated() {
+        let o = |e: &str| unknown_option(e);
+        assert_eq!(o("error: unknown option '--restricted'").as_deref(), Some("--restricted"));
+        assert_eq!(
+            o("error: unknown option '--permission-prompts=none'\n(Did you mean --permission-mode?)").as_deref(),
+            Some("--permission-prompts")
+        );
+        assert_eq!(o("error: unknown option '--SECRET-TOKEN'"), None);
+        assert_eq!(o("error: unknown option '--tools-of-SECRET'"), None);
+        assert_eq!(o("something else about --restricted"), None);
     }
 
     #[test]
