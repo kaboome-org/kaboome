@@ -5,7 +5,7 @@ import { actions, entriesOn, readable } from "./entries";
 const at = (d: number, h: number) => new Date(2027, 2, d, h).toISOString();
 const item = (x: Partial<CalItem>): CalItem => ({
   uid: "u", kind: "event", title: "", location: "", start: at(10, 9), end: at(10, 10), all_day: false, busy: true, account: "private",
-  origin: "local", encrypted: true, pinned: false, recurring: false, editable: true, invited: false, task_uid: null, status: "", done: false,
+  origin: "local", encrypted: true, pinned: false, fixed: false, recurring: false, editable: true, invited: false, task_uid: null, status: "", done: false,
   lines_done: 0, lines_total: 0, next_line: null, day: null, ...x,
 });
 const now = new Date(2027, 2, 10, 12);

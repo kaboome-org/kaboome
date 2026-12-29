@@ -72,6 +72,7 @@ pub(crate) fn event(uid: &str, title: &str, start: &str, end: &str) -> Event {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }
 }
 
@@ -1298,4 +1299,29 @@ fn planner_settings_change_the_plan_and_are_checked() {
     let bad = Planner { focus_min_mins: 120, focus_max_mins: 60, ..p };
     assert_eq!(v.set_planner(&p, &bad).unwrap_err().to_string(), t!("vault.badPlanner"));
     assert_eq!(v.planner().unwrap().focus_max_mins, 60, "unchanged");
+}
+
+#[test]
+fn a_fixed_time_is_kept_by_the_editor_and_does_not_hold_the_user_back() {
+    let (_dir, mut v) = temp_vault("fixed");
+    let mut json = event_json("Dentist", "2031-01-07T13:00:00Z", "2031-01-07T14:00:00Z");
+    json["repeat"] = json!("FREQ=WEEKLY");
+    json["fixed"] = json!(true);
+    let uid = save_event_in(&mut v, json.clone(), None).unwrap();
+    assert!(event_dto(&v, &uid, None).unwrap().fixed);
+    let day = |d: &str| ts(&format!("{d}T00:00:00Z"));
+    let items = calendar_items(&v, day("2031-01-07"), day("2031-01-08"), day("2031-01-06")).unwrap();
+    assert!(items[0].fixed);
+
+    // The user moves one occurrence: it leaves the series and both keep the lock.
+    let (s, e) = (ts("2031-01-14T15:00:00Z"), ts("2031-01-14T16:00:00Z"));
+    move_entry(&mut v, &uid, s, e, Some(ts("2031-01-14T13:00:00Z"))).unwrap();
+    let items = calendar_items(&v, day("2031-01-07"), day("2031-01-15"), day("2031-01-06")).unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i.fixed));
+
+    json["uid"] = json!(uid);
+    json["fixed"] = json!(false);
+    save_event_in(&mut v, json, None).unwrap();
+    assert!(!stored_event(&v, &uid).fixed);
 }

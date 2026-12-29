@@ -447,6 +447,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{uid}: you may not change this Google event (only the organizer can)",
         "{uid}: Diesen Google-Termin darfst du nicht ändern (nur der Organisator)",
     ),
+    ("field.fixed", "Time fixed", "Zeit fixiert"),
     ("field.conference", "Video call", "Videokonferenz"),
     (
         "sync.googleAccount",

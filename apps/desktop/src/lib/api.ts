@@ -57,6 +57,8 @@ export interface CalItem {
   origin: "google" | "local";
   encrypted: boolean;
   pinned: boolean;
+  /** An own event whose time is to stay: the assistant does not move it. */
+  fixed: boolean;
   recurring: boolean;
   editable: boolean;
   /** An invitation from someone else: removing it declines it. */
@@ -149,6 +151,8 @@ export interface EventDto {
   repeat: string;
   busy: boolean;
   encrypt: boolean;
+  /** The assistant does not move it (own events). */
+  fixed: boolean;
   /** Whole days: start/end are local midnights, end exclusive. */
   all_day: boolean;
   origin?: string;
@@ -219,6 +223,8 @@ export interface ReviewItem {
   fields: { label: string; before: string; after: string }[];
   error: string | null;
   exposes_plaintext: boolean;
+  /** Moves an event whose time the user fixed. */
+  moves_fixed: boolean;
   /** Removing a native event: what happens at the provider. */
   native: "decline" | "delete" | null;
   time_before: [string, string] | null;
@@ -625,6 +631,7 @@ export function emptyEvent(start: Date, allDay = false): EventDto {
     repeat: "",
     busy: !allDay,
     encrypt: true,
+    fixed: false,
     all_day: allDay,
   };
 }

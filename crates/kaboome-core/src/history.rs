@@ -62,6 +62,7 @@ fn task_day_entry(t: &Task, uid: String, window_start: Timestamp, tz: &TimeZone)
         also: vec![],
         invite: crate::model::Invite::Private,
         host: None,
+        fixed: false,
     }
 }
 

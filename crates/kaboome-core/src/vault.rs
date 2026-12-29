@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::accounts::{AccountInfo, AccountList, Provider};
 use crate::crypto::{AwsLc, CryptoProvider};
-use crate::model::{Account, Block, Invite, Item, Kind, Origin, State, Task, Visibility};
+use crate::model::{Account, Block, Event, Invite, Item, Kind, Origin, State, Task, Visibility};
 use crate::schedule::{self, BusySources, Input, Plan, Settings};
 use crate::settings::{Planner, Shared};
 
@@ -106,6 +106,21 @@ impl Change {
                 let before = before.plaintext_targets();
                 more || after.plaintext_targets().iter().any(|a| !before.contains(a))
             }
+            _ => false,
+        }
+    }
+
+    /// Takes an event away from the time the user fixed: moves it, leaves out an
+    /// occurrence, or deletes it (perhaps to create it anew elsewhere). The assistant
+    /// must not propose that, so whoever wrote it, the review points it out. Decided by
+    /// the approved version; taking the lock off in the same change does not help.
+    pub fn moves_fixed(&self) -> bool {
+        match self {
+            Change::Modified { before: Item::Event(b), after: Item::Event(a) } => {
+                let time = |e: &Event| (e.start, e.end, e.all_day, e.rrule.clone(), e.exdates.clone());
+                b.fixed && time(b) != time(a)
+            }
+            Change::Deleted(Item::Event(b)) => b.fixed,
             _ => false,
         }
     }
@@ -1622,6 +1637,7 @@ mod tests {
             also: vec![],
             invite: crate::model::Invite::Private,
             host: None,
+            fixed: false,
         });
         v.propose(&ev).unwrap();
         v.approve(&["e1".into()], false).unwrap();

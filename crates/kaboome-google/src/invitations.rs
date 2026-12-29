@@ -276,6 +276,8 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>, sender: &str) -> Res<boo
         if let Some(old) = previous {
             event.done.clone_from(&old.done);
             event.ticks.clone_from(&old.ticks);
+            // The organizer may propose another time; the user's lock stays.
+            event.fixed = old.fixed;
             if old != &event {
                 v.propose_update(&Item::Event(event))?;
                 changed = true;
@@ -392,6 +394,22 @@ mod tests {
         assert_eq!(import(&v, request("CANCEL", 3).as_bytes()).unwrap().staged, 1);
         v.reject(&keys).unwrap();
         assert_eq!(v.snapshot().unwrap().len(), 1);
+    }
+    #[test]
+    fn a_new_version_of_an_invitation_keeps_the_fixed_time_mark() {
+        let mut v = vault();
+        import(&v, request("REQUEST", 1).as_bytes()).unwrap();
+        let keys = vec![v.review().unwrap()[0].key().to_owned()];
+        v.approve(&keys, false).unwrap();
+        let Item::Event(mut e) = v.snapshot().unwrap().remove(&keys[0]).unwrap() else { panic!() };
+        assert!(!e.fixed, "a mail cannot set it");
+        e.fixed = true;
+        v.save_user_item(&Item::Event(e), false).unwrap();
+        let later = request("UPDATE", 2).replace("SUMMARY:", "SUMMARY:New ");
+        assert_eq!(import(&v, later.as_bytes()).unwrap().staged, 1);
+        v.approve(&keys, false).unwrap();
+        let Item::Event(e) = v.snapshot().unwrap().remove(&keys[0]).unwrap() else { panic!() };
+        assert!(e.fixed && e.summary.starts_with("New "), "{e:?}");
     }
     #[test]
     fn delayed_native_copy_only_proposes_removing_the_import() {

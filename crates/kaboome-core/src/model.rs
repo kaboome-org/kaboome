@@ -272,6 +272,10 @@ pub struct Event {
     /// member tags): the member tag of whoever organizes it (X-KABOOME-HOST).
     /// Only the host's devices change it; guests answer with an RSVP record.
     pub host: Option<String>,
+    /// Kaboome's own events: the user wants to keep this time (iCalendar
+    /// X-KABOOME-PINNED, as for focus time). The assistant does not move the event;
+    /// the user still can. Always false for native events.
+    pub fixed: bool,
 }
 
 /// Someone (or a room) invited to an event, as iCalendar ATTENDEE with parameters.
@@ -1023,6 +1027,9 @@ impl Item {
                     if let Some(h) = &e.host {
                         c.push(Prop::new("X-KABOOME-HOST", h));
                     }
+                    if e.fixed {
+                        c.push(bool_prop("X-KABOOME-PINNED", true));
+                    }
                 }
                 c
             }
@@ -1384,6 +1391,7 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 ticks: if origin == Origin::Local { ticks_list(c)? } else { vec![] },
                 also: if origin == Origin::Local { also_list(c, account)? } else { vec![] },
                 invite: if origin == Origin::Local { invite_value(c)? } else { Invite::Private },
+                fixed: origin == Origin::Local && bool_value(c, "X-KABOOME-PINNED", false)?,
                 host: c
                     .value("X-KABOOME-HOST")
                     .map(|h| h.trim().to_owned())
@@ -1797,6 +1805,7 @@ mod tests {
             also: vec![],
             invite: crate::model::Invite::Private,
             host: None,
+            fixed: false,
         });
         let text = e.to_ics(&tz);
         assert_eq!(Item::from_ics(&text, &e.rel_path(), &tz).unwrap(), e, "{text}");
@@ -1843,6 +1852,7 @@ mod tests {
             also: vec![],
             invite: crate::model::Invite::Private,
             host: None,
+            fixed: false,
         }
     }
 
