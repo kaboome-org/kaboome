@@ -384,6 +384,9 @@ export const api = {
   deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
   /** Android: whether the widget lists the latest mails (sender, subject, time); without `enabled` it only asks. */
   recentMail: (enabled?: boolean) => invoke<boolean>("recent_mail", { enabled }),
+  mailSmtpReady: () => invoke<boolean>("mail_smtp_ready"),
+  mailSmtp: (config: {host: string; port: number; user: string; password: string; from: string; starttls: boolean}) => invoke<void>("mail_smtp", {config}),
+  mailSend: (source: MailSource, draft: {to: string; subject: string; text: string; reply: [MailFolder,string] | null}) => invoke<void>("mail_send", {source, draft}),
   mailEnable: (source: MailSource) => invoke<void>("mail_enable", { source }),
   mailList: (source: MailSource, folder: MailFolder, refresh = false, more = false) =>
     invoke<MailPage>("mail_list", { source, folder, refresh, more }),
