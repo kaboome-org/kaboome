@@ -299,7 +299,17 @@ pub fn safe_error(source: Source, e: &(dyn std::error::Error + 'static)) -> Stri
         return msg;
     }
     let text = e.to_string();
-    for known in [t!("mail.settings"), t!("mail.consent"), t!("mail.folder"), t!("mail.stale")] {
+    for known in [
+        t!("mail.address"),
+        t!("mail.draft"),
+        t!("mail.smtp"),
+        t!("mail.rejected"),
+        t!("mail.sendFailed"),
+        t!("mail.settings"),
+        t!("mail.consent"),
+        t!("mail.folder"),
+        t!("mail.stale"),
+    ] {
         if text == known {
             return known;
         }

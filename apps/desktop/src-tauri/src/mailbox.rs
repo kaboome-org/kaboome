@@ -61,6 +61,7 @@ pub fn mail_propose(state: State<AppState>, source: Source, folder: Folder, id: 
     run(&state, source, |v| client::propose(v, source, folder, &id))
 }
 
+use kaboome_core::t;
 use kaboome_google::mail::send;
 
 #[tauri::command(async)]
@@ -73,5 +74,5 @@ pub fn mail_smtp_ready(state: State<AppState>) -> Res<bool> {
 }
 #[tauri::command(async)]
 pub fn mail_send(state: State<AppState>, source: Source, draft: send::DraftMail) -> Res<()> {
-    run(&state, source, |v| send::send(v, source, draft)).map_err(|_| t!("mail.sendFailed"))
+    run(&state, source, |v| send::send(v, source, draft))
 }
