@@ -26,6 +26,8 @@
   import { cycleAlso, newInvitation, newPlaintextTargets, normalizeAlso } from "./also";
   import type { InviteMode } from "./api";
   import PeoplePicker from "./PeoplePicker.svelte";
+  import { canWriteDirectly, changed, stopWriting, unconnected, writeDirectly, writesDirectly } from "./direct";
+  import { guestLabel } from "./guests";
 
   let {
     event,
@@ -53,6 +55,12 @@
   const MODES: InviteMode[] = ["private", "neutral", "open", "open-details"];
   /** The invitation newly shows more: the confirmation says what provider and guests see. */
   let confirmInvite = $state<Exclude<InviteMode, "private"> | null>(null);
+  /** Written into every guest's calendar, which are all connected here. */
+  const direct = $derived(writesDirectly(e, accounts.list));
+  const missing = $derived(unconnected(e, accounts.list));
+  function chooseInvite(mode: InviteMode | "direct") {
+    Object.assign(e, mode === "direct" ? writeDirectly(e, accounts.list) : { ...stopWriting(e, accounts.list), invite: mode });
+  }
   let allDay = $state(initial.all_day);
   /** Whole days: the last day is included here, but stored with an exclusive end. */
   let span = $state<Span>({
@@ -68,6 +76,8 @@
   let busy = $state(false);
   let error = $state("");
   let confirmPlain = $state(false);
+  /** The confirmation is about writing into the guests' calendars. */
+  let confirmDirect = $state(false);
   /** Calendars that would get plaintext for the first time, named in the confirmation. */
   let plainTargets = $state<string[]>([]);
   /** "Work (Google), ACME (Outlook)": who reads the plaintext. */
@@ -210,6 +220,7 @@
       plainTargets = newTargets;
       const mode = out.invite ?? "private";
       confirmInvite = mode !== "private" && newInvitation(isNew ? null : initial, out) ? mode : null;
+      confirmDirect = direct && !inGroup;
       confirmPlain = true;
       return;
     }
@@ -254,6 +265,7 @@
       <strong>{t("event.plainConfirm")}</strong>
       {#if confirmInvite}{t(`event.inviteConfirm.${confirmInvite}`, { n: e.attendees.length })}{/if}
       {t("event.plainConfirmTargets", { calendars: targetNames })}
+      {#if confirmDirect}{t("event.directConfirm")}{/if}
       <div class="actions">
         <button class="btn" onclick={() => (confirmPlain = false)}>{t("common.cancel")}</button>
         <button class="btn primary danger" onclick={save} disabled={busy}>{t("common.yesPlaintext")}</button>
@@ -329,7 +341,7 @@
         <div class="col">
           <div class="line" role="radiogroup" aria-label={t("event.calendar")}>
             {#each accounts.list as a (a.account)}
-              <button class="option" role="radio" aria-checked={e.account === a.account} class:on={e.account === a.account} onclick={() => (e.account = a.account)}><i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}</button>
+              <button class="option" role="radio" aria-checked={e.account === a.account} class:on={e.account === a.account} onclick={() => Object.assign(e, changed(e, { account: a.account }, accounts.list))}><i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}</button>
             {/each}
           </div>
           {#if others.length && !inGroup}
@@ -365,7 +377,7 @@
         <span class="ic"><Icon name="people" size={22} /></span>
         <div class="col">
           <span class="lbl" id="ev-guests">{t("event.guests")}</span>
-          <PeoplePicker guests={e.attendees} onChange={(next) => (e.attendees = next)} labelledby="ev-guests" />
+          <PeoplePicker guests={e.attendees} onChange={(next) => Object.assign(e, changed(e, { attendees: next }, accounts.list))} labelledby="ev-guests" />
           {#if e.attendees.length && inGroup}
             <span class="hint">{t("event.inviteGroup")}</span>
           {:else if inGroup && initial.hosted && !guestOnly}
@@ -373,18 +385,24 @@
             <span class="hint" id="ev-whole-hint">{t(e.whole_group ? "event.wholeGroupOn" : "event.wholeGroupOff")}</span>
           {:else if e.attendees.length}
             <div class="line" role="radiogroup" aria-label={t("event.invite")} aria-describedby="ev-invite-hint">
+              {#if canWriteDirectly(e, accounts.list)}
+                <button class="option" role="radio" aria-checked={direct} class:on={direct} onclick={() => chooseInvite("direct")}>{t("event.invite.direct")}</button>
+              {/if}
               {#each MODES as m (m)}
                 <button
                   class="option"
                   role="radio"
-                  aria-checked={e.invite === m}
-                  class:on={e.invite === m}
+                  aria-checked={e.invite === m && !direct}
+                  class:on={e.invite === m && !direct}
                   disabled={m !== "private" && repeatId !== "none"}
-                  onclick={() => (e.invite = m)}
+                  onclick={() => chooseInvite(m)}
                 >{t(`event.invite.${m}`)}</button>
               {/each}
             </div>
-            <span class="hint" id="ev-invite-hint">{repeatId !== "none" ? t("event.inviteRecurring") : t(`event.invite.${e.invite}Hint`)}</span>
+            <span class="hint" id="ev-invite-hint">{direct ? t("event.invite.directHint") : repeatId !== "none" ? t("event.inviteRecurring") : t(`event.invite.${e.invite}Hint`)}</span>
+            {#if missing.length && missing.length < e.attendees.length}
+              <span class="hint">{t("event.directMissing", { names: missing.map(guestLabel).join(", ") })}</span>
+            {/if}
           {/if}
         </div>
       </div>

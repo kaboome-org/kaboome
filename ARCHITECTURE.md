@@ -192,6 +192,12 @@ in a single data calendar, at fake dates.
     go when the event is over or the calendar is removed (removing it also takes it out of `X-KABOOME-ALSO`).
     A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
     copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
+  - **Guests whose calendars are connected here**: if every guest of an own event has one, the editor offers to write
+    the event into them. That is `DETAILS` for each of these calendars and no invitation, so nobody gets an e-mail; the
+    copies do not name the guests. Whose calendar it is, each device knows for itself (`device::person`): the login's
+    address for its default calendar, at Google the calendar's ID if it is a person's address, at Outlook the owner
+    Graph names (stored when the calendar is chosen). Groups and further calendars belong to nobody. With a guest whose
+    calendar is not connected the copies end; the event then goes to nobody until the user chooses an invitation.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.

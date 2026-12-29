@@ -62,6 +62,7 @@ Website: <https://kaboome-org.github.io/kaboome/>
 | An event you send as an open invitation | title, time, guests (and location and notes if you choose so); the guests get the same by e-mail (people you share the calendar with see only busy) | – |
 | An event you send as a neutral invitation | time and guests; the title is only "Kaboome" | title, location, notes |
 | An event you also put into another calendar with details | in that calendar: title, time, location, notes (after a confirmation naming it) | anything in your other calendars |
+| An event you write into the connected calendars of your guests | in those calendars: title, time, location, notes (after a confirmation naming them); everyone who can open them can read it | who else is a guest |
 
 Anthropic sees nothing, unless you choose Claude for the assistant. Then it sees, in plaintext: what you write in
 the chat, your open tasks, context files and skills with every message, and whatever Claude looks up to answer

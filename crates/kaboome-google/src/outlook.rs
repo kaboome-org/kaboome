@@ -1037,6 +1037,7 @@ impl CalendarApi for OutlookCalendar {
                 id: c["id"].as_str().unwrap_or_default().to_owned(),
                 name: c["name"].as_str().unwrap_or_default().to_owned(),
                 primary: c["isDefaultCalendar"].as_bool().unwrap_or(false),
+                owner: c["owner"]["address"].as_str().map(str::to_owned),
             })
             .collect();
         out.sort_by_key(|c| (!c.primary, c.name.to_lowercase()));
@@ -1058,6 +1059,7 @@ impl CalendarApi for OutlookCalendar {
                 id: c["id"].as_str().unwrap_or_default().to_owned(),
                 name: c["name"].as_str().unwrap_or_default().to_owned(),
                 primary: c["isDefaultCalendar"].as_bool().unwrap_or(false),
+                owner: c["owner"]["address"].as_str().map(str::to_owned),
             })
             .collect();
         out.sort_by_key(|c| (!c.primary, c.name.to_lowercase()));
