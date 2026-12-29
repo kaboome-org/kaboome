@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { foundLinks } from "./mail";
+import { foundLinks } from "./found";
 
 const draft = (link: string, title = link) => ({ title, link, details: "" });
 
