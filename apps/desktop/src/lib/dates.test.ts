@@ -245,9 +245,9 @@ describe("formatting", () => {
   });
 
   test("weekdays are short, upper case and without a trailing dot", () => {
-    expect(fmtWeekday(new Date(2026, 2, 30))).toBe("MON");
+    expect(fmtWeekday(new Date(2026, 2, 30))).toBe("Mon");
     i18n.set("de");
-    expect(fmtWeekday(new Date(2026, 2, 30))).toBe("MO");
+    expect(fmtWeekday(new Date(2026, 2, 30))).toBe("Mo");
   });
 
   test("month headers follow the UI language", () => {

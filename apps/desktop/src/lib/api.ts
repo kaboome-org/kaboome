@@ -330,8 +330,50 @@ export interface Chat {
   messages: AgentMessage[];
 }
 
+/** The hours focus time is kept to; days: 0 is Monday, times `HH:MM` up to `24:00`. */
+export interface FocusHours {
+  days: number[];
+  from: string;
+  to: string;
+}
+
+export type MailSource = "imap" | "gmail" | "outlook";
+
+/** A meeting link from a mail that names no time. */
+export interface MailDraft {
+  title: string;
+  link: string;
+  details: string;
+  sender?: string;
+}
+
+/** A connected mailbox (read-only) and what was found in it. */
+export interface MailStatus {
+  source: MailSource;
+  drafts: MailDraft[];
+}
+
 /** Whether the local Ollama answers, is installed but stopped, or is missing. */
 export type OllamaState = "running" | "stopped" | "missing";
+
+/** A newer version of Kaboome, with its release notes (Markdown, shown as text only). */
+export interface Release {
+  version: string;
+  notes: string;
+  size: number;
+}
+
+export interface UpdateStatus {
+  /** Whether this platform updates itself (Android). */
+  supported: boolean;
+  /** Whether it looks for updates by itself. */
+  enabled: boolean;
+  current: string;
+  checked: string | null;
+  offer: Release | null;
+  /** An installation waits for the permission to install apps. */
+  waiting: boolean;
+}
 
 export const api = {
   status: () => invoke<Status>("status"),
@@ -341,6 +383,18 @@ export const api = {
   saveTask: (task: TaskDto, allowPlaintext: boolean) =>
     change(() => invoke<string>("save_task", { task, allowPlaintext })),
   deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
+  /** Android: whether the widget lists the latest mails (sender, subject, time); without `enabled` it only asks. */
+  recentMail: (enabled?: boolean) => invoke<boolean>("recent_mail", { enabled }),
+  mailStatus: () => invoke<MailStatus[]>("mail_status"),
+  /** Signs in to a mailbox with a grant of its own (reading only). */
+  mailAuthorize: (source: MailSource) => invoke<void>("mail_authorize", { source }),
+  imapConnect: (host: string, port: number, user: string, password: string) => invoke<void>("imap_connect", { host, port, user, password }),
+  /** Dismisses one link, or without `link` disconnects the mailbox. */
+  mailRemove: (source: MailSource, link: string | null) => invoke<void>("mail_remove", { source, link }),
+  /** An ICS or EML file; what it holds waits in the review. */
+  importInvitation: (raw: number[]) => invoke<{ staged: number; links: MailDraft[] }>("import_invitation", { raw }),
+  /** Puts a link with a time into the review; false if it is there already. */
+  scheduleInvitation: (draft: MailDraft, start: string, end: string) => invoke<boolean>("schedule_invitation", { draft, start, end }),
   review: () => invoke<ReviewItem[]>("review"),
   approve: (keys: string[], allowPlaintext: boolean) =>
     change(() => invoke<void>("approve", { keys, allowPlaintext })),
@@ -399,6 +453,9 @@ export const api = {
   states: () => invoke<StateDto[]>("states"),
   saveState: (item: StateDto) => change(() => invoke<string>("save_state", { item })),
   deleteState: (uid: string) => change(() => invoke<void>("delete_state", { uid })),
+  /** Null: any free time will do (the default). */
+  focusHours: () => invoke<FocusHours | null>("focus_hours"),
+  setFocusHours: (hours: FocusHours | null) => change(() => invoke<void>("set_focus_hours", { hours })),
   alarms: () => invoke<Alarms>("alarms"),
   ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
   extendOverrun: (uid: string, minutes: number) => change(() => invoke<void>("extend_overrun", { uid, minutes })),
@@ -421,6 +478,17 @@ export const api = {
   setEventDone: (uid: string, start: Date, done: boolean) =>
     change(() => invoke<void>("set_event_done", { uid, start: start.toISOString(), done })),
   openInEditor: () => invoke<void>("open_in_editor"),
+  updateStatus: () => invoke<UpdateStatus>("update_status"),
+  updateEnable: (on: boolean) => invoke<UpdateStatus>("update_enable", { on }),
+  /** Asks GitHub now; also shows a version that was skipped. */
+  updateCheck: () => invoke<UpdateStatus>("update_check"),
+  updateDismiss: (version: string, skip: boolean) => invoke<UpdateStatus>("update_dismiss", { version, skip }),
+  /** Downloads, checks and installs. "permission": Android does not allow Kaboome to install apps yet. */
+  updateInstall: (version: string) => invoke<"permission" | "cancelled" | "done">("update_install", { version }),
+  updateAllowed: () => invoke<boolean>("update_allowed"),
+  /** Android's settings page "Install unknown apps"; the installation then waits for the permission. */
+  updateSettings: () => invoke<void>("update_settings"),
+  updateCancel: () => invoke<void>("update_cancel"),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   importClient: (provider: Provider, json: string) => invoke<void>("import_client", { provider, json }),
   qrSvg: (text: string) => invoke<string>("qr_svg", { text }),

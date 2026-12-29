@@ -124,6 +124,10 @@ In the Google description: `kaboome:<v1|v2>:<key-id>:<base64url(iv12 ‖ ciphert
   - Hybrid post-quantum key exchange `X25519MLKEM768`.
   - Pinning to the Google Trust Services root certificates.
   - This is not fully CNSA 2.0 compliant, because Google offers neither ML-KEM-1024 nor P-384. Like the metadata, this cannot be avoided.
+- **TLS to GitHub** (updates on Android, see [Android](#android)): as above, plus `X25519`, because
+  `api.github.com` and `github.com` refuse ML-KEM and P-384 (checked 2026-12). Only for these two hosts; the
+  downloads come from a host that accepts the strict profile. Such a connection is not post-quantum. That is
+  acceptable only because it carries public data, never anything about the user.
 - **Runtime**:
   - Keys are held in memory only while the app is unlocked, and are zeroed after use (`zeroize`).
   - `mlock`, no core dumps, auto-lock after inactivity.
@@ -168,6 +172,17 @@ in a single data calendar, at fake dates.
     moves the event to `private` encrypted and as `PRIVATE`, while the guests keep what they got (the app says
     so before and after). Entries are created as private, so others who read the calendar see only busy.
     The home calendar gets no "Blocked" for it.
+    Devices may use different calendars for the same account, so before the guests are invited, a `claim` record
+    in the data calendar (sealed with the own key, ID `HMAC(K_id, "claim" ‖ account ‖ uid)`) says which calendar
+    sends: an HMAC of provider and calendar (for Outlook also the login). Of two claims for one invitation the
+    later counts on every device (Google accepts only one; Outlook has no self-chosen IDs, so two devices could
+    write one within the same moment and both send). Devices using another calendar send nothing; their changes
+    reach the guests through a device that uses that one. A device that cannot read the claim does nothing. The
+    invitation carries the tag of its claim (`extendedProperties.private.kbc`): the same tag means the same
+    calendar under another name (a renamed login); only one with another tag is cancelled as a duplicate, and
+    one without (sent by an older version) is left alone. A claim that is gone while its invitation stands is
+    made anew with the invitation's tag. The record goes when the event is deleted, private or in another
+    account.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
     choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar
@@ -303,7 +318,7 @@ The view is prepared semantically, not as a text diff:
   `X-KABOOME-DAY` (task: the day the user committed it to, `20261102`),
   `X-KABOOME-BLOCK` (task: the focus block of that day it is meant for, optional),
   `X-KABOOME-BY` (group task: the member tag of whoever took it on),
-  `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`; repeated),
+  `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`, `focushours=MO,TU/09:00-17:00`; repeated),
   `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
   `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
   `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
@@ -334,7 +349,10 @@ Whatever was changed in the folder is treated as untrusted input.
 ### Android
 On Android there is no folder for an agent and no assistant. The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
-The home screen widget shows the coming agenda and, when it is wide enough, the task list beside it.
+The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
+and the agenda, large the coming week above the agenda and, when it is wide enough, the task list beside it. Its colours
+are resources made from `src/app.css`, so it follows light and dark by itself. A tapped day scrolls the agenda to that
+day's heading (`date` in `widget.json`).
 - **Agenda**: from today through the planning horizon (`horizon_days`, kept between 7 and 31 days, at most 200
   rows), so it can be scrolled through; ended events drop out. The app writes it to `widget.json` in its private
   data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the lists
@@ -345,6 +363,19 @@ The home screen widget shows the coming agenda and, when it is wide enough, the 
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
+
+**Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
+- **Check**: `releases/latest` of the GitHub repository, at the start and after a background sync, at most once a
+  day (after a failure at most once an hour), with `If-None-Match`, and not before GitHub's rate limit allows it. It
+  can be turned off. GitHub sees the IP address and `User-Agent: Kaboome/<version>`. Only a higher SemVer
+  version with an APK and `SHA256SUMS` is offered; pre-releases (the nightly) never are.
+- **Download** into the private cache, only over https from the hosts named in `releases::agent_for`; redirects
+  are followed by hand and checked against the same list. Size and SHA-256 must match the release.
+- **Installation**: the package name, the offered version and the same signing certificate as the installed app
+  are checked before Android is asked to install (`PackageInstaller`). The checksums come from the same place
+  as the APK, so they only catch damage; the certificate is what proves the origin.
+- **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in
+  `update.json` for at most half an hour, because Android may restart the app when it is granted.
 
 ## Assistant (local model)
 
@@ -479,9 +510,9 @@ The future is the plan, the past is what really happened (`work.rs`).
 
 ## Task list and commitment
 
-- The desktop app has three panels side by side: **task list**, **calendar** and **assistant**. Any
-  combination can be shown (at least one); the task list alone gets the full width, its categories in columns.
-  Phones and narrow windows show one panel at a time. A search (🔍, `/`) finds events and states by title,
+- The desktop app shows the calendar and beside it one panel with two tabs, **task list** and **assistant**. The
+  panel can be hidden, or fill the window (the task list then shows its categories in columns). Phones and narrow
+  windows show one of the three at a time, chosen in a bar at the bottom. A search (magnifier, `/`) finds events and states by title,
   place or notes and jumps there.
 - The task list is ordered **by category**: the categories the user names (`CATEGORIES`), then
   "Other", then one per group.
@@ -501,6 +532,14 @@ and **rules** (`X-KABOOME-RULE`):
 | `effort=<task uid>/PT30M` | occurrences of that recurring task take this long |
 | `nofocus` | no focus time is reserved (what is committed is reported as at risk) |
 | `focusmax=PT2H` | at most this much focus time per day and calendar |
+| `focushours=MO,TU,WE,TH,FR/09:00-17:00` | focus time only within these hours (local time); several such rules of one state add up, days none of them names get none; two states with hours both have to hold |
+
+**Working hours** are optional. By default any time without a busy event will do. Whoever prefers fixed hours chooses
+them in the setup or in the settings: they are stored as a state with the fixed UID `focus-hours`, without an end, whose
+only rule is `focushours`. So they sync like any state, every device plans the same, and the assistant can read them.
+The app shows them in the settings, not in the calendar, the list of states or the search. Outside the hours the
+"free time" alarm stays quiet too; focus blocks the user moved there (pinned) stay. A device with version 0.1 does not
+know the rule: it reports the record as unreadable and plans without it until it is updated.
 
 The rules are learned in conversations with the assistant (`propose_state`) and can be read and corrected
 in the app like any other item. States never go to a group's calendar. In the app they are a calendar of
@@ -537,13 +576,16 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   answers only, no dragging) and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
   ID `HMAC(K_id_group, "rsvp" ‖ uid ‖ member tag)`); the host's devices put the answer into `PARTSTAT` and send
   the event again. The provider sees only the encrypted records and "Blocked".
-- **A guest's own marks**: reminders a guest acknowledged and lines or occurrences they checked off in an event
-  someone else hosts stay theirs. They are no change to the event: the guest's devices exchange them as a `marks`
-  record in their own data calendar (sealed with their own key, ID `HMAC(K_id, "marks" ‖ uid)`, merged as a
-  set), so acknowledging on one device silences the others, and a cancellation by the host still removes the event. Host and group learn nothing of it. A
-  series' marks are exchanged for 90 days, so the record stays small; occurrences checked off longer ago stay on
-  the devices that have them. A device that lacks the key after a rotation leaves the record alone. Finished days of
-  a group series are taken out of it by the host's devices only.
+- **A person's own marks**: an acknowledged reminder silences only the devices of whoever acknowledged it. In a
+  group's items (with or without a host, tasks too) it is therefore left out of the shared record, and ignored
+  there if an older version wrote it. The person's devices exchange it as a `marks` record in their own data
+  calendar (sealed with their own key, ID `HMAC(K_id, "marks" ‖ uid)`, merged as a set). In an event someone else
+  hosts, the lines and occurrences a guest checked off stay theirs in the same way; everywhere else in a group
+  check marks are shared. Marks are no change to the item: a cancellation by the host still removes the event.
+  Acknowledgements are exchanged for 7 days and a series' other marks for 90, so the record stays small;
+  occurrences checked off longer ago stay on the devices that have them. A device that lacks the key after a
+  rotation leaves the record alone. Finished days of a series someone hosts are taken out of it by the host's
+  devices only.
 - **Taking a task on**: committing a group task to a day records who did (`X-KABOOME-BY`); only that member
   reserves focus time for it, the others see it as taken.
 - **Leaving**: turning off the sharing at Google is enough: the data source the key could decrypt is gone.
@@ -640,7 +682,8 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
 - **Loud until acknowledged**: once the alarm rings it does not stop by itself (the sound, the bar at the top
   of the app, on phones the full-screen alarm; the notifications again every five minutes) until everything
   alerting is acknowledged. "Silence" only pauses the sound for five minutes. The acknowledgement is a tick
-  (`ack`) in `X-KABOOME-TICKS`, synced, so acknowledging on one device silences the others. Unacknowledged
+  (`ack`) in `X-KABOOME-TICKS`, synced, so acknowledging on one device silences the person's others (in a group
+  not those of the other members). Unacknowledged
   reminders stay pending for 24 hours. Reminders of native events come once; the app keeps them until they
   are acknowledged on that device or their event is over.
 - **Five minutes of calm** (`reminders::Bell`, `COOLDOWN`): a ringing alarm takes along every reminder due

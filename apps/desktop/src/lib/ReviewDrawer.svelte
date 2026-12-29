@@ -1,20 +1,16 @@
 <script lang="ts">
-  import Invitations from "./Invitations.svelte";
+  import Icon from "./Icon.svelte";
   import { t } from "./i18n/index.svelte";
   import type { ReviewItem } from "./api";
   import { fmtDayMonth, fmtRange, fmtTime } from "./dates";
 
   let {
-    mobile = false,
     items,
-    refresh,
     onApprove,
     onReject,
     onClose,
   }: {
-    mobile?: boolean;
     items: ReviewItem[];
-    refresh: () => Promise<void>;
     onApprove: (keys: string[], allowPlaintext: boolean) => Promise<void>;
     onReject: (keys: string[]) => Promise<void>;
     onClose: () => void;
@@ -76,10 +72,8 @@
       <h2 id="review-title">{t("review.title")}</h2>
       <p>{t("review.subtitle")}</p>
     </div>
-    <button class="icon-btn" onclick={onClose} aria-label={t("review.close")}>✕</button>
+    <button class="icon-btn" onclick={onClose} aria-label={t("review.close")}><Icon name="close" /></button>
   </header>
-
-  <Invitations {refresh} {mobile} />
 
   {#if items.length === 0}
     <div class="empty">{t("review.none")}</div>
@@ -181,7 +175,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgb(0 0 0 / 24%);
+    background: var(--scrim);
     z-index: 20;
   }
   .drawer {
@@ -195,8 +189,9 @@
     box-shadow: var(--shadow);
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 16px 20px;
+    gap: 14px;
+    padding: 20px 24px;
+    border-radius: 28px 0 0 28px;
     overflow-y: auto;
   }
   header {
@@ -206,8 +201,9 @@
   }
   h2 {
     margin: 0;
-    font-size: 20px;
-    font-weight: 500;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
   }
   header p {
     margin: 4px 0 0;
@@ -227,7 +223,7 @@
   }
   .row .key {
     flex: 1;
-    font: 11px ui-monospace, monospace;
+    font: 12px ui-monospace, monospace;
     color: var(--text-soft);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -240,8 +236,8 @@
   }
   .card {
     border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 12px 14px;
+    border-radius: 20px;
+    padding: 16px 18px;
     display: flex;
     flex-direction: column;
     gap: 10px;

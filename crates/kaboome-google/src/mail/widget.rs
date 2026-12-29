@@ -48,7 +48,7 @@ pub(super) fn imap_headers(session: &mut Session, count: u32) -> Res<Vec<Header>
             let (headers, _) = mailparse::parse_headers(m.header()?).ok()?;
             let get = |name| headers.get_first_value(name).unwrap_or_default().chars().take(200).collect();
             Some(Header {
-                sender: get("From"),
+                sender: invitations::header_sender(&headers),
                 title: get("Subject"),
                 at: m.internal_date()?.timestamp_millis(),
                 unread: !m.flags().contains(&imap::types::Flag::Seen),
