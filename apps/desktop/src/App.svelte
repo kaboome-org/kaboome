@@ -226,7 +226,7 @@
   const categories = $derived([...new Set(tasks.filter((t) => !t.group && t.category).map((t) => t.category))].sort((a, b) => a.localeCompare(b)));
   let states = $state<StateDto[]>([]);
   const activeStates = $derived(states.filter((s) => s.active).map((s) => s.title));
-  let alarms = $state<Alarms>({ reminders: [], free_window: null, overrun: null });
+  let alarms = $state<Alarms>({ reminders: [], free_window: null, free_day: null, overrun: null });
   let logging = $state<{ task: TaskDto; from: string; to: string; done: boolean } | null>(null);
   let splitting = $state<{ task: TaskDto; steps: { title: string; min: number }[] } | null>(null);
   let stateEdit = $state<StateDto | null>(null);
@@ -754,13 +754,13 @@
   // ---- Committing, following up, states, groups, alarms ----------------------
 
   /** The tasks committed to the day of `d` (for a focus block). */
+  const blockDay = (item: CalItem) => (item.day ? parseDay(item.day) : startOfDay(new Date(item.start)));
   const tasksOn = (d: Date) => openTasks.filter((x) => x.day === dayKey(d));
   /** In the focus block's dialog: also the tasks not meant for its day. */
   let focusAll = $state(false);
   /** Picks a task for a focus block (commits it to the block's day and the block), or takes it out again. */
   async function pickForBlock(item: CalItem, task: TaskDto, on: boolean) {
-    const day = startOfDay(new Date(item.start));
-    await commit(task, day, on ? item.uid : null);
+    await commit(task, blockDay(item), on ? item.uid : null);
   }
 
   async function commit(task: TaskDto, day: Date | null, block: string | null = null, undoable = true) {
@@ -1499,7 +1499,7 @@
         </div>
       {/if}
       {#if alarms.free_window}
-        {@const today = tasksOn(new Date(clock))}
+        {@const today = tasksOn(alarms.free_day ? parseDay(alarms.free_day) : new Date(clock))}
         <div class="alarm free">
           <strong><Icon name="clock" />{t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
           <span>{t("alarm.freeBody")}</span>
@@ -1716,7 +1716,7 @@
 
   {#if selected && selected.item.kind === "block" && !selected.item.task_uid}
     {@const item = selected.item}
-    {@const day = new Date(item.start)}
+    {@const day = blockDay(item)}
     {@const onDay = tasksOn(day)}
     <div class="pop-backdrop" role="presentation" onclick={() => (selected = null)}></div>
     <div class="popover" role="dialog" aria-label={t("focus.title", { range: fmtRange(new Date(item.start), new Date(item.end)) })} style="left: {selected.x}px; top: {selected.y}px">

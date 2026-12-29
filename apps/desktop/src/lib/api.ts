@@ -71,6 +71,8 @@ export interface CalItem {
   lines_done: number;
   lines_total: number;
   next_line: string | null;
+  /** Focus time: the day it counts to (after midnight possibly the one before). Null otherwise. */
+  day: string | null;
 }
 
 /** One line of a task's checklist (`- [ ]`, `- [0/8]`, `- [0/6h]` in the notes). */
@@ -276,6 +278,8 @@ export interface Alert {
 export interface Alarms {
   reminders: Alert[];
   free_window: [string, string] | null;
+  /** The day whose tasks it is for. */
+  free_day: string | null;
   /** The running task, past its estimate and not done yet. */
   overrun: { task_uid: string; task: string; estimate_min: number; since: string } | null;
 }

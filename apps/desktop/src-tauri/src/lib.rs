@@ -692,6 +692,9 @@ struct CalItem {
     lines_done: usize,
     lines_total: usize,
     next_line: Option<String>,
+    /// Focus time: the day it counts to. After midnight, in hours that began the
+    /// day before, that is not the day it lies on.
+    day: Option<String>,
 }
 
 #[tauri::command]
@@ -706,6 +709,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
     let tz = v.tz().clone();
     let snap = v.snapshot_shared().map_err(err)?;
     let me = v.member().map_err(err)?.unwrap_or_default();
+    let states = v.states().map_err(err)?;
     for item in snap.values() {
         match item {
             // Recurring events appear once per occurrence.
@@ -733,6 +737,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                         lines_done: 0,
                         lines_total: 0,
                         next_line: None,
+                        day: None,
                     });
                 }
             }
@@ -771,6 +776,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                     lines_done: lines.iter().filter(|l| l.done).count(),
                     lines_total: lines.len(),
                     next_line: lines.iter().find(|l| !l.done).map(|l| l.label.clone()),
+                    day: b.is_focus().then(|| kaboome_core::schedule::work_day(&states, b.start, &tz).to_string()),
                 }
             }),
             // States are a calendar of their own ("states"): long or open ones
@@ -802,6 +808,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                         lines_done: 0,
                         lines_total: 0,
                         next_line: None,
+                        day: None,
                     });
                 }
             }

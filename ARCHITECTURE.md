@@ -551,7 +551,7 @@ the next day's own hours overlap, it still counts to the night. `22:00-00:00` is
 that names it: they neither receive nor send anything until they are updated, and lose nothing. The app says so where
 the hours are chosen. From the version after 0.2.0-rc.1 on, a record this version does not understand is skipped and
 named, the rest of the sync goes on, the device keeps the version of the item it had, plans with that, and never writes
-over the newer one (`Unopened::Newer`). It is read again on every sync, so an update is all it takes.
+over the newer one, also after a new personal key (`Unopened::Newer`; the entry IDs are kept in `meta`). It is read again on every sync, so an update is all it takes.
 
 The rules are learned in conversations with the assistant (`propose_state`) and can be read and corrected
 in the app like any other item. States never go to a group's calendar. In the app they are a calendar of

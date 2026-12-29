@@ -6,7 +6,7 @@ const at = (d: number, h: number) => new Date(2027, 2, d, h).toISOString();
 const block = (d: number, s: number, e: number, title: string, status: CalItem["status"], task_uid: string | null = "t"): CalItem => ({
   uid: `${d}-${s}`, kind: "block", title, location: "", start: at(d, s), end: at(d, e), all_day: false, busy: false, account: "private",
   origin: "local", encrypted: true, pinned: false, recurring: false, editable: true, invited: false, task_uid, status, done: false,
-  lines_done: 0, lines_total: 0, next_line: null,
+  lines_done: 0, lines_total: 0, next_line: null, day: null,
 });
 const [mon, nextMon, now] = [new Date(2027, 2, 8), new Date(2027, 2, 15), new Date(2027, 2, 10, 13)];
 
