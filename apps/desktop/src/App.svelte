@@ -34,7 +34,8 @@
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
+  import { gigabytes } from "./lib/size";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
 
@@ -87,11 +88,11 @@
   $effect(() => savePanel($state.snapshot(panel)));
   const show = $derived.by(() => {
     // The assistant exists on the desktop only.
-    const tab = hasEditor ? panel.tab : "tasks";
+    const tab = hasAssistant ? panel.tab : "tasks";
     // So do the mailboxes.
     if (hasEditor && (narrow ? solo === "mail" : mail)) return { tasks: false, calendar: false, chat: false, mail: true };
     if (narrow) {
-      const only = (solo === "chat" || solo === "mail") && !hasEditor ? "calendar" : solo;
+      const only = (solo === "chat" && !hasAssistant) || (solo === "mail" && !hasEditor) ? "calendar" : solo;
       return { tasks: only === "tasks", calendar: only === "calendar", chat: only === "chat", mail: false };
     }
     return { tasks: panel.open && tab === "tasks", calendar: !(panel.open && panel.wide), chat: panel.open && tab === "chat", mail: false };
@@ -116,7 +117,7 @@
     solo = "calendar";
   }
   function toggleChat() {
-    if (!hasEditor) return;
+    if (!hasAssistant) return;
     if (show.chat) closePanel();
     else openPanel("chat");
   }
@@ -170,14 +171,30 @@
     return h.all_day ? fmtDayMonth(s) : `${fmtDayMonth(s)} ${fmtTime(s)}`;
   }
   let hasEditor = $state(false);
+  /** The assistant: on the desktop, and on phones that can run its model. */
+  let hasAssistant = $state(false);
+  let deviceModel = $state<DeviceModelStatus | null>(null);
   /** Who answers in the assistant on this device. */
   let agentBackend = $state<AgentBackend>("ollama");
   /** The question whether what the assistant sees may go to Anthropic. */
   let askingClaude = $state(false);
 
   $effect(() => {
-    if (hasEditor && status?.open) void api.agentBackend().then((b) => (agentBackend = b), () => {});
+    if (hasAssistant && status?.open) void api.agentBackend().then((b) => (agentBackend = b), () => {});
   });
+
+  // The settings show whether the phone has its model; the chat downloads it.
+  $effect(() => {
+    if (settings === "assistant" && !hasEditor) void api.deviceModel().then((m) => (deviceModel = m), () => {});
+  });
+  async function deleteModel() {
+    try {
+      await api.deviceModelRemove();
+      deviceModel = await api.deviceModel();
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
 
   async function setBackend(backend: AgentBackend, consent = false) {
     if (backend === agentBackend) return;
@@ -1329,7 +1346,11 @@
       if (!tight) showSide = false;
     };
     mqTight.addEventListener("change", onTight);
-    api.hasEditor().then((h) => (hasEditor = h));
+    api.hasEditor().then(async (h) => {
+      hasEditor = h;
+      if (!h) deviceModel = await api.deviceModel();
+      hasAssistant = h || !!deviceModel?.supported;
+    }).catch(() => {});
     void loadContext();
     api.deviceAlerts().then((r) => (deviceRings = r)).catch(() => {});
     // Deep links: one that started the app, and those arriving while it runs.
@@ -1427,8 +1448,8 @@
     <span class="spacer"></span>
 
     <button class="icon-btn" class:on={!!searching} onclick={() => (searching ? (searching = null) : void openSearch())} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
-    {#if hasEditor}
-      <!-- Review is for changes in the data folder (agents, VS Code): desktop only. -->
+    {#if hasEditor || (hasAssistant && pending > 0)}
+      <!-- Changes in the data folder (agents, VS Code) on the desktop, and what the assistant proposes. -->
       <button
         class="btn review"
         class:attention={pending > 0}
@@ -1640,7 +1661,7 @@
             <div class="panel-foot"><button class="btn primary" onclick={() => (planning = true)}>{t("plan.title")}</button><button class="btn text" onclick={() => (weekReview = true)}>{t("week.open")}</button></div>
           {/if}
         {/if}
-        {#if hasEditor && chatUsed}
+        {#if hasAssistant && chatUsed}
           <ChatPanel
             backend={agentBackend}
             onBackend={() => (settings = "assistant")}
@@ -1659,7 +1680,7 @@
 
   {#if narrow && status?.open}
     <nav class="tabs" aria-label={t("nav.label")}>
-      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"], ["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
+      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasAssistant ? [["chat", "chat", "header.assistant"]] : []), ...(hasEditor ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
         <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} onclick={() => (solo = id as typeof solo)}>
           <span><Icon name={icon as "task"} size={22} /></span>{t(label as "panels.tasks")}
         </button>
@@ -1758,7 +1779,7 @@
   {/if}
 
   {#if settings}
-    <Settings tab={settings} tabs={hasEditor ? ["general", "calendars", "assistant", "devices"] : ["general", "calendars", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
+    <Settings tab={settings} tabs={hasAssistant ? ["general", "calendars", "assistant", "devices"] : ["general", "calendars", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
   {/if}
 
   {#if adding}
@@ -1830,7 +1851,7 @@
   {/if}
 
   {#if planning}
-    <PlanDay tasks={openTasks} onApply={applyPlan} onAssistant={hasEditor ? planWithAssistant : undefined} onClose={() => (planning = false)} />
+    <PlanDay tasks={openTasks} onApply={applyPlan} onAssistant={hasAssistant ? planWithAssistant : undefined} onClose={() => (planning = false)} />
   {/if}
 
   {#if weekReview}
@@ -2291,6 +2312,10 @@
         <button class="link small" onclick={() => pickContextAccount(contextAccounts[0].account)}>+ {t("ctx.add")}</button>
       {/if}
     {/if}
+  {:else if tab === "assistant" && !hasEditor}
+    <SettingRow title={t("settings.deviceModel")} hint={deviceModel?.stage === "ready" ? t("settings.deviceModelHint", { size: gigabytes(deviceModel.bytes) }) : t("settings.deviceModelAbsent")}>
+      {#if deviceModel?.stage === "ready"}<button class="btn text" onclick={deleteModel}>{t("settings.deviceDelete")}</button>{/if}
+    </SettingRow>
   {:else if tab === "assistant"}
     <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")} stacked>
       <div class="segmented" role="radiogroup" aria-label={t("settings.backend")}>

@@ -39,6 +39,8 @@ Website: <https://kaboome-org.github.io/kaboome/>
   "Plan my day" gathers context (calendar, states like *sick* or *away*, your notes, how often things
   really come up), follows up on yesterday and suggests what to commit to. It only *proposes* changes –
   it cannot approve anything or switch off encryption. The local model cannot reach the network.
+- **On the phone too.** On Android a small model runs on the phone itself, offline. It is downloaded once
+  (2.5 GB) when you ask for it. It needs a 64-bit phone with about 6 GB of memory.
 - **Claude, if you want.** On the desktop you can choose Claude instead of the local model. That is off by
   default and asks first, because your chats and what Claude looks up in your calendar then go to Anthropic.
   It has the same tools and also only proposes.

@@ -21,7 +21,8 @@ calendar shows what really happened.
 2. **Reveal as little as possible.** Providers and colleagues need to know busy or free. Adjacent busy times are
    merged into one `Blocked`. One calendar never learns the contents of another, nor does a group member's
    private calendar learn those of the group. If metadata can be avoided, avoid it.
-3. **AI is local by default.** The assistant talks to Ollama over loopback only. Calendar contents, notes and chats
+3. **AI is local by default.** The assistant talks to Ollama over loopback only, on Android to a
+   model on the phone. Calendar contents, notes and chats
    go to a cloud model in one case only: the user has chosen Claude on this device and confirmed the dialog that
    says so (#97). Mail never does, and there is no other service.
 4. **The assistant proposes, the human approves.** Whatever an agent or script changes in the folder waits in
@@ -56,8 +57,8 @@ the folder has no encrypted volume of its own, and nothing is certified.
   the calendar stays usable while it runs. Real errors name the record concerned.
 - **Familiar and fast.** Modelled on Google Calendar, smooth with a full calendar, accessible throughout. Views are
   kept separate so that others can be added. Default: 7 days on desktop, 3 on the phone.
-- **Phone and desktop differ on purpose.** Folder, review of folder changes and assistant are desktop only;
-  the phone shows the results.
+- **Phone and desktop differ on purpose.** The folder and the review of its changes are desktop only; the phone
+  shows the results. Its assistant is smaller, and only what it proposes is reviewed there.
 - **Files and tools must work for a small local model.** Plain formats, `kb` commands with clear errors, no
   guessing required.
 - **Lean.** Few dependencies, no framework where a function will do.

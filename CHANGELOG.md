@@ -7,6 +7,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- The assistant on Android, with a model that runs on the phone and needs no internet. It is downloaded when you ask
+  for it (2.5 GB). For 64-bit phones with about 6 GB of memory or more. (#97)
 - Claude for the assistant on the desktop, instead of the local model. It is off by default: a dialog says what then
   goes to Anthropic, and the chat always shows it. It needs Claude Code on the computer; you sign in from Kaboome. As
   before, the assistant only proposes. (#97)

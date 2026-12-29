@@ -22,21 +22,30 @@ const MAX_TOOL_ROUNDS: usize = 12;
 const META_KEY: &str = "agent.backend";
 
 /// The backends a device can choose from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BackendKind {
     /// Ollama on this computer.
-    #[default]
     Ollama,
+    /// A small model on the phone itself.
+    Device,
     /// Claude through the Claude Code CLI. Conversation and context go to Anthropic,
     /// so it needs the user's consent.
     Claude,
+}
+
+/// The local model: on a phone there is no Ollama.
+impl Default for BackendKind {
+    fn default() -> Self {
+        if cfg!(any(target_os = "android", target_os = "ios")) { BackendKind::Device } else { BackendKind::Ollama }
+    }
 }
 
 impl BackendKind {
     pub fn id(self) -> &'static str {
         match self {
             BackendKind::Ollama => "ollama",
+            BackendKind::Device => "device",
             BackendKind::Claude => "claude",
         }
     }
@@ -53,7 +62,7 @@ impl BackendKind {
     /// Whether what the assistant sees stays on this device.
     pub fn is_local(self) -> bool {
         match self {
-            BackendKind::Ollama => true,
+            BackendKind::Ollama | BackendKind::Device => true,
             BackendKind::Claude => false,
         }
     }
@@ -77,6 +86,11 @@ pub struct Request<'a> {
 }
 
 pub trait Backend: Send + Sync {
+    /// Whether it needs the short system prompt.
+    fn small(&self) -> bool {
+        false
+    }
+
     /// Answers `request`, calling tools through `tools`. Returns the messages that
     /// follow the user's, the last one being the answer.
     fn turn(&self, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, String>;
@@ -89,16 +103,27 @@ pub struct Toolbox<'a> {
     on_step: &'a dyn Fn(&Step),
     steps: Vec<Step>,
     proposals: usize,
+    /// Only these, for a model that cannot cope with all of them.
+    only: Option<&'a [&'a str]>,
 }
 
 impl<'a> Toolbox<'a> {
     pub fn new(vault: &'a Mutex<Option<Vault>>, on_step: &'a dyn Fn(&Step)) -> Self {
-        Toolbox { vault, on_step, steps: vec![], proposals: 0 }
+        Toolbox { vault, on_step, steps: vec![], proposals: 0, only: None }
     }
 
     /// The tools there are, in Ollama's format. There are no others.
     pub fn definitions(&self) -> Value {
-        tools::definitions()
+        let mut all = tools::definitions();
+        if let (Some(only), Some(list)) = (self.only, all.as_array_mut()) {
+            list.retain(|d| d["function"]["name"].as_str().is_some_and(|n| only.contains(&n)));
+        }
+        all
+    }
+
+    /// Leaves only these tools. The others are not offered and do not run.
+    pub fn only(&mut self, names: &'a [&'a str]) {
+        self.only = Some(names);
     }
 
     pub fn steps(&self) -> &[Step] {
@@ -112,7 +137,9 @@ impl<'a> Toolbox<'a> {
     /// Runs one tool and returns what the model gets to see. `false`: it failed,
     /// and the text says why. An `Err` ends the turn.
     pub fn call(&mut self, name: &str, args: &Value) -> Result<(String, bool), String> {
-        let result = {
+        let result = if self.only.is_some_and(|only| !only.contains(&name)) {
+            Err(format!("unknown tool {name}"))
+        } else {
             let mut guard = self.vault.lock().map_err(|_| "internal error")?;
             let v = guard.as_mut().ok_or("No Kaboome folder open")?;
             tools::execute(v, name, args, Timestamp::now())

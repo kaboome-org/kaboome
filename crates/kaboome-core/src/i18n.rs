@@ -751,6 +751,26 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Das gewählte Modell ist in Ollama nicht installiert ({error}). Wähle oben ein anderes Modell oder lade es in der Ollama-App herunter.",
     ),
     (
+        "agent.deviceSpace",
+        "There is not enough free space for the model (3 GB).",
+        "Für das Modell ist nicht genug Speicher frei (3 GB).",
+    ),
+    (
+        "agent.deviceAbsent",
+        "The model is not on this phone yet.",
+        "Das Modell ist noch nicht auf diesem Handy.",
+    ),
+    (
+        "agent.deviceMemory",
+        "There is not enough free memory for the model. Close other apps and try again.",
+        "Für das Modell ist nicht genug Arbeitsspeicher frei. Schließe andere Apps und versuche es erneut.",
+    ),
+    (
+        "agent.deviceFailed",
+        "The model could not answer. Please try again, or start a new conversation.",
+        "Das Modell konnte nicht antworten. Bitte versuche es erneut oder beginne eine neue Unterhaltung.",
+    ),
+    (
         "agent.claudeConsent",
         "Claude is only used after you have agreed to what is sent to Anthropic.",
         "Claude wird erst verwendet, wenn du zugestimmt hast, was an Anthropic gesendet wird.",
