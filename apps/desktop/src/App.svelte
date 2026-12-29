@@ -15,8 +15,10 @@
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
   import FocusHours from "./lib/FocusHours.svelte";
+  import ArchivePreview from "./lib/mail/ArchivePreview.svelte";
   import { mailInvitations, reviewButton } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
+  import { mailLayers } from "./lib/mail/layers.svelte";
   import MomentField from "./lib/MomentField.svelte";
   import PlanDay from "./lib/PlanDay.svelte";
   import QuickAdd, { type QuickType } from "./lib/QuickAdd.svelte";
@@ -519,13 +521,15 @@
   }
 
   /** Handed over by another app: a new task or event, once the folder is open. */
+  let archiveToken = $state("");
   let shared = $state<Shared | null>(null);
   $effect(() => {
     if (!shared || !status?.open) return;
     const s = shared;
     shared = null;
     if (s.kind === "mail") {
-      openMail();
+      if (/^[0-9a-v]{32}$/.test(s.title)) archiveToken = s.title;
+      else openMail();
       return;
     }
     if (s.kind === "task") {
@@ -1315,11 +1319,12 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!asking, updates.asking, askingClaude, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, askingClaude, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
-    ].filter(Boolean).length,
+    ].filter(Boolean).length + mailLayers.depth,
   );
-  let historyDepth = 0;
+  // A busy dialog can refuse Back, in which case restore its history entry.
+  let historyDepth = $state(0);
   let ignorePops = 0;
   $effect(() => {
     const n = layers;
@@ -1334,7 +1339,8 @@
   });
 
   function closeTopLayer() {
-    if (asking) answer(false);
+    if (archiveToken) archiveToken = "";
+    else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
     else if (askingClaude) askingClaude = false;
     else if (searching) searching = null;
@@ -1358,6 +1364,7 @@
     else if (adding) adding = false;
     else if (settings) settings = null;
     else if (weekReview) weekReview = false;
+    else if (mailLayers.depth) mailLayers.back();
     else if (showSide) showSide = false;
   }
 
@@ -1608,7 +1615,13 @@
     </aside>
 
     {#if show.mail}
-      <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview} />
+      <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview}
+        onTask={task => editing = { ...emptyTask(), ...task }}
+        onEvent={(title, begin, end, link) => {
+          const event = emptyEvent(begin, false);
+          if (end && end > begin) event.end = end.toISOString();
+          editingEvent = { ...event, title: title.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim(), notes: link };
+        }} />
     {/if}
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
@@ -2099,6 +2112,15 @@
         </form>
       {/if}
     </div>
+  {/if}
+
+  {#if archiveToken && status?.open}
+    {#key archiveToken}
+      <ArchivePreview token={archiveToken} close={ok => {
+        archiveToken = "";
+        if (ok) toast(t("mail.archived"), "ok");
+      }} />
+    {/key}
   {/if}
 
   {#if editingEvent}

@@ -121,3 +121,14 @@ kb --dir <folder> sync
 
 If something goes wrong, the error message from the terminal is what's needed to help.
 Please check beforehand that it contains no tokens. Kaboome does not print any, but better safe than sorry.
+
+## Optional Gmail client
+
+Calendar sign-in does not ask for mail. For invitation detection alone enable the
+Gmail API and add `https://www.googleapis.com/auth/gmail.readonly` to the consent
+screen. For the full client add `https://www.googleapis.com/auth/gmail.modify`
+which [also permits sending](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send). Kaboome asks for it only
+when you explicitly enable the full mailbox. It allows reading, changing,
+trashing and sending mail. Existing invitation-only connections keep their
+permissions. Select the intended mailbox when prompted. Disconnect locally and
+revoke access in the Google account to withdraw the grant.

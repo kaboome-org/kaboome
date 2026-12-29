@@ -60,14 +60,50 @@ Disconnecting the mailbox leaves the calendar connected.
 
 ## Android home screen
 
-Add **Kaboome · Mail** from the widget picker. Tap the header or the envelope in
-Kaboome to connect a mailbox on this phone. After calendar sync, invitations appear
+Add **Kaboome · Mail** from the widget picker. Tap its header, or open **Mail** in
+Kaboome, to connect a mailbox on this phone. After calendar sync, invitations appear
 first. Tap one for details. Join opens 15 minutes before the start and stays
-available through the meeting. Add, update, remove and decline are local review
-decisions. They send no reply. For a link without a date, choose times in Kaboome.
+available through the meeting. Add, update, remove and decline are on the
+large size, beside the address of the sender. They are local review decisions that
+take effect at once, and they send no reply. The medium size leads to the review.
+For a link without a date, choose times in Kaboome.
 
-Recent mail is off by default. Enable it in the envelope panel to show the last
-ten senders, subjects, times and unread marks. Anyone who can see your home screen
+Recent mail is off by default. Enable it in the Mail view, below the
+mailboxes, to show the last ten senders, subjects, times and unread marks. Anyone who can see your home screen
 can see these details. A tap opens Gmail or Outlook on the web or in its app.
 For IMAP, Android tries the message ID and falls back to the email app if needed.
 The email app or browser must be signed into the corresponding account.
+
+## Optional full mailbox
+
+Invitation-only access stays available. Enabling the full client asks for a
+separate sign-in on Google and Microsoft. Check the account picker carefully.
+A new login replaces the previous local mailbox for that provider, including
+its cache and undated suggestions. For IMAP the explicit switch enables use of
+the existing login beyond INBOX. See [Google setup](GOOGLE_SETUP.md) and
+[Outlook setup](OUTLOOK_SETUP.md).
+
+Folder listings are fetched separately from invitation detection. Opening
+messages fetches MIME up to 2 MiB and caches the readable text locally.
+No remote images are loaded. The latest 20 opened messages per folder are
+cached with up to 65,536 characters each. Disconnecting removes that cache.
+
+## Composing and replying
+
+Only Send submits a message. The plain-text composer uses the chosen mailbox
+and one visible recipient. Gmail uses its profile address. Outlook uses the
+signed-in account. For IMAP enter the sender address and separate SMTP host,
+port, username and app password. Choose implicit TLS (usually 465) or mandatory
+STARTTLS (usually 587). Saving checks authentication without sending a message.
+SMTP does not guarantee a copy in Sent. If submission times out, check your
+mailbox before resending. Free-time suggestions disclose only the slots you
+insert into the editable draft.
+
+## Organizing messages
+
+Read and unread, archive and move to trash change the original mailbox only
+after a tap. IMAP moves require MOVE and the corresponding server folder.
+Kaboome never expunges a folder. Later reminders are encrypted on this device,
+ring until acknowledged and do not sync. Moving a message to the archive or trash keeps the reminder. IMAP and Outlook may change its ID, so the reminder then keeps only a snapshot without a link. Disconnecting clears reminders. Creating
+a task opens a draft for review. Only the details you save with the task go
+through regular calendar sync.
