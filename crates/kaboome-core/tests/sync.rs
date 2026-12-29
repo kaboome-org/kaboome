@@ -3091,8 +3091,8 @@ fn focus_time_by_hand_is_blocked_and_nothing_else_for_the_providers() {
     assert_eq!((shown[0].summary.as_str(), shown[0].busy, shown[0].end), ("Blocked", false, to));
     assert!(g.events(Cal::Primary(Account::PRIVATE)).is_empty(), "free time blocks no other calendar");
     let seen = w.google_text();
-    for secret in ["Focus", "PINNED", uid.as_str(), "Phoenix"] {
-        assert!(!seen.contains(secret), "{secret} in {seen}");
+    for word in ["Focus", "PINNED", uid.as_str(), "Phoenix"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
     }
 
     b.vault.remove_focus(&uid, ts(NOW)).unwrap();
