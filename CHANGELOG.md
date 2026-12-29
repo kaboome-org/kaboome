@@ -16,6 +16,8 @@ the versions follow [SemVer](https://semver.org).
   chosen with a tap. (#102)
 - "Plan the day": choose the tasks for a day and see how they compare with your appointments. (#102)
 - "Look back": what you worked on in a week, and focus time that passed unused. (#102)
+- A Mail view for what Kaboome finds in mails: connected mailboxes, invitations from files, and meeting links that still
+  need a time. It is not a mail program; mails are not kept, and everything waits in the review as before. (#102)
 - A new setup: note the code, connect a calendar, name a first task. A short tour follows; it can be opened again from
   the account menu. (#102)
 - "+" beside "Calendars" adds a Google or Outlook calendar and goes right on to its sign-in, joins a group, or adds a

@@ -1,6 +1,6 @@
 # Meeting invitations
 
-Sync calendars first. On desktop open **Review → Import invitations** and choose
+Sync calendars first. On desktop open **Mail** (beside the calendar at the top) and choose
 an ICS or EML file (up to 2 MiB). For a mail containing just a supported join
 link, supply the missing times. The email body stays out of the calendar.
 Check the sender and details before approving. Mail is untrusted and organizer
@@ -18,12 +18,12 @@ and unsupported time zones.
 
 ## Optional desktop inboxes
 
-In **Review → Import invitations**, connect an IMAP host, implicit TLS port
+In **Mail**, connect an IMAP host, implicit TLS port
 (normally 993), username and app password. No cleartext or STARTTLS fallback.
 The server must support LOGIN over TLS. Use a dedicated account if possible.
 Kaboome examines INBOX read-only after a successful calendar sync. The first
 pass reads up to 25 recent messages, then up to 25 new messages per sync by
-UID. Oversized messages are skipped. Return to this panel to time or dismiss
+UID. Oversized messages are skipped. Return to this view to time or dismiss
 link-only suggestions (up to 100), or disconnect. Disconnecting forgets the
 local login and drafts. Revoke the app password separately at the provider.
 
@@ -36,7 +36,7 @@ with OS permissions and disk encryption. Reconnect after master key rotation.
 
 Enable the Gmail API for the existing Google desktop client and add
 `https://www.googleapis.com/auth/gmail.readonly` to its consent screen.
-Choose **Gmail → Connect** in the invitation panel. This separate consent
+Choose **Gmail** under "Mailboxes" in the Mail view. This separate consent
 allows reading the entire mailbox. Check organization policies before granting
 access. Calendar sign-in does not request mail permissions. Disconnecting
 removes the local mail grant. Revoke provider access separately if needed.
@@ -51,8 +51,8 @@ missed. Import older mail as EML.
 ### Outlook and Microsoft 365
 
 Add delegated Microsoft Graph **Mail.Read** to the desktop app registration
-described in [Outlook setup](OUTLOOK_SETUP.md). Select **Outlook → Connect**
-in the invitation panel. Only this sign-in requests Mail.Read and offline_access.
+described in [Outlook setup](OUTLOOK_SETUP.md). Select **Outlook**
+under "Mailboxes" in the Mail view. Only this sign-in requests Mail.Read and offline_access.
 The permission allows reading all messages. Tenant approval may be required.
 The app reads Inbox MIME through Graph and stores rotated refresh tokens
 locally. No local Outlook installation or Windows automation is needed.

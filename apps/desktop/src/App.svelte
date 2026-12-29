@@ -13,6 +13,7 @@
   import Settings, { type SettingsTab } from "./lib/Settings.svelte";
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
+  import MailView from "./lib/MailView.svelte";
   import MomentField from "./lib/MomentField.svelte";
   import PlanDay from "./lib/PlanDay.svelte";
   import QuickAdd, { type QuickType } from "./lib/QuickAdd.svelte";
@@ -76,7 +77,9 @@
   // Beside the calendar: the task list or the assistant. On phones and in narrow
   // windows one of the three at a time, chosen in the bar at the bottom.
   let panel = $state<PanelState>(loadPanel());
-  let solo = $state<"calendar" | PanelState["tab"]>("calendar");
+  let solo = $state<"calendar" | "mail" | PanelState["tab"]>("calendar");
+  /** Wide windows: the mail instead of the calendar and its panel. */
+  let mail = $state(false);
   let narrow = $state(window.matchMedia("(max-width: 760px)").matches);
   /** No room for the side bar: the month in the header opens it. */
   let tight = $state(window.matchMedia("(max-width: 1000px)").matches);
@@ -84,11 +87,13 @@
   const show = $derived.by(() => {
     // The assistant exists on the desktop only.
     const tab = hasEditor ? panel.tab : "tasks";
+    // So do the mailboxes.
+    if (hasEditor && (narrow ? solo === "mail" : mail)) return { tasks: false, calendar: false, chat: false, mail: true };
     if (narrow) {
-      const only = solo === "chat" && !hasEditor ? "calendar" : solo;
-      return { tasks: only === "tasks", calendar: only === "calendar", chat: only === "chat" };
+      const only = (solo === "chat" || solo === "mail") && !hasEditor ? "calendar" : solo;
+      return { tasks: only === "tasks", calendar: only === "calendar", chat: only === "chat", mail: false };
     }
-    return { tasks: panel.open && tab === "tasks", calendar: !(panel.open && panel.wide), chat: panel.open && tab === "chat" };
+    return { tasks: panel.open && tab === "tasks", calendar: !(panel.open && panel.wide), chat: panel.open && tab === "chat", mail: false };
   });
   /** Loaded with its first use, then kept: a chat goes on behind the task list. */
   let chatUsed = $state(false);
@@ -98,6 +103,12 @@
   function openPanel(tab: PanelState["tab"]) {
     panel = { ...panel, open: true, tab };
     solo = tab;
+    mail = false;
+  }
+  function openMail() {
+    solo = "mail";
+    mail = true;
+    showSide = false;
   }
   function closePanel() {
     panel = { ...panel, open: false };
@@ -110,6 +121,7 @@
   }
   function showCalendar() {
     solo = "calendar";
+    mail = false;
     panel = { ...panel, wide: false };
   }
 
@@ -225,6 +237,8 @@
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
+  /** Proposals from mails among them (kaboome-google `invitations.rs`). */
+  const fromMail = $derived(pending > 0 ? reviewItems.filter((i) => i.key.startsWith("invite-")).length : 0);
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
 
@@ -1359,14 +1373,22 @@
     <div class="brand">
       <img class="logo" src={logoUrl} alt="" />
       <span>Kaboome</span>
+      {#if hasEditor && !narrow}
+        <div class="segmented areas" role="group" aria-label={t("nav.label")}>
+          <button class:on={!mail} aria-pressed={!mail} onclick={showCalendar} aria-label={t("main.calendar")} title={t("main.calendar")}><Icon name="calendar" /></button>
+          <button class:on={mail} aria-pressed={mail} onclick={openMail} aria-label={t("mail.nav")} title={t("mail.nav")}><Icon name="mail" /></button>
+        </div>
+      {/if}
     </div>
-    {#if !narrow}
+    {#if !narrow && !mail}
       <button class="btn" onclick={goToday} aria-label={t("header.todayLabel")} title={t("header.todayKey")}>{t("header.today")}</button>
       <button class="icon-btn" onclick={() => move(-1)} aria-label={view.step === 1 ? t("header.prevDay") : t("header.prevDays", { n: view.step })} title={t("header.prevKey")}><Icon name="left" /></button>
       <button class="icon-btn next" onclick={() => move(1)} aria-label={view.step === 1 ? t("header.nextDay") : t("header.nextDays", { n: view.step })} title={t("header.nextKey")}><Icon name="right" /></button>
     {/if}
     {#if narrow && solo !== "calendar"}
-      <h1>{t(solo === "tasks" ? "panels.tasks" : "header.assistant")}</h1>
+      <h1>{t(solo === "tasks" ? "panels.tasks" : solo === "mail" ? "mail.nav" : "header.assistant")}</h1>
+    {:else if mail && !narrow}
+      <h1>{t("mail.nav")}</h1>
     {:else if tight}
       <h1>
         <button class="month-btn" onclick={() => (showSide = !showSide)} aria-expanded={showSide} aria-controls="sidebar" aria-label={t("month.open", { month: fmtMonthRange(start, lastShown) })}>
@@ -1392,7 +1414,7 @@
         {#if pending > 0}<span class="badge" aria-hidden="true">{pending}</span>{/if}
       </button>
     {/if}
-    {#if !narrow}
+    {#if !narrow && !mail}
       {@render viewSwitch()}
       <button class="icon-btn" class:on={panel.open} onclick={() => (panel = { ...panel, open: !panel.open })} aria-pressed={panel.open} aria-label={t("panels.toggle")} title={t("panels.toggle")}><Icon name="panel" size={21} /></button>
     {/if}
@@ -1463,7 +1485,7 @@
     {#if showSide}
       <div class="side-backdrop" role="presentation" onclick={() => (showSide = false)}></div>
     {/if}
-    <aside class="side" class:open={showSide} id="sidebar" aria-label={t("side.label")}>
+    <aside class="side" hidden={show.mail} class:open={showSide} id="sidebar" aria-label={t("side.label")}>
       {#if !narrow}
         <button class="btn tonal create" onclick={() => (creating = true)} aria-haspopup="menu" aria-expanded={creating} title={t("side.newEventKey")} disabled={!status?.open}><Icon name="plus" size={24} />{t("create.open")}</button>
       {/if}
@@ -1499,6 +1521,9 @@
       {/if}
     </aside>
 
+    {#if show.mail}
+      <MailView waiting={fromMail} {refresh} onReview={openReview} />
+    {/if}
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
       {#if narrow && status?.open}
@@ -1599,7 +1624,6 @@
               reviewItems = await api.review();
             }}
             fill={!show.calendar}
-            onClose={closePanel}
           />
         {/if}
       </section>
@@ -1608,13 +1632,13 @@
 
   {#if narrow && status?.open}
     <nav class="tabs" aria-label={t("nav.label")}>
-      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"]] : [])] as [id, icon, label] (id)}
+      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"], ["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
         <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} onclick={() => (solo = id as typeof solo)}>
           <span><Icon name={icon as "task"} size={22} /></span>{t(label as "panels.tasks")}
         </button>
       {/each}
     </nav>
-    {#if solo !== "chat"}
+    {#if solo === "calendar" || solo === "tasks"}
       <button class="fab" onclick={() => (solo === "tasks" ? add("task") : (creating = true))} aria-label={t(solo === "tasks" ? "tasks.add" : "create.open")}><Icon name="plus" size={26} stroke={2.2} /></button>
     {/if}
   {/if}
@@ -2008,7 +2032,6 @@
   {#if showReview}
     <ReviewDrawer
       items={reviewItems}
-      {refresh}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
         toast(tn("toast.approved", keys.length), "ok");
@@ -2297,6 +2320,19 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .areas {
+    margin-left: auto;
+    padding: 3px;
+  }
+  .areas > button {
+    width: 44px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+  }
+  .areas > button.on {
+    color: var(--accent);
   }
   .weeks {
     color: var(--text-soft);
@@ -3255,7 +3291,7 @@
     .brand {
       width: auto;
     }
-    .brand span,
+    .brand > span,
     .weeks {
       display: none;
     }
