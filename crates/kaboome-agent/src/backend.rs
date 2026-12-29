@@ -120,13 +120,11 @@ impl<'a> Toolbox<'a> {
     }
 }
 
-/// Model ↔ tools until the model answers in text. `chat` asks the model once: the
-/// conversation and the tool definitions in, its next message out.
-pub fn tool_loop(
-    request: &Request,
-    tools: &mut Toolbox,
-    chat: &dyn Fn(&[Message], &Value) -> Result<Message, String>,
-) -> Result<Vec<Message>, String> {
+/// Asks a model once: the conversation and the tool definitions in, its next message out.
+pub type Chat<'a> = dyn Fn(&[Message], &Value) -> Result<Message, String> + 'a;
+
+/// Model ↔ tools until the model answers in text.
+pub fn tool_loop(request: &Request, tools: &mut Toolbox, chat: &Chat) -> Result<Vec<Message>, String> {
     let definitions = tools.definitions();
     let mut convo = vec![Message::new("system", request.system)];
     convo.extend(request.history.iter().cloned());
