@@ -217,7 +217,12 @@ pub fn start(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) {
                 continue;
             }
             let _ = app.emit("sync-running", true);
-            let out = report(run(&vault));
+            let r = run(&vault);
+            if !matches!(r, Err(Failed::Offline)) {
+                // Online anyway: a phone that stays in the pocket learns of updates here.
+                crate::updates::check_if_due(&app);
+            }
+            let out = report(r);
             let _ = app.emit("sync-running", false);
             if let Some(s) = out {
                 let _ = app.emit("synced", s);

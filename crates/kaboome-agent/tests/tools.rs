@@ -135,6 +135,13 @@ fn bad_arguments_are_errors_not_panics() {
     assert!(v.review().unwrap().is_empty());
 }
 
+fn live_ollama() -> kaboome_agent::OllamaBackend {
+    kaboome_agent::OllamaBackend {
+        ollama: kaboome_agent::Ollama::local(),
+        model: std::env::var("KABOOME_MODEL").unwrap_or_else(|_| kaboome_agent::DEFAULT_MODEL.into()),
+    }
+}
+
 /// Against the real local model: `cargo test -p kaboome-agent -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -142,11 +149,9 @@ fn live_ollama_turn() {
     let (_d, mut v) = vault("live");
     meeting(&mut v);
     let vault = Mutex::new(Some(v));
-    let ollama = kaboome_agent::Ollama::local();
-    let model = std::env::var("KABOOME_MODEL").unwrap_or_else(|_| kaboome_agent::DEFAULT_MODEL.into());
+    let backend = live_ollama();
     let turn = kaboome_agent::run_turn(
-        &ollama,
-        &model,
+        &backend,
         &vault,
         &[],
         "I have to do my tax return by Friday 5 pm, about 3 hours, it is important. And what is on for 2026-11-02?",
@@ -364,11 +369,9 @@ fn live_checklist_turn() {
         .unwrap();
     approve_all(&mut v);
     let vault = Mutex::new(Some(v));
-    let ollama = kaboome_agent::Ollama::local();
-    let model = std::env::var("KABOOME_MODEL").unwrap_or_else(|_| kaboome_agent::DEFAULT_MODEL.into());
+    let backend = live_ollama();
     let turn = kaboome_agent::run_turn(
-        &ollama,
-        &model,
+        &backend,
         &vault,
         &[],
         "Bei meiner Gesundheitsroutine bitte noch „Vitamin D nehmen“ als Unteraufgabe ergänzen und Dehnen streichen.",
