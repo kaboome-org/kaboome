@@ -88,7 +88,7 @@ that it is signed with the same key as the installed app. Open Kaboome once afte
 reminders go on.
 
 **What GitHub sees:** your IP address and the app's version (`User-Agent: Kaboome/<version>`), at most once a day,
-and when you download an update. No calendar or account data. In the side menu under **Updates** you can turn
+and when you download an update. No calendar or account data. In the settings under **General** you can turn
 the daily check off; then Kaboome only contacts GitHub when you tap **Check now** or install an update.
 
 ## Building
