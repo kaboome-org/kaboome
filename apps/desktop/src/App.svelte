@@ -14,6 +14,7 @@
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
   import FocusHours from "./lib/FocusHours.svelte";
+  import PlannerSettings from "./lib/PlannerSettings.svelte";
   import ArchivePreview from "./lib/mail/ArchivePreview.svelte";
   import { mailInvitations } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
@@ -41,6 +42,7 @@
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
+  import type { Planner } from "./lib/api";
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
@@ -1208,7 +1210,20 @@
       toast(String(e), "error");
     }
   }
+  let planner = $state<Planner | null>(null);
+  async function setPlanner(next: Planner) {
+    const before = planner;
+    planner = next;
+    try {
+      await api.setPlanner(next);
+      await refresh();
+    } catch (e) {
+      planner = before;
+      toast(String(e), "error");
+    }
+  }
   function openSettings(tab: SettingsTab = "general") {
+    if (status?.open) api.planner().then((p) => (planner = p)).catch((e) => toast(String(e), "error"));
     if (status?.open) api.focusHours().then((h) => (hours = h)).catch((e) => toast(String(e), "error"));
     accountMenu = false;
     showSide = false;
@@ -1785,7 +1800,7 @@
   {/if}
 
   {#if settings}
-    <Settings tab={settings} tabs={hasEditor ? ["general", "calendars", "assistant", "devices"] : ["general", "calendars", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
+    <Settings tab={settings} tabs={["general", "calendars", hasEditor ? "assistant" : "planning", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
   {/if}
 
   {#if adding}
@@ -2329,7 +2344,10 @@
         <button class="link small" onclick={() => pickContextAccount(contextAccounts[0].account)}>+ {t("ctx.add")}</button>
       {/if}
     {/if}
+  {:else if tab === "planning"}
+    {#if status?.open && planner}<PlannerSettings value={planner} onChange={setPlanner} />{/if}
   {:else if tab === "assistant"}
+    {#if status?.open && planner}<PlannerSettings value={planner} onChange={setPlanner} />{/if}
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
       <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>
     </SettingRow>

@@ -242,7 +242,7 @@ impl Vault {
             busy.extend(crate::schedule::closed_hours(&states, crate::schedule::day_of(t, self.tz()), self.tz()));
         }
         let running = snap.values().any(|i| matches!(i, Item::Block(b) if b.status == BlockStatus::Running));
-        let min = SignedDuration::from_mins(self.settings().free_window_mins as i64);
+        let min = SignedDuration::from_mins(self.planner()?.free_window_mins as i64);
         Ok(crate::schedule::free_window(&busy, running, now, min))
     }
 

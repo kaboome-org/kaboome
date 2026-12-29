@@ -2816,3 +2816,74 @@ fn a_protected_import_defers_only_its_own_remote_revision() {
     phone.sync(&world, NOW);
     assert_eq!(phone.vault.snapshot().unwrap()[uid].summary(), "Remote revision");
 }
+
+/// The planner settings are one record for all devices, merged setting by setting:
+/// every device plans the same, and no provider can read them.
+#[test]
+fn planner_settings_reach_every_device_and_nobody_else() {
+    use kaboome_core::settings::Planner;
+    let w = World::new("planner");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(mut t) = task("t1") else { unreachable!() };
+    t.duration = SignedDuration::from_hours(5);
+    a.add(Item::Task(t));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let records = |w: &World| {
+        let events = w.google().events(Cal::Data);
+        events.into_iter().filter(|e| e.marker() == Some("settings")).collect::<Vec<_>>()
+    };
+    assert!(records(&w).is_empty(), "nothing was changed, nothing is written");
+
+    // Different settings on both before they sync: both changes stay.
+    let p = a.vault.planner().unwrap();
+    a.vault.set_planner(&Planner { focus_break_mins: 45, ..p }).unwrap();
+    b.vault.set_planner(&Planner { focus_max_mins: 75, free_window_mins: 60, ..p }).unwrap();
+    for _ in 0..2 {
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+    }
+    let want = Planner { focus_break_mins: 45, focus_max_mins: 75, free_window_mins: 60, ..p };
+    assert_eq!((a.vault.planner().unwrap(), b.vault.planner().unwrap()), (want, want));
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap(), "the same plan");
+    assert_eq!((a.sync(&w, NOW).pushed, b.sync(&w, NOW).pushed), (0, 0), "nobody corrects the other");
+
+    // The same setting on both: the later change, everywhere.
+    a.vault.set_planner(&Planner { focus_break_mins: 0, ..want }).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.vault.set_planner(&Planner { focus_break_mins: 30, ..want }).unwrap();
+    for _ in 0..2 {
+        b.sync(&w, NOW);
+        a.sync(&w, NOW);
+    }
+    assert_eq!(a.vault.planner().unwrap().focus_break_mins, 30);
+    assert_eq!(b.vault.planner().unwrap().focus_break_mins, 30);
+
+    let found = records(&w);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, "2000-01-01T00:00:00Z".parse().unwrap(), "at the dummy date like every record");
+    let seen = w.google_text();
+    for secret in ["focus_break", "focus_max", "free_window", "mins"] {
+        assert!(!seen.contains(secret), "{secret} in {seen}");
+    }
+}
+
+#[test]
+fn planner_settings_survive_a_new_key() {
+    use kaboome_core::settings::Planner;
+    let w = World::new("planner-rotated");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let p = a.vault.planner().unwrap();
+    a.vault.set_planner(&Planner { focus_break_mins: 45, ..p }).unwrap();
+    a.sync(&w, NOW);
+    let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
+    let old = std::mem::replace(&mut a.keys, new.derive(&AwsLc).unwrap());
+    let mut api = w.google();
+    Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }.reseal_own(&old).unwrap();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    assert_eq!(b.vault.planner().unwrap(), p, "without the key it stays out");
+    b.keys = new.derive(&AwsLc).unwrap();
+    b.sync(&w, NOW);
+    assert_eq!(b.vault.planner().unwrap().focus_break_mins, 45);
+}

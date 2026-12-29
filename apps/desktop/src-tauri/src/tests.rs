@@ -1258,3 +1258,29 @@ fn free_time_outside_the_working_hours_does_not_call_for_work() {
     let (from, until) = v.free_window(ts("2031-01-07T01:00:00Z")).unwrap().expect("the night goes on after midnight");
     assert_eq!((from, until), (ts("2031-01-06T21:00:00Z"), ts("2031-01-07T05:00:00Z")));
 }
+
+#[test]
+fn planner_settings_change_the_plan_and_are_checked() {
+    let (_dir, mut v) = temp_vault("planner");
+    let now = ts("2031-01-06T05:00:00Z");
+    let task = store_task(&mut v, TaskDto { duration_min: 240, ..task_from_json("Report") }, false).unwrap();
+    v.commit_task(&task, Some("2031-01-06".parse().unwrap()), None, now).unwrap();
+    let blocks = |v: &Vault| -> Vec<(Timestamp, Timestamp)> {
+        let snap = v.snapshot_shared().unwrap();
+        let mut b: Vec<_> =
+            snap.values().filter_map(|i| if let Item::Block(b) = i { Some((b.start, b.end)) } else { None }).collect();
+        b.sort();
+        b
+    };
+    let gap = |b: &[(Timestamp, Timestamp)]| b[1].0.duration_since(b[0].1).as_mins();
+    assert_eq!(gap(&blocks(&v)), 15, "the default");
+
+    let p = v.planner().unwrap();
+    store_planner(&mut v, &Planner { focus_break_mins: 30, focus_max_mins: 60, ..p }, now).unwrap();
+    assert_eq!(blocks(&v).len(), 4, "{:?}", blocks(&v));
+    assert!(blocks(&v).windows(2).all(|w| gap(w) >= 30), "{:?}", blocks(&v));
+
+    let bad = Planner { focus_min_mins: 120, focus_max_mins: 60, ..p };
+    assert_eq!(store_planner(&mut v, &bad, now).unwrap_err(), t!("vault.badPlanner"));
+    assert_eq!(v.planner().unwrap().focus_max_mins, 60, "unchanged");
+}

@@ -95,6 +95,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "not a Kaboome folder: {path} is missing (run `kb init` first)",
         "kein Kaboome-Ordner: {path} fehlt (erst `kb init`)",
     ),
+    (
+        "vault.badPlanner",
+        "Please choose times in steps of 15 minutes, the longest focus block at least as long as the shortest",
+        "Bitte Zeiten in Schritten von 15 Minuten wählen, den längsten Fokusblock mindestens so lang wie den kürzesten",
+    ),
     ("vault.settings", "Settings: {error}", "Einstellungen: {error}"),
     ("vault.snapshotBroken", "Snapshot {path} is damaged: {error}", "Snapshot {path} beschädigt: {error}"),
     ("vault.pendingData", "{what} has unreviewed changes in data/", "{what} hat ungeprüfte Änderungen in data/"),

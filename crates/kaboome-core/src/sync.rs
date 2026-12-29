@@ -27,6 +27,7 @@ use crate::group;
 use crate::merge::merge;
 use crate::model::{Account, BlockStatus, Event, Invite, Item, Origin, Transp};
 use crate::schedule::{Interval, subtract};
+use crate::settings::Shared;
 use crate::vault::{Vault, VaultError, parse_hlc};
 
 #[derive(Debug)]
@@ -148,6 +149,52 @@ pub struct Report {
     pub unreadable: usize,
     /// Entry IDs of the records a newer version wrote (see `Unopened::Newer`).
     pub newer: BTreeSet<String>,
+}
+
+/// One record of the data calendar that all devices share as a whole, merged
+/// entry by entry instead of against a base: the account list and the settings.
+trait SharedRecord: Serialize + serde::de::DeserializeOwned + Default + PartialEq {
+    const MARKER: &str;
+    /// Key in `meta` of what is at the provider.
+    const BASE: &str;
+    fn load(v: &Vault) -> std::result::Result<Self, VaultError>;
+    fn save(&self, v: &Vault) -> std::result::Result<(), VaultError>;
+    fn merge_with(&mut self, other: &Self);
+    fn clocks(&self) -> impl Iterator<Item = &str>;
+}
+
+impl SharedRecord for AccountList {
+    const MARKER: &str = ACCOUNTS;
+    const BASE: &str = "accounts.remote";
+    fn load(v: &Vault) -> std::result::Result<Self, VaultError> {
+        v.account_list()
+    }
+    fn save(&self, v: &Vault) -> std::result::Result<(), VaultError> {
+        v.save_account_list(self)
+    }
+    fn merge_with(&mut self, other: &Self) {
+        self.merge(other);
+    }
+    fn clocks(&self) -> impl Iterator<Item = &str> {
+        self.0.values().map(|i| i.hlc.as_str())
+    }
+}
+
+impl SharedRecord for Shared {
+    const MARKER: &str = SETTINGS;
+    const BASE: &str = "settings.remote";
+    fn load(v: &Vault) -> std::result::Result<Self, VaultError> {
+        v.shared_settings()
+    }
+    fn save(&self, v: &Vault) -> std::result::Result<(), VaultError> {
+        v.save_shared_settings(self)
+    }
+    fn merge_with(&mut self, other: &Self) {
+        self.merge(other);
+    }
+    fn clocks(&self) -> impl Iterator<Item = &str> {
+        self.0.values().map(|e| e.hlc.as_str())
+    }
 }
 
 /// What a record's ciphertext contains.
@@ -373,6 +420,8 @@ struct RsvpPayload {
 }
 /// The account list (names, providers), one record for all devices.
 const ACCOUNTS: &str = "accounts";
+/// The planner settings changed in the app (`settings::Shared`).
+const SETTINGS: &str = "settings";
 /// Mirrors reach this far back, so the recent past also shows on other devices.
 const MIRROR_PAST_DAYS: i64 = 30;
 
@@ -479,7 +528,8 @@ impl Syncer<'_> {
 
     /// Sends local changes, then reconciles blockers and plaintext copies.
     pub fn push(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
-        self.push_accounts(report)?;
+        self.push_shared::<AccountList>(report)?;
+        self.push_shared::<Shared>(report)?;
         let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
         let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
         for uid in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -596,14 +646,9 @@ impl Syncer<'_> {
                      WHERE calendar = ?1 AND fingerprint <> ?3 AND fingerprint NOT LIKE ?2 || '%'",
                     params![CLAIM, RESEAL_TAG, UNREADABLE_TAG],
                 )?;
-                // The account list: overwrite what is there, whatever key sealed it.
                 if self.api.connected(Cal::Data.account()) {
-                    let id = self.accounts_id();
-                    match self.api.get(Cal::Data, &id) {
-                        Ok(cur) => self.set_accounts_base(&cur.etag, &AccountList::default())?,
-                        Err(ApiError::NotFound) => {}
-                        Err(e) => return Err(e.into()),
-                    }
+                    self.reseal_shared::<AccountList>()?;
+                    self.reseal_shared::<Shared>()?;
                 }
             }
             Cal::Primary(a) => {
@@ -694,7 +739,8 @@ impl Syncer<'_> {
                 self.receive_marks(&ev, report)?;
             }
             (Cal::Data, Some(CLAIM)) => self.receive_claim(&ev, report)?,
-            (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev, report)?,
+            (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_shared::<AccountList>(&ev, report)?,
+            (Cal::Data, Some(SETTINGS)) if !ev.cancelled => self.receive_shared::<Shared>(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
             (Cal::Primary(g), Some(MEMBER)) if self.is_group(g)? => self.receive_member(g, &ev, report)?,
@@ -2206,74 +2252,86 @@ impl Syncer<'_> {
         Ok(self.vault.accounts()?.into_iter().map(|a| a.id).collect())
     }
 
-    fn accounts_id(&self) -> String {
-        self.keys.opaque_id(self.provider, ACCOUNTS, &["list"])
+    fn shared_id<T: SharedRecord>(&self) -> String {
+        self.keys.opaque_id(self.provider, T::MARKER, &["list"])
     }
 
-    /// The account list another device wrote: merged entry by entry.
-    fn receive_accounts(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
-        if ev.id != self.accounts_id() {
+    /// A shared record another device wrote: merged entry by entry.
+    fn receive_shared<T: SharedRecord>(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        if ev.id != self.shared_id::<T>() {
             return Err(SyncError(t!("sync.recordId", id = ev.id)));
         }
-        // Of a device that did not know of the rotation: this one's list goes over it,
+        // Of a device that did not know of the rotation: this one's version goes over it,
         // and that device adds its changes once it has the key.
         if self.retired_key(ev)? {
-            return self.set_accounts_base(&ev.etag, &AccountList::default());
+            return self.set_shared_base(&ev.etag, &T::default());
         }
         if self.unknown_key(ev, None, report)? {
             return Ok(());
         }
         let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
-        let bytes = match sealer.open(ACCOUNTS, &ev.id, &joined_envelope(ev)) {
+        let bytes = match sealer.open(T::MARKER, &ev.id, &joined_envelope(ev)) {
             Ok(b) => b,
-            // Written again by the next push of the list (see `push_accounts`).
+            // Written again by the next push (see `push_shared`).
             Err(e) if is_damaged(&e) => {
-                self.set_accounts_base(&ev.etag, &AccountList::default())?;
+                self.set_shared_base(&ev.etag, &T::default())?;
                 report.skipped.push(t!("sync.damaged", entry = entry_context(Cal::Data, ev), error = e));
                 return Ok(());
             }
             Err(e) => return Err(e.into()),
         };
-        let theirs: AccountList =
-            ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
-        for info in theirs.0.values() {
-            self.vault.observe(&info.hlc)?;
+        let Ok(theirs) = ciborium::from_reader::<T, _>(bytes.as_slice()) else {
+            return self.unopened_record(Cal::Data, ev, &Unopened::Newer, report);
+        };
+        for hlc in theirs.clocks() {
+            self.vault.observe(hlc)?;
         }
         let _gate = self.vault.exclusive();
-        let mut mine = self.vault.account_list()?;
-        mine.merge(&theirs);
-        self.vault.save_account_list(&mine)?;
-        self.set_accounts_base(&ev.etag, &theirs)
+        let mut mine = T::load(self.vault)?;
+        mine.merge_with(&theirs);
+        mine.save(self.vault)?;
+        self.set_shared_base(&ev.etag, &theirs)
     }
 
-    fn accounts_base(&self) -> Result<Option<(String, AccountList)>> {
-        match self.vault.meta("accounts.remote")? {
+    /// What is at the provider, as this device last saw it, with its etag.
+    fn shared_base<T: SharedRecord>(&self) -> Result<Option<(String, T)>> {
+        match self.vault.meta(T::BASE)? {
             Some(raw) => Ok(ciborium::from_reader(raw.as_slice()).ok()),
             None => Ok(None),
         }
     }
 
-    fn set_accounts_base(&self, etag: &str, list: &AccountList) -> Result<()> {
+    fn set_shared_base<T: SharedRecord>(&self, etag: &str, value: &T) -> Result<()> {
         let mut buf = Vec::new();
-        ciborium::into_writer(&(etag, list), &mut buf).map_err(|e| SyncError(e.to_string()))?;
-        Ok(self.vault.set_meta("accounts.remote", &buf)?)
+        ciborium::into_writer(&(etag, value), &mut buf).map_err(|e| SyncError(e.to_string()))?;
+        Ok(self.vault.set_meta(T::BASE, &buf)?)
     }
 
-    /// Sends the account list if it changed here.
-    fn push_accounts(&mut self, report: &mut Report) -> Result<()> {
+    /// Before sealing everything anew: overwrite what is there, whatever key sealed it.
+    fn reseal_shared<T: SharedRecord>(&mut self) -> Result<()> {
+        match self.api.get(Cal::Data, &self.shared_id::<T>()) {
+            Ok(cur) => self.set_shared_base(&cur.etag, &T::default()),
+            Err(ApiError::NotFound) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Sends a shared record if it changed here.
+    fn push_shared<T: SharedRecord>(&mut self, report: &mut Report) -> Result<()> {
         if !self.api.connected(Cal::Data.account()) {
             return Ok(());
         }
-        let id = self.accounts_id();
+        let id = self.shared_id::<T>();
         for _ in 0..4 {
-            let local = self.vault.account_list()?;
-            let base = self.accounts_base()?;
-            if base.as_ref().is_some_and(|(_, l)| *l == local) {
+            let local = T::load(self.vault)?;
+            let base = self.shared_base::<T>()?;
+            // Nothing there and nothing to say is in sync, too.
+            if base.as_ref().map_or(local == T::default(), |(_, l)| *l == local) {
                 return Ok(());
             }
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
             ciborium::into_writer(&local, &mut *bytes).map_err(|e| SyncError(e.to_string()))?;
-            let ev = self.seal_bytes(ACCOUNTS, &id, &bytes)?;
+            let ev = self.seal_bytes(T::MARKER, &id, &bytes)?;
             let res = match &base {
                 Some((etag, _)) => self.api.update(Cal::Data, &ev, etag),
                 None => self.api.insert(Cal::Data, &ev),
@@ -2281,18 +2339,19 @@ impl Syncer<'_> {
             match res {
                 Ok(saved) => {
                     report.pushed += 1;
-                    return self.set_accounts_base(&saved.etag, &local);
+                    return self.set_shared_base(&saved.etag, &local);
                 }
                 Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => {
                     report.retries += 1;
                     let cur = self.api.get(Cal::Data, &id)?;
                     if cur.cancelled {
-                        self.set_accounts_base(&cur.etag, &AccountList::default())?;
+                        self.set_shared_base(&cur.etag, &T::default())?;
                     } else {
                         let unreadable = report.unreadable;
-                        self.receive_accounts(&cur, report)?;
-                        // Sealed with a newer key: not over it, sent once the key is here.
-                        if report.unreadable > unreadable {
+                        self.receive_shared::<T>(&cur, report)?;
+                        // Sealed with a newer key or written by a newer version: not over
+                        // it, sent once this device can read it.
+                        if report.unreadable > unreadable || report.newer.contains(&id) {
                             return Ok(());
                         }
                     }
@@ -2300,7 +2359,7 @@ impl Syncer<'_> {
                 Err(e) => return Err(e.into()),
             }
         }
-        Err(SyncError(t!("sync.tooManyEdits", uid = ACCOUNTS)))
+        Err(SyncError(t!("sync.tooManyEdits", uid = T::MARKER)))
     }
 
     /// Insert, or take over an entry that exists already (another device, a deleted one).
