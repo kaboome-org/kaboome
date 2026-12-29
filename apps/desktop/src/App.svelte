@@ -13,6 +13,7 @@
   import Settings, { type SettingsTab } from "./lib/Settings.svelte";
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
+  import { mailLayers } from "./lib/mail/layers.svelte";
   import MailView from "./lib/MailView.svelte";
   import MomentField from "./lib/MomentField.svelte";
   import PlanDay from "./lib/PlanDay.svelte";
@@ -1261,9 +1262,10 @@
     [
       !!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
-    ].filter(Boolean).length,
+    ].filter(Boolean).length + mailLayers.depth,
   );
-  let historyDepth = 0;
+  // A busy dialog can refuse Back, in which case restore its history entry.
+  let historyDepth = $state(0);
   let ignorePops = 0;
   $effect(() => {
     const n = layers;
@@ -1301,6 +1303,7 @@
     else if (adding) adding = false;
     else if (settings) settings = null;
     else if (weekReview) weekReview = false;
+    else if (mailLayers.depth) mailLayers.back();
     else if (showSide) showSide = false;
   }
 
@@ -1552,7 +1555,7 @@
         onEvent={(title, begin, end, link) => {
           const event = emptyEvent(begin, false);
           if (end && end > begin) event.end = end.toISOString();
-          editingEvent = { ...event, title, notes: link };
+          editingEvent = { ...event, title: title.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim(), notes: link };
         }} />
     {/if}
     {#if show.calendar}

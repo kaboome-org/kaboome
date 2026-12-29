@@ -3,7 +3,9 @@
   import { api, type MailSource, type MailFolder } from "../api";
   import { t } from "../i18n/index.svelte";
   import Dialog from "../Dialog.svelte";
-  import { freeSlots, slotText } from "./free";
+  import { mailLayer } from "./layers.svelte";
+  import { weekdayName } from "../rrule";
+  import { freeSlots, slotText, type Availability } from "./free";
 
   let { source, draft, close }: {
     source: MailSource; draft: { to: string; subject: string; reply: [MailFolder, string] | null };
@@ -36,18 +38,45 @@
       smtp = false;
     });
   }
+  const storage = "kaboome.mail.availability";
+  let hours = $state<Availability>({days:[],from:"",to:""});
+  let choosing = $state(false);
+  let custom = $state(true);
   function preview() {
+    void run(async () => {
+      const focus = await api.mailAvailability();
+      custom = !focus;
+      if (focus) hours = focus;
+      else {
+        try {
+          const saved = JSON.parse(localStorage.getItem(storage) ?? "null");
+          if (Array.isArray(saved?.days) && typeof saved.from === "string" && typeof saved.to === "string") hours = saved;
+        } catch { /* Device storage may be unavailable. */ }
+      }
+      chosen = [];
+      options = null;
+      choosing = true;
+    });
+  }
+  function calculate() {
     void run(async () => {
       const now = new Date();
       const until = new Date(now);
       until.setDate(now.getDate()+7);
+      if (custom) {
+        try { localStorage.setItem(storage, JSON.stringify(hours)); } catch { /* Optional preference. */ }
+      }
       chosen = [];
-      options = freeSlots(now, await api.calendar(now,until)).map(d => slotText(d,document.documentElement.lang));
+      options = freeSlots(now, await api.calendar(now,until), hours).map(d => slotText(d,document.documentElement.lang));
     });
   }
+  function closeSlots() { if (!busy) { choosing = false; options = null; } }
+  mailLayer(() => true, cancel);
+  mailLayer(() => choosing, closeSlots);
+  mailLayer(() => discard, () => discard = false);
   function insert() {
     text += (text ? "\n\n" : "") + options?.filter(s => chosen.includes(s)).join("\n");
-    options = null;
+    closeSlots();
   }
   function send() {
     void run(async () => {
@@ -89,13 +118,28 @@
   <button class="btn tonal" disabled={busy} onclick={preview}>{t("client.slots")}</button>
   {#if error}<p role="alert">{error}</p>{/if}
 </Dialog>
-{#if options}
-  <Dialog label={t("client.slots")} title={t("client.slots")} onClose={() => options=null}>
+{#if choosing}
+  <Dialog label={t("client.slots")} title={t("client.slots")} onClose={closeSlots}>
     <p>{t("client.preview")}</p>
+    {#if options === null}
+      <fieldset disabled={busy || !custom}>
+        <div class="days">
+          {#each [0,1,2,3,4,5,6] as d}
+            <label class="choice"><input type="checkbox" value={d} bind:group={hours.days}/>{weekdayName(d,"short")}</label>
+          {/each}
+        </div>
+        <label>{t("client.begin")}<input type="time" bind:value={hours.from}/></label>
+        <label>{t("client.end")}<input type="time" value={hours.to === "24:00" ? "00:00" : hours.to} onchange={e => hours.to = e.currentTarget.value === "00:00" ? "24:00" : e.currentTarget.value}/></label>
+      </fieldset>
+      <button class="btn primary" disabled={busy || !hours.days.length || !hours.from || hours.to <= hours.from} onclick={calculate}>{t("client.findSlots")}</button>
+      {#if error}<p role="alert">{error}</p>{/if}
+    {:else}
     {#each options as option}
       <label class="choice"><input type="checkbox" value={option} bind:group={chosen}/>{option}</label>
     {:else}<p>{t("client.noSlot")}</p>{/each}
+    <button class="btn text" onclick={() => options=null}>{t("common.back")}</button>
     <button class="btn primary" disabled={!chosen.length} onclick={insert}>{t("client.insert")}</button>
+    {/if}
   </Dialog>
 {/if}
 {#if discard}
@@ -108,6 +152,7 @@
   label { display:grid; gap:5px; font-size:14px; margin:10px 0 }
   input,textarea,select { color:inherit; font:inherit; padding:12px; border-radius:14px; background:var(--bg-soft); border:none; min-width:0 }
   textarea { width:100%; box-sizing:border-box; resize:vertical; margin-bottom:10px }
+  .days { display:flex; flex-wrap:wrap }
   .choice { display:flex; align-items:center; gap:10px; padding:6px }
   fieldset { border:none; padding:0; min-width:0 }
 </style>

@@ -1,13 +1,15 @@
 <script lang="ts">
+  import { mailLayer } from "./layers.svelte";
   import { api, type MailHeader, type MailAction, type MailFolder } from "../api";
   import Dialog from "../Dialog.svelte";
   import MomentField from "../MomentField.svelte";
   import { t } from "../i18n/index.svelte";
   import { toLocalInput, fromLocalInput, fmtDayMonth, fmtTime } from "../dates";
   import { presets, taskFromMail } from "./actions";
-  let { row, folder, messageId, changed, onTask }: {
+  let { row, folder, messageId, generation, changed, onTask }: {
     row: MailHeader; folder: MailFolder; messageId: string;
-    changed: (action: MailAction | "later", id: string) => void;
+    generation: number;
+    changed: (action: MailAction | "later", id: string, version: number) => void;
     onTask: (task: {title:string;notes:string}) => void;
   } = $props();
   let dialog = $state<"trash" | "later" | null>(null);
@@ -18,6 +20,7 @@
   const at = $derived(fromLocalInput(value));
   async function apply(action: MailAction | "later") {
     if (busy) return;
+    const version = generation;
     const {source,id} = row;
     busy = true;
     error = "";
@@ -27,9 +30,10 @@
         await api.mailLater(source,folder,id,at);
       } else await api.mailAction(source,folder,id,action);
       dialog = null;
-      changed(action,id);
+      changed(action,id,version);
     } catch (e) { error = String(e); } finally { busy = false; }
   }
+  mailLayer(() => !!dialog, () => { if (!busy) dialog = null; });
 </script>
 <fieldset disabled={busy}>
   {#if folder === "inbox"}<button onclick={() => apply("archive")}>{t("client.move")}</button>{/if}
