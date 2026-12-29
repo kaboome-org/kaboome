@@ -421,6 +421,7 @@ export const en = {
   "card.deleteTitle": "Delete event",
   "card.deleteText": "Delete “{title}”?",
   "plan.card": "Choose what you want to do that day",
+  "quick.keep": "Keep as text",
   "rrule.none": "Does not repeat",
   "rrule.daily": "Daily",
   "rrule.weeklyOn": "Weekly on {day}",

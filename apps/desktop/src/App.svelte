@@ -509,6 +509,12 @@
     editingEvent = event;
   }
 
+  /** Also the question about deleting ends, or the next event would open with it. */
+  function closeEditor() {
+    editingEvent = null;
+    deletingEvent = false;
+  }
+
   /** Delete from the card. For a series the editor asks which events. */
   async function deleteViewed(ev: EventDto) {
     if (ev.occurrence && ev.repeat) return editEvent(ev, true);
@@ -1218,7 +1224,7 @@
   function closeTopLayer() {
     if (asking) answer(false);
     else if (searching) searching = null;
-    else if (editingEvent) editingEvent = null;
+    else if (editingEvent) closeEditor();
     else if (editing) editing = null;
     else if (stateEdit) stateEdit = null;
     else if (logging) logging = null;
@@ -2133,7 +2139,7 @@
   {/if}
 
   {#if editingEvent}
-    <EventEditor event={editingEvent} deleting={deletingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={() => ((editingEvent = null), (deletingEvent = false))} />
+    <EventEditor event={editingEvent} deleting={deletingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={closeEditor} />
   {/if}
 
   {#if editing}

@@ -409,6 +409,7 @@ export const de: Partial<Record<Key, string>> = {
   "card.deleteTitle": "Termin löschen",
   "card.deleteText": "„{title}“ löschen?",
   "plan.card": "Wähle, was du an dem Tag tun willst",
+  "quick.keep": "Als Text lassen",
   "rrule.none": "Wiederholt sich nicht",
   "rrule.daily": "Täglich",
   "rrule.weeklyOn": "Wöchentlich am {day}",
