@@ -59,3 +59,18 @@ pub fn mail_read(state: State<AppState>, source: Source, folder: Folder, id: Str
 pub fn mail_propose(state: State<AppState>, source: Source, folder: Folder, id: String) -> Res<invitations::Import> {
     run(&state, source, |v| client::propose(v, source, folder, &id))
 }
+
+use kaboome_google::mail::send;
+
+#[tauri::command(async)]
+pub fn mail_smtp(state: State<AppState>, config: send::Smtp) -> Res<()> {
+    run(&state, Source::Imap, |v| send::configure(v, config)).map_err(|_| t!("mail.smtp"))
+}
+#[tauri::command(async)]
+pub fn mail_smtp_ready(state: State<AppState>) -> Res<bool> {
+    with_vault_wait(&state, |v| send::configured(v).map_err(err))
+}
+#[tauri::command(async)]
+pub fn mail_send(state: State<AppState>, source: Source, draft: send::DraftMail) -> Res<()> {
+    run(&state, source, |v| send::send(v, source, draft)).map_err(|_| t!("mail.sendFailed"))
+}

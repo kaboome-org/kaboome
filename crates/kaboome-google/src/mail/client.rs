@@ -73,7 +73,7 @@ pub fn enable(v: &Vault, source: Source, grant: Option<Zeroizing<String>>) -> Re
     save(v, source, &account)
 }
 
-fn account(v: &Vault, source: Source) -> Res<Inbox> {
+pub(super) fn account(v: &Vault, source: Source) -> Res<Inbox> {
     load(v, source)?.filter(|i| i.full).ok_or_else(|| t!("mail.consent").into())
 }
 
