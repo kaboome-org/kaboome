@@ -31,6 +31,7 @@ the versions follow [SemVer](https://semver.org).
 installs it. For the first installation that is your browser or file manager. For updates it is Kaboome itself:
 *Settings → Apps → Kaboome → Install unknown apps → Allow*. The app shows the way when you install the first update.
 Version 0.1.0 has no updater yet: install the next version by hand once, over the existing app.
+- Android Mail widget with invitation review, meeting links and an optional list of recent messages. (#73)
 
 ### Changed
 

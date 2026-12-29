@@ -286,6 +286,20 @@ impl Vault {
         set_meta(&self.db, key, value)
     }
 
+    /// Nonempty device metadata in one namespace, for key rotation.
+    pub fn meta_keys(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare("SELECT key FROM meta WHERE instr(key, ?1) = 1 AND length(value) > 0")?;
+        Ok(stmt.query_map([prefix], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_meta_batch(&mut self, values: &[(String, String)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (key, value) in values {
+            set_meta(&tx, key, value.as_bytes())?;
+        }
+        Ok(tx.commit()?)
+    }
+
     pub(crate) fn db(&self) -> &Connection {
         &self.db
     }
