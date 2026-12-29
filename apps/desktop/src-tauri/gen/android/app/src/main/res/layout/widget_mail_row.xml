@@ -52,6 +52,15 @@
                 android:textColor="@color/widget_accent"
                 android:textSize="13sp" />
         </LinearLayout>
+        <!-- Reserved for archiving a mail (#96): beside the mail, since only invitations have the line of actions. -->
+        <ImageView
+            android:id="@+id/mail_archive"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:contentDescription="@string/mail_archive"
+            android:scaleType="center"
+            android:src="@drawable/widget_ic_archive"
+            android:visibility="gone" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/mail_actions"
