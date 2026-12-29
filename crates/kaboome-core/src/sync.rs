@@ -596,15 +596,17 @@ impl Syncer<'_> {
         Ok(())
     }
 
-    /// The calendar an item is sent to; `None`: the data calendar.
-    fn calendar_of(&self, uid: &str) -> Result<Option<Account>> {
+    /// The calendars pushing an item touches, apart from the data calendar: where it is
+    /// at the provider, and the group it goes to.
+    fn calendars_of(&self, uid: &str) -> Result<Vec<Account>> {
+        let mut out = Vec::new();
         if let Some(Row { cal: Cal::Primary(a), .. }) = self.row(uid)? {
-            return Ok(Some(a));
+            out.push(a);
         }
-        match self.vault.item_with_clock(uid)? {
-            Some((item, _)) => self.group_of(&item),
-            None => Ok(None),
+        if let Some((item, _)) = self.vault.item_with_clock(uid)? {
+            out.extend(self.group_of(&item)?.filter(|g| !out.contains(g)));
         }
+        Ok(out)
     }
 
     /// Sends local changes, then reconciles blockers and plaintext copies.
@@ -618,15 +620,22 @@ impl Syncer<'_> {
         }
         drop(stmt);
         for uid in uids {
-            if !report.protected.contains(&uid) {
-                match self.push_item(&uid, report) {
-                    // Perhaps just this event: the rest of that calendar is still tried.
-                    Err(e) if e.refused && self.calendar_of(&uid)?.is_some() => {
-                        let name = self.calendar_of(&uid)?.map(|a| self.vault.account_label(a)).unwrap_or_default();
-                        report.skipped.push(format!("{name}, {uid}: {e}"));
-                    }
-                    done => done?,
+            if report.protected.contains(&uid) {
+                continue;
+            }
+            let calendars = self.calendars_of(&uid)?;
+            // Waits as it is until the calendar is back. Tried now, "not found" would pass
+            // for "deleted already", and a deletion would never arrive.
+            if calendars.iter().any(|a| report.refused.contains(a)) {
+                continue;
+            }
+            match self.push_item(&uid, report) {
+                // Perhaps just this event: the rest of that calendar is still tried.
+                Err(e) if e.refused && !calendars.is_empty() => {
+                    let names: Vec<String> = calendars.iter().map(|a| self.vault.account_label(*a)).collect();
+                    report.skipped.push(format!("{}, {uid}: {e}", names.join(" / ")));
                 }
+                done => done?,
             }
         }
         self.reconcile_owned(now, report)?;

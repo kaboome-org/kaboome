@@ -1694,21 +1694,24 @@ fn an_event_also_shows_in_further_calendars_busy_or_with_details() {
 }
 
 /// A calendar whose owner took the access away: `reading` too, or only writing.
-struct Refusing {
-    google: MockGoogle,
+struct Refusing<A> {
+    google: A,
     account: Account,
     reading: bool,
     answer: kaboome_core::google::ApiError,
 }
 
-impl Refusing {
+impl<A> Refusing<A> {
     fn check(&self, cal: Cal, reads: bool) -> Answer<()> {
         let refused = cal == Cal::Primary(self.account) && (self.reading || !reads);
         if refused { Err(self.answer.clone()) } else { Ok(()) }
     }
 }
 
-impl CalendarApi for Refusing {
+impl<A: CalendarApi> CalendarApi for Refusing<A> {
+    fn connected(&self, a: Account) -> bool {
+        self.google.connected(a)
+    }
     fn binding(&self, a: Account) -> Option<String> {
         self.google.binding(a)
     }
@@ -1738,6 +1741,15 @@ impl CalendarApi for Refusing {
     }
 }
 
+fn sync_with(d: &mut Device, api: &mut dyn CalendarApi) -> Report {
+    let mut report = Report::default();
+    let mut s = Syncer { vault: &mut d.vault, api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+    s.pull(&mut report).unwrap();
+    s.vault.replan(ts(NOW)).unwrap();
+    s.push(ts(NOW), &mut report).unwrap();
+    report
+}
+
 /// One of three calendars refuses (#157): the others get their "Blocked", copies,
 /// mirrors and invitations, the report names the one, and the next sync catches up.
 #[test]
@@ -1762,14 +1774,6 @@ fn a_calendar_that_refuses_does_not_stop_the_others() {
         a.add(Item::Event(open_event("from-mia", mia)));
         w.invite(mia, "standup", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
 
-        let sync = |d: &mut Device, api: &mut dyn CalendarApi| {
-            let mut report = Report::default();
-            let mut s = Syncer { vault: &mut d.vault, api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
-            s.pull(&mut report).unwrap();
-            s.vault.replan(ts(NOW)).unwrap();
-            s.push(ts(NOW), &mut report).unwrap();
-            report
-        };
         let kinds = |cal: Cal| -> BTreeSet<String> {
             live(&w, cal).iter().filter_map(|e| e.marker().map(str::to_owned)).collect()
         };
@@ -1777,7 +1781,7 @@ fn a_calendar_that_refuses_does_not_stop_the_others() {
             assert_eq!(kinds(cal), want.iter().map(|k| k.to_string()).collect(), "{cal:?}, {reading} {answer:?}");
         };
         let mut api = Refusing { google: w.google(), account: lou, reading, answer: answer.clone() };
-        let report = sync(&mut a, &mut api);
+        let report = sync_with(&mut a, &mut api);
         kinds_are(Cal::Primary(kim), &["blocker", "plain"]);
         kinds_are(Cal::Primary(lou), &[]);
         kinds_are(Cal::Primary(mia), &["blocker", "plain", "invite"]);
@@ -1786,11 +1790,63 @@ fn a_calendar_that_refuses_does_not_stop_the_others() {
         assert!(named.len() == 1 && report.skipped.len() == 1, "named once: {:?}", report.skipped);
 
         // Access is back: nothing was lost, and nothing is sent twice.
-        let report = sync(&mut a, &mut w.google());
+        let report = sync_with(&mut a, &mut w.google());
         assert!(report.skipped.is_empty(), "{:?}", report.skipped);
         kinds_are(Cal::Primary(lou), &["blocker", "plain", "invite"]);
         assert_eq!(w.google().notices().len(), 2);
     }
+}
+
+/// What the user takes away while a calendar answers "not found" waits until it is back:
+/// that answer must not pass for "deleted already".
+#[test]
+fn a_deletion_or_move_while_the_calendar_refuses_arrives_later() {
+    let edits: [(&str, fn(&mut Member)); 2] = [
+        ("deleted", |m| m.device.vault.delete_user_item("shop").unwrap()),
+        ("made private", |m| {
+            let shop = m.device.task("shop");
+            m.device.vault.save_user_item(&Item::Task(Task { account: Account::PRIVATE, ..shop }), false).unwrap();
+        }),
+    ];
+    for (what, edit) in edits {
+        let w = World::new("refused-group");
+        let shared = w.root.join("shared.cbor");
+        let (mut a, mut b) = (Member::new("refused-a", "family"), Member::new("refused-b", "home"));
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        a.set_key(&key);
+        b.set_key(&key);
+        let Item::Task(shop) = task("shop") else { unreachable!() };
+        a.device.add(Item::Task(Task { account: a.local, day: None, ..shop }));
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        let has = |m: &Member| m.items().iter().any(|i| i.uid() == "shop");
+        assert!(has(&b));
+
+        edit(&mut a);
+        let answer = kaboome_core::google::ApiError::NotFound;
+        let mut api = Refusing { google: a.api(&shared), account: a.local, reading: true, answer };
+        let r = sync_with(&mut a.device, &mut api);
+        assert!(r.deleted_remote == 0 && r.skipped.len() == 1, "{what}: {r:?}");
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        a.sync(&shared, NOW);
+        assert!(!has(&b), "{what}, but the other member keeps it");
+        assert_eq!(has(&a), what == "made private");
+    }
+}
+
+#[test]
+fn a_native_event_deleted_while_the_calendar_refuses_is_deleted_later() {
+    let w = World::new("refused-native");
+    let mut a = w.device("a");
+    w.own_native(Account::WORK, "standup1", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+    a.sync(&w, NOW);
+    a.vault.delete_user_item("work-standup1").unwrap();
+    let answer = kaboome_core::google::ApiError::NotFound;
+    let mut api = Refusing { google: w.google(), account: Account::WORK, reading: true, answer };
+    assert_eq!(sync_with(&mut a, &mut api).deleted_remote, 0);
+    assert_eq!(a.sync(&w, NOW).deleted_remote, 1);
+    assert!(live(&w, Cal::Primary(Account::WORK)).iter().all(|e| e.id != "standup1"));
 }
 
 /// Being offline is no refusal: the sync ends, as before.
