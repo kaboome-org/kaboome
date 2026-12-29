@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Prints the CHANGELOG.md section of a release tag, e.g. `release-notes.sh v0.1.0`.
+# Fails if the tag does not match the version in every manifest, or if the
+# section is missing or empty. build.yml runs it for tags before building.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+tag=${1:?usage: release-notes.sh vX.Y.Z}
+if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "$tag is not a version tag (vX.Y.Z)" >&2
+  exit 1
+fi
+version=${tag#v}
+bad=0
+
+expect() { # file, version found there
+  if [ "$2" != "$version" ]; then
+    echo "$1 says '$2', the tag says '$version'" >&2
+    bad=1
+  fi
+}
+
+for f in crates/*/Cargo.toml apps/desktop/src-tauri/Cargo.toml; do
+  # The version of [package], not of a dependency.
+  expect "$f" "$(awk -F'"' '/^\[/ { p = ($0 == "[package]") } p && /^version *=/ { print $2; exit }' "$f")"
+  name=$(awk -F'"' '/^\[/ { p = ($0 == "[package]") } p && /^name *=/ { print $2; exit }' "$f")
+  expect "Cargo.lock ($name)" "$(awk -F'"' -v n="$name" '/^name = / { p = ($2 == n) } p && /^version = / { print $2; exit }' Cargo.lock)"
+done
+for f in apps/desktop/src-tauri/tauri.conf.json apps/desktop/package.json apps/desktop/package-lock.json; do
+  expect "$f" "$(node -p 'require(require("path").resolve(process.argv[1])).version' "$f")"
+done
+
+# From the version's heading to the next one (or the link list at the end).
+notes=$(awk -v h="## [$version]" '
+  index($0, "## ") == 1 || /^\[[^]]+\]: / { p = (index($0, h) == 1); next }
+  p' CHANGELOG.md)
+if [ -z "${notes//[[:space:]]/}" ]; then
+  echo "CHANGELOG.md has no section '## [$version]'" >&2
+  bad=1
+fi
+[ "$bad" -eq 0 ] || exit 1
+printf '%s\n' "$notes"
