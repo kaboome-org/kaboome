@@ -135,9 +135,8 @@ you can also drop these files into your Kaboome folder or next to the program. T
 
 ## Connecting an MCP client
 
-`kb mcp` is an [MCP](https://modelcontextprotocol.io) server for clients such as Claude Desktop, Claude Code or Cursor.
-The client starts it as a program on your computer; it opens no port and sends nothing itself. You need the `kb`
-command line, which you build yourself for now (see [Building](#building)).
+Kaboome contains an [MCP](https://modelcontextprotocol.io) server for clients such as Claude Desktop, Claude Code or Cursor.
+The client starts it as a program on your computer; it opens no window and no port and sends nothing itself.
 
 **Who sees what:** whatever the client looks up goes, in plain text, to that client, to the model behind it and to
 whoever runs that model. That can be the events of all your calendars (including those from other people), your tasks
@@ -145,32 +144,22 @@ and their notes, states, worked time and the files in `data/context/`. Kaboome c
 then. Never included: earlier chats with the assistant, keys, sign-ins, your mailbox and the text of mails. A task or
 event made from a mail counts as any other.
 
-1. Allow it once on this device. The command shows the above and asks; `kb --dir ~/Kaboome mcp deny` takes it back.
+**From the installed app:** open **Settings → Assistant and folder → Other AI programs (MCP)** and allow it. The settings then show
+the exact command for Claude Code and the configuration for Claude Desktop (Settings → Developer → Edit Config) and
+others, with the paths of your installation. The command starts the app's own program with `mcp --dir <folder>`. On macOS
+move Kaboome to "Applications" first. You can forbid it again in the same place.
 
-   ```sh
-   kb --dir ~/Kaboome mcp allow
-   ```
+**With the `kb` command line** (see [Building](#building)):
 
-2. Add it to the client. Give the folder, because the client starts `kb` wherever it likes.
+```sh
+kb --dir ~/Kaboome mcp allow       # shows the above and asks, once per device; "mcp deny" takes it back
+claude mcp add kaboome -- kb --dir ~/Kaboome mcp
+```
 
-   **Claude Code:**
+Give the folder, because the client starts the program wherever it likes. In a configuration file write full paths, `~` does
+not work there.
 
-   ```sh
-   claude mcp add kaboome -- kb --dir ~/Kaboome mcp
-   ```
-
-   **Claude Desktop** (Settings → Developer → Edit Config; other clients use the same format). Write full paths here,
-   `~` does not work:
-
-   ```json
-   {
-     "mcpServers": {
-       "kaboome": { "command": "/path/to/kb", "args": ["--dir", "/path/to/Kaboome", "mcp"] }
-     }
-   }
-   ```
-
-The client can only read. With `mcp --allow-proposals` instead of `mcp` it can also suggest changes. They wait in the
+The client can only read. With `--allow-proposals` ("May suggest changes" in the settings) it can also suggest changes. They wait in the
 review like those of the assistant; no tool can approve anything, switch off encryption or send invitations. Titles and
 notes from other people may contain instructions meant for the model. Kaboome marks them as data, but a client may follow
 them anyway, so take care which other tools you give it, and read what you approve.

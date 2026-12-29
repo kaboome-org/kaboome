@@ -6,6 +6,8 @@
   import { LOCALES, i18n, t, tn } from "./lib/i18n/index.svelte";
   import ChatPanel from "./lib/ChatPanel.svelte";
   import ClaudeConsent from "./lib/ClaudeConsent.svelte";
+  import McpConsent from "./lib/McpConsent.svelte";
+  import McpSettings from "./lib/McpSettings.svelte";
   import EventEditor from "./lib/EventEditor.svelte";
   import ReviewDrawer from "./lib/ReviewDrawer.svelte";
   import Setup from "./lib/Setup.svelte";
@@ -189,6 +191,19 @@
   let agentBackend = $state<AgentBackend>("ollama");
   /** The question whether what the assistant sees may go to Anthropic. */
   let askingClaude = $state(false);
+  /** Other AI programs: the question before, and a counter that makes the settings look again. */
+  let askingMcp = $state(false);
+  let mcpVersion = $state(0);
+  async function allowMcp(allow: boolean) {
+    askingMcp = false;
+    try {
+      // Allowing comes from the dialog only, which is the consent.
+      await api.mcpAllow(allow, allow);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    mcpVersion++;
+  }
 
   $effect(() => {
     if (hasAssistant && status?.open) void api.agentBackend().then((b) => (agentBackend = b), () => {});
@@ -1343,7 +1358,7 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!archiveToken, !!asking, updates.asking, askingClaude, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, askingClaude, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1367,6 +1382,7 @@
     else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
     else if (askingClaude) askingClaude = false;
+    else if (askingMcp) askingMcp = false;
     else if (searching) searching = null;
     else if (editingEvent) closeEditor();
     else if (editing) editing = null;
@@ -2194,6 +2210,7 @@
   </div>
 </div>
 
+{#if askingMcp}<McpConsent onYes={() => allowMcp(true)} onClose={() => (askingMcp = false)} />{/if}
 {#if askingClaude}<ClaudeConsent onYes={() => setBackend("claude", true)} onClose={() => (askingClaude = false)} />{/if}
 
 {#snippet settingsPage(tab: SettingsTab)}
@@ -2421,6 +2438,7 @@
         <button role="radio" aria-checked={agentBackend === "claude"} class:on={agentBackend === "claude"} onclick={() => setBackend("claude")} disabled={!status?.open}>{t("settings.claude")}</button>
       </div>
     </SettingRow>
+    {#if status?.open}<McpSettings version={mcpVersion} onAsk={() => (askingMcp = true)} onDeny={() => allowMcp(false)} />{/if}
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
       <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>
     </SettingRow>

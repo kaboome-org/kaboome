@@ -103,8 +103,8 @@ you made from a mail counts as any other.
 A client can never change anything itself. With --allow-proposals it can suggest changes, which wait in the review.
 ";
 
-const NO_CONSENT: &str = "MCP clients are not allowed to read this folder. The user can allow it on this device, in a \
-terminal: kb --dir <folder> mcp allow";
+const NO_CONSENT: &str = "MCP clients are not allowed to read this folder. The user can allow it on this device, \
+in Kaboome's settings under \"Assistant and folder\" or in a terminal: kb --dir <folder> mcp allow";
 
 /// Whether the user allowed MCP clients on this device.
 pub fn allowed(v: &Vault) -> bool {

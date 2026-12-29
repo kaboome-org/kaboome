@@ -26,6 +26,8 @@ use kaboome_core::t;
 mod autosync;
 mod habits;
 mod mailbox;
+mod mcp;
+pub use mcp::from_args as mcp_from_args;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -2878,6 +2880,8 @@ pub fn run() {
             tasks,
             save_task,
             delete_task,
+            mcp::mcp_info,
+            mcp::mcp_allow,
             mailbox::mail_enable,
             mailbox::mail_archive_preview,
             mailbox::mail_archive_confirm,

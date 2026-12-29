@@ -21,6 +21,8 @@ the versions follow [SemVer](https://semver.org).
 - `kb mcp`: MCP clients such as Claude Desktop, Claude Code or Cursor can look things up in your calendar, and with
   `--allow-proposals` suggest changes for the review. Nothing is readable until you allow it with `kb mcp allow`, which
   says who then sees what. See "Connecting an MCP client" in the README. (#148)
+- The same from the installed app: the settings under "Assistant and folder" allow it and show the command for Claude Code and the
+  configuration for Claude Desktop and others. (#153)
 
 ### Changed
 

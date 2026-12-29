@@ -490,8 +490,13 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
 The same tools for a client the user connects: Claude Desktop, Claude Code, Cursor … (`kaboome-agent/src/mcp.rs`).
 
 - **Transport**: stdin and stdout of a process the client starts. No listener, no port, no outgoing request.
-- **Consent**: what a tool returns goes to the client and the model behind it, which Kaboome does not know. `kb mcp`
-  therefore refuses to start until the user has read who sees what and agreed, in a terminal (`kb mcp allow`). Kept
+- **From the installed app**: releases do not contain `kb`, so the app's program is the same server when started with
+  `mcp --dir <folder>` (`src-tauri/src/mcp.rs`, checked before Tauri starts: no window, sync or reminders). The settings
+  show the command with the paths of this installation; for an AppImage that is the file, not the mount it runs from. An app
+  that runs from a disk image or from macOS's quarantine path gets a request to move it instead.
+- **Consent**: what a tool returns goes to the client and the model behind it, which Kaboome does not know. The server
+  therefore refuses to start until the user has read who sees what and agreed, in the app's settings or in a terminal
+  (`kb mcp allow`). Kept
   per device (`mcp.allowed` in `.kaboome`), never synced. It is checked again for every call, so `kb mcp deny` also stops
   a client that is connected.
 - **Tools**: `tools::READING`; with `--allow-proposals` also `tools::PROPOSING`, whose results wait in the review. Both
