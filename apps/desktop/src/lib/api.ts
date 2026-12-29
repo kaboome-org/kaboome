@@ -404,7 +404,15 @@ export interface DeviceModelStatus {
   done: number;
   bytes: number;
 }
-export type ClaudeStatus = "signed-in" | "signed-out" | "missing";
+export type ClaudeStatus = "signed-in" | "signed-out" | "outdated" | "unknown" | "missing";
+/** The Claude Code in use; `version` is null when it does not say. */
+export interface ClaudeCli {
+  path: string;
+  version: string | null;
+  required: string;
+  /** The user entered the path. */
+  chosen: boolean;
+}
 /** The error of a turn when Claude needs a (new) sign-in. */
 export const CLAUDE_SIGNED_OUT = "claude-signed-out";
 
@@ -420,6 +428,7 @@ export interface AgentModels {
   /** Only for the backend in use. */
   ollama: OllamaState | null;
   claude: ClaudeStatus | null;
+  claude_cli: ClaudeCli | null;
 }
 
 /** A newer version of Kaboome, with its release notes (Markdown, shown as text only). */

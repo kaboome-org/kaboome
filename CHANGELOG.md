@@ -17,7 +17,6 @@ the versions follow [SemVer](https://semver.org).
 - The settings show how focus time is planned: the break between two blocks, the shortest and longest block, and from
   which length on free time is announced. All devices plan with these values; a later version will let you change them,
   once all your devices can read them. (#100)
-
 - `kb mcp`: MCP clients such as Claude Desktop, Claude Code or Cursor can look things up in your calendar, and with
   `--allow-proposals` suggest changes for the review. Nothing is readable until you allow it with `kb mcp allow`, which
   says who then sees what. See "Connecting an MCP client" in the README. (#148)
@@ -26,6 +25,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- If Claude Code is too old for the assistant, Kaboome now says which program it means, which version that is and which
+  one it needs. If several are installed, for example an old one from npm, it uses the newest. (#141)
 - Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They
   cannot be set yet: a later version will offer them, once all your devices can read them. (#113)
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
