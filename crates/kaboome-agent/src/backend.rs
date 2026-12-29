@@ -18,6 +18,9 @@ use serde_json::Value;
 use crate::{Message, Step, tools};
 
 const MAX_TOOL_ROUNDS: usize = 12;
+/// Tool calls in one turn, whoever runs the loop. A round may hold several.
+const MAX_TOOL_CALLS: usize = 60;
+const TOO_MANY_STEPS: &str = "The agent needed too many steps and was stopped.";
 /// Where this device keeps its choice (`.kaboome`, never synced).
 const META_KEY: &str = "agent.backend";
 
@@ -112,6 +115,9 @@ impl<'a> Toolbox<'a> {
     /// Runs one tool and returns what the model gets to see. `false`: it failed,
     /// and the text says why. An `Err` ends the turn.
     pub fn call(&mut self, name: &str, args: &Value) -> Result<(String, bool), String> {
+        if self.steps.len() >= MAX_TOOL_CALLS {
+            return Err(TOO_MANY_STEPS.into());
+        }
         let result = {
             let mut guard = self.vault.lock().map_err(|_| "internal error")?;
             let v = guard.as_mut().ok_or("No Kaboome folder open")?;
@@ -168,5 +174,5 @@ pub fn tool_loop(request: &Request, tools: &mut Toolbox, chat: &Chat) -> Result<
             convo.push(Message { tool_name: Some(name), ..Message::new("tool", text) });
         }
     }
-    Err("The agent needed too many steps and was stopped.".into())
+    Err(TOO_MANY_STEPS.into())
 }
