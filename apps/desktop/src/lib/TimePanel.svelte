@@ -47,10 +47,7 @@
         e.preventDefault();
         commit(false);
       }}
-      onblur={(e) => {
-        // On the way to one of the quarter hours: that one is meant.
-        if (!(e.relatedTarget instanceof Node && box.contains(e.relatedTarget))) commit(true);
-      }}
+      onblur={() => commit(true)}
     /></label>
   <div class="times" bind:this={box}>
     {#each choices as c (c.time)}
