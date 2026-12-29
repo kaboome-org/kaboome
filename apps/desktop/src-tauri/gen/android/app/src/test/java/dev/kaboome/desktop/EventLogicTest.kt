@@ -8,6 +8,17 @@ import org.junit.Test
 
 class EventLogicTest {
   @Test
+  fun join_opens_fifteen_minutes_before_start_and_closes_at_end() {
+    val start = 2_000_000L
+    val end = start + 60_000
+    assertFalse(EventLogic.joinSoon(start, end, start - 900_001))
+    assertTrue(EventLogic.joinSoon(start, end, start - 900_000))
+    assertTrue(EventLogic.joinSoon(start, end, end - 1))
+    assertFalse(EventLogic.joinSoon(start, end, end))
+    assertFalse(EventLogic.joinSoon(0, 0, start))
+  }
+
+  @Test
   fun only_https_meeting_links_are_opened() {
     assertEquals("https://meet.google.com/abc-defg-hij", EventLogic.meetingLink("https://meet.google.com/abc-defg-hij"))
     assertEquals("https://us02web.zoom.us/j/123?pwd=x", EventLogic.meetingLink(" https://us02web.zoom.us/j/123?pwd=x "))

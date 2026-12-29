@@ -2,7 +2,8 @@
 import type { Key } from "./en";
 
 export const de: Partial<Record<Key, string>> = {
-  "invite.mail": "Optionaler Postfachzugriff liest nach dem Kalenderabgleich Nachrichten. Nur Terminvorschläge und Meeting-Links bleiben erhalten.",
+  "invite.recent": "Die letzten zehn E-Mails im Widget zeigen (Absender, Betreff, Zeit und Lesestatus)",
+  "invite.mail": "Optionaler Postfachzugriff liest nach dem Kalenderabgleich Nachrichten. Standardmäßig bleiben nur Terminvorschläge und Meeting-Links erhalten.",
   "invite.user": "Benutzername",
   "invite.password": "App-Passwort",
   "invite.connect": "Verbinden",
