@@ -37,6 +37,10 @@ until the architecture document is rewritten.
 - **Local by default.** The local model cannot reach the network. The user may choose **Claude** instead, per
   device and only after a dialog that says what then goes to Anthropic; the chat always shows it. Decided
   2026-12-29 (#97). Whatever model answers, it has the same tools and only proposes.
+- **Other clients.** An MCP client may use the reading tools once the user has confirmed, per device, that it and
+  its model then see what they return. Suggesting changes is a separate switch, and they wait in the review. It does
+  not get the chats with the assistant, and it can neither read nor write what the assistant learned from them.
+  Decided 2026-12-29 (#148).
 
 ## 4. Groups
 

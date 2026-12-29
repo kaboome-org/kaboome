@@ -14,6 +14,35 @@ use kaboome_core::schedule::{self, BusySources, Interval, NoticeKind, day_of, da
 use kaboome_core::vault::Vault;
 use serde_json::{Value, json};
 
+/// The tools an MCP client gets (`mcp::Server`): these only read …
+pub const READING: &[&str] = &[
+    "list_calendar",
+    "list_tasks",
+    "find_free_time",
+    "list_states",
+    "task_history",
+    "review_yesterday",
+    "read_context",
+];
+
+/// … and these write a pending change into `data/`, which waits for the review.
+/// Not offered to a client at all: `remember`, which writes without a review into a
+/// file the assistant reads in every chat, and `search_chats` and `read_chat`, because
+/// those conversations may have been meant for the local model only. A new tool is in
+/// neither list until somebody decides.
+pub const PROPOSING: &[&str] = &[
+    "propose_new_task",
+    "propose_task_change",
+    "propose_checklist_change",
+    "propose_new_event",
+    "propose_move_block",
+    "propose_delete",
+    "propose_split_task",
+    "propose_log_work",
+    "propose_state",
+    "propose_decline_events",
+];
+
 /// JSON schemas in Ollama's tool format.
 pub fn definitions() -> Value {
     let f = |name: &str, desc: &str, props: Value, required: &[&str]| {
@@ -217,7 +246,7 @@ pub fn execute_read(v: &Vault, name: &str, args: &Value, now: Timestamp) -> Resu
         "list_states" => list_states(v, now),
         "task_history" => task_history(v, args, now),
         "review_yesterday" => review_yesterday(v, args, now),
-        "read_context" => Ok(read_context(v, usize::MAX)),
+        "read_context" => Ok(read_context(v, usize::MAX, true)),
         "search_chats" => {
             let limit = args["limit"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
             let found = crate::chats::search(v, args["query"].as_str().unwrap_or_default(), limit);
@@ -949,12 +978,13 @@ fn review_yesterday(v: &Vault, args: &Value, now: Timestamp) -> Result<String, S
 }
 
 /// `data/context/*` (text files), alphabetically, up to `max` bytes.
-pub fn read_context(v: &Vault, max: usize) -> String {
+pub fn read_context(v: &Vault, max: usize, learned: bool) -> String {
     let dir = v.data_dir().join("context");
     let Ok(entries) = std::fs::read_dir(&dir) else { return "No context files (data/context/ is empty).".into() };
     let mut files: Vec<_> = entries
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| learned || !e.file_name().eq_ignore_ascii_case(LEARNED))
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "md" || x == "txt"))
         .collect();

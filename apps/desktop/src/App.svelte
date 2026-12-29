@@ -6,6 +6,8 @@
   import { LOCALES, i18n, t, tn } from "./lib/i18n/index.svelte";
   import ChatPanel from "./lib/ChatPanel.svelte";
   import ClaudeConsent from "./lib/ClaudeConsent.svelte";
+  import McpConsent from "./lib/McpConsent.svelte";
+  import McpSettings from "./lib/McpSettings.svelte";
   import EventEditor from "./lib/EventEditor.svelte";
   import ReviewDrawer from "./lib/ReviewDrawer.svelte";
   import Setup from "./lib/Setup.svelte";
@@ -191,6 +193,19 @@
   let agentModel = $state("");
   /** The Claude model waiting for the answer whether what the assistant sees may go to Anthropic. */
   let askingClaude = $state<string | null>(null);
+  /** Other AI programs: the question before, and a counter that makes the settings look again. */
+  let askingMcp = $state(false);
+  let mcpVersion = $state(0);
+  async function allowMcp(allow: boolean) {
+    askingMcp = false;
+    try {
+      // Allowing comes from the dialog only, which is the consent.
+      await api.mcpAllow(allow, allow);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    mcpVersion++;
+  }
 
   $effect(() => {
     if (hasAssistant && status?.open) void api.agentBackend().then((b) => (agentBackend = b), () => {});
@@ -1346,7 +1361,7 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!archiveToken, !!asking, updates.asking, askingClaude !== null, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, askingClaude !== null, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1370,6 +1385,7 @@
     else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
     else if (askingClaude !== null) askingClaude = null;
+    else if (askingMcp) askingMcp = false;
     else if (searching) searching = null;
     else if (editingEvent) closeEditor();
     else if (editing) editing = null;
@@ -1954,7 +1970,8 @@
       <h2 id="device-title">{t("device.title")}</h2>
       <p>{t("device.how")}</p>
       <p><strong>{t("device.warnStrong")}</strong> {t("device.warn")}</p>
-      <Qr text={deviceCode} />
+      <Qr device />
+      <p class="muted">{t("device.qrClient")}</p>
       <output class="code" aria-label={t("common.recoveryCode")}>{deviceCode}</output>
       <div class="row">
         <button class="btn" onclick={() => navigator.clipboard.writeText(deviceCode ?? "").catch(() => {})}>{t("common.copy")}</button>
@@ -2199,6 +2216,7 @@
 </div>
 
 {#if askingClaude !== null}<ClaudeConsent onYes={() => chooseModel("claude", askingClaude ?? "default", true)} onClose={() => (askingClaude = null)} />{/if}
+{#if askingMcp}<McpConsent onYes={() => allowMcp(true)} onClose={() => (askingMcp = false)} />{/if}
 
 {#snippet settingsPage(tab: SettingsTab)}
   {#if tab === "general"}
@@ -2422,6 +2440,7 @@
     <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")}>
       <button class="btn text" onclick={() => { settings = null; openPanel("chat"); }} disabled={!status?.open}>{t("settings.chooseModel")}</button>
     </SettingRow>
+    {#if status?.open}<McpSettings version={mcpVersion} onAsk={() => (askingMcp = true)} onDeny={() => allowMcp(false)} />{/if}
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
       <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>
     </SettingRow>
