@@ -3,10 +3,10 @@ import type { MailHeader } from "../api";
 export function taskFromMail(row: MailHeader, messageId: string) {
   const title = row.title.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
   const id = encodeURIComponent(row.id);
-  const mid = /^<([^<>\s]+@[^<>\s]+)>$/.exec(messageId)?.[1];
+  const mid = /^<([^<>\s@]+)@([^<>\s@]+)>$/.exec(messageId);
   const notes = row.source === "gmail" ? "https://mail.google.com/mail/u/0/#all/" + id
     : row.source === "outlook" ? "https://outlook.office.com/mail/deeplink/read/" + id
-    : mid ? "mid:" + encodeURIComponent(mid).replace("%40","@") : "";
+    : mid ? "mid:" + encodeURIComponent(mid[1]) + "@" + encodeURIComponent(mid[2]) : "";
   return {title, notes};
 }
 
