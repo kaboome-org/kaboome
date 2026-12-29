@@ -3153,8 +3153,8 @@ fn a_fixed_time_is_merged_and_stays_out_of_the_providers_data() {
     assert_eq!(shown(&w), before, "nothing to write anew for the providers");
     assert_eq!(w.google().notices().len(), told, "no guest hears of it");
     let seen = w.google_text();
-    for secret in ["PINNED", "pinned", "fixed"] {
-        assert!(!seen.contains(secret), "{secret} in {seen}");
+    for word in ["PINNED", "pinned", "fixed"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
     }
 }
 
