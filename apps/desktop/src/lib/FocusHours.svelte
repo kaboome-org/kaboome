@@ -19,6 +19,9 @@
     if (value) last = value;
   });
 
+  /** The last choice would have crossed midnight. */
+  let night = $state(false);
+  /** Set by a later version: shown as it is. */
   const overnight = $derived(!!value && value.to < value.from);
 
   function toggle(day: number) {
@@ -32,8 +35,16 @@
     if (!value || !open) return;
     const next = { ...value, [open]: open === "to" && time === "00:00" ? "24:00" : time };
     if (!stay) open = null;
-    // An end before the start is on the next day; only the same time is no span.
-    if (next.from !== next.to) onChange(next);
+    // The other end moves along: hours over midnight cannot be set yet, because
+    // released versions cannot read them (see `State::adds_night_hours`).
+    night = next.from > next.to;
+    if (next.from >= next.to) {
+      const hour = (h: number) => `${String(Math.max(0, Math.min(24, h))).padStart(2, "0")}:00`;
+      if (next.from === value.from) next.from = hour(Number(next.to.slice(0, 2)) - 1);
+      else next.to = hour(Number(next.from.slice(0, 2)) + 2);
+      if (next.from >= next.to) return;
+    }
+    onChange(next);
   }
 </script>
 
@@ -56,7 +67,7 @@
     {#if open}{#key open}<!-- A time field knows no 24:00. --><TimePanel value={value[open] === "24:00" ? "00:00" : value[open]} onPick={pick} />{/key}{/if}
   {/if}
   <p>{t(value ? "hours.fixedHint" : "hours.anyHint")}</p>
-  {#if overnight}<p>{t("hours.overnightHint")}</p>{/if}
+  <p role="status">{#if overnight}{t("hours.overnightHint")}{:else if value && night}{t("hours.notOvernight")}{/if}</p>
 </div>
 
 <style>

@@ -132,6 +132,11 @@ impl Device {
         self.approve_all();
     }
 
+    /// As if a later version had written it: hours over midnight cannot be set yet.
+    fn add_from_later(&mut self, item: Item) {
+        self.vault.put_synced(&item, "1.0.later").unwrap();
+    }
+
     fn task(&self, uid: &str) -> Task {
         match self.vault.snapshot().unwrap().remove(uid) {
             Some(Item::Task(t)) => t,
@@ -294,7 +299,7 @@ fn hours_over_midnight_give_every_device_the_same_plan() {
     let w = World::new("night-hours");
     let (mut a, mut b) = (w.device("a"), w.device("b"));
     let night = "focushours=MO/22:00-06:00";
-    a.add(Item::State(kaboome_core::model::State {
+    a.add_from_later(Item::State(kaboome_core::model::State {
         uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
         summary: "Working hours".into(),
         description: String::new(),
@@ -319,6 +324,109 @@ fn hours_over_midnight_give_every_device_the_same_plan() {
     }
 }
 
+/// Until every device can read them, nobody sets hours over midnight: not the app,
+/// not the folder. What a later version set may be kept, but not extended.
+#[test]
+fn hours_over_midnight_cannot_be_set_yet() {
+    let w = World::new("night-refused");
+    let mut a = w.device("a");
+    let hours = |rule: &str| {
+        Item::State(kaboome_core::model::State {
+            uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
+            summary: "Working hours".into(),
+            description: String::new(),
+            start: ts("2026-11-02T00:00:00"),
+            end: None,
+            rrule: None,
+            rules: vec![kaboome_core::model::Rule::decode(rule).unwrap()],
+        })
+    };
+    let night = hours("focushours=MO/22:00-06:00");
+    assert!(a.vault.save_user_item(&night, false).is_err());
+    assert!(a.vault.review().unwrap().is_empty(), "nothing is left behind");
+
+    let refused = |a: &mut Device| {
+        let changes = a.vault.review().unwrap();
+        assert!(matches!(&changes[..], [kaboome_core::vault::Change::Invalid { .. }]), "{changes:?}");
+        let keys = vec![changes[0].key().to_owned()];
+        assert!(a.vault.approve(&keys, true).is_err());
+        a.vault.reject(&keys).unwrap();
+        assert!(a.vault.review().unwrap().is_empty());
+    };
+    a.vault.propose(&night).unwrap();
+    refused(&mut a);
+    a.add(hours("focushours=MO/09:00-17:00"));
+    let path = a.file("states/focus-hours.ics");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("09:00-17:00", "22:00-06:00")).unwrap();
+    refused(&mut a);
+
+    a.add_from_later(night);
+    a.edit("states/focus-hours.ics", |t| t.replace("Working hours", "Night shift"));
+    assert_eq!(a.vault.snapshot().unwrap()["focus-hours"].summary(), "Night shift");
+}
+
+/// Writes `d`'s version of an item to Google like a sync does, with `change` made
+/// to its text. Returns the envelope.
+fn write_record(w: &World, d: &Device, uid: &str, change: &dyn Fn(String) -> String) -> String {
+    #[derive(serde::Serialize)]
+    struct Payload {
+        path: String,
+        ics: String,
+        hlc: String,
+    }
+    let id = d.keys.opaque_id(&AwsLc, "record", &[uid]);
+    let (item, hlc) = d.vault.item_with_clock(uid).unwrap().unwrap();
+    let payload = Payload { path: item.rel_path(), ics: change(item.to_ics(d.vault.tz())), hlc };
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&payload, &mut bytes).unwrap();
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+    let mut ev = w.google().get(Cal::Data, &id).unwrap();
+    ev.description = sealer.seal_compressed("record", &id, &bytes).unwrap();
+    let etag = ev.etag.clone();
+    w.google().update(Cal::Data, &ev, &etag).unwrap();
+    ev.description
+}
+
+/// Both devices changed something else; one is too old for the other's record. Once
+/// it can read it, both changes are there, whenever the record arrived.
+#[test]
+fn edits_beside_a_newer_record_are_merged_once_it_can_be_read() {
+    for between_pull_and_push in [false, true] {
+        let w = World::new("newer-race");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        a.edit("tasks/t1.ics", |t| t.replace("Notes nobody should see", "Other notes"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+        let arrives =
+            || write_record(&w, &a, "t1", &|ics| ics.replace("X-KABOOME-DURATION:PT2H", "X-KABOOME-DURATION:a while"));
+        let mut api = w.google();
+        let mut report = Report::default();
+        if !between_pull_and_push {
+            arrives();
+            api = w.google();
+        }
+        let mut sync = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+        sync.pull(&mut report).unwrap();
+        if between_pull_and_push {
+            arrives();
+        }
+        let mut api = w.google();
+        Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs }
+            .push(ts(NOW), &mut report)
+            .unwrap();
+        assert_eq!(report.newer.len(), 1);
+
+        write_record(&w, &a, "t1", &|ics| ics);
+        b.sync(&w, NOW);
+        let t = b.task("t1");
+        assert_eq!((t.description.as_str(), t.priority), ("Other notes", 1), "between: {between_pull_and_push}");
+    }
+}
+
 /// What a newer version wrote: skipped and named, the rest of the sync goes on,
 /// and an own edit does not write over it.
 #[test]
@@ -329,28 +437,10 @@ fn a_record_of_a_newer_version_is_skipped_and_never_written_over() {
     a.sync(&w, NOW);
     b.sync(&w, NOW);
 
-    // Someone writes the record anew, sealed properly.
-    #[derive(serde::Serialize)]
-    struct Payload {
-        path: String,
-        ics: String,
-        hlc: String,
-    }
     let id = a.keys.opaque_id(&AwsLc, "record", &["t1"]);
-    let write = |a: &Device, change: &dyn Fn(String) -> String| {
-        let (item, hlc) = a.vault.item_with_clock("t1").unwrap().unwrap();
-        let payload = Payload { path: item.rel_path(), ics: change(item.to_ics(a.vault.tz())), hlc };
-        let mut bytes = Vec::new();
-        ciborium::into_writer(&payload, &mut bytes).unwrap();
-        let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
-        let mut ev = w.google().get(Cal::Data, &id).unwrap();
-        ev.description = sealer.seal_compressed("record", &id, &bytes).unwrap();
-        let etag = ev.etag.clone();
-        w.google().update(Cal::Data, &ev, &etag).unwrap();
-        ev.description
-    };
     // A duration no present version can read.
-    let written = write(&a, &|ics| ics.replace("X-KABOOME-DURATION:PT2H", "X-KABOOME-DURATION:a while"));
+    let written =
+        write_record(&w, &a, "t1", &|ics| ics.replace("X-KABOOME-DURATION:PT2H", "X-KABOOME-DURATION:a while"));
 
     a.add(task("t2"));
     a.sync(&w, NOW);
@@ -381,7 +471,7 @@ fn a_record_of_a_newer_version_is_skipped_and_never_written_over() {
     // Once it is in a form this version knows, it is read and sent as ever.
     a.keys = new.derive(&AwsLc).unwrap();
     a.edit("tasks/t1.ics", |t| t.replace("Notes nobody should see", "Other notes"));
-    write(&a, &|ics| ics);
+    write_record(&w, &a, "t1", &|ics| ics);
     let r = b.sync(&w, NOW);
     assert!(r.newer.is_empty(), "{:?}", r.skipped);
     assert_eq!(b.task("t1").description, "Other notes", "read again");
@@ -394,7 +484,7 @@ fn a_record_of_a_newer_version_is_skipped_and_never_written_over() {
 fn a_block_after_midnight_belongs_to_the_day_its_hours_began() {
     let w = World::new("night-block");
     let mut a = w.device("a");
-    a.add(Item::State(kaboome_core::model::State {
+    a.add_from_later(Item::State(kaboome_core::model::State {
         uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
         summary: "Working hours".into(),
         description: String::new(),

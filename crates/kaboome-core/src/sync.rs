@@ -1097,6 +1097,11 @@ impl Syncer<'_> {
                     } else {
                         let (etag, record) = (current.etag.clone(), current.marker() == Some(RECORD));
                         self.receive(cal, current, report)?;
+                        // From a newer version: it stays, and so does the base to merge
+                        // this device's change with once it can be read.
+                        if self.newer_records()?.contains(&id) {
+                            return Ok(());
+                        }
                         // A damaged record where this device's item belongs (one it
                         // made itself, like a block with a derived UID): this device's
                         // version goes over it instead of trying again and again.

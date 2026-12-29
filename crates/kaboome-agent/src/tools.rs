@@ -137,7 +137,7 @@ With done the task is finished afterwards and disappears from the list.",
             "Proposes a new state, or a change to one (with uid). Rules say what changes while it lasts: \
 'pause=<task uid or title>' leaves out a recurring task, 'effort=<task uid or title>/30m' gives it another effort, \
 'nofocus' reserves no focus time, 'focusmax=2h' at most this much focus time per day, \
-'focushours=MO,TU,WE,TH,FR/09:00-17:00' keeps focus time to these hours ('MO/22:00-06:00' ends on the next morning and counts to Monday). Learn the rules from \
+'focushours=MO,TU,WE,TH,FR/09:00-17:00' keeps focus time to these hours. Learn the rules from \
 what the user tells you (\"when I am sick I skip the workout\"). A state can repeat like an event \
 (e.g. kids at home every Wednesday afternoon): then start and end give the first occurrence.",
             json!({ "uid": { "type": "string", "description": "Only to change an existing state" },
@@ -781,6 +781,9 @@ fn state_rule(v: &Vault, r: &str) -> Result<Rule, String> {
         "focusmax" => Rule::FocusMax(friendly_duration(val).ok_or_else(bad)?),
         _ => Rule::decode(r).ok_or_else(bad)?,
     };
+    if matches!(&rule, Rule::FocusHours(h) if h.over_midnight()) {
+        return Err(kaboome_core::t!("vault.nightHours"));
+    }
     if let Rule::Pause(uid) | Rule::Effort(uid, _) = &rule
         && !matches!(v.current(uid), Ok(Some(Item::Task(t))) if t.is_recurring())
     {
