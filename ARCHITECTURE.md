@@ -393,7 +393,8 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
 - **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`): on the desktop
   Ollama (default) or Claude, on Android a model on the phone. A
   backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
-  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. A backend
+  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. It is made in one
+  place, the model list in the chat, which holds the local models and Claude's (`agent_models`, `agent_choose`). A backend
   that is not local is only accepted together with the user's consent, and choosing it starts a new chat.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).

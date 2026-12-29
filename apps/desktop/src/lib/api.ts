@@ -401,10 +401,15 @@ export interface AgentModels {
   backend: AgentBackend;
   /** Nothing the assistant sees leaves this device. */
   local: boolean;
-  models: string[];
   current: string;
-  /** Only for the backend in use. */
+  /** The local models that are there. */
+  models: string[];
+  /** The local model used last, also when nothing answers for it now. */
+  local_model: string;
+  /** Empty where Claude cannot be chosen (phones). */
+  claude_models: string[];
   ollama: OllamaState | null;
+  /** Only while Claude is chosen. */
   claude: ClaudeStatus | null;
 }
 
@@ -479,8 +484,8 @@ export const api = {
   syncIfDue: () => invoke<void>("sync_if_due"),
   agentModels: () => invoke<AgentModels>("agent_models"),
   agentBackend: () => invoke<AgentBackend>("agent_backend"),
-  /** `consent`: the user has just confirmed what goes to Anthropic. */
-  agentSetBackend: (backend: AgentBackend, consent: boolean) => invoke<void>("agent_set_backend", { backend, consent }),
+  /** Who answers from now on. `consent`: the user has just confirmed what goes to Anthropic. */
+  agentChoose: (backend: AgentBackend, model: string, consent: boolean) => invoke<void>("agent_choose", { backend, model, consent }),
   deviceModel: () => invoke<DeviceModelStatus>("device_model"),
   /** `metered`: also over mobile data. */
   deviceModelDownload: (metered: boolean) => invoke<void>("device_model_download", { metered }),
@@ -498,7 +503,6 @@ export const api = {
   claudeLoginCancel: () => invoke<void>("claude_login_cancel"),
   /** Starts the installed Ollama and waits until it answers. */
   agentStartOllama: () => invoke<OllamaState>("agent_start_ollama"),
-  agentSetModel: (model: string) => invoke<void>("agent_set_model", { model }),
   agentChat: (history: AgentMessage[], text: string, chatId: string | null) =>
     invoke<AgentTurn>("agent_chat", { history, text, chatId }),
   searchEvents: (query: string) => invoke<EventHit[]>("search_events", { query }),

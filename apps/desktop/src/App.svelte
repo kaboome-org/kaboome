@@ -187,8 +187,10 @@
   let deviceModel = $state<DeviceModelStatus | null>(null);
   /** Who answers in the assistant on this device. */
   let agentBackend = $state<AgentBackend>("ollama");
-  /** The question whether what the assistant sees may go to Anthropic. */
-  let askingClaude = $state(false);
+  /** The model of the assistant last chosen; the chat shows it before it has asked. */
+  let agentModel = $state("");
+  /** The Claude model waiting for the answer whether what the assistant sees may go to Anthropic. */
+  let askingClaude = $state<string | null>(null);
 
   $effect(() => {
     if (hasAssistant && status?.open) void api.agentBackend().then((b) => (agentBackend = b), () => {});
@@ -207,15 +209,16 @@
     }
   }
 
-  async function setBackend(backend: AgentBackend, consent = false) {
-    if (backend === agentBackend) return;
-    if (backend === "claude" && !consent) {
-      askingClaude = true;
+  /** The one way to choose who answers: from the list in the chat. */
+  async function chooseModel(backend: AgentBackend, model: string, consent = false) {
+    if (backend === "claude" && agentBackend !== "claude" && !consent) {
+      askingClaude = model;
       return;
     }
-    askingClaude = false;
+    askingClaude = null;
     try {
-      await api.agentSetBackend(backend, consent);
+      await api.agentChoose(backend, model, consent);
+      agentModel = model;
       agentBackend = backend;
     } catch (e) {
       toast(String(e), "error");
@@ -1343,7 +1346,7 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!archiveToken, !!asking, updates.asking, askingClaude, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, askingClaude !== null, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1366,7 +1369,7 @@
     if (archiveToken) archiveToken = "";
     else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
-    else if (askingClaude) askingClaude = false;
+    else if (askingClaude !== null) askingClaude = null;
     else if (searching) searching = null;
     else if (editingEvent) closeEditor();
     else if (editing) editing = null;
@@ -1741,7 +1744,8 @@
         {#if hasAssistant && chatUsed}
           <ChatPanel
             backend={agentBackend}
-            onBackend={() => (settings = "assistant")}
+            chosen={agentModel}
+            onChoose={chooseModel}
             plan={planChat}
             shown={show.chat}
             onProposals={async () => {
@@ -2194,7 +2198,7 @@
   </div>
 </div>
 
-{#if askingClaude}<ClaudeConsent onYes={() => setBackend("claude", true)} onClose={() => (askingClaude = false)} />{/if}
+{#if askingClaude !== null}<ClaudeConsent onYes={() => chooseModel("claude", askingClaude ?? "default", true)} onClose={() => (askingClaude = null)} />{/if}
 
 {#snippet settingsPage(tab: SettingsTab)}
   {#if tab === "general"}
@@ -2415,11 +2419,8 @@
     </SettingRow>
   {:else if tab === "assistant"}
     {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
-    <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")} stacked>
-      <div class="segmented" role="radiogroup" aria-label={t("settings.backend")}>
-        <button role="radio" aria-checked={agentBackend === "ollama"} class:on={agentBackend === "ollama"} onclick={() => setBackend("ollama")} disabled={!status?.open}>{t("settings.local")}</button>
-        <button role="radio" aria-checked={agentBackend === "claude"} class:on={agentBackend === "claude"} onclick={() => setBackend("claude")} disabled={!status?.open}>{t("settings.claude")}</button>
-      </div>
+    <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")}>
+      <button class="btn text" onclick={() => { settings = null; openPanel("chat"); }} disabled={!status?.open}>{t("settings.chooseModel")}</button>
     </SettingRow>
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
       <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>

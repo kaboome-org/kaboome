@@ -2329,16 +2329,22 @@ fn has_editor() -> bool {
     cfg!(desktop)
 }
 
+/// Who can answer on this device, for the one list in the chat.
 #[derive(Serialize)]
 struct AgentModels {
     /// Which backend answers; `local` says whether everything stays on this device.
     backend: kaboome_agent::BackendKind,
     local: bool,
-    models: Vec<String>,
     current: String,
+    /// The local models that are there.
+    models: Vec<String>,
+    /// The local model used last (or the default), also when nothing answers for it now.
+    local_model: String,
+    /// Claude's models; none where Claude cannot be chosen (phones).
+    claude_models: Vec<String>,
     /// running, stopped or missing: the chat shows the matching help.
     ollama: Option<kaboome_agent::OllamaState>,
-    /// signed-in, signed-out or missing. Only asked when Claude is the backend.
+    /// signed-in, signed-out or missing. Claude Code is only asked when Claude is chosen.
     claude: Option<kaboome_agent::claude::Status>,
 }
 
@@ -2390,28 +2396,43 @@ fn chosen_backend(app: &tauri::AppHandle, v: &Vault) -> Res<Box<dyn kaboome_agen
 #[tauri::command]
 async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
     use kaboome_agent::{BackendKind, Ollama, OllamaState, claude, launch};
-    let (backend, current, path) = with_vault(&state, |v| {
+    let (backend, current, local_model, path) = with_vault(&state, |v| {
         let backend = BackendKind::load(v);
-        Ok((backend, current_model(v, backend), claude_path(v)))
+        Ok((backend, current_model(v, backend), current_model(v, BackendKind::default()), claude_path(v)))
     })?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut out = AgentModels { backend, local: backend.is_local(), models: vec![], current, ollama: None, claude: None };
-        match backend {
-            BackendKind::Ollama => {
-                let o = Ollama::local();
-                let found = launch::state(&o);
-                if found == OllamaState::Running {
-                    out.models = o.tool_models()?;
-                }
-                out.ollama = Some(found);
-            }
-            // The phone asks for the model's download by itself (`device_model`).
-            BackendKind::Device => out.models = vec![out.current.clone()],
-            BackendKind::Claude => {
-                out.models = claude::MODELS.map(String::from).into();
-                out.claude = Some(claude::status(path.as_deref()));
-            }
+        let mut out = AgentModels {
+            backend,
+            local: backend.is_local(),
+            current,
+            models: vec![],
+            local_model,
+            claude_models: vec![],
+            ollama: None,
+            claude: None,
+        };
+        // The phone asks for the model's download by itself (`device_model`).
+        if BackendKind::default() == BackendKind::Device {
+            out.models = vec![out.local_model.clone()];
+            return Ok(out);
         }
+        out.claude_models = claude::MODELS.map(String::from).into();
+        std::thread::scope(|s| {
+            let status = (backend == BackendKind::Claude).then(|| s.spawn(|| claude::status(path.as_deref())));
+            let o = Ollama::local();
+            let found = launch::state(&o);
+            if found == OllamaState::Running {
+                out.models = match o.tool_models() {
+                    Ok(models) => models,
+                    // Only whoever uses Ollama has to hear about it.
+                    Err(e) if backend == BackendKind::Ollama => return Err(e),
+                    Err(_) => vec![],
+                };
+            }
+            out.ollama = Some(found);
+            out.claude = status.map(|s| s.join().unwrap_or(claude::Status::Missing));
+            Ok(())
+        })?;
         Ok(out)
     })
     .await
@@ -2423,14 +2444,26 @@ fn agent_backend(state: State<AppState>) -> Res<kaboome_agent::BackendKind> {
     with_vault_wait(&state, |v| Ok(kaboome_agent::BackendKind::load(v)))
 }
 
-/// Chooses who answers on this device. Claude needs `consent`: the dialog that says
-/// what is sent to Anthropic was just confirmed.
+/// Chooses who answers on this device, backend and model in one. Going to Claude needs
+/// `consent`: the dialog that says what is sent to Anthropic was just confirmed.
 #[tauri::command(async)]
-fn agent_set_backend(state: State<AppState>, backend: kaboome_agent::BackendKind, consent: bool) -> Res<()> {
+fn agent_choose(state: State<AppState>, backend: kaboome_agent::BackendKind, model: String, consent: bool) -> Res<()> {
     if cfg!(mobile) != (backend == kaboome_agent::BackendKind::Device) {
         return Err(t!("app.desktopOnly"));
     }
-    with_vault_wait(&state, |v| backend.store(v, consent))
+    with_vault_wait(&state, |v| choose_model(v, backend, &model, consent))
+}
+
+fn choose_model(v: &Vault, backend: kaboome_agent::BackendKind, model: &str, consent: bool) -> Res<()> {
+    use kaboome_agent::{BackendKind, claude};
+    if model.is_empty() || (backend == BackendKind::Claude && !claude::MODELS.contains(&model)) {
+        return Err(t!("app.internal"));
+    }
+    // Another model of the backend in use sends nothing to anyone new.
+    if backend != BackendKind::load(v) {
+        backend.store(v, consent)?;
+    }
+    v.set_meta(model_key(backend), model.as_bytes()).map_err(err)
 }
 
 /// Where the phone's model is: not there, on its way, being checked, ready.
@@ -2569,13 +2602,6 @@ async fn agent_start_ollama() -> Res<kaboome_agent::OllamaState> {
 #[tauri::command]
 fn agent_start_ollama() -> Res<kaboome_agent::OllamaState> {
     Err(t!("app.desktopOnly"))
-}
-
-#[tauri::command(async)]
-fn agent_set_model(state: State<AppState>, model: String) -> Res<()> {
-    with_vault_wait(&state, |v| {
-        v.set_meta(model_key(kaboome_agent::BackendKind::load(v)), model.as_bytes()).map_err(err)
-    })
 }
 
 #[derive(Serialize)]
@@ -2884,9 +2910,8 @@ pub fn run() {
             autosync::sync_if_due,
             agent_models,
             agent_start_ollama,
-            agent_set_model,
             agent_backend,
-            agent_set_backend,
+            agent_choose,
             device_model,
             device_model_download,
             device_model_remove,

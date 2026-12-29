@@ -20,6 +20,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- The list at the top of the assistant's chat now holds everything that can answer on this computer: your local models and
+  Claude. The separate switch in the settings is gone. Kaboome still asks before it goes from a local model to Claude. (#140)
 - Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They
   cannot be set yet: a later version will offer them, once all your devices can read them. (#113)
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
