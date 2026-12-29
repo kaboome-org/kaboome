@@ -99,7 +99,7 @@ fn google_events_and_blocks_cannot_be_deleted_by_the_agent() {
     let (_d, mut v) = vault("protect");
     meeting(&mut v);
     let err = execute(&mut v, "propose_delete", &json!({ "uid": "work-meeting1" }), now()).err().unwrap();
-    assert!(err.contains("Google"), "{err}");
+    assert!(err.contains("Google"), "says where to cancel it");
     assert!(v.review().unwrap().is_empty());
 }
 
