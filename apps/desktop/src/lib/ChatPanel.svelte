@@ -139,6 +139,9 @@
     });
   });
 
+  /** What Claude needs before it can answer. */
+  const claudeSetup = $derived(backend === "claude" && (claude === "missing" || claude === "signed-out") ? claude : null);
+
   /** Claude's models have names of their own, Ollama's are shown as they are. */
   function modelLabel(m: string): string {
     const key = `chat.model.${m}` as Key;
@@ -210,7 +213,12 @@
       feed = [...feed, { kind: "assistant", text: answer, proposals: turn.proposals }];
       if (turn.proposals > 0) onProposals(turn.proposals);
     } catch (e) {
-      if (e === CLAUDE_SIGNED_OUT) claude = "signed-out";
+      if (e === CLAUDE_SIGNED_OUT) {
+        // Back into the field, to send it again after the sign-in.
+        claude = "signed-out";
+        input = text;
+        feed = feed.slice(0, -1);
+      }
       else {
         error = String(e);
         void check();
@@ -310,10 +318,12 @@
       <div class="intro">
         <p>{t(backend === "claude" ? "chat.introClaude" : "chat.intro1")}</p>
         <p>{t("chat.intro2")}</p>
-        <button class="example" onclick={() => send(t("chat.planPrompt"))}>{t("chat.plan")}</button>
-        {#each examples as ex (ex)}
-          <button class="example" onclick={() => send(t(ex))}>{t(ex)}</button>
-        {/each}
+        {#if !claudeSetup}
+          <button class="example" onclick={() => send(t("chat.planPrompt"))}>{t("chat.plan")}</button>
+          {#each examples as ex (ex)}
+            <button class="example" onclick={() => send(t(ex))}>{t(ex)}</button>
+          {/each}
+        {/if}
       </div>
     {/if}
     {#each feed as f, i (i)}
@@ -331,8 +341,8 @@
       {/if}
     {/each}
     {#if busy}<div class="thinking" role="status" aria-label={t("chat.thinking")}><span></span><span></span><span></span></div>{/if}
-    {#if backend === "claude" && (claude === "missing" || claude === "signed-out")}
-      <ClaudeSetup status={claude} onReady={check} />
+    {#if claudeSetup}
+      <ClaudeSetup status={claudeSetup} onReady={check} />
     {/if}
     {#if help}
       <div class="setup" role="status">
