@@ -87,7 +87,8 @@
     position: fixed;
     inset: 0;
     z-index: 20;
-    background: rgb(0 0 0 / 0.32);
+    background: var(--bg);
+    opacity: 0.7;
   }
   .dialog {
     position: fixed;
@@ -99,7 +100,7 @@
     max-height: calc(100vh - 48px);
     overflow-y: auto;
     background: var(--surface);
-    border-radius: 16px;
+    border-radius: var(--radius);
     box-shadow: var(--shadow);
     padding: 20px 24px;
   }

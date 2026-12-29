@@ -333,7 +333,7 @@ The home screen widget shows the coming agenda and, when it is wide enough, the 
   version with an APK and `SHA256SUMS` is offered; pre-releases (the nightly) never are.
 - **Download** into the private cache, only over https from the hosts named in `releases::agent_for`; redirects
   are followed by hand and checked against the same list. Size and SHA-256 must match the release.
-- **Installation**: the package name, a higher version code and the same signing certificate as the installed app
+- **Installation**: the package name, the offered version and the same signing certificate as the installed app
   are checked before Android is asked to install (`PackageInstaller`). The checksums come from the same place
   as the APK, so they only catch damage; the certificate is what proves the origin.
 - **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in

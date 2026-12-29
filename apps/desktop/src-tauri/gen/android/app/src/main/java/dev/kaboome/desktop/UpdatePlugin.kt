@@ -23,6 +23,7 @@ import java.security.MessageDigest
 @InvokeArg
 class UpdateArgs {
   lateinit var path: String
+  lateinit var version: String
 }
 
 /**
@@ -81,11 +82,12 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun install(invoke: Invoke) {
-    val apk = File(invoke.parseArgs(UpdateArgs::class.java).path)
+    val args = invoke.parseArgs(UpdateArgs::class.java)
+    val apk = File(args.path)
     // Reading and copying the file takes a moment: not on the main thread.
     Thread {
       try {
-        val refusal = UpdateLogic.refusal(installed(), file(apk))
+        val refusal = UpdateLogic.refusal(installed(), file(apk), args.version)
         if (refusal != null) invoke.reject("Refused: $refusal", refusal) else commit(apk, invoke)
       } catch (e: Exception) {
         invoke.reject(e.message ?: e.javaClass.simpleName, "failed")
@@ -136,8 +138,8 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
     val signers = certificates.orEmpty().map { c ->
       MessageDigest.getInstance("SHA-256").digest(c.toByteArray()).joinToString("") { "%02x".format(it) }
     }
-    val version = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-    return UpdateLogic.Apk(info.packageName, version, signers.toSet())
+    val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+    return UpdateLogic.Apk(info.packageName, code, info.versionName, signers.toSet())
   }
 }
 

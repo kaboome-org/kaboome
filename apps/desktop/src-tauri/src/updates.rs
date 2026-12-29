@@ -296,12 +296,13 @@ pub enum Installed {
 #[tauri::command]
 pub async fn update_install(app: tauri::AppHandle, version: String) -> Res<Installed> {
     let handle = app.clone();
-    let path = tauri::async_runtime::spawn_blocking(move || fetch(&handle, &version)).await.map_err(err)??;
+    let wanted = version.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || fetch(&handle, &wanted)).await.map_err(err)??;
     if !android::allowed(&app).await? {
         return Ok(Installed::Permission);
     }
     change(&app, |s| s.waiting = None)?;
-    android::install(&app, &path).await
+    android::install(&app, &path, &version).await
 }
 
 #[cfg(not(target_os = "android"))]
@@ -386,13 +387,14 @@ mod android {
     }
 
     /// Checks the signing certificate and installs. Answers once the user decided.
-    pub async fn install(app: &tauri::AppHandle, apk: &Path) -> Res<Installed> {
+    pub async fn install(app: &tauri::AppHandle, apk: &Path, version: &str) -> Res<Installed> {
         #[derive(Serialize)]
         struct Args<'a> {
             path: &'a Path,
+            version: &'a str,
         }
         let plugin = app.state::<UpdatePlugin>();
-        let e = match plugin.0.run_mobile_plugin_async::<Answer>("install", Args { path: apk }).await {
+        let e = match plugin.0.run_mobile_plugin_async::<Answer>("install", Args { path: apk, version }).await {
             Ok(_) => return Ok(Installed::Done),
             Err(e) => e,
         };
@@ -481,6 +483,9 @@ mod tests {
         assert_eq!(offered(&known("0.1.0"), NOW), None);
         assert_eq!(offered(&known("0.0.9"), NOW), None);
         assert_eq!(offered(&known("0.10.0"), NOW), Some("0.10.0"));
+        // A release candidate is told about the release, but not the other way round.
+        assert!(known("0.2.0").offer("0.2.0-rc.1", NOW).is_some());
+        assert!(known("0.2.0-rc.1").offer("0.2.0", NOW).is_none());
     }
 
     #[test]

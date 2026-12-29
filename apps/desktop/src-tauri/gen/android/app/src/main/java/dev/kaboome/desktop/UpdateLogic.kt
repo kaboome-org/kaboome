@@ -8,14 +8,18 @@ import android.content.pm.PackageInstaller
  */
 object UpdateLogic {
   /** An app, installed or as a file. `signers`: SHA-256 of its signing certificates. */
-  data class Apk(val name: String, val version: Long, val signers: Set<String>)
+  data class Apk(val name: String, val code: Long, val version: String?, val signers: Set<String>)
 
-  /** Why `file` must not replace `installed`, or null if it may. */
-  fun refusal(installed: Apk, file: Apk?): String? = when {
+  /**
+   * Why `file` must not replace `installed`, or null if it may. `offered` is the
+   * release's version, which updates.rs found to be newer (SemVer). The version
+   * code alone cannot tell: it is the same for 0.2.0-rc.1 and 0.2.0.
+   */
+  fun refusal(installed: Apk, file: Apk?, offered: String): String? = when {
     file == null || file.name != installed.name -> "package"
     // Unsigned or unreadable never counts as the same.
     file.signers.isEmpty() || file.signers != installed.signers -> "signature"
-    file.version <= installed.version -> "package"
+    file.version != offered || file.code < installed.code -> "package"
     else -> null
   }
 
