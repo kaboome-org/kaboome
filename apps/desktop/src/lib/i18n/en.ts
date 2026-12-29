@@ -519,6 +519,7 @@ export const en = {
   "mail.imapTitle": "Connect a mailbox (IMAP)",
   "mail.imapHint": "Use an app password if your provider offers one. It stays encrypted on this device.",
   "mail.server": "Server",
+  "quick.keep": "Keep as text",
   "rrule.none": "Does not repeat",
   "rrule.daily": "Daily",
   "rrule.weeklyOn": "Weekly on {day}",
