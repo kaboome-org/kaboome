@@ -49,3 +49,5 @@ Each file is the static markup/CSS of one board in the design canvas (React runt
 - `45-mail-widget-alle-groessen.html` — Mail-Widget, alle Größen
 - `46-baustein-kalender-widget.html` — Baustein Kalender-Widget
 - `47-baustein-mail-widget.html` — Baustein Mail-Widget
+
+Rendered screenshots of every board (rendered from the original export with headless Chromium) are in `png/`, same names as `screens/`.
