@@ -279,7 +279,7 @@ The view is prepared semantically, not as a text diff:
   `X-KABOOME-DAY` (task: the day the user committed it to, `20261102`),
   `X-KABOOME-BLOCK` (task: the focus block of that day it is meant for, optional),
   `X-KABOOME-BY` (group task: the member tag of whoever took it on),
-  `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`; repeated),
+  `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`, `focushours=MO,TU/09:00-17:00`; repeated),
   `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
   `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
   `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
@@ -477,6 +477,14 @@ and **rules** (`X-KABOOME-RULE`):
 | `effort=<task uid>/PT30M` | occurrences of that recurring task take this long |
 | `nofocus` | no focus time is reserved (what is committed is reported as at risk) |
 | `focusmax=PT2H` | at most this much focus time per day and calendar |
+| `focushours=MO,TU,WE,TH,FR/09:00-17:00` | focus time only within these hours (local time); several such rules of one state add up, days none of them names get none; two states with hours both have to hold |
+
+**Working hours** are optional. By default any time without a busy event will do. Whoever prefers fixed hours chooses
+them in the setup or in the settings: they are stored as a state with the fixed UID `focus-hours`, without an end, whose
+only rule is `focushours`. So they sync like any state, every device plans the same, and the assistant can read them.
+The app shows them in the settings, not in the calendar, the list of states or the search. Outside the hours the
+"free time" alarm stays quiet too; focus blocks the user moved there (pinned) stay. A device with version 0.1 does not
+know the rule: it reports the record as unreadable and plans without it until it is updated.
 
 The rules are learned in conversations with the assistant (`propose_state`) and can be read and corrected
 in the app like any other item. States never go to a group's calendar. In the app they are a calendar of

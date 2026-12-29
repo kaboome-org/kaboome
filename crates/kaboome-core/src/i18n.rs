@@ -692,6 +692,13 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("app.ruleEffort", "“{task}” takes {mins} min", "„{task}“ dauert {mins} min"),
     ("app.ruleNoFocus", "no focus time", "keine Fokuszeit"),
     ("app.ruleFocusMax", "at most {mins} min focus time a day", "höchstens {mins} min Fokuszeit am Tag"),
+    ("app.ruleFocusHours", "focus time only {days} {from}–{to}", "Fokuszeit nur {days} {from}–{to}"),
+    ("app.focusHours", "Working hours", "Arbeitszeiten"),
+    (
+        "app.badHours",
+        "Choose at least one day, and an end after the start",
+        "Wähle mindestens einen Tag und ein Ende nach dem Beginn",
+    ),
     ("app.badRule", "unknown rule {rule}", "unbekannte Regel {rule}"),
     (
         "app.stateRepeatEnd",

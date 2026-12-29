@@ -15,6 +15,9 @@ the versions follow [SemVer](https://semver.org).
 - An event first shows at a glance; editing it is one step further. Reminders 10 or 30 minutes or a day before can be
   chosen with a tap. (#102)
 - "Plan the day": choose the tasks for a day and see how they compare with your appointments. (#102)
+- Working hours, if you want them: focus time then only lies within the days and hours you choose, on all your devices,
+  and Kaboome does not call for work outside them. By default any free time will do, as before. Update all your devices:
+  version 0.1 does not know this setting. (#93)
 - "Look back": what you worked on in a week, and focus time that passed unused. (#102)
 - A Mail view for what Kaboome finds in mails: connected mailboxes, invitations from files, and meeting links that still
   need a time. It is not a mail program; mails are not kept, and everything waits in the review as before. (#102)

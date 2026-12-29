@@ -247,6 +247,46 @@ fn same_field_conflict_resolves_to_the_newer_edit_everywhere() {
     assert_eq!(b.task("t1").summary, "Title from B");
 }
 
+/// Working hours are a state with a fixed UID (`FOCUS_HOURS_UID`), so that two
+/// devices share one record and plan the same.
+#[test]
+fn working_hours_reach_other_devices_as_one_record_nobody_else_can_read() {
+    let w = World::new("focus-hours");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let hours = |rule: &str| {
+        Item::State(kaboome_core::model::State {
+            uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
+            summary: "Working hours".into(),
+            description: String::new(),
+            start: ts("2026-11-02T00:00:00"),
+            end: None,
+            rrule: None,
+            rules: vec![kaboome_core::model::Rule::decode(rule).unwrap()],
+        })
+    };
+    let rules = |d: &Device| -> Vec<String> {
+        let snap = d.vault.snapshot().unwrap();
+        snap.values()
+            .filter_map(|i| if let Item::State(s) = i { Some(s) } else { None })
+            .flat_map(|s| s.rules.iter().map(|r| r.encode()))
+            .collect()
+    };
+    a.add(hours("focushours=MO,TU/09:00-17:00"));
+    a.sync(&w, "2026-11-02T06:00:00");
+    b.sync(&w, "2026-11-02T06:01:00");
+    assert_eq!(rules(&b), ["focushours=MO,TU/09:00-17:00"]);
+    assert!(!w.google_text().contains("focushours") && !w.google_text().contains("Working hours"));
+
+    // Changed on both before they synced: the later one, everywhere, and still one record.
+    a.vault.save_user_item(&hours("focushours=MO/08:00-12:00"), false).unwrap();
+    b.vault.save_user_item(&hours("focushours=FR/10:00-18:00"), false).unwrap();
+    a.sync(&w, "2026-11-02T06:02:00");
+    b.sync(&w, "2026-11-02T06:03:00");
+    a.sync(&w, "2026-11-02T06:04:00");
+    assert_eq!(rules(&a), rules(&b));
+    assert_eq!(rules(&a).len(), 1);
+}
+
 #[test]
 fn edit_wins_over_concurrent_delete() {
     let w = World::new("del");
