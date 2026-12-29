@@ -427,6 +427,16 @@ impl Vault {
             pinned: true,
             status: BlockStatus::Planned,
         };
+        // The planner moves its blocks out of the way, except one already under way:
+        // that one ends where the new one begins.
+        let under_way = |b: &Block| b.is_focus() && b.start < now && b.end > now && b.end > start && b.start < end;
+        for b in self.blocks()?.into_iter().filter(under_way) {
+            if b.start < start {
+                self.save_user_item(&Item::Block(Block { end: start, ..b }), false)?;
+            } else {
+                self.delete_user_item(&b.uid)?;
+            }
+        }
         let uid = block.uid.clone();
         self.save_user_item(&Item::Block(block), false)?;
         self.replan(now)?;
@@ -712,6 +722,29 @@ mod tests {
         let placed = blocks(&v)[0].uid.clone();
         assert!(v.remove_focus(&placed, now).is_err());
         assert!(v.remove_focus("t", now).is_err());
+    }
+
+    #[test]
+    fn focus_time_by_hand_cuts_a_block_under_way() {
+        let focus = |v: &Vault| -> Vec<_> { blocks(v).iter().map(|b| (b.start, b.end)).collect() };
+        let at = |h: &str| ts(&format!("2026-11-02T{h}:00"));
+        // The planner's block has run from nine and would last until eleven.
+        for (from, to, cut) in [("10:00", "11:00", "10:00"), ("09:45", "10:15", "09:45"), ("09:15", "10:00", "09:15")] {
+            let (_d, mut v) = setup(2);
+            v.replan(at("09:00")).unwrap();
+            assert_eq!(focus(&v), [(at("09:00"), at("11:00"))]);
+            v.add_focus(Account::PRIVATE, at(from), at(to), at("09:30")).unwrap();
+            let b = focus(&v);
+            assert_eq!(b[..2], [(at("09:00"), at(cut)), (at(from), at(to))], "{from}: {b:?}");
+            assert!(b.windows(2).all(|w| w[0].1 <= w[1].0), "nothing counts twice: {b:?}");
+        }
+        // From its beginning or earlier: the new one takes its place.
+        let (_d, mut v) = setup(2);
+        v.replan(at("09:00")).unwrap();
+        v.add_focus(Account::PRIVATE, at("08:30"), at("10:00"), at("09:30")).unwrap();
+        let b = focus(&v);
+        assert_eq!(b[0], (at("08:30"), at("10:00")), "{b:?}");
+        assert!(b.windows(2).all(|w| w[0].1 <= w[1].0), "{b:?}");
     }
 
     #[test]

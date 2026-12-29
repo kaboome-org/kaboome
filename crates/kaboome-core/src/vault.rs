@@ -724,15 +724,16 @@ impl Vault {
         Ok(Planner::of(&load_settings(&self.db)?))
     }
 
-    /// The user's choice in the app, for all devices.
-    pub fn set_planner(&mut self, new: &Planner) -> Result<()> {
+    /// The user's choice in the app, for all devices. Only what differs from what
+    /// was `shown` was chosen: the rest may have changed on another device since.
+    pub fn set_planner(&mut self, shown: &Planner, new: &Planner) -> Result<()> {
         if !new.is_valid() {
             return Err(VaultError::Invalid(t!("vault.badPlanner")));
         }
         let _gate = self.exclusive();
         let hlc = self.tick()?;
         let mut shared = self.shared_settings()?;
-        shared.change(&self.planner()?, new, &hlc);
+        shared.change(shown, new, &hlc);
         self.save_shared_settings(&shared)?;
         self.reload_settings()
     }
