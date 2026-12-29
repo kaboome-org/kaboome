@@ -12,6 +12,9 @@ the versions follow [SemVer](https://semver.org).
   says who then sees what. See "Connecting an MCP client" in the README. (#148)
 - The same from the installed app: the settings under "Assistant and folder" allow it and show the command for Claude Code and the
   configuration for Claude Desktop and others. (#153)
+- "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
+  code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
+  code as text. (#149)
 
 ## [0.2.0-rc.3] - 2026-12-29
 

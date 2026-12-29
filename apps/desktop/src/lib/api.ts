@@ -609,6 +609,8 @@ export const api = {
   setupJoin: (code: string) => invoke<void>("setup_join", { code }),
   mcpInfo: (proposals: boolean) => invoke<McpInfo>("mcp_info", { proposals }),
   mcpAllow: (allow: boolean, consent = false) => invoke<void>("mcp_allow", { allow, consent }),
+  /** The QR code of "Add device": the recovery code and this device's Google client. */
+  deviceQr: () => invoke<string>("device_qr"),
   recoveryCode: () => invoke<string>("recovery_code"),
   login: (account: AccountName) => invoke<string>("login", { account }),
   /** Suggest people from this account's address book: signs in again asking for that
