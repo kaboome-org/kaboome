@@ -7,6 +7,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- Guests of an encrypted group event can suggest another title, time, place or notes. The host finds the suggestion
+  in the review and accepts or rejects it, on the phone too. (#68)
 - Focus time by hand: choose "Focus time" when creating something, or "Focus" in the quick entry. It counts towards what
   you committed to that day and stays where you put it. Focus time you created or moved can also be removed again. (#98)
 - "Keep this time" for your own events: the assistant does not move them, and the review warns if a change from the folder

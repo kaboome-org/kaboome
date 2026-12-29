@@ -605,7 +605,7 @@
 
   async function saveEvent(e: EventDto, allowPlaintext: boolean, onlyThis = false) {
     await api.saveEvent(e, allowPlaintext, onlyThis);
-    toast(t(e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok");
+    toast(t(e.host_other ? "toast.suggested" : e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok");
     await refresh();
   }
 

@@ -1441,10 +1441,22 @@ fn store_event(
     only_this: Option<bool>,
 ) -> Res<String> {
     let existing = if event.uid.is_empty() { None } else { v.snapshot().map_err(err)?.remove(&event.uid) };
-    // A group event someone else hosts is answered, not changed.
+    // A group event someone else hosts is answered, not changed: what a guest saves
+    // here goes to the host as a suggestion with the next sync (see `Syncer`).
     let me = v.member().map_err(err)?.unwrap_or_default();
-    if matches!(&existing, Some(Item::Event(old)) if old.hosted_by_other(&me)) {
-        return Err(t!("sync.notHost"));
+    if let Some(Item::Event(old)) = &existing
+        && old.hosted_by_other(&me)
+    {
+        let mut wanted = old.clone();
+        let from = occurrence.filter(|_| old.rrule.is_some()).unwrap_or(old.start);
+        wanted.shift(start.duration_since(from));
+        wanted.end = wanted.start + end.duration_since(start);
+        wanted.all_day = event.all_day;
+        wanted.summary = event.title.trim().to_owned();
+        (wanted.location, wanted.description) = (event.location, event.notes);
+        v.save_user_item(&Item::Event(wanted), false).map_err(err)?;
+        v.replan(Timestamp::now()).map_err(err)?;
+        return Ok(event.uid);
     }
     let (uid, old) = match existing {
         // Google events: what the editor shows; the next sync sends it to Google.
@@ -2025,6 +2037,8 @@ struct ReviewItem {
     /// Deleting a native event: an invitation is declined, an own event deleted
     /// at the provider (for everyone invited).
     native: Option<&'static str>,
+    /// A guest of a group event suggests this change (address, name).
+    suggested_by: Option<String>,
     time_before: Option<(String, String)>,
     time_after: Option<(String, String)>,
 }
@@ -2123,14 +2137,15 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
             })
             .collect()
     };
-    Ok(v.review()
+    v.review()
         .map_err(err)?
         .into_iter()
         .map(|c| {
+            let suggested_by = v.suggested_by(&c).map_err(err)?;
             let exposes_plaintext = c.exposes_plaintext();
             let moves_fixed = c.moves_fixed();
             let key = c.key().to_owned();
-            match c {
+            Ok(match c {
                 Change::Added(i) => ReviewItem {
                     key,
                     change: "added",
@@ -2141,6 +2156,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     exposes_plaintext,
                     moves_fixed,
                     native: None,
+                    suggested_by: None,
                     time_before: None,
                     time_after: span(&i),
                 },
@@ -2157,6 +2173,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     exposes_plaintext,
                     moves_fixed,
                     native: None,
+                    suggested_by,
                     time_before: span(&before),
                     time_after: span(&after),
                 },
@@ -2174,6 +2191,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                         Item::Event(e) if e.origin == Origin::Google => Some("delete"),
                         _ => None,
                     },
+                    suggested_by: None,
                     time_before: span(&i),
                     time_after: None,
                 },
@@ -2187,12 +2205,13 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     exposes_plaintext,
                     moves_fixed,
                     native: None,
+                    suggested_by: None,
                     time_before: None,
                     time_after: None,
                 },
-            }
+            })
         })
-        .collect())
+        .collect()
 }
 
 #[tauri::command(async)]

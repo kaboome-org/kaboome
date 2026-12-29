@@ -28,6 +28,7 @@ use crate::merge::merge;
 use crate::model::{Account, BlockStatus, Event, Invite, Item, Origin, Transp};
 use crate::schedule::{Interval, subtract};
 use crate::settings::Shared;
+use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
 
 #[derive(Debug)]
@@ -55,6 +56,9 @@ from_err!(VaultError, ApiError, CryptoError, rusqlite::Error);
 type Result<T> = std::result::Result<T, SyncError>;
 /// An opened entry, or why a damaged one could not be opened.
 type Opened = std::result::Result<(Item, String), Unopened>;
+
+/// An opened suggestion, if it is one this device can read and trust.
+type OpenedSuggestion = std::result::Result<Option<SuggestPayload>, Unopened>;
 
 /// Why a sealed entry was not opened, without stopping the sync.
 enum Unopened {
@@ -243,6 +247,10 @@ const UNREADABLE_TAG: &str = "?";
 const MEMBER: &str = "member";
 /// A guest's answer to a group event someone else hosts (sealed with the group key).
 const RSVP: &str = "rsvp";
+/// What a guest would change in a group event someone else hosts (sealed with the
+/// group key). The host's devices put it into their review and remove the record
+/// once the host has decided.
+const SUGGEST: &str = "suggest";
 
 /// What this person acknowledged in a group's items, and what they checked off
 /// in a group event someone else hosts: only for their own devices, so sealed
@@ -421,6 +429,18 @@ struct RsvpPayload {
     tag: String,
     status: String,
 }
+
+/// What a suggestion record holds.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuggestPayload {
+    uid: String,
+    tag: String,
+    /// Whose devices take care of it.
+    host: String,
+    edit: Edit,
+}
+
 /// The account list (names, providers), one record for all devices.
 const ACCOUNTS: &str = "accounts";
 /// The planner settings changed in the app (`settings::Shared`).
@@ -491,7 +511,7 @@ impl Syncer<'_> {
         for account in self.accounts()? {
             self.pull_calendar(Cal::Primary(account), report)?;
         }
-        Ok(())
+        self.offer_suggestions(report)
     }
 
     fn pull_calendar(&mut self, cal: Cal, report: &mut Report) -> Result<()> {
@@ -751,6 +771,7 @@ impl Syncer<'_> {
             (Cal::Data, _) => {}
             (Cal::Primary(g), Some(MEMBER)) if self.is_group(g)? => self.receive_member(g, &ev, report)?,
             (Cal::Primary(g), Some(RSVP)) if self.is_group(g)? => self.receive_rsvp(g, &ev, report)?,
+            (Cal::Primary(g), Some(SUGGEST)) if self.is_group(g)? => self.receive_suggestion(g, &ev, report)?,
             // A group's records, written by any member.
             (Cal::Primary(g), Some(RECORD)) if self.is_group(g)? => {
                 if ev.cancelled {
@@ -1141,9 +1162,15 @@ impl Syncer<'_> {
             }
             if let (Some((Item::Event(l), _)), Some(Item::Event(b))) =
                 (&local, row.as_ref().and_then(|r| r.base.as_ref()))
-                && same_but_marks(l, b)
             {
-                return Ok(Outcome::Unchanged);
+                if same_but_marks(l, b) {
+                    return Ok(Outcome::Unchanged);
+                }
+                // Only if the suggestion says all of it: nothing of the edit gets lost.
+                let edit = Edit::between(b, l);
+                if edit.apply(b).is_some_and(|a| same_but_marks(&a, l)) {
+                    return self.send_suggestion(l, b, edit);
+                }
             }
             return Ok(Outcome::Skipped(t!("sync.notHost")));
         }
@@ -1916,7 +1943,7 @@ impl Syncer<'_> {
         let found = self.invited_event(account, id)?.filter(|e| e.invite.is_native());
         if let Some(mut e) = found {
             // Edits wait for review: not over them, but remembered for the next sync.
-            if self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+            if self.vault.is_pending(&e.uid)? {
                 return self.set_owned_key(&key, id, etag, CANCELLED);
             }
             e.invite = Invite::Private;
@@ -1983,7 +2010,7 @@ impl Syncer<'_> {
             }
         }
         // Not over edits waiting for review: the answers come again with the next change.
-        if changed && !self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+        if changed && !self.vault.is_pending(&e.uid)? {
             let hlc = self.vault.tick()?;
             self.vault.put_synced(&Item::Event(e), &hlc)?;
         }
@@ -2068,7 +2095,7 @@ impl Syncer<'_> {
                 let Some((mut item, _)) = self.vault.item_with_clock(&uid)? else { continue };
                 // The shared version: only what differs from it is this person's.
                 let Some(shared) = self.row(&uid)?.and_then(|r| r.base) else { continue };
-                if self.vault.review()?.iter().any(|c| c.key() == uid) {
+                if self.vault.is_pending(&uid)? {
                     continue;
                 }
                 let acks_only = acks_only(&item);
@@ -2169,7 +2196,8 @@ impl Syncer<'_> {
             let mut desired: Vec<(String, String, String, Vec<u8>)> = Vec::new();
             let email = self.vault.meta(&format!("login.email.{g}"))?.map(|v| String::from_utf8_lossy(&v).into_owned());
             if let Some(email) = email.filter(|e| !e.is_empty()) {
-                let m = MemberPayload { tag: me.clone(), email, name: String::new() };
+                let name = self.vault.account_list()?.get(g).map(|i| i.member_name.clone()).unwrap_or_default();
+                let m = MemberPayload { tag: me.clone(), email, name };
                 let mut bytes = Vec::new();
                 ciborium::into_writer(&m, &mut bytes).map_err(|e| SyncError(e.to_string()))?;
                 let id = keys.opaque_id(self.provider, MEMBER, &[&me]);
@@ -2254,7 +2282,9 @@ impl Syncer<'_> {
             return self.set_owned_key(&key, &ev.id, &ev.etag, &format!("{}\0{}", m.email, m.name));
         }
         let email = crate::people::normalize_email(&m.email).unwrap_or_default();
-        self.vault.set_member(g, &ev.id, &crate::vault::Member { tag: m.tag, email, name: m.name })?;
+        // Members choose their names themselves: one short line.
+        let name: String = m.name.chars().filter(|c| !c.is_control()).take(80).collect();
+        self.vault.set_member(g, &ev.id, &crate::vault::Member { tag: m.tag, email, name })?;
         Ok(())
     }
 
@@ -2289,9 +2319,173 @@ impl Syncer<'_> {
             a.status.clone_from(&status);
             changed = true;
         }
-        if changed && !self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+        if !changed {
+            return Ok(());
+        }
+        if self.vault.is_pending(&e.uid)? {
+            // A change of the event waits for review: the answer is read again after it.
+            report.deferred += 1;
+            return Ok(());
+        }
+        let hlc = self.vault.tick()?;
+        Ok(self.vault.put_synced(&Item::Event(e), &hlc)?)
+    }
+
+    /// A guest's edit of an event someone else hosts (`wanted`; `base`: as the host
+    /// has it) goes to the host as a suggestion. Here the event is again what the
+    /// host says, until they take the suggestion over.
+    fn send_suggestion(&mut self, wanted: &Event, base: &Event, edit: Edit) -> Result<Outcome> {
+        let g = base.account;
+        let keys = self.group_keys(g)?.ok_or_else(|| SyncError(t!("sync.noGroupKey", account = g.as_str())))?;
+        if !self.api.connected(g) {
+            return Ok(Outcome::Skipped(t!("sync.groupOffline", account = g.as_str())));
+        }
+        let (cal, me) = (Cal::Primary(g), self.member_tag());
+        let id = keys.opaque_id(self.provider, SUGGEST, &[&base.uid, &me]);
+        // An earlier suggestion the host has not decided on yet stays part of it.
+        let earlier = match self.api.get(cal, &id) {
+            Ok(cur) => Some(cur),
+            Err(ApiError::NotFound) => None,
+            Err(e) => return Err(e.into()),
+        };
+        let edit = match earlier.as_ref().filter(|e| !e.cancelled) {
+            Some(ev) => match self.open_suggestion(&keys, ev)? {
+                Ok(Some(p)) => edit.over(p.edit),
+                Ok(None) => edit,
+                // Another device of this person is newer: not over it, the edit waits here.
+                Err(_) => return Ok(Outcome::Skipped(t!("sync.newer", entry = entry_context(cal, ev)))),
+            },
+            None => edit,
+        };
+        let mut bytes = Vec::new();
+        ciborium::into_writer(
+            &SuggestPayload { uid: base.uid.clone(), tag: me, host: base.host.clone().unwrap_or_default(), edit },
+            &mut bytes,
+        )
+        .map_err(|e| SyncError(e.to_string()))?;
+        let ev = self.seal_bytes_with(&keys, SUGGEST, &id, &bytes)?;
+        let sent = match &earlier {
+            Some(cur) => self.api.update(cal, &ev, &cur.etag),
+            None => self.api.insert(cal, &ev),
+        };
+        match sent {
+            Ok(_) => {}
+            // Another device of this person, or the host, was faster: the next sync.
+            Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => {
+                return Ok(Outcome::Unchanged);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let _gate = self.vault.exclusive();
+        // Edited again meanwhile: that is suggested with the next sync.
+        let now = self.vault.item_with_clock(&base.uid)?.map(|(i, _)| i);
+        if now.as_ref() == Some(&Item::Event(wanted.clone())) {
+            // This person's own marks move back along with the event.
+            let mut mine = wanted.clone();
+            mine.shift(base.start.duration_since(wanted.start));
+            let mut e = base.clone();
+            (e.ticks, e.done) = (mine.ticks, mine.done);
             let hlc = self.vault.tick()?;
             self.vault.put_synced(&Item::Event(e), &hlc)?;
+        }
+        Ok(Outcome::Pushed)
+    }
+
+    /// `None`: it cannot be read (another key, damaged) or is filed under an ID
+    /// that is not its own.
+    fn open_suggestion(&self, keys: &WorkingKeys, ev: &RemoteEvent) -> Result<OpenedSuggestion> {
+        let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
+        let Ok(bytes) = sealer.open(SUGGEST, &ev.id, &joined_envelope(ev)) else { return Ok(Ok(None)) };
+        let Ok(p) = ciborium::from_reader::<SuggestPayload, _>(bytes.as_slice()) else {
+            return Ok(Err(Unopened::Newer));
+        };
+        Ok(Ok((keys.opaque_id(self.provider, SUGGEST, &[&p.uid, &p.tag]) == ev.id).then_some(p)))
+    }
+
+    /// A guest's suggestion: remembered here, offered once everything is pulled
+    /// (the event may only come after it).
+    fn receive_suggestion(&mut self, g: Account, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        let known = self.vault.suggestions()?.into_iter().find(|s| s.group == g && s.event_id == ev.id);
+        if known.as_ref().is_some_and(|k| !ev.cancelled && k.etag == ev.etag) {
+            return Ok(());
+        }
+        let payload = if ev.cancelled || self.unknown_key(ev, Some(g), report)? {
+            None
+        } else {
+            match self.group_keys(g)?.map(|keys| self.open_suggestion(&keys, ev)).transpose()? {
+                Some(Err(why)) => {
+                    self.unopened_record(Cal::Primary(g), ev, &why, report)?;
+                    None
+                }
+                Some(Ok(p)) => {
+                    self.set_newer(&ev.id, false)?;
+                    p
+                }
+                None => None,
+            }
+        };
+        // Decided on another device of the host, or replaced by a newer one.
+        if let Some(k) = &known {
+            self.withdraw_suggestion(k)?;
+        }
+        if let Some(p) = payload.filter(|p| p.host == self.member_tag()) {
+            let (event_id, etag) = (ev.id.clone(), ev.etag.clone());
+            let s = Suggestion { group: g, event_id, etag, uid: p.uid, tag: p.tag, edit: p.edit, offered: false };
+            self.vault.save_suggestion(&s)?;
+        }
+        Ok(())
+    }
+
+    /// Takes a suggestion out of the review again, unless the host changed it there.
+    fn withdraw_suggestion(&mut self, s: &Suggestion) -> Result<()> {
+        let _gate = self.vault.exclusive();
+        for c in self.vault.review()?.iter().filter(|c| c.key() == s.uid) {
+            if self.vault.suggestion_of(c)?.is_some_and(|x| x.event_id == s.event_id) {
+                self.vault.reject(std::slice::from_ref(&s.uid))?;
+            }
+        }
+        Ok(self.vault.forget_suggestion(s.group, &s.event_id)?)
+    }
+
+    /// Suggestions go into the host's review, one per event at a time. Those the
+    /// host has decided on, or that have no event any more, are removed.
+    fn offer_suggestions(&mut self, report: &Report) -> Result<()> {
+        // Something could not be read or taken over: an event may only be missing here for now.
+        let complete = report.unreadable == 0 && report.deferred == 0;
+        let me = self.member_tag();
+        for mut s in self.vault.suggestions()? {
+            let done = {
+                let _gate = self.vault.exclusive();
+                let waiting = self.vault.review()?.into_iter().find(|c| c.key() == s.uid);
+                match (waiting, self.vault.item_with_clock(&s.uid)?) {
+                    // In the review already (also if the app stopped while putting it there).
+                    (Some(c), _) => {
+                        if !s.offered && self.vault.suggestion_of(&c)?.is_some_and(|x| x.event_id == s.event_id) {
+                            s.offered = true;
+                            self.vault.save_suggestion(&s)?;
+                        }
+                        false
+                    }
+                    (None, None) => complete,
+                    (None, Some((Item::Event(e), _))) if !s.offered => {
+                        // Only from someone who is a guest (still), for an event of the group this
+                        // person hosts: the record merely claims it.
+                        let guest = e.account == s.group
+                            && e.host.as_deref() == Some(me.as_str())
+                            && e.attendees.iter().any(|a| a.tag == s.tag);
+                        !(guest && self.vault.offer_suggestion(&mut s, &e)?)
+                    }
+                    (None, Some(_)) => true,
+                }
+            };
+            if done && self.api.connected(s.group) {
+                match self.api.delete(Cal::Primary(s.group), &s.event_id, &s.etag) {
+                    // Changed since it was offered: that version comes with the next listing.
+                    Ok(()) | Err(ApiError::NotFound | ApiError::PreconditionFailed) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                self.vault.forget_suggestion(s.group, &s.event_id)?;
+            }
         }
         Ok(())
     }

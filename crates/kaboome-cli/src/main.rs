@@ -544,7 +544,8 @@ fn account_arg(p: &mut lexopt::Parser) -> Res<Account> {
 }
 
 fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
-    if !v.review()?.is_empty() {
+    // Guests' suggestions may wait, see `device::sync`.
+    if !v.own_review()?.is_empty() {
         status(v)?;
         return Err("approve or discard the pending changes first, then run kb sync again".into());
     }
@@ -663,6 +664,9 @@ fn status(v: &Vault) -> Res<()> {
             }
             Change::Deleted(item) => println!("- DELETED  {}  {}", c.key(), item.summary()),
             Change::Invalid { path, error, .. } => println!("! INVALID  {path}: {error}"),
+        }
+        if let Some(who) = v.suggested_by(c)? {
+            println!("      Suggested by {who}, a guest of this event");
         }
         if c.exposes_plaintext() {
             println!("      ⚠ Approving sends the content to Google in PLAIN TEXT (--allow-plaintext required)");

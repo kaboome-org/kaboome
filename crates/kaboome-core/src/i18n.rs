@@ -408,8 +408,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     // Sync
     (
         "sync.notHost",
-        "only the host changes this group event; answer it instead",
-        "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte stattdessen antworten",
+        "only the host changes this group event; answer it, or suggest another title, time, location or notes",
+        "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte antworten oder Titel, Zeit, Ort oder Notizen vorschlagen",
     ),
     (
         "sync.inviteCancelled",

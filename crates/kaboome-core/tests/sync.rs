@@ -1839,13 +1839,269 @@ fn a_group_event_reaches_only_invited_members_who_answer_encrypted() {
     let Some(Item::Event(at_sam)) = find(&b) else { panic!() };
     assert_eq!(at_sam.attendees[0].status, "ACCEPTED");
 
-    // Sam cannot change the event itself: the edit is not sent.
-    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+    // Sam cannot change who is invited: that edit is not sent.
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("sam@y.org", "eve@z.org"));
     let r = b.sync(&shared, NOW);
     assert!(!r.skipped.is_empty(), "{r:?}");
     a.sync(&shared, NOW);
     let Some(Item::Event(at_alex)) = find(&a) else { panic!() };
-    assert_eq!(at_alex.summary, "Cinema night");
+    assert_eq!(at_alex.attendees[0].address, "mailto:sam@y.org");
+    assert!(a.device.vault.review().unwrap().is_empty());
+}
+
+/// The address `d` uses the group calendar `g` with (goes into the member record).
+fn signed_in(d: &Device, g: Account, email: &str) {
+    d.vault.set_meta(&format!("login.email.{g}"), email.as_bytes()).unwrap();
+}
+
+/// The live suggestion records in the shared calendar.
+fn suggestions_at(shared: &std::path::Path) -> Vec<RemoteEvent> {
+    let all = MockGoogle::open(shared).unwrap().events(Cal::Primary(shared_id()));
+    all.into_iter().filter(|e| !e.cancelled && e.marker() == Some("suggest")).collect()
+}
+
+#[test]
+fn a_guests_edit_waits_in_the_hosts_review_as_a_suggestion() {
+    let dir = World::new("suggest");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, mut phone) = cinema_with_sam(&shared, |_| {});
+    signed_in(&b.device, b.local, "sam@y.org");
+    let sam = |m: &Member| cinema(&m.device);
+    let before = sam(&a);
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling at Lou's"));
+    let r = b.sync(&shared, NOW);
+    assert!(r.skipped.is_empty(), "{r:?}");
+    assert_eq!(sam(&b).summary, before.summary, "until the host decides, the event is the host's");
+    let records = suggestions_at(&shared);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].summary, "Kaboome");
+    let everything = |m: &MockGoogle| {
+        let cals = [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(shared_id())];
+        cals.iter().flat_map(|c| m.events(*c)).map(|e| format!("{e:?}")).collect::<String>()
+    };
+    for g in [MockGoogle::open(&shared).unwrap(), a.world.google(), b.world.google()] {
+        assert!(!everything(&g).contains("Bowling"), "no calendar reads the suggestion");
+    }
+
+    // The host finds it in the review, with who suggested it; nothing changed yet.
+    a.sync(&shared, NOW);
+    let review = a.device.vault.review().unwrap();
+    assert_eq!(review.len(), 1);
+    assert!(a.device.vault.suggestion_of(&review[0]).unwrap().is_some());
+    assert!(!review[0].exposes_plaintext());
+    assert_eq!(a.device.vault.suggested_by(&review[0]).unwrap().as_deref(), Some("sam@y.org"));
+    assert_eq!(sam(&a), before);
+    // Another edit of the same file is no longer the guest's suggestion.
+    let file = a.device.file("calendars/family/cinema.ics");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("Bowling", "Karaoke")).unwrap();
+    let other = a.device.vault.review().unwrap();
+    assert!(a.device.vault.suggestion_of(&other[0]).unwrap().is_none());
+    fs::write(&file, text).unwrap();
+
+    // Approved: everyone has it, and the record is gone.
+    a.device.vault.approve(&["cinema".into()], false).unwrap();
+    a.sync(&shared, NOW);
+    assert!(suggestions_at(&shared).is_empty());
+    b.sync(&shared, NOW);
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    assert_eq!(sam(&b).summary, "Bowling at Lou's");
+    assert_eq!(cinema(&phone).summary, "Bowling at Lou's");
+    a.sync(&shared, NOW);
+    assert!(a.device.vault.review().unwrap().is_empty(), "offered once only");
+}
+
+#[test]
+fn a_rejected_suggestion_is_gone_and_a_second_one_adds_to_the_first() {
+    let dir = World::new("suggest-reject");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _phone) = cinema_with_sam(&shared, |_| {});
+    let before = cinema(&a.device);
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    assert_eq!(a.device.vault.review().unwrap().len(), 1);
+    // Sam adds a place before Alex has decided: one change with both.
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("END:VEVENT", "LOCATION:Old mill\r\nEND:VEVENT"));
+    b.sync(&shared, NOW);
+    assert_eq!(suggestions_at(&shared).len(), 1);
+    a.sync(&shared, NOW);
+    let review = a.device.vault.review().unwrap();
+    let kaboome_core::vault::Change::Modified { after: Item::Event(e), .. } = &review[0] else { panic!("{review:?}") };
+    assert_eq!((e.summary.as_str(), e.location.as_str()), ("Bowling", "Old mill"));
+
+    a.device.vault.reject(&["cinema".into()]).unwrap();
+    a.sync(&shared, NOW);
+    assert!(suggestions_at(&shared).is_empty());
+    assert!(a.device.vault.review().unwrap().is_empty());
+    b.sync(&shared, NOW);
+    assert_eq!((cinema(&a.device), cinema(&b.device).summary), (before.clone(), before.summary));
+}
+
+#[test]
+fn the_host_acts_on_an_event_while_a_suggestion_for_it_waits() {
+    let dir = World::new("suggest-host");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _phone) = cinema_with_sam(&shared, |_| {});
+    let mut tablet = a.world.device("tablet");
+    sync_other(&mut a, &mut tablet, &shared, NOW);
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    let suggested = |d: &Device| {
+        let review = d.vault.review().unwrap();
+        assert_eq!(review.len(), 1, "{review:?}");
+        d.vault.suggestion_of(&review[0]).unwrap().expect("still Sam's suggestion")
+    };
+    suggested(&a.device);
+
+    // The reminder can be acknowledged, and that silences Alex's other device.
+    let start = cinema(&a.device).start;
+    let at = start - jiff::SignedDuration::from_mins(1);
+    assert!(alerts(&a.device, "cinema", at));
+    let alert = format!("cinema~{}", kaboome_core::model::fmt_utc(start));
+    a.device.vault.ack_reminder(&alert, "start", at).unwrap();
+    assert!(!alerts(&a.device, "cinema", at));
+    suggested(&a.device);
+    a.sync(&shared, "2026-11-02T14:59:00");
+    sync_other(&mut a, &mut tablet, &shared, "2026-11-02T14:59:00");
+    assert!(!alerts(&tablet, "cinema", at), "the suggestion does not hold the acknowledgement back");
+    suggested(&tablet);
+
+    // An answer comes in, and the host changes something else: both stay.
+    b.device.vault.set_rsvp("cinema", "ACCEPTED").unwrap();
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    assert_eq!(cinema(&a.device).attendees[0].status, "ACCEPTED");
+    let mut e = cinema(&a.device);
+    e.location = "Old mill".into();
+    a.device.vault.save_user_item(&Item::Event(e), false).unwrap();
+    a.device.vault.set_event_done("cinema", start, true).unwrap();
+    suggested(&a.device);
+    a.device.vault.approve(&["cinema".into()], false).unwrap();
+    let e = cinema(&a.device);
+    assert_eq!((e.summary.as_str(), e.location.as_str(), e.done.len()), ("Bowling", "Old mill", 1));
+}
+
+#[test]
+fn a_suggestion_for_an_event_someone_else_hosts_is_not_offered() {
+    let dir = World::new("suggest-host-claim");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _phone) = cinema_with_sam(&shared, |_| {});
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+    b.sync(&shared, NOW);
+    // The record names Alex as the host, but by now the event says someone else is.
+    let mut e = cinema(&a.device);
+    e.host = Some("kai".into());
+    let hlc = a.device.vault.tick().unwrap();
+    a.device.vault.put_synced(&Item::Event(e), &hlc).unwrap();
+    a.sync(&shared, NOW);
+    assert!(a.device.vault.review().unwrap().is_empty());
+    assert!(a.device.vault.suggestions().unwrap().is_empty());
+}
+
+#[test]
+fn a_suggested_time_for_an_event_that_keeps_its_time_is_pointed_out() {
+    let dir = World::new("suggest-fixed");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _phone) = cinema_with_sam(&shared, |e| e.fixed = true);
+    let mut e = cinema(&b.device);
+    e.end += jiff::SignedDuration::from_hours(1);
+    b.device.vault.save_user_item(&Item::Event(e.clone()), false).unwrap();
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    let review = a.device.vault.review().unwrap();
+    assert!(a.device.vault.suggestion_of(&review[0]).unwrap().is_some() && review[0].moves_fixed());
+    a.device.vault.approve(&["cinema".into()], false).unwrap();
+    assert_eq!((cinema(&a.device).end, cinema(&a.device).fixed), (e.end, true), "the lock stays");
+    // Taking the lock off is not a guest's to suggest.
+    a.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    let mut e = cinema(&b.device);
+    e.fixed = false;
+    b.device.vault.save_user_item(&Item::Event(e), false).unwrap();
+    assert!(!b.sync(&shared, NOW).skipped.is_empty());
+    assert!(suggestions_at(&shared).is_empty());
+}
+
+#[test]
+fn a_suggestion_of_a_newer_version_is_left_alone() {
+    let dir = World::new("suggest-newer");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _phone) = cinema_with_sam(&shared, |_| {});
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+    b.sync(&shared, NOW);
+    // Sam's other device suggests something this version knows nothing of.
+    let sealed = a.device.vault.account_list().unwrap().get(a.local).unwrap().group_key.clone().unwrap();
+    let key = kaboome_core::group::open_key(&AwsLc, &a.device.keys, &a.device.ivs, a.local, &sealed).unwrap();
+    let key = key.derive(&AwsLc).unwrap();
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &key, ivs: &a.device.ivs };
+    let mut ev = suggestions_at(&shared).remove(0);
+    let bytes = sealer.open("suggest", &ev.id, &ev.description).unwrap();
+    let mut payload: std::collections::BTreeMap<String, ciborium::Value> =
+        ciborium::from_reader(bytes.as_slice()).unwrap();
+    let ciborium::Value::Map(edit) = payload.get_mut("edit").unwrap() else { panic!() };
+    edit.push(("colour".into(), "green".into()));
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&payload, &mut bytes).unwrap();
+    ev.description = sealer.seal_compressed("suggest", &ev.id, &bytes).unwrap();
+    let etag = ev.etag.clone();
+    MockGoogle::open(&shared).unwrap().update(Cal::Primary(shared_id()), &ev, &etag).unwrap();
+
+    let r = a.sync(&shared, NOW);
+    assert_eq!((r.newer.len(), a.device.vault.review().unwrap().len()), (1, 0), "not offered in part");
+    // Nor does Sam's older device write over it: its edit waits there.
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Karaoke"));
+    assert!(!b.sync(&shared, NOW).skipped.is_empty());
+    assert_eq!(suggestions_at(&shared)[0].description, ev.description);
+    assert_eq!(cinema(&b.device).summary, "Karaoke");
+}
+
+#[test]
+fn a_suggestion_goes_with_its_event() {
+    for early in [true, false] {
+        let dir = World::new("suggest-deleted");
+        let shared = dir.root.join("shared.cbor");
+        let (mut a, mut b, _phone) = cinema_with_sam(&shared, |_| {});
+        b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+        b.sync(&shared, NOW);
+        if !early {
+            a.sync(&shared, NOW);
+            assert_eq!(a.device.vault.review().unwrap().len(), 1);
+        }
+        a.device.vault.delete_user_item("cinema").unwrap();
+        for _ in 0..2 {
+            a.sync(&shared, NOW);
+            b.sync(&shared, NOW);
+        }
+        assert!(suggestions_at(&shared).is_empty(), "early {early}");
+        assert!(a.device.vault.suggestions().unwrap().is_empty() && a.device.vault.review().unwrap().is_empty());
+        assert!(!b.items().iter().any(|i| i.uid() == "cinema"));
+    }
+}
+
+#[test]
+fn a_members_name_from_a_later_version_is_read_and_kept() {
+    let dir = World::new("member-name");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, mut phone) = cinema_with_sam(&shared, |_| {});
+    signed_in(&b.device, b.local, "sam@y.org");
+    signed_in(&phone, b.local, "sam@y.org");
+    // What setting a name will do (nothing in this version does).
+    let mut list = b.device.vault.account_list().unwrap();
+    let info = list.0.get_mut(&b.local).unwrap();
+    (info.member_name, info.hlc) = ("Sam Q. Public".into(), b.device.vault.tick().unwrap());
+    b.device.vault.save_account_list(&list).unwrap();
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    assert_eq!(a.device.vault.members(a.local).unwrap()[0].name, "Sam Q. Public");
+    let text = format!("{:?}", MockGoogle::open(&shared).unwrap().events(Cal::Primary(shared_id())));
+    assert!(!text.contains("Public"));
+    // Sam's other device knows the name from the list: neither rewrites the other's record.
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    assert_eq!(b.sync(&shared, NOW).owned_written, 0);
+    a.sync(&shared, NOW);
+    assert_eq!(a.device.vault.members(a.local).unwrap()[0].name, "Sam Q. Public");
 }
 
 /// Alex hosts "cinema" for Sam in a group; Sam has a laptop (in the result) and

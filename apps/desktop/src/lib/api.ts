@@ -227,6 +227,8 @@ export interface ReviewItem {
   moves_fixed: boolean;
   /** Removing a native event: what happens at the provider. */
   native: "decline" | "delete" | null;
+  /** A guest of a group event suggests this change: address (name). */
+  suggested_by: string | null;
   time_before: [string, string] | null;
   time_after: [string, string] | null;
 }

@@ -338,9 +338,6 @@ impl Vault {
         Ok(())
     }
 
-    /// Forgets everything known about the Google side (e.g. when switching from the
-    /// mock to real Google). The next sync starts from scratch; local items stay.
-    /// The next sync lists every calendar in full (merging as usual); nothing else is forgotten.
     /// Replaces the cached address book of `account` (see `people`).
     pub fn save_contacts(&mut self, account: Account, contacts: &[crate::people::Contact]) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -400,11 +397,14 @@ impl Vault {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// The next sync lists every calendar in full (merging as usual); nothing else is forgotten.
     pub fn reset_sync_tokens(&self) -> Result<()> {
         self.db.execute("DELETE FROM sync_tokens", [])?;
         Ok(())
     }
 
+    /// Forgets everything known about the Google side (e.g. when switching from the
+    /// mock to real Google). The next sync starts from scratch; local items stay.
     pub fn reset_sync_state(&self) -> Result<()> {
         self.db.execute_batch("DELETE FROM remote; DELETE FROM owned; DELETE FROM sync_tokens;")?;
         Ok(())
@@ -443,6 +443,10 @@ impl Vault {
     /// Stores an item that came from sync (another device or Google): snapshot and
     /// `data/` together, without review. Refuses if the file has unreviewed edits.
     pub fn put_synced(&mut self, item: &Item, hlc: &str) -> Result<()> {
+        self.aside(item.uid(), |v| v.put_synced_now(item, hlc))
+    }
+
+    fn put_synced_now(&mut self, item: &Item, hlc: &str) -> Result<()> {
         let old = self.item_with_clock(item.uid())?.map(|(i, _)| i);
         self.ensure_untouched(item.uid(), old.as_ref())?;
         if old.as_ref().is_none_or(|o| o.rel_path() != item.rel_path()) {
@@ -463,6 +467,10 @@ impl Vault {
 
     /// Removes an item because it was deleted elsewhere.
     pub fn remove_synced(&mut self, uid: &str) -> Result<()> {
+        self.aside(uid, |v| v.remove_synced_now(uid))
+    }
+
+    fn remove_synced_now(&mut self, uid: &str) -> Result<()> {
         let Some((old, _)) = self.item_with_clock(uid)? else { return Ok(()) };
         self.ensure_untouched(uid, Some(&old))?;
         self.db.execute("DELETE FROM snapshot WHERE uid = ?1", params![uid])?;
@@ -523,6 +531,7 @@ impl Vault {
                     provider: Provider::Google,
                     removed: false,
                     group_key: None,
+                    member_name: String::new(),
                     hlc: String::new(),
                 });
             }
@@ -549,7 +558,18 @@ impl Vault {
         taken.extend(self.calendar_dirs()?);
         let id = Account::slug(name, &taken);
         let hlc = self.tick()?;
-        list.0.insert(id, AccountInfo { id, name: name.to_owned(), provider, removed: false, group_key: None, hlc });
+        list.0.insert(
+            id,
+            AccountInfo {
+                id,
+                name: name.to_owned(),
+                provider,
+                removed: false,
+                group_key: None,
+                member_name: String::new(),
+                hlc,
+            },
+        );
         self.save_account_list(&list)?;
         create_private_dir(&self.data.join(format!("calendars/{id}")))?;
         Ok(id)
@@ -565,6 +585,7 @@ impl Vault {
             provider: Provider::Google,
             removed: false,
             group_key: None,
+            member_name: String::new(),
             hlc: String::new(),
         });
         if let Some(n) = name {
@@ -593,7 +614,7 @@ impl Vault {
         if id.is_private() {
             return Err(VaultError::Invalid(t!("vault.privateRequired")));
         }
-        if !self.review()?.is_empty() {
+        if !self.own_review()?.is_empty() {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = id.as_str())));
         }
         let snapshot = self.snapshot()?;
@@ -613,6 +634,7 @@ impl Vault {
                 self.db.execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
             }
             self.db.execute("DELETE FROM members WHERE account = ?1", params![id.as_str()])?;
+            self.db.execute("DELETE FROM suggestions WHERE account = ?1", params![id.as_str()])?;
             self.tombstone_account(id)?;
             return Ok(0);
         }
@@ -671,6 +693,7 @@ impl Vault {
                 provider: Provider::Google,
                 removed: true,
                 group_key: None,
+                member_name: String::new(),
                 hlc: String::new(),
             });
             (entry.removed, entry.group_key, entry.hlc) = (true, None, hlc);
@@ -1048,6 +1071,10 @@ impl Vault {
     /// Refused if the item has unreviewed edits from the folder, so nothing a
     /// harness wrote gets overwritten unseen.
     pub fn save_user_item(&mut self, item: &Item, allow_plaintext: bool) -> Result<()> {
+        self.aside(item.uid(), |v| v.save_user_item_now(item, allow_plaintext))
+    }
+
+    fn save_user_item_now(&mut self, item: &Item, allow_plaintext: bool) -> Result<()> {
         if self.review()?.iter().any(|c| c.key() == item.uid()) {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = item.summary())));
         }
@@ -1075,6 +1102,10 @@ impl Vault {
 
     /// Deletes an item on behalf of the user (app), without review.
     pub fn delete_user_item(&mut self, uid: &str) -> Result<()> {
+        self.aside(uid, |v| v.delete_user_item_now(uid))
+    }
+
+    fn delete_user_item_now(&mut self, uid: &str) -> Result<()> {
         if self.review()?.iter().any(|c| c.key() == uid) {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = uid)));
         }
@@ -1345,7 +1376,11 @@ fn open_db(path: &Path) -> Result<Connection> {
              account TEXT NOT NULL, tag TEXT NOT NULL, event_id TEXT NOT NULL,
              email TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (account, tag));
          -- This person's answers to group events others host.
-         CREATE TABLE IF NOT EXISTS rsvp (uid TEXT PRIMARY KEY, status TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS rsvp (uid TEXT PRIMARY KEY, status TEXT NOT NULL);
+         -- What guests of group events this person hosts would change (see suggest.rs).
+         CREATE TABLE IF NOT EXISTS suggestions (
+             account TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, uid TEXT NOT NULL,
+             tag TEXT NOT NULL, edit BLOB NOT NULL, offered INTEGER NOT NULL, PRIMARY KEY (account, event_id));",
     )?;
     restrict_permissions(path)?;
     Ok(db)

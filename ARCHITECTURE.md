@@ -658,16 +658,23 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   them as read-only free events, so shared chores can be planned around them.
 - **Member records**: each member's devices keep one record in the group calendar (`kb=member`, sealed with
   the group key, ID `HMAC(K_id_group, "member" ‖ member tag)`) with the address they use the group calendar
-  with, so the others can pick them as guests (people picker, "Kaboome" badge).
+  with, so the others can pick them as guests (people picker, "Kaboome" badge). A name in it is shown and kept
+  (it comes with the account list), but nothing sets one yet: older versions write the record without it.
 - **Inviting some members** (encrypted invitation): an event in the group calendar whose guests are members
   carries the guests' member tags (`ATTENDEE;X-KABOOME-TAG=…`) and its host (`X-KABOOME-HOST`, the member tag of
   whoever created it). Members who are not invited skip the record and see only the host's busy time (their
   blockers). The host stays when the last guest is removed: then only the host sees the event, unless they
   choose "Show to the whole group" (an event without a host is everyone's). An occurrence changed on its own
-  keeps host and guests. Only the host's devices change the event; a guest's edit is not sent (the app offers
-  answers only, no dragging) and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
+  keeps host and guests. Only the host's devices change the event (no dragging for guests), and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
   ID `HMAC(K_id_group, "rsvp" ‖ uid ‖ member tag)`); the host's devices put the answer into `PARTSTAT` and send
   the event again. The provider sees only the encrypted records and "Blocked".
+- **Suggestions**: a guest's edit of title, time, place or notes (app or folder) goes out as a `suggest` record
+  (sealed with the group key, ID `HMAC(K_id_group, "suggest" ‖ uid ‖ member tag)`) with just those fields; on the
+  guest's devices the event is again as the host has it. A later one adds to an earlier one not decided yet. The
+  host's devices put it into the review, one per event at a time, naming the guest, also on the phone. It holds
+  nothing up as long as it is exactly what the guest sent: whatever the host or the sync does with the event
+  happens as usual, and the suggestion is offered again on the new version. The record names the host, whose
+  devices remove it once the host has decided or the event is gone. One written by a newer version is left alone. Any other edit of a guest (guests, repetition, calendar, encryption) is not sent.
 - **A person's own marks**: an acknowledged reminder silences only the devices of whoever acknowledged it. In a
   group's items (with or without a host, tasks too) it is therefore left out of the shared record, and ignored
   there if an older version wrote it. The person's devices exchange it as a `marks` record in their own data
