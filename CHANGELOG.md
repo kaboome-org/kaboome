@@ -20,6 +20,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- You can invite someone whose calendar is connected in your Kaboome, for example your partner. Before, the address of
+  every connected login was taken for your own and never offered. (#69)
 - Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They
   cannot be set yet: a later version will offer them, once all your devices can read them. (#113)
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole

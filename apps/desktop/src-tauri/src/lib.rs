@@ -525,7 +525,25 @@ fn people_for(v: &Vault, query: &str) -> Res<Vec<kaboome_core::people::Person>> 
             });
         }
     }
-    Ok(suggest(query, &[calendar, members, contacts], &own, 12))
+    // The login of another calendar may be a partner's, so it can be invited. The one
+    // of the private calendar is always the user.
+    let me = kaboome_google::device::email(v, Account::PRIVATE)
+        .map_err(err)?
+        .and_then(|e| kaboome_core::people::normalize_email(&e));
+    let connected = own
+        .iter()
+        .filter(|e| Some(*e) != me.as_ref())
+        .map(|e| Person {
+            email: e.clone(),
+            name: String::new(),
+            source: Source::Connected,
+            kaboome: false,
+            seen: 0,
+            groups: vec![],
+        })
+        .collect();
+    let me: Vec<String> = me.into_iter().collect();
+    Ok(suggest(query, &[calendar, members, contacts, connected], &me, 12))
 }
 
 /// Answers a group event someone else hosts (`ACCEPTED`, `TENTATIVE`,

@@ -2571,6 +2571,41 @@ fn guests_are_not_mailed_again_when_the_provider_stores_a_title_differently() {
     assert_eq!(w.google().notices().len(), 2, "{:?}", w.google().notices());
 }
 
+/// The guest's own calendar is connected too (#69): Kaboome writes the event into the
+/// home calendar only, from where the provider invites. Nothing readable goes into any
+/// other calendar by Kaboome's hand.
+#[test]
+fn inviting_someone_whose_calendar_is_connected_writes_only_to_the_home_calendar() {
+    let w = World::new("invite-connected");
+    let mut a = w.device("a");
+    let kim = a.vault.add_account("Kim", kaboome_core::accounts::Provider::Google).unwrap();
+    let all = [Account::PRIVATE, Account::WORK, kim];
+    let Item::Event(mut dinner) = event("dinner") else { unreachable!() };
+    (dinner.summary, dinner.location, dinner.description) =
+        ("Surprise dinner".into(), "Rooftop bar".into(), "Bring cake".into());
+    dinner.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    let secrets = ["Surprise dinner", "Rooftop bar", "Bring cake", "kim@x.org"];
+    let readable = || -> Vec<Cal> {
+        let cals = all.iter().map(|c| Cal::Primary(*c)).chain([Cal::Data]);
+        cals.filter(|c| secrets.iter().any(|s| format!("{:?}", live(&w, *c)).contains(s))).collect()
+    };
+
+    a.add(Item::Event(dinner));
+    a.sync_reaching(&w, NOW, &all);
+    assert_eq!(readable(), vec![], "a guest alone sends nothing");
+    assert!(w.google().notices().is_empty());
+
+    a.edit("calendars/private/dinner.ics", |t| {
+        t.replace("TRANSP:OPAQUE", "TRANSP:OPAQUE\r\nX-KABOOME-INVITE:OPEN-DETAILS")
+    });
+    a.sync_reaching(&w, NOW, &all);
+    assert_eq!(readable(), vec![Cal::Primary(Account::PRIVATE)]);
+    assert_eq!(w.google().notices().len(), 1, "one invitation");
+    for other in [Account::WORK, kim] {
+        assert!(live(&w, Cal::Primary(other)).iter().all(|e| e.marker() == Some("blocker")), "only Blocked");
+    }
+}
+
 #[test]
 fn an_invitation_cancelled_at_the_provider_is_not_sent_again() {
     let w = World::new("inv-cancel");

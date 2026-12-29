@@ -1081,6 +1081,22 @@ fn guests_are_saved_checked_and_suggested_from_the_calendar_and_address_book() {
 }
 
 #[test]
+fn someone_whose_calendar_is_connected_can_be_a_guest_but_not_the_user() {
+    let (_dir, v) = temp_vault("connected-guest");
+    let add = |name: &str| v.add_account(name, kaboome_core::accounts::Provider::Google).unwrap();
+    // A partner's calendar, and a second one of the user's own login.
+    let (kim, sports) = (add("Kim"), add("Sports"));
+    for (account, email) in [(Account::PRIVATE, "Me@x.org"), (kim, "Kim@x.org"), (sports, "me@x.org")] {
+        std::fs::write(kaboome_google::device::token_path(&v, account), "t").unwrap();
+        v.set_meta(&format!("login.email.{account}"), email.as_bytes()).unwrap();
+    }
+    let found: Vec<_> = people_for(&v, "").unwrap().into_iter().map(|p| (p.email, p.source)).collect();
+    assert_eq!(found, vec![("kim@x.org".to_owned(), kaboome_core::people::Source::Connected)]);
+    assert_eq!(people_for(&v, "kim@x.org").unwrap().len(), 1);
+    assert!(people_for(&v, "me@x.org").unwrap().is_empty());
+}
+
+#[test]
 fn an_invitation_needs_guests_no_repetition_and_a_confirmation() {
     let (_dir, mut v) = temp_vault("invite");
     let mut j = event_json("Dinner", "2026-11-02T18:00:00Z", "2026-11-02T20:00:00Z");
