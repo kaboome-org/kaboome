@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Paint
 import android.net.Uri
+import android.text.format.DateUtils
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
@@ -51,7 +52,7 @@ class MailWidget : AppWidgetProvider() {
           setTextViewText(R.id.mail_number, count.toString())
           setTextViewText(R.id.mail_label, if (de) "offen" else "waiting")
           setTextViewText(R.id.mail_first, first?.optString("title") ?: empty)
-          setTextViewText(R.id.mail_first_sub, first?.time() ?: "")
+          setTextViewText(R.id.mail_first_sub, first?.brief(context, false) ?: "")
           setViewVisibility(R.id.mail_first_sub, if (first == null) View.GONE else View.VISIBLE)
         }
       } else {
@@ -60,7 +61,8 @@ class MailWidget : AppWidgetProvider() {
           setViewVisibility(R.id.mail_count, if (count == 0) View.GONE else View.VISIBLE)
           setTextViewText(R.id.mail_empty, empty)
           setOnClickPendingIntent(R.id.mail_empty, open)
-          setRemoteAdapter(R.id.mail_list, Intent(context, MailWidgetService::class.java))
+          // The data tells the two lists apart: extras alone would not.
+          setRemoteAdapter(R.id.mail_list, Intent(context, MailWidgetService::class.java).setData(Uri.parse("kaboome://mail-rows/$size")))
           setEmptyView(R.id.mail_list, R.id.mail_empty)
           setPendingIntentTemplate(R.id.mail_list, tap)
         }
@@ -98,10 +100,20 @@ private fun JSONObject.time(): String {
   return if (has("end")) date + " – " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(getLong("end"))) else date
 }
 
+/** As short as it is clear: no year, and today only the time. */
+private fun JSONObject.brief(c: Context, range: Boolean = true): String {
+  if (!has("at")) return time()
+  val at = getLong("at")
+  val day = if (WidgetLogic.dayKey(at, 0) == WidgetLogic.dayKey(System.currentTimeMillis(), 0)) 0 else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_NO_YEAR
+  return DateUtils.formatDateRange(c, at, if (range && has("end")) getLong("end") else at, DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL or day)
+}
+
 private val AVATARS = listOf(R.drawable.widget_avatar_0, R.drawable.widget_avatar_1, R.drawable.widget_avatar_2, R.drawable.widget_avatar_3, R.drawable.widget_avatar_4, R.drawable.widget_avatar_5, R.drawable.widget_avatar_6, R.drawable.widget_avatar_7)
 
 class MailWidgetService : RemoteViewsService() {
   override fun onGetViewFactory(intent: Intent) = object : RemoteViewsFactory {
+    /** The medium widget has room for two lines a row, not for buttons. */
+    private val compact = intent.data?.lastPathSegment == WidgetLogic.Size.MEDIUM.name
     private var rows = emptyList<JSONObject>()
     override fun onCreate() = onDataSetChanged()
     override fun onDestroy() { rows = emptyList() }
@@ -131,9 +143,10 @@ class MailWidgetService : RemoteViewsService() {
         val sender = WidgetLogic.senderName(row.optString("sender"))
         val invitation = kind.isNotEmpty()
         setTextViewText(R.id.mail_title, if (invitation || sender.isEmpty()) row.optString("title") else sender)
-        setTextViewText(R.id.mail_sender, if (invitation) sender else row.optString("title"))
-        setViewVisibility(R.id.mail_sender, if (invitation && sender.isEmpty()) View.GONE else View.VISIBLE)
-        setTextViewText(R.id.mail_when, listOf(change + row.time(), provider).filter { it.isNotEmpty() }.joinToString("  ·  "))
+        setTextViewText(R.id.mail_sender, if (invitation) sender else row.brief(this@MailWidgetService) + "  ·  " + row.optString("title"))
+        setViewVisibility(R.id.mail_sender, if (invitation && (compact || sender.isEmpty())) View.GONE else View.VISIBLE)
+        setTextViewText(R.id.mail_when, listOf(change + row.brief(this@MailWidgetService, !compact), provider).filter { it.isNotEmpty() }.joinToString("  ·  "))
+        setViewVisibility(R.id.mail_when, if (invitation) View.VISIBLE else View.GONE)
         val slot = WidgetLogic.avatarSlot(sender)
         setTextViewText(R.id.mail_avatar, WidgetLogic.initials(sender.ifEmpty { row.optString("title") }))
         setInt(R.id.mail_avatar, "setBackgroundResource", AVATARS[slot])
@@ -141,13 +154,14 @@ class MailWidgetService : RemoteViewsService() {
         // Read mails step back; an invitation always waits for an answer.
         setInt(R.id.mail_title, "setPaintFlags", Paint.ANTI_ALIAS_FLAG or if (invitation || row.optBoolean("unread")) Paint.FAKE_BOLD_TEXT_FLAG else 0)
         setOnClickFillInIntent(R.id.mail_detail, tap("open"))
-        setViewVisibility(R.id.mail_actions, if (kind.isEmpty()) View.GONE else View.VISIBLE)
-        setTextViewText(R.id.mail_add, when (kind) {
+        setViewVisibility(R.id.mail_actions, if (compact || !invitation) View.GONE else View.VISIBLE)
+        val add = when (kind) {
           "cancel" -> if (de) "Entfernen" else "Remove"
           "update" -> if (de) "Aktualisieren" else "Update"
           "draft" -> if (de) "Zeit wählen" else "Choose time"
           else -> if (de) "Zum Kalender" else "Add to calendar"
-        })
+        }
+        setTextViewText(R.id.mail_add, add)
         setTextViewText(R.id.mail_decline, if (de) "Ablehnen" else "Decline")
         setTextViewText(R.id.mail_join, if (de) "Teilnehmen" else "Join")
         val soon = EventLogic.joinSoon(row.optLong("at"), row.optLong("end"), System.currentTimeMillis())
@@ -155,6 +169,13 @@ class MailWidgetService : RemoteViewsService() {
         setViewVisibility(R.id.mail_join, if (join) View.VISIBLE else View.GONE)
         // Three buttons need the whole width, two line up with the text.
         setViewPadding(R.id.mail_actions, if (join) 0 else (48 * resources.displayMetrics.density).toInt(), 0, 0, 0)
+        setViewPadding(R.id.mail_row, 0, 0, 0, if (compact) 0 else (8 * resources.displayMetrics.density).toInt())
+        // A cancellation removes something: that is not left to a small icon.
+        setViewVisibility(R.id.mail_quick, if (compact && invitation && (join || kind != "cancel")) View.VISIBLE else View.GONE)
+        setImageViewResource(R.id.mail_quick, if (join) R.drawable.widget_ic_join else R.drawable.widget_ic_add_event)
+        setContentDescription(R.id.mail_quick, if (join) (if (de) "Teilnehmen" else "Join") else add)
+        setOnClickFillInIntent(R.id.mail_quick, tap(if (join) "join" else "accept"))
+        setViewVisibility(R.id.mail_archive, View.GONE)
         setOnClickFillInIntent(R.id.mail_add, tap("accept"))
         setOnClickFillInIntent(R.id.mail_decline, tap("decline"))
         setOnClickFillInIntent(R.id.mail_join, tap("join"))

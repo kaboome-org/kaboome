@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/mail_row"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
@@ -52,6 +53,15 @@
                 android:textColor="@color/widget_accent"
                 android:textSize="13sp" />
         </LinearLayout>
+        <!-- The one action of a row without a line of buttons. -->
+        <ImageView
+            android:id="@+id/mail_quick"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:contentDescription="@string/mail_nav"
+            android:scaleType="center"
+            android:src="@drawable/widget_ic_add_event"
+            android:visibility="gone" />
         <!-- Reserved for archiving a mail (#96): beside the mail, since only invitations have the line of actions. -->
         <ImageView
             android:id="@+id/mail_archive"
