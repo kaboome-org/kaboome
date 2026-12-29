@@ -1,8 +1,9 @@
-//! Kaboome's planning assistant on a local Ollama model.
+//! Kaboome's planning assistant, by default on a local Ollama model.
 //!
 //! The agent reads the calendar and proposes changes through narrow tools.
 //! Proposals land in `data/` as pending changes; only the user approves them.
 
+pub mod backend;
 pub mod chats;
 pub mod launch;
 pub mod ollama;
@@ -14,10 +15,10 @@ use jiff::Timestamp;
 use kaboome_core::vault::Vault;
 use serde::Serialize;
 
+pub use backend::{Backend, BackendKind, Request, Toolbox};
 pub use launch::OllamaState;
-pub use ollama::{DEFAULT_MODEL, DEFAULT_URL, Message, Ollama};
+pub use ollama::{DEFAULT_MODEL, DEFAULT_URL, Message, Ollama, OllamaBackend};
 
-const MAX_TOOL_ROUNDS: usize = 12;
 const MAX_SKILLS_BYTES: usize = 24 * 1024;
 const MAX_TASKS_BYTES: usize = 16 * 1024;
 const MAX_CONTEXT_BYTES: usize = 8 * 1024;
@@ -37,17 +38,15 @@ pub struct Step {
 
 #[derive(Debug, Serialize)]
 pub struct Turn {
-    /// Messages to append to the conversation (assistant, tool, assistant …).
+    /// Messages to append to the conversation (user, assistant, tool, assistant …).
     pub messages: Vec<Message>,
     pub steps: Vec<Step>,
     pub proposals: usize,
 }
 
-/// Runs one user turn: model ↔ tools until the model answers in text.
-/// The vault is locked per tool call only, not while the model is thinking.
+/// Runs one user turn on `backend`, whichever model that is.
 pub fn run_turn(
-    ollama: &Ollama,
-    model: &str,
+    backend: &dyn Backend,
     vault: &Mutex<Option<Vault>>,
     history: &[Message],
     user: &str,
@@ -57,54 +56,13 @@ pub fn run_turn(
         let guard = vault.lock().map_err(|_| "internal error")?;
         system_prompt(guard.as_ref().ok_or("No Kaboome folder open")?, Timestamp::now())
     };
-    let tools = tools::definitions();
-    let mut convo = vec![Message::new("system", system)];
-    convo.extend(history.iter().filter(|m| m.role != "system").cloned());
-    convo.push(Message::new("user", user));
-    let start = convo.len();
-
-    let mut steps: Vec<Step> = Vec::new();
-    let mut proposals = 0;
-    for _ in 0..MAX_TOOL_ROUNDS {
-        let mut reply = ollama.chat(model, &convo, &tools)?;
-        let calls = reply.tool_calls.clone();
-        // Small models sometimes end with an empty answer after proposing: then
-        // the tool results say what happened.
-        if calls.is_empty() && reply.content.trim().is_empty() && !steps.is_empty() {
-            reply.content = steps.iter().filter(|s| s.ok).map(|s| s.summary.clone()).collect::<Vec<_>>().join("\n");
-        }
-        convo.push(reply);
-        if calls.is_empty() {
-            return Ok(Turn { messages: convo.split_off(start - 1), steps, proposals });
-        }
-        for call in calls {
-            let name = call.function.name.clone();
-            let result = {
-                let mut guard = vault.lock().map_err(|_| "internal error")?;
-                let v = guard.as_mut().ok_or("No Kaboome folder open")?;
-                tools::execute(v, &name, &call.function.arguments, Timestamp::now())
-            };
-            let (text, ok) = match result {
-                Ok(o) => {
-                    if o.proposed {
-                        proposals += 1;
-                    }
-                    (o.text, true)
-                }
-                Err(e) => (format!("Error: {e}"), false),
-            };
-            let step = Step {
-                tool: name.clone(),
-                args: call.function.arguments.clone(),
-                ok,
-                summary: text.lines().take(3).collect::<Vec<_>>().join(" · "),
-            };
-            on_step(&step);
-            steps.push(step);
-            convo.push(Message { tool_name: Some(name), ..Message::new("tool", text) });
-        }
-    }
-    Err("The agent needed too many steps and was stopped.".into())
+    let history: Vec<Message> = history.iter().filter(|m| m.role != "system").cloned().collect();
+    let mut toolbox = Toolbox::new(vault, on_step);
+    let answer = backend.turn(&Request { system: &system, history: &history, user }, &mut toolbox)?;
+    let (steps, proposals) = toolbox.finish();
+    let mut messages = vec![Message::new("user", user)];
+    messages.extend(answer);
+    Ok(Turn { messages, steps, proposals })
 }
 
 fn system_prompt(v: &Vault, now: Timestamp) -> String {

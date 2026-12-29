@@ -1,0 +1,156 @@
+//! Which model answers, and the one door to the user's data.
+//!
+//! A [`Backend`] runs one user turn. It gets the conversation and a [`Toolbox`];
+//! it never sees the vault. Whatever the model behind it is, it can only call
+//! Kaboome's assistant tools, and those only propose (see `tools`).
+//!
+//! A model that answers one request at a time (Ollama, a model on the device)
+//! uses [`tool_loop`]; a backend that runs the loop itself only calls the toolbox.
+
+use std::sync::Mutex;
+
+use jiff::Timestamp;
+use kaboome_core::vault::Vault;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Message, Step, tools};
+
+const MAX_TOOL_ROUNDS: usize = 12;
+/// Where this device keeps its choice (`.kaboome`, never synced).
+const META_KEY: &str = "agent.backend";
+
+/// The backends a device can choose from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackendKind {
+    /// Ollama on this computer.
+    #[default]
+    Ollama,
+}
+
+impl BackendKind {
+    pub fn id(self) -> &'static str {
+        match self {
+            BackendKind::Ollama => "ollama",
+        }
+    }
+
+    /// This device's choice. Nothing stored, or a value this version does not
+    /// know, means the local model.
+    pub fn load(v: &Vault) -> Self {
+        match v.meta(META_KEY).ok().flatten().as_deref() {
+            Some(b"ollama") => BackendKind::Ollama,
+            _ => BackendKind::default(),
+        }
+    }
+
+    pub fn store(self, v: &Vault) -> Result<(), String> {
+        v.set_meta(META_KEY, self.id().as_bytes()).map_err(|e| e.to_string())
+    }
+}
+
+/// What a backend is asked: the system prompt, what was said before, the new message.
+pub struct Request<'a> {
+    pub system: &'a str,
+    /// Without system messages.
+    pub history: &'a [Message],
+    pub user: &'a str,
+}
+
+pub trait Backend: Send + Sync {
+    /// Answers `request`, calling tools through `tools`. Returns the messages that
+    /// follow the user's, the last one being the answer.
+    fn turn(&self, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, String>;
+}
+
+/// Kaboome's assistant tools for one turn. The vault is locked per call only, not
+/// while the model is thinking.
+pub struct Toolbox<'a> {
+    vault: &'a Mutex<Option<Vault>>,
+    on_step: &'a dyn Fn(&Step),
+    steps: Vec<Step>,
+    proposals: usize,
+}
+
+impl<'a> Toolbox<'a> {
+    pub fn new(vault: &'a Mutex<Option<Vault>>, on_step: &'a dyn Fn(&Step)) -> Self {
+        Toolbox { vault, on_step, steps: vec![], proposals: 0 }
+    }
+
+    /// The tools there are, in Ollama's format. There are no others.
+    pub fn definitions(&self) -> Value {
+        tools::definitions()
+    }
+
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    pub(crate) fn finish(self) -> (Vec<Step>, usize) {
+        (self.steps, self.proposals)
+    }
+
+    /// Runs one tool and returns what the model gets to see. `false`: it failed,
+    /// and the text says why. An `Err` ends the turn.
+    pub fn call(&mut self, name: &str, args: &Value) -> Result<(String, bool), String> {
+        let result = {
+            let mut guard = self.vault.lock().map_err(|_| "internal error")?;
+            let v = guard.as_mut().ok_or("No Kaboome folder open")?;
+            tools::execute(v, name, args, Timestamp::now())
+        };
+        let (text, ok) = match result {
+            Ok(o) => {
+                if o.proposed {
+                    self.proposals += 1;
+                }
+                (o.text, true)
+            }
+            Err(e) => (format!("Error: {e}"), false),
+        };
+        let step = Step {
+            tool: name.to_owned(),
+            args: args.clone(),
+            ok,
+            summary: text.lines().take(3).collect::<Vec<_>>().join(" · "),
+        };
+        (self.on_step)(&step);
+        self.steps.push(step);
+        Ok((text, ok))
+    }
+}
+
+/// Model ↔ tools until the model answers in text. `chat` asks the model once: the
+/// conversation and the tool definitions in, its next message out.
+pub fn tool_loop(
+    request: &Request,
+    tools: &mut Toolbox,
+    chat: &dyn Fn(&[Message], &Value) -> Result<Message, String>,
+) -> Result<Vec<Message>, String> {
+    let definitions = tools.definitions();
+    let mut convo = vec![Message::new("system", request.system)];
+    convo.extend(request.history.iter().cloned());
+    convo.push(Message::new("user", request.user));
+    let start = convo.len();
+
+    for _ in 0..MAX_TOOL_ROUNDS {
+        let mut reply = chat(&convo, &definitions)?;
+        let calls = reply.tool_calls.clone();
+        // Small models sometimes end with an empty answer after proposing: then
+        // the tool results say what happened.
+        if calls.is_empty() && reply.content.trim().is_empty() && !tools.steps().is_empty() {
+            reply.content =
+                tools.steps().iter().filter(|s| s.ok).map(|s| s.summary.clone()).collect::<Vec<_>>().join("\n");
+        }
+        convo.push(reply);
+        if calls.is_empty() {
+            return Ok(convo.split_off(start));
+        }
+        for call in calls {
+            let name = call.function.name;
+            let (text, _) = tools.call(&name, &call.function.arguments)?;
+            convo.push(Message { tool_name: Some(name), ..Message::new("tool", text) });
+        }
+    }
+    Err("The agent needed too many steps and was stopped.".into())
+}
