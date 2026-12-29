@@ -3011,8 +3011,8 @@ fn planner_settings_reach_every_device_and_nobody_else() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].start, "2000-01-01T00:00:00Z".parse().unwrap(), "at the dummy date like every record");
     let seen = w.google_text();
-    for secret in ["focus_break", "focus_max", "free_window", "mins"] {
-        assert!(!seen.contains(secret), "{secret} in {seen}");
+    for word in ["focus_break", "focus_max", "free_window", "mins"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
     }
 }
 
