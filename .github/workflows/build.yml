@@ -1,5 +1,7 @@
 # Builds Kaboome for desktop and Android on every push to main (and by hand)
-# and publishes the result as the rolling pre-release "nightly".
+# and publishes the result as the rolling pre-release "nightly". A version tag
+# (v1.2.3) builds the same files and publishes them as a regular release with
+# the notes from CHANGELOG.md; "nightly" is left alone (see CONTRIBUTING.md).
 #
 # - macOS (universal: Apple silicon and Intel), Windows x64 and ARM64,
 #   Linux x64 and ARM64, Android (ARM64 and ARMv7), iOS (unsigned).
@@ -10,7 +12,8 @@
 #   (right-click → Open), Windows SmartScreen shows a warning.
 # - Android: signed with the keystore from the secrets ANDROID_KEYSTORE_BASE64
 #   and ANDROID_KEYSTORE_PASSWORD (alias "kaboome") if they are set. Otherwise
-#   with a throwaway key per build, so an update means uninstalling first.
+#   with a throwaway key per build, so an update means uninstalling first; a
+#   version tag fails instead, as releases must install over each other.
 # - OAuth clients: if the secrets KABOOME_GOOGLE_CLIENT_JSON (content of a
 #   client_secret_*.json) and KABOOME_OUTLOOK_CLIENT (client ID) are set, they
 #   are built in (see apps/desktop/src-tauri/build.rs). Without them the app
@@ -20,6 +23,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
 
 permissions:
@@ -30,7 +34,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A tag must match the versions in the manifests and have release notes.
+  # Checked first, so a wrong tag fails before anything is built.
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag against the manifests and the changelog
+        if: github.ref_type == 'tag'
+        run: .github/scripts/release-notes.sh "$GITHUB_REF_NAME"
+
   desktop:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -133,6 +148,7 @@ jobs:
           if-no-files-found: error
 
   android:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -193,6 +209,9 @@ jobs:
           unsigned=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk' | head -1)
           if [ -n "$KEYSTORE" ]; then
             printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "A release needs the permanent key: set ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD." >&2
+            exit 1
           else
             echo "No ANDROID_KEYSTORE_BASE64 secret: signing with a throwaway key."
             PASSWORD=$(openssl rand -hex 16)
@@ -212,6 +231,7 @@ jobs:
           if-no-files-found: error
 
   ios:
+    needs: version
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -301,3 +321,40 @@ jobs:
           EOF
           gh release delete nightly --cleanup-tag --yes || true
           gh release create nightly assets/* --target "$SHA" --prerelease --title "Nightly (${SHA:0:7})" --notes-file notes.md
+
+  # A regular release for a version tag. Unlike the nightly it needs every
+  # desktop and Android build; only an iOS build that never got a runner may be
+  # missing. "Re-run failed jobs" adds it to the release later.
+  release-tag:
+    needs: [version, desktop, android, ios]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag'
+      && needs.version.result == 'success' && needs.desktop.result == 'success' && needs.android.result == 'success'
+      && (needs.ios.result == 'success' || needs.ios.result == 'cancelled')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          IOS: ${{ needs.ios.result }}
+        run: |
+          ls -l assets
+          .github/scripts/release-notes.sh "$TAG" > notes.md
+          if [ "$IOS" != success ]; then
+            printf '\n> The iOS build is missing: no macOS runner was free. It may be added later.\n' >> notes.md
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" assets/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" assets/* --verify-tag --title "$TAG" --notes-file notes.md
+          fi
