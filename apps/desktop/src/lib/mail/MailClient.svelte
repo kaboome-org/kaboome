@@ -2,13 +2,17 @@
   import { onMount } from "svelte";
   import { api, type MailSource, type MailFolder, type MailHeader, type Letter, type MailDraft } from "../api";
   import { t } from "../i18n/index.svelte";
+  import MailActions from "./MailActions.svelte";
+  import Dialog from "../Dialog.svelte";
+  import type { MailAction, MailReminder } from "../api";
   import MailComposer from "./MailComposer.svelte";
   import MailList from "./MailList.svelte";
   import MailReader from "./MailReader.svelte";
 
-  let { accounts, initial, settings, onImported, onEvent }: {
+  let { accounts, initial, settings, onImported, onTask, onEvent }: {
     accounts: MailSource[]; initial: MailSource; settings: () => void;
     onImported: (result: { staged: number; links: MailDraft[] }) => Promise<void>;
+    onTask: (task: {title:string; notes:string}) => void;
     onEvent: (title: string, start: Date, end: Date | null, link: string) => void;
   } = $props();
   const names = { gmail: "Gmail", outlook: "Outlook", imap: "IMAP" };
@@ -30,7 +34,27 @@
       ? {to: letter.reply, subject: row.title.replace(/^(re: *)?/i, "Re: "), reply: [folder,row.id]}
       : {to:"",subject:"",reply:null};
   }
-  let generation = 0;
+  let reminders = $state<MailReminder[] | null>(null);
+  async function showReminders() {
+    try { reminders = (await api.mailReminders()).filter(r => r.header.source === source); }
+    catch (e) { error = String(e); }
+  }
+  async function dismiss(key: string) {
+    try { await api.ackReminder("mail:"+key,key); await showReminders(); }
+    catch (e) { reminders = null; error = String(e); }
+  }
+  function changed(action: MailAction | "later", id: string, version: number) {
+    if (generation !== version) return;
+    if (action === "later") { void showReminders(); return; }
+    if (action === "trash" || action === "archive") {
+      if (row?.id === id) back();
+      rows = rows.filter(r => r.id !== id);
+    } else {
+      const current = rows.find(r => r.id === id);
+      if (current) current.unread = action === "unread";
+    }
+  }
+  let generation = $state(0);
   let request = 0;
 
   function back() {
@@ -111,6 +135,7 @@
     {#each folders as f}
       <button class:active={folder === f} onclick={() => load(f)}>{t(`client.${f}`)}</button>
     {/each}
+    <button onclick={showReminders}>{t("client.reminders")}</button>
     <button onclick={settings}>{t("client.settings")}</button>
   </aside>
   <section>
@@ -122,6 +147,12 @@
     {#if error && row}<p role="alert">{error}</p>{/if}
     {#if sent}<p role="status">{t("client.sentOk")}</p>{/if}
     {#if letter}<button class="btn tonal" onclick={() => compose(true)}>{t("client.reply")}</button>{/if}
+    {#if row && letter && !busy}
+      {#key row.id}
+        {@const version = generation}
+        <MailActions {row} {folder} messageId={letter.message_id} {onTask} changed={(action,id) => changed(action,id,version)}/>
+      {/key}
+    {/if}
     {#if reading}<p role="status">{t("mail.busy")}</p>{/if}
     {#if row}
       <MailReader {row} {letter} {back} {propose} {onEvent}/>
@@ -133,6 +164,15 @@
 
 {#if draft}
   <MailComposer {source} {draft} close={ok => { draft = null; sent = ok; }}/>
+{/if}
+
+{#if reminders}
+  <Dialog label={t("client.reminders")} title={t("client.reminders")} onClose={() => reminders=null}>
+    {#each reminders as r (r.key)}
+      <p>{r.header.title} {#if !r.header.id}({t("client.detached")}){/if} · {new Date(r.at).toLocaleString()}</p>
+      <button class="btn text" onclick={() => dismiss(r.key)}>{t("client.dismiss")}</button>
+    {:else}<p>{t("client.empty")}</p>{/each}
+  </Dialog>
 {/if}
 
 <style>
