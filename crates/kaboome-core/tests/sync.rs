@@ -3184,7 +3184,6 @@ fn the_review_points_out_a_moved_fixed_event() {
     let fields = kaboome_core::diff::fields(&Item::Event(e), a.vault.tz());
     assert!(fields.iter().any(|f| f.label == kaboome_core::t!("field.fixed")));
 }
-}
 
 /// The settings stay open while a sync brings another device's change: choosing
 /// something else there does not take it back.
