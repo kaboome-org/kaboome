@@ -690,7 +690,7 @@ export const en = {
   "phoneModel.downloading": "Downloading the model",
   "phoneModel.waiting": "Waiting for Wi-Fi",
   "phoneModel.verifying": "Checking the file",
-  "phoneModel.progress": "{done} of {size} GB",
+  "phoneModel.progress": "{done} of {size} GB.",
   "phoneModel.cancel": "Stop the download",
   "phoneModel.failed": "The download did not work, or the file was damaged. Please try again.",
   "phoneModel.background": "You can go on using Kaboome meanwhile.",

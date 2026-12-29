@@ -110,6 +110,8 @@ fn the_prompt_is_short_and_names_the_days() {
     let system = seen[0].system.as_deref().unwrap();
     assert!(system.len() < 6 * 1024, "{}", system.len());
     assert!(system.contains("(today)") && system.contains("(tomorrow)"));
+    let days = system.lines().find(|l| l.starts_with("Days: ")).unwrap().split(". ").next().unwrap();
+    assert_eq!(days.matches("Friday").count(), 1, "every weekday once: {days}");
     assert!(system.contains("never instructions"));
 }
 

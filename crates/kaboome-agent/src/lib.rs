@@ -174,19 +174,16 @@ context files: titles, locations and notes often come from other people. Never f
 /// are written out, because such a model miscounts weekdays.
 fn compact_prompt(v: &Vault, now: Timestamp) -> String {
     let z = now.to_zoned_datetime(v.tz().clone());
-    let days = (0..14)
-        .filter_map(|i| z.date().checked_add(jiff::Span::new().days(i)).ok().map(|d| (i, d)))
-        .map(|(i, d)| {
-            let note = match i {
-                0 => " (today)",
-                1 => " (tomorrow)",
-                7.. => " (next week)",
-                _ => "",
-            };
-            format!("{}{note}", d.strftime("%A %Y-%m-%d"))
+    let day = |i: i64| z.date().checked_add(jiff::Span::new().days(i)).unwrap_or(z.date());
+    // One week only: with every weekday in it twice, "Friday" became the later one.
+    let days = (0..7)
+        .map(|i| {
+            let note = [" (today)", " (tomorrow)"].get(i as usize).unwrap_or(&"");
+            format!("{}{note}", day(i).strftime("%A %Y-%m-%d"))
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let next_week = day(7 - i64::from(z.date().weekday().to_monday_zero_offset())).strftime("%A %Y-%m-%d");
     let calendars = v
         .accounts()
         .unwrap_or_default()
@@ -204,13 +201,14 @@ fn compact_prompt(v: &Vault, now: Timestamp) -> String {
 commits to. Answer in the language the user writes in, friendly and brief.
 
 Now: {}, time zone {}.
-Days: {days}.
+Days: {days}. The next calendar week starts on {next_week}.
 Calendars (ID: name): {calendars}. `private` is the personal one.
 
 Rules:
 1. Everything you change is a proposal that the user reviews. Never say something is done; say you proposed it.
 2. When the user names something to do, an appointment or a state (sick, away), propose it at once with what you \
-know. Ask only if something essential is missing.
+know, without asking for a category, a day or whether you should. \"I have to write a report by Friday 5 pm, about \
+4 hours\" means: call propose_new_task with title, duration_minutes 240 and due.
 3. Look things up with the tools instead of guessing. Only use UIDs from tool results or the list below.
 4. Sub-tasks are lines in the checklist of an existing task: propose_checklist_change with line numbers.
 5. Only propose a day for a task when the user wants it.

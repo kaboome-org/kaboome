@@ -376,7 +376,7 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
   DownloadManager loads it, also while the app is closed. The file is only used if its SHA-256 is the one in
   `device.rs`; before Android 11, where other apps may write to that folder, that is checked at every start.
 - **Which phones**: 64 bit with about 6 GB of memory or more. On others the assistant does not appear.
-- **What it gets**: a short prompt with the next 14 days written out (a model this small miscounts weekdays), the open
+- **What it gets**: a short prompt with the next 7 days written out (a model this small miscounts weekdays), the open
   tasks (3 KiB), 12 of the tools and the last 4 KiB of the conversation. A tool that is not among them does not
   run. The app runs the tools, not the runtime, so everything goes through the `Toolbox`.
 - **Proposals** wait in the review as on the desktop; on the phone the button for it appears when there are some.

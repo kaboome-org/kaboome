@@ -675,7 +675,7 @@ export const de: Partial<Record<Key, string>> = {
   "phoneModel.downloading": "Modell wird geladen",
   "phoneModel.waiting": "Wartet auf WLAN",
   "phoneModel.verifying": "Datei wird geprüft",
-  "phoneModel.progress": "{done} von {size} GB",
+  "phoneModel.progress": "{done} von {size} GB.",
   "phoneModel.cancel": "Download abbrechen",
   "phoneModel.failed": "Der Download hat nicht geklappt, oder die Datei war beschädigt. Bitte versuche es erneut.",
   "phoneModel.background": "Du kannst Kaboome solange weiter benutzen.",
