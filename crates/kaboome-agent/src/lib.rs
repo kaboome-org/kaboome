@@ -19,7 +19,7 @@ use serde::Serialize;
 
 pub use backend::{Backend, BackendKind, Request, Toolbox};
 pub use launch::OllamaState;
-pub use ollama::{DEFAULT_MODEL, DEFAULT_URL, Message, Ollama, OllamaBackend};
+pub use ollama::{DEFAULT_MODEL, DEFAULT_URL, Message, Models, Ollama, OllamaBackend, is_cloud_name};
 
 const MAX_SKILLS_BYTES: usize = 24 * 1024;
 const MAX_TASKS_BYTES: usize = 16 * 1024;

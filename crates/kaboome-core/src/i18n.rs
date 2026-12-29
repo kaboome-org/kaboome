@@ -868,6 +868,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Das gewählte Modell ist in Ollama nicht installiert ({error}). Wähle oben ein anderes Modell oder lade es in der Ollama-App herunter.",
     ),
     (
+        "agent.cloudModel",
+        "“{model}” does not run on this computer but in Ollama's cloud. Your chat and what is in your calendar would go to ollama.com, so Kaboome does not use such models. Nothing was sent. Choose another model above.",
+        "„{model}“ läuft nicht auf diesem Computer, sondern in der Cloud von Ollama. Dein Chat und Inhalte deines Kalenders gingen an ollama.com, deshalb verwendet Kaboome solche Modelle nicht. Es wurde nichts gesendet. Wähle oben ein anderes Modell.",
+    ),
+    (
         "agent.deviceSpace",
         "There is not enough free space for the model (3 GB).",
         "Für das Modell ist nicht genug Speicher frei (3 GB).",
@@ -905,8 +910,18 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     (
         "agent.claudeOutdated",
-        "This version of Claude Code is too old for Kaboome. Update it with “claude update”, then try again.",
-        "Diese Version von Claude Code ist zu alt für Kaboome. Aktualisiere sie mit „claude update“ und versuche es dann erneut.",
+        "Claude Code is too old for Kaboome: {path} is version {version}, and Kaboome needs {required} or newer. Update it with “claude update”, then try again.",
+        "Claude Code ist zu alt für Kaboome: {path} hat Version {version}, Kaboome braucht {required} oder neuer. Aktualisiere es mit „claude update“ und versuche es dann erneut.",
+    ),
+    (
+        "agent.claudeUnknown",
+        "{path} does not say which version of Claude Code it is. Kaboome needs {required} or newer and did not start it. Update it with “claude update”, then try again.",
+        "{path} sagt nicht, welche Version von Claude Code es ist. Kaboome braucht {required} oder neuer und hat es nicht gestartet. Aktualisiere es mit „claude update“ und versuche es dann erneut.",
+    ),
+    (
+        "agent.claudeOption",
+        "Claude Code did not accept the option {option}. Kaboome used {path}, version {version}, and needs {required} or newer. If updating Claude Code does not help, please report this.",
+        "Claude Code hat die Option {option} nicht angenommen. Kaboome hat {path} in Version {version} verwendet und braucht {required} oder neuer. Hilft eine Aktualisierung von Claude Code nicht, melde das bitte.",
     ),
     (
         "agent.claudeEnded",

@@ -397,7 +397,12 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   that is not local is only accepted together with the user's consent, and choosing it starts a new chat.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
-- **Ollama is local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
+- **Ollama is local only**: The client accepts loopback addresses exclusively, uses no proxy (also not one from
+  `HTTP_PROXY`) and follows no redirect. Calendar contents never leave the computer.
+- **No cloud models**: Ollama passes some models on to ollama.com although it is asked over loopback. Such a model is
+  recognised by `remote_host`/`remote_model` in `/api/tags` and `/api/show`, or by its name (`:cloud`, `:…-cloud`). It
+  is not offered, and before every request to `/api/chat` the client asks `/api/show` and refuses it, also when an old
+  setting names it. Nothing of the conversation is sent before that.
   The address is `OLLAMA_HOST` when it names this computer (as for `ollama serve`), else `127.0.0.1:11434`;
   if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried.
 - **Setup help**: When Ollama is missing, stopped or has no model with tool support, the chat says so and offers
@@ -462,8 +467,11 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
   `--strict-mcp-config` every other MCP server, including the account's claude.ai connectors. The CLI reports
   the tools it has before the first call; if one is not Kaboome's, the turn is ended.
 - **Files**: the CLI expands `@path` in a prompt even without tools, and calendar entries of other people may
-  contain one. `--restricted` confines that to the working directory, which is new and empty for every turn. A CLI
-  that does not know the flag is refused with a hint to update.
+  contain one. `--restricted` confines that to the working directory, which is new and empty for every turn.
+- **Which CLI, which version** (`cli.rs`): the path the user entered, else the newest `claude` on `PATH` and in the
+  usual install folders, so an old npm `claude.cmd` does not hide a newer install. `claude --version` is asked first;
+  below 2.1.295, or if it does not say, nothing is started, and the chat names path, version found and version needed. 2.1.259 is the first to
+  know all options, but before 2.1.295 `--tools` and `--restricted` did not cover built-in tools that register late.
 - **Nothing on the command line**: system prompt and conversation go through stdin. The CLI saves no transcript,
   loads no `CLAUDE.md`, hooks or settings, and runs without telemetry.
 - **Only to Anthropic**: inherited variables that name another server, provider or account (`ANTHROPIC_*`,

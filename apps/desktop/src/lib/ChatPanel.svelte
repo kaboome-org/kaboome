@@ -3,7 +3,7 @@
   import { en, type Key } from "./i18n/en";
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeStatus, type DeviceModelStatus, type OllamaState } from "./api";
+  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeCli, type ClaudeStatus, type DeviceModelStatus, type OllamaState } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
   import ClaudeSetup from "./ClaudeSetup.svelte";
   import DeviceSetup from "./DeviceSetup.svelte";
@@ -102,9 +102,12 @@
   let error = $state("");
   let models = $state<string[]>([]);
   let model = $state("");
+  /** Ollama has models that run in its cloud: left out, and said so. */
+  let cloudHidden = $state(false);
   /** Unknown until the first check; then the help card shows what is missing. */
   let ollama = $state<OllamaState | null>(null);
   let claude = $state<ClaudeStatus | null>(null);
+  let claudeCli = $state<ClaudeCli | null>(null);
   let device = $state<DeviceModelStatus | null>(null);
   let checking = $state(false);
   let starting = $state(false);
@@ -118,8 +121,10 @@
       const r = await api.agentModels();
       models = r.models;
       model = r.current;
+      cloudHidden = r.cloud_hidden;
       ollama = r.ollama;
       claude = r.claude;
+      claudeCli = r.claude_cli;
       device = r.backend === "device" ? await api.deviceModel() : null;
       if (help) error = ""; // the card says it better than the raw error
     } catch (e) {
@@ -143,7 +148,7 @@
   });
 
   /** What Claude needs before it can answer. */
-  const claudeSetup = $derived(backend === "claude" && (claude === "missing" || claude === "signed-out") ? claude : null);
+  const claudeSetup = $derived(backend === "claude" && claude !== null && claude !== "signed-in" ? claude : null);
 
   const deviceSetup = $derived(backend === "device" && device && device.stage !== "ready" ? device : null);
 
@@ -349,9 +354,10 @@
     {/each}
     {#if busy}<div class="thinking" role="status" aria-label={t("chat.thinking")}><span></span><span></span><span></span></div>{/if}
     {#if claudeSetup}
-      <ClaudeSetup status={claudeSetup} onReady={check} />
+      <ClaudeSetup status={claudeSetup} cli={claudeCli} onReady={check} />
     {/if}
     {#if deviceSetup}<DeviceSetup model={deviceSetup} onChange={check} />{/if}
+    {#if cloudHidden && backend === "ollama"}<p class="note">{t(model ? "chat.ollama.cloudHidden" : "chat.ollama.cloudChosen")}</p>{/if}
     {#if help}
       <div class="setup" role="status">
         {#if help === "missing"}
@@ -472,6 +478,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .note {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-soft);
   }
   .feed.gone {
     display: none;

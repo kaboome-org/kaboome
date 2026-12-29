@@ -2367,11 +2367,16 @@ struct AgentModels {
     backend: kaboome_agent::BackendKind,
     local: bool,
     models: Vec<String>,
+    /// Empty if the one stored is a cloud model of Ollama: it is not used.
     current: String,
+    /// Ollama has cloud models, which are left out.
+    cloud_hidden: bool,
     /// running, stopped or missing: the chat shows the matching help.
     ollama: Option<kaboome_agent::OllamaState>,
-    /// signed-in, signed-out or missing. Only asked when Claude is the backend.
+    /// signed-in, signed-out, outdated, unknown or missing. Only asked when Claude is the backend.
     claude: Option<kaboome_agent::claude::Status>,
+    /// Which Claude Code that is.
+    claude_cli: Option<kaboome_agent::claude::Info>,
 }
 
 fn meta_text(v: &Vault, key: &str) -> Option<String> {
@@ -2412,10 +2417,8 @@ fn chosen_backend(app: &tauri::AppHandle, v: &Vault) -> Res<Box<dyn kaboome_agen
         BackendKind::Device => Box::new(kaboome_agent::device::DeviceBackend(PhoneModel(app.clone()))),
         #[cfg(not(target_os = "android"))]
         BackendKind::Device => return Err(t!("agent.deviceAbsent")),
-        BackendKind::Claude => {
-            let cli = claude::find(claude_path(v).as_deref()).ok_or_else(|| t!("agent.claudeMissing"))?;
-            Box::new(claude::ClaudeBackend { cli, model })
-        }
+        // Looked for when the turn starts: that can take a while, and `v` is locked here.
+        BackendKind::Claude => Box::new(claude::ClaudeBackend { chosen: claude_path(v), model }),
     })
 }
 
@@ -2427,13 +2430,31 @@ async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
         Ok((backend, current_model(v, backend), claude_path(v)))
     })?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut out = AgentModels { backend, local: backend.is_local(), models: vec![], current, ollama: None, claude: None };
+        let mut out = AgentModels {
+            backend,
+            local: backend.is_local(),
+            models: vec![],
+            current,
+            cloud_hidden: false,
+            ollama: None,
+            claude: None,
+            claude_cli: None,
+        };
         match backend {
             BackendKind::Ollama => {
                 let o = Ollama::local();
                 let found = launch::state(&o);
                 if found == OllamaState::Running {
-                    out.models = o.tool_models()?;
+                    let found = o.tool_models()?;
+                    out.models = found.local;
+                    out.cloud_hidden = !found.cloud.is_empty();
+                    if found.cloud.contains(&out.current) {
+                        out.current.clear();
+                    }
+                }
+                if kaboome_agent::is_cloud_name(&out.current) {
+                    out.current.clear();
+                    out.cloud_hidden = true;
                 }
                 out.ollama = Some(found);
             }
@@ -2441,7 +2462,8 @@ async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
             BackendKind::Device => out.models = vec![out.current.clone()],
             BackendKind::Claude => {
                 out.models = claude::MODELS.map(String::from).into();
-                out.claude = Some(claude::status(path.as_deref()));
+                let (status, cli) = claude::status(path.as_deref());
+                (out.claude, out.claude_cli) = (Some(status), cli);
             }
         }
         Ok(out)
@@ -2606,7 +2628,11 @@ fn agent_start_ollama() -> Res<kaboome_agent::OllamaState> {
 #[tauri::command(async)]
 fn agent_set_model(state: State<AppState>, model: String) -> Res<()> {
     with_vault_wait(&state, |v| {
-        v.set_meta(model_key(kaboome_agent::BackendKind::load(v)), model.as_bytes()).map_err(err)
+        let backend = kaboome_agent::BackendKind::load(v);
+        if backend == kaboome_agent::BackendKind::Ollama && kaboome_agent::is_cloud_name(&model) {
+            return Err(t!("agent.cloudModel", model = model));
+        }
+        v.set_meta(model_key(backend), model.as_bytes()).map_err(err)
     })
 }
 
