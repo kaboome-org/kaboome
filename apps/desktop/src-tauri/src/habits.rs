@@ -886,6 +886,7 @@ pub struct WidgetFiles {
     rows: Option<String>,
     details: Option<String>,
     mail: Option<String>,
+    mail_failed: bool,
 }
 
 /// Writes the widget's agenda (`widget.json`) and the details of its events
@@ -909,11 +910,19 @@ pub fn write_widget(app: &tauri::AppHandle, v: &Vault, last: &mut WidgetFiles) {
     };
     if dir.join("mail-widget.enabled").exists() {
         match kaboome_google::mail::widget::snapshot(v) {
-            Ok(data) => write("mail-widget.json", data.to_string(), &mut last.mail),
-            Err(_) => crate::log_error(app, "mail widget", "Snapshot unavailable"),
+            Ok(data) => {
+                last.mail_failed = false;
+                write("mail-widget.json", data.to_string(), &mut last.mail);
+            }
+            Err(_) if !last.mail_failed => {
+                last.mail_failed = true;
+                crate::log_error(app, "mail widget", "Snapshot unavailable");
+            }
+            Err(_) => {}
         }
     } else {
         last.mail = None;
+        last.mail_failed = false;
         let _ = std::fs::remove_file(dir.join("mail-widget.json"));
     }
     let Some((data, details)) = widget_data(v, Timestamp::now(), &link) else { return };

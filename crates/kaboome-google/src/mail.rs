@@ -80,7 +80,15 @@ pub(crate) fn reseal(v: &mut Vault, old: &MasterKeys, new: &MasterKeys) -> Res<(
     let mut updates = Vec::new();
     for key in v.meta_keys("mail.")? {
         let Some(bytes) = v.meta(&key)? else { continue };
-        let raw = from.open("mail", &key, std::str::from_utf8(&bytes)?)?;
+        // A 0.1.0 rotation could leave the mailbox under an earlier key.
+        // Leave inaccessible bytes intact. They must not lock out recovery.
+        let Ok(envelope) = std::str::from_utf8(&bytes) else { continue };
+        let raw = match from.open("mail", &key, envelope) {
+            Ok(raw) => raw,
+            Err(_) if to.open("mail", &key, envelope).is_ok() => continue,
+            Err(kaboome_core::crypto::CryptoError::Provider(e)) => return Err(e.into()),
+            Err(_) => continue,
+        };
         let sealed = to.seal("mail", &key, &raw)?;
         updates.push((key, sealed));
     }

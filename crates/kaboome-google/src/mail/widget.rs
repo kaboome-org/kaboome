@@ -289,4 +289,24 @@ mod tests {
         assert_eq!(status(&v).unwrap().len(), 1);
         assert_eq!(snapshot(&v).unwrap()["rows"].as_array().unwrap().len(), 1);
     }
+    /// As 0.1.0 leaves it: the key was changed, the inbox still sealed with the one before.
+    fn left_behind() -> Vault {
+        let v = with_mock();
+        store_login(&v, Source::Gmail, Zeroizing::new("mock".into())).unwrap();
+        let old = keystore(&v).load(&AwsLc).unwrap();
+        keystore(&v).replace(&AwsLc, &old.rotated(&AwsLc).unwrap()).unwrap();
+        v
+    }
+
+    #[test]
+    fn an_unreadable_inbox_does_not_stop_a_key_rotation() {
+        crate::device::rotate_own_key(&mut left_behind()).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_inbox_does_not_stop_a_rekey() {
+        let mut v = left_behind();
+        let new = keystore(&v).load(&AwsLc).unwrap().rotated(&AwsLc).unwrap().recovery_code(&AwsLc);
+        crate::device::rekey(&mut v, &new).unwrap();
+    }
 }
