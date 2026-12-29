@@ -16,7 +16,7 @@ before importing another revision. One VEVENT per calendar part is supported,
 including simple recurrence rules. Use calendar sync for individual exceptions
 and unsupported time zones.
 
-## Optional desktop inboxes
+## Optional inboxes
 
 In **Review → Import invitations**, connect an IMAP host, implicit TLS port
 (normally 993), username and app password. No cleartext or STARTTLS fallback.
@@ -57,3 +57,17 @@ The permission allows reading all messages. Tenant approval may be required.
 The app reads Inbox MIME through Graph and stores rotated refresh tokens
 locally. No local Outlook installation or Windows automation is needed.
 Disconnecting the mailbox leaves the calendar connected.
+
+## Android home screen
+
+Add **Kaboome · Mail** from the widget picker. Tap the header or the envelope in
+Kaboome to connect a mailbox on this phone. After calendar sync, invitations appear
+first. Tap one for details. Join opens 15 minutes before the start and stays
+available through the meeting. Add, update, remove and decline are local review
+decisions. They send no reply. For a link without a date, choose times in Kaboome.
+
+Recent mail is off by default. Enable it in the envelope panel to show the last
+ten senders, subjects, times and unread marks. Anyone who can see your home screen
+can see these details. A tap opens Gmail or Outlook on the web or in its app.
+For IMAP, Android tries the message ID and falls back to the email app if needed.
+The email app or browser must be signed into the corresponding account.

@@ -87,6 +87,11 @@ pub enum Failed {
 /// (sign-in, keys, groups: see `exclusive`).
 static SYNC: Mutex<()> = Mutex::new(());
 
+/// Widget actions can wait until the next tick if a mailbox is syncing.
+pub fn try_exclusive() -> Option<MutexGuard<'static, ()>> {
+    SYNC.try_lock().ok()
+}
+
 /// Waits for a running sync and keeps the next one out until dropped: for
 /// commands that change keys, accounts or calendars over the network.
 pub fn exclusive() -> MutexGuard<'static, ()> {

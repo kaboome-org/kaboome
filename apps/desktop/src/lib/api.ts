@@ -480,7 +480,7 @@ export const api = {
 /** A new event. Whole-day entries start free: they rarely block the day. */
 /** Handed over by another app (Android share sheet, "save in calendar"). */
 export interface Shared {
-  kind: "task" | "event";
+  kind: "task" | "event" | "mail";
   title: string;
   notes: string;
   location: string;

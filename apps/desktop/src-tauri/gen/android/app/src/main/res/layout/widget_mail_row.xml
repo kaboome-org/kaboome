@@ -1,0 +1,27 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:paddingTop="6dp" android:paddingBottom="6dp">
+    <LinearLayout android:id="@+id/mail_detail" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical">
+        <TextView android:id="@+id/mail_when" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="12sp" android:textColor="#A6CBFF" />
+        <TextView android:id="@+id/mail_title" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="16sp" android:textStyle="bold"
+            android:maxLines="2" android:ellipsize="end" android:textColor="#FFFFFF" />
+        <TextView android:id="@+id/mail_sender" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="13sp"
+            android:maxLines="1" android:ellipsize="end" android:textColor="#D9D5F5" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/mail_actions" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="horizontal">
+        <TextView android:id="@+id/mail_add" android:layout_width="0dp" android:layout_weight="1.3"
+            android:layout_height="wrap_content" android:minHeight="44dp" android:gravity="center"
+            android:textSize="13sp" android:textColor="#8DE6AD" />
+        <TextView android:id="@+id/mail_decline" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:minHeight="44dp" android:gravity="center"
+            android:textSize="13sp" android:textColor="#FFB7B7" />
+        <TextView android:id="@+id/mail_join" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:minHeight="44dp" android:gravity="center"
+            android:textSize="13sp" android:textColor="#A6CBFF" />
+    </LinearLayout>
+</LinearLayout>
