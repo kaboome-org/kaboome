@@ -16,6 +16,10 @@ the versions follow [SemVer](https://semver.org).
   chosen with a tap. (#102)
 - "Plan the day": choose the tasks for a day and see how they compare with your appointments. (#102)
 - "Look back": what you worked on in a week, and focus time that passed unused. (#102)
+- A new setup: note the code, connect a calendar, name a first task. A short tour follows; it can be opened again from
+  the account menu. (#102)
+- "+" beside "Calendars" adds a Google or Outlook calendar and goes right on to its sign-in, joins a group, or adds a
+  context calendar. (#102)
 - "Undo" after moving an event or choosing a day for a task. (#102)
 
 ### Changed
@@ -26,6 +30,8 @@ the versions follow [SemVer](https://semver.org).
   back. Tasks and assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
 - New editors for events, tasks and states, with their own pickers for day and time. A custom repetition is described in
   words, with its first dates. On the phone, dialogs come from below. (#102)
+- Settings have a place of their own: language, appearance, reminders, calendars, devices and keys. The side bar only
+  keeps the month, the calendars to show, and the sync. Search shows what is coming up first. (#102)
 - Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
 
 ### Fixed
