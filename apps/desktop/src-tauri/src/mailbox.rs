@@ -97,3 +97,14 @@ pub fn mail_archive_preview(state: State<AppState>, token: String) -> Res<kaboom
     let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
     kaboome_google::mail::widget::archive_target(&v, &token).map_err(|_| t!("mail.stale"))
 }
+
+/// Only the confirmation button calls this. Revalidate under the same lock as
+/// the move in case the mailbox changed while the dialog was open.
+#[tauri::command(async)]
+pub fn mail_archive_confirm(state: State<AppState>, token: String) -> Res<()> {
+    let _sync = autosync::exclusive();
+    let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
+    let row = kaboome_google::mail::widget::archive_target(&v, &token).map_err(|_| t!("mail.stale"))?;
+    actions::apply(&v, row.source, Folder::Inbox, &row.id, Action::Archive)
+        .map_err(|e| client::safe_error(row.source, e.as_ref()))
+}

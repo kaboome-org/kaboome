@@ -2477,6 +2477,7 @@ pub fn run() {
             delete_task,
             mailbox::mail_enable,
             mailbox::mail_archive_preview,
+            mailbox::mail_archive_confirm,
             mailbox::mail_action,
             mailbox::mail_later,
             mailbox::mail_reminders,
