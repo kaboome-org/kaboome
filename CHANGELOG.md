@@ -17,6 +17,8 @@ the versions follow [SemVer](https://semver.org).
 ### Fixed
 
 - The shortcuts "e" and "c" no longer type their letter into the title of the new entry.
+- After you change your personal key, a device that does not have the new key yet no longer stops syncing, and it no
+  longer overwrites which reminders and repeating tasks you already dealt with. (#87)
 
 ## [0.1.0] - 2026-12-27
 
