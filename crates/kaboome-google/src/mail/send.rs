@@ -92,6 +92,27 @@ fn message(d: &DraftMail, from: &str, parent: Option<&str>) -> Res<Message> {
     Ok(builder.body(d.text.clone())?)
 }
 
+// Refused and unreachable connections precede submission. A timeout or
+// broken connection may also occur after DATA and remains ambiguous.
+fn unreachable(mut cause: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::{Error, ErrorKind};
+    loop {
+        if let Some(io) = cause.downcast_ref::<Error>() {
+            return matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::AddrNotAvailable
+            );
+        }
+        let Some(next) = cause.source() else {
+            return false;
+        };
+        cause = next;
+    }
+}
+
 pub fn send(v: &Vault, source: Source, draft: DraftMail) -> Res<()> {
     let to = validate(&draft)?;
     let mut i = client::account(v, source)?;
@@ -105,7 +126,9 @@ pub fn send(v: &Vault, source: Source, draft: DraftMail) -> Res<()> {
         let config: Smtp = unseal(v, SMTP)?.ok_or_else(|| t!("mail.smtp"))?;
         let message = message(&draft, &config.from, mid)?;
         transport(&config)?.send(&message).map_err(|e| {
-            if e.is_transient() || e.is_permanent() || e.is_tls() || e.is_client() {
+            if unreachable(&e) {
+                t!("mail.smtp")
+            } else if e.is_transient() || e.is_permanent() || e.is_tls() || e.is_client() {
                 t!("mail.rejected")
             } else {
                 t!("mail.sendFailed")
@@ -160,6 +183,13 @@ pub fn send(v: &Vault, source: Source, draft: DraftMail) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn connection_failure_and_unknown_delivery_are_distinct() {
+        use std::io::{Error, ErrorKind};
+        assert!(unreachable(&Error::from(ErrorKind::ConnectionRefused)));
+        assert!(!unreachable(&Error::from(ErrorKind::TimedOut)));
+        assert!(!unreachable(&Error::from(ErrorKind::ConnectionReset)));
+    }
     #[test]
     fn preflight_errors_do_not_claim_submission() {
         let (v, _) = crate::device::create(&std::env::temp_dir().join(Vault::new_uid(&AwsLc).unwrap())).unwrap();
