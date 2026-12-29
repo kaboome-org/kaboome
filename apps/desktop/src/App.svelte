@@ -14,6 +14,7 @@
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
   import { mailLayers } from "./lib/mail/layers.svelte";
+  import { mailInvitations } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
   import MomentField from "./lib/MomentField.svelte";
   import PlanDay from "./lib/PlanDay.svelte";
@@ -244,9 +245,9 @@
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
-  /** Proposals from mails among them (kaboome-google `invitations.rs`). */
-  const invitations = $derived(reviewItems.filter((i) => i.key.startsWith("invite-") && i.item_kind === "event"));
+  const invitations = $derived(mailInvitations(reviewItems));
   const fromMail = $derived(pending > 0 ? invitations.length : 0);
+  const mailLabel = $derived(fromMail ? `${t("mail.nav")}, ${tn("mail.waiting", fromMail)}` : t("mail.nav"));
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
 
@@ -1402,7 +1403,7 @@
       {#if hasMail && !narrow}
         <div class="segmented areas" role="group" aria-label={t("nav.label")}>
           <button class:on={!mail} aria-pressed={!mail} onclick={showCalendar} aria-label={t("main.calendar")} title={t("main.calendar")}><Icon name="calendar" /></button>
-          <button class:on={mail} aria-pressed={mail} onclick={openMail} aria-label={t("mail.nav")} title={t("mail.nav")}><Icon name="mail" /></button>
+          <button class:on={mail} aria-pressed={mail} onclick={openMail} aria-label={mailLabel} title={mailLabel}><Icon name="mail" />{#if fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</button>
         </div>
       {/if}
     </div>
@@ -1666,8 +1667,8 @@
   {#if narrow && status?.open}
     <nav class="tabs" aria-label={t("nav.label")}>
       {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"]] : []), ...(hasMail ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
-        <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} onclick={() => (solo = id as typeof solo)}>
-          <span><Icon name={icon as "task"} size={22} /></span>{t(label as "panels.tasks")}
+        <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} aria-label={id === "mail" ? mailLabel : undefined} onclick={() => (solo = id as typeof solo)}>
+          <span><Icon name={icon as "task"} size={22} />{#if id === "mail" && fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</span>{t(label as "panels.tasks")}
         </button>
       {/each}
     </nav>
@@ -3294,6 +3295,25 @@
     padding: 0;
     font-size: 12px;
     font-weight: 600;
+  }
+  /* At the corner of the icon, wherever one is on the page. */
+  .areas > button,
+  .tabs span {
+    position: relative;
+  }
+  .areas .badge,
+  .tabs .badge {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    min-width: 18px;
+    margin-left: 5px;
+    padding: 0 5px;
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .tabs span {
     width: 64px;
