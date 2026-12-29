@@ -269,11 +269,23 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option
         now + SignedDuration::from_hours(24),
     )
     .for_scheduler();
-    let reminders = bell()
+    let mut reminders: Vec<_> = bell()
         .reminders(snap.values(), &tz, &busy, after, now)
         .into_iter()
         .map(|a| AlertDto { text: a.text_at(now), task_uid: a.task_uid, task: a.task, key: a.key, at: a.at.to_string() })
         .collect();
+    // Mail reminders are device-local. Never put their text into a calendar record.
+    if let Ok(rows) = kaboome_google::mail::client::actions::reminders(v) {
+        for r in rows.into_iter().filter(|r| r.at <= now) {
+            reminders.push(AlertDto {
+                task_uid: format!("mail:{}", r.key),
+                task: t!("mail.reminder"),
+                key: r.key,
+                text: r.header.title,
+                at: r.at.to_string(),
+            });
+        }
+    }
     let overrun = v.overrun(now).map_err(err)?.map(|o| OverrunDto {
         task_uid: o.task_uid,
         task: o.task,
@@ -297,6 +309,12 @@ pub fn alarms(state: State<AppState>) -> Res<Alarms> {
 #[tauri::command(async)]
 pub fn ack_reminder(state: State<AppState>, uid: String, key: String) -> Res<()> {
     let now = Timestamp::now();
+    if uid.strip_prefix("mail:") == Some(key.as_str()) {
+        if with_vault_wait(&state, |v| kaboome_google::mail::client::actions::acknowledge(v, &key).map_err(err))? {
+            bell().ack(&uid, &key, now);
+        }
+        return Ok(());
+    }
     with_vault_wait(&state, |v| v.ack_reminder(&uid, &key, now).map_err(err))?;
     bell().ack(&uid, &key, now);
     Ok(())
@@ -1018,6 +1036,13 @@ pub fn apply_widget_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
                 Ok(())
             }
             // "Done" on the phone's alarm screen.
+            "ack" if a.action.uid.starts_with("mail:") && a.action.uid.strip_prefix("mail:") == a.action.key.as_deref() => {
+                if kaboome_google::mail::client::actions::acknowledge(v, &a.action.uid[5..]).unwrap_or(false) {
+                    bell().ack(&a.action.uid, &a.action.uid[5..], Timestamp::now());
+                    any = true;
+                }
+                continue;
+            }
             "ack" => match &a.action.key {
                 Some(key) => {
                     let now = Timestamp::now();

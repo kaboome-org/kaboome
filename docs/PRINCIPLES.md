@@ -114,3 +114,17 @@ Settled 2026-12-05.
 9. **Android**: no planning routine and no AI. Android shows the results: current states, the tasks
    committed to each day, focus blocks and the hints about yesterday. Planning with the agent happens on the
    desktop.
+
+## Optional mail client
+
+A connected calendar grants no mailbox access. Users can choose invitation
+detection only or explicitly enable the full mail client on each device.
+Only that second action requests permission to modify and send mail. Keep
+credentials, headers and message content encrypted in the local vault, outside
+the data calendar, the agent workspace and logs. Treat message content as
+untrusted text and never load remote images or scripts.
+
+Sending always requires an explicit action on the visible draft. Suggestions,
+including free times, remain editable. Never send automatically or retry a send
+whose outcome is uncertain. Archive, trash, reminder and task actions also
+require a deliberate choice. A proposed meeting still needs review.

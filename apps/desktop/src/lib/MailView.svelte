@@ -1,9 +1,9 @@
 <script lang="ts">
+  import { mailLayer } from "./mail/layers.svelte";
   // The Mail view: where mails come from, and the meetings found in them. This is
-  // the frame with the state both share. Everything ends in the review; the mails
-  // themselves are not kept (docs/INVITATIONS.md).
+  // the frame for invitation-only access and the separately enabled client.
   import { onMount } from "svelte";
-  import { api, type MailDraft, type MailStatus } from "./api";
+  import { api, type MailDraft, type MailSource, type MailStatus } from "./api";
   import { t, tn } from "./i18n/index.svelte";
   import type { Message } from "./mail/found";
   import MailFound from "./mail/MailFound.svelte";
@@ -11,12 +11,16 @@
 
   let {
     mobile = false,
+    onTask,
+    onEvent,
     waiting,
     refresh,
     onReview,
   }: {
     /** Android: the home screen widget can list the latest mails. */
     mobile?: boolean;
+    onTask: (task: {title:string; notes:string}) => void;
+    onEvent: (title: string, start: Date, end: Date | null, link: string) => void;
     /** Proposals from mails that wait in the review. */
     waiting: number;
     refresh: () => Promise<void>;
@@ -43,7 +47,24 @@
       busy = false;
     }
   }
-  onMount(() => void run());
+  import Dialog from "./Dialog.svelte";
+  import MailClient from "./mail/MailClient.svelte";
+  let active = $state<MailSource | null>(null);
+  let consent = $state<MailSource | null>(null);
+  const accounts = $derived(inboxes.filter(i => i.full).map(i => i.source));
+  onMount(() => void run().then(ok => { if (ok && !waiting) active = accounts[0] ?? null; }));
+
+  async function enable(source: MailSource) {
+    consent = null;
+    if (await run(() => api.mailEnable(source))) active = source;
+  }
+  async function imported(result: { staged: number; links: MailDraft[] }) {
+    links = [...links, ...result.links];
+    active = null;
+    message = { text: result.staged ? tn("mail.staged", result.staged) : result.links.length ? t("mail.needsTime") : t("invite.none"), bad: false };
+    await refresh();
+    if (result.staged) onReview();
+  }
 
   async function load(file?: File) {
     if (!file) return;
@@ -59,12 +80,24 @@
     }
     await refresh();
   }
+  mailLayer(() => !!consent, () => consent = null);
 </script>
 
+{#if consent}
+  {@const target = consent}
+  <Dialog label={t("client.enable")} title={t("client.enable") + " · " + target} onClose={() => consent = null}>
+    <p>{t("client.consent")}</p>
+    <button class="btn primary" onclick={() => enable(target)}>{t("client.enable")}</button>
+  </Dialog>
+{/if}
+{#if active}
+  <MailClient {accounts} initial={active} settings={() => active = null} onImported={imported} {onTask} {onEvent}/>
+{:else}
 <div class="mail">
-  <MailSources {mobile} {inboxes} {busy} error={message?.bad ? message.text : ""} {run} onFile={load} />
+  <MailSources select={s => active=s} enable={s => consent=s} {mobile} {inboxes} {busy} error={message?.bad ? message.text : ""} {run} onFile={load} />
   <MailFound {waiting} {inboxes} bind:links bind:message {busy} {run} {refresh} {onReview} />
 </div>
+{/if}
 
 <style>
   .mail {

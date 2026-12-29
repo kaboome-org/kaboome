@@ -27,8 +27,9 @@ calendar shows what really happened.
 4. **The assistant proposes, the human approves.** Whatever an agent or script changes in the folder waits in
    the review. No tool may approve, switch off encryption, send invitations or reach the network.
 5. **Foreign text is data, not instructions.** Invitations, mails and shared calendars are untrusted input.
-6. **Ask for permissions late and narrowly.** Contacts and mailboxes are opt-in, read-only, with a consent and a
-   token of their own, separate from the calendar's. Reading a mailbox suggests appointments, nothing else.
+6. **Ask for permissions late and narrowly.** Contacts and invitation detection stay read-only.
+   Full mail needs separate consent, independent of calendar sign-in. Keep mail encrypted locally.
+   Only the user can send a visible draft. Never pass message content to the assistant.
 7. **No backend, no telemetry, no new third party** (maps, fonts, analytics, link previews …) without discussing
    it first.
 8. **Do not weaken crypto or TLS.** Only the algorithms in ARCHITECTURE.md, only through `CryptoProvider`. Keys,
