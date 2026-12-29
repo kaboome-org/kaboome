@@ -3,8 +3,11 @@
     android:id="@+id/day_text"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:paddingTop="8dp"
+    android:ellipsize="end"
+    android:maxLines="1"
+    android:paddingStart="4dp"
+    android:paddingTop="6dp"
     android:paddingBottom="4dp"
-    android:textColor="#D9D5F5"
+    android:textColor="@color/widget_soft"
     android:textSize="13sp"
-    android:textStyle="bold" />
+    android:fontFamily="sans-serif-medium" />
