@@ -2173,6 +2173,7 @@ dependencies = [
  "kaboome-core",
  "mailparse",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "ureq",

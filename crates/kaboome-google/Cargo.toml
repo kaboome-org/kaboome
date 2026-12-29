@@ -12,6 +12,7 @@ jiff = "1.0.3"
 kaboome-core = { version = "0.1.0", path = "../kaboome-core" }
 mailparse = "0.19.0"
 rustls = "0.23.46"
+semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 ureq = { version = "3.5.0", default-features = false, features = ["rustls", "json"] }
