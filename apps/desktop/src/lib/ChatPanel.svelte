@@ -3,8 +3,9 @@
   import { en, type Key } from "./i18n/en";
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api, type AgentMessage, type AgentStep, type ChatSummary, type OllamaState } from "./api";
+  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeStatus, type OllamaState } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
+  import ClaudeSetup from "./ClaudeSetup.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -12,6 +13,8 @@
     plan = 0,
     shown = true,
     fill = false,
+    backend,
+    onBackend,
   }: {
     onProposals: (n: number) => void;
     /** Counts up with every "Plan my day": the planning routine starts right away. */
@@ -20,6 +23,10 @@
     shown?: boolean;
     /** Takes the free width (the calendar is hidden) instead of a fixed column. */
     fill?: boolean;
+    /** Who answers on this device. */
+    backend: AgentBackend;
+    /** Opens the choice. */
+    onBackend: () => void;
   } = $props();
 
   /** The saved chat this conversation continues (data/chats/<id>.json). */
@@ -96,6 +103,7 @@
   let model = $state("");
   /** Unknown until the first check; then the help card shows what is missing. */
   let ollama = $state<OllamaState | null>(null);
+  let claude = $state<ClaudeStatus | null>(null);
   let checking = $state(false);
   let starting = $state(false);
   let startFailed = $state(false);
@@ -109,12 +117,35 @@
       models = r.models;
       model = r.current;
       ollama = r.ollama;
+      claude = r.claude;
       if (help) error = ""; // the card says it better than the raw error
     } catch (e) {
       error = String(e);
     } finally {
       checking = false;
     }
+  }
+
+  // Another model does not get to see this conversation unasked: it starts a new one.
+  let asked = untrack(() => backend);
+  $effect(() => {
+    if (backend === asked) return;
+    asked = backend;
+    untrack(() => {
+      reset();
+      ollama = null;
+      claude = null;
+      void check();
+    });
+  });
+
+  /** What Claude needs before it can answer. */
+  const claudeSetup = $derived(backend === "claude" && (claude === "missing" || claude === "signed-out") ? claude : null);
+
+  /** Claude's models have names of their own, Ollama's are shown as they are. */
+  function modelLabel(m: string): string {
+    const key = `chat.model.${m}` as Key;
+    return backend === "claude" && key in en ? t(key) : m;
   }
 
   async function startOllama() {
@@ -182,8 +213,16 @@
       feed = [...feed, { kind: "assistant", text: answer, proposals: turn.proposals }];
       if (turn.proposals > 0) onProposals(turn.proposals);
     } catch (e) {
-      error = String(e);
-      void check();
+      if (e === CLAUDE_SIGNED_OUT) {
+        // Back into the field, to send it again after the sign-in.
+        claude = "signed-out";
+        input = text;
+        feed = feed.slice(0, -1);
+      }
+      else {
+        error = String(e);
+        void check();
+      }
     } finally {
       busy = false;
       scrollDown();
@@ -238,12 +277,16 @@
   <header>
     <strong id="chat-title">{t("chat.title")}</strong>
     <select bind:value={model} onchange={changeModel} title={t("chat.model")} aria-label={t("chat.model")}>
-      {#each models as m (m)}<option value={m}>{m}</option>{/each}
+      {#each models as m (m)}<option value={m}>{modelLabel(m)}</option>{/each}
       {#if !models.includes(model) && model}<option value={model}>{model}</option>{/if}
     </select>
     <button class="icon-btn" class:on={showHistory} onclick={toggleHistory} aria-pressed={showHistory} title={t("chat.history")} aria-label={t("chat.history")}><Icon name="history" /></button>
     <button class="icon-btn" onclick={reset} title={t("chat.new")} aria-label={t("chat.new")}><Icon name="plus" /></button>
   </header>
+  <div class="backend" class:cloud={backend === "claude"}>
+    <span>{t(backend === "claude" ? "chat.backend.claude" : "chat.backend.local")}</span>
+    <button class="btn text" onclick={onBackend} disabled={busy}>{t("chat.backend.change")}</button>
+  </div>
 
   {#if showHistory}
     <div class="past">
@@ -273,12 +316,14 @@
   <div class="feed" class:gone={showHistory} bind:this={scroller} role="log" aria-live="polite" aria-label={t("chat.log")}>
     {#if feed.length === 0}
       <div class="intro">
-        <p>{t("chat.intro1")}</p>
+        <p>{t(backend === "claude" ? "chat.introClaude" : "chat.intro1")}</p>
         <p>{t("chat.intro2")}</p>
-        <button class="example" onclick={() => send(t("chat.planPrompt"))}>{t("chat.plan")}</button>
-        {#each examples as ex (ex)}
-          <button class="example" onclick={() => send(t(ex))}>{t(ex)}</button>
-        {/each}
+        {#if !claudeSetup}
+          <button class="example" onclick={() => send(t("chat.planPrompt"))}>{t("chat.plan")}</button>
+          {#each examples as ex (ex)}
+            <button class="example" onclick={() => send(t(ex))}>{t(ex)}</button>
+          {/each}
+        {/if}
       </div>
     {/if}
     {#each feed as f, i (i)}
@@ -296,6 +341,9 @@
       {/if}
     {/each}
     {#if busy}<div class="thinking" role="status" aria-label={t("chat.thinking")}><span></span><span></span><span></span></div>{/if}
+    {#if claudeSetup}
+      <ClaudeSetup status={claudeSetup} onReady={check} />
+    {/if}
     {#if help}
       <div class="setup" role="status">
         {#if help === "missing"}
@@ -434,6 +482,23 @@
     min-width: 0;
     font-size: 13px;
     padding: 6px 10px;
+  }
+  .backend {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 8px 0 18px;
+    font-size: 13px;
+    color: var(--text-soft);
+  }
+  .backend span {
+    flex: 1;
+    min-width: 0;
+  }
+  .backend.cloud {
+    background: var(--warn-soft);
+    color: var(--text);
+    font-weight: 500;
   }
   .feed {
     flex: 1;

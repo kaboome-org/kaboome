@@ -5,6 +5,7 @@
 
 pub mod backend;
 pub mod chats;
+pub mod claude;
 pub mod launch;
 pub mod ollama;
 pub mod tools;

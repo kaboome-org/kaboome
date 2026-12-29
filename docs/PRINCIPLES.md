@@ -34,6 +34,9 @@ until the architecture document is rewritten.
   commitment (2) stays with the user.
 - What the agent learns lives in the folder as plain files the user can read and correct, not in a
   hidden model state.
+- **Local by default.** The local model cannot reach the network. The user may choose **Claude** instead, per
+  device and only after a dialog that says what then goes to Anthropic; the chat always shows it. Decided
+  2026-12-29 (#97). Whatever model answers, it has the same tools and only proposes.
 
 ## 4. Groups
 
