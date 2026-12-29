@@ -724,7 +724,7 @@ export const de: Partial<Record<Key, string>> = {
   "claude.askTitle": "Claude statt des lokalen Modells verwenden?",
   "claude.askLead": "Dann arbeitet der Assistent nicht mehr nur auf diesem Computer. Das geht über das Internet an Anthropic:",
   "claude.askChat": "alles, was du im Chat schreibst, und die Antworten",
-  "claude.askContext": "deine offenen Aufgaben, deine Kontextdateien und Skills, mit jeder Nachricht",
+  "claude.askContext": "deine offenen Aufgaben (auch die aus einer Mail erstellten, mit deren Betreff), deine Kontextdateien und Skills, mit jeder Nachricht",
   "claude.askLookup": "was Claude für die Antwort nachsieht: Termine mit Titeln, Orten und Namen aus allen deinen Kalendern, Zustände, gearbeitete Zeit und frühere Chats",
   "claude.askSame": "Wie bisher schlägt der Assistent Änderungen nur vor, und du gibst sie frei. Es gelten dein Anthropic-Konto und dessen Bedingungen. Die Wahl gilt nur für dieses Gerät, und du kannst jederzeit zurück; was gesendet wurde, lässt sich nicht zurückholen.",
   "claude.askYes": "An Anthropic senden und Claude verwenden",

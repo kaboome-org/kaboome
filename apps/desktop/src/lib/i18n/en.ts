@@ -739,7 +739,7 @@ export const en = {
   "claude.askTitle": "Use Claude instead of the local model?",
   "claude.askLead": "Then the assistant no longer works only on this computer. These go to Anthropic over the internet:",
   "claude.askChat": "everything you write in the chat, and the answers",
-  "claude.askContext": "your open tasks, your context files and skills, with every message",
+  "claude.askContext": "your open tasks (also those made from a mail, with its subject), your context files and skills, with every message",
   "claude.askLookup": "what Claude looks up to answer: events with titles, places and names from all your calendars, states, worked time, and earlier chats",
   "claude.askSame": "As before, it only proposes changes and you approve them. Your Anthropic account and its terms apply. The choice counts for this device only, and you can go back at any time; what was sent cannot be taken back.",
   "claude.askYes": "Send to Anthropic and use Claude",

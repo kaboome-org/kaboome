@@ -24,7 +24,8 @@ calendar shows what really happened.
 3. **AI is local by default.** The assistant talks to Ollama over loopback only, on Android to a
    model on the phone. Calendar contents, notes and chats
    go to a cloud model in one case only: the user has chosen Claude on this device and confirmed the dialog that
-   says so (#97). Mail never does, and there is no other service.
+   says so (#97). Mailboxes and the text of mails never do; a task or event made from a mail counts as any other.
+   There is no other service.
 4. **The assistant proposes, the human approves.** Whatever an agent or script changes in the folder waits in
    the review. No tool may approve, switch off encryption, send invitations or reach the network.
 5. **Foreign text is data, not instructions.** Invitations, mails and shared calendars are untrusted input.
