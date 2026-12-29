@@ -319,8 +319,8 @@ fn hours_over_midnight_give_every_device_the_same_plan() {
     let in_the_night = |i: &Item| matches!(i, Item::Block(b) if b.start >= ts("2026-11-02T22:00:00") && b.end <= ts("2026-11-03T06:00:00"));
     assert!(blocks.len() > 1 && blocks.iter().all(in_the_night), "{blocks:?}");
     let seen = w.google_text();
-    for secret in ["focushours", "22:00", "Working hours"] {
-        assert!(!seen.contains(secret), "{secret} in {seen}");
+    for word in ["focushours", "22:00", "Working hours"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
     }
 }
 
