@@ -9,7 +9,7 @@ use kaboome_core::{
     model::{self, Item, Origin},
     vault::Vault,
 };
-use mailparse::MailHeaderMap;
+use mailparse::{MailAddr, MailAddrList, MailHeader, MailHeaderMap, addrparse_header};
 
 #[derive(Debug)]
 pub(crate) struct PendingReview;
@@ -37,25 +37,61 @@ pub struct Draft {
     pub sender: String,
 }
 
-/// A `From` header cut to what is shown. The name is anyone's choice, so only
-/// that gets shorter: cutting off the address would leave a name that may look
-/// like somebody else's. Of an address too long to be real, the end counts.
-pub(crate) fn short_sender(from: &str) -> String {
+/// Who a mail is from, as it is shown beside the decision about its invitation:
+/// `Name <address>`, rebuilt from the parsed header, so that the address at the
+/// end is always the real one. The name is anyone's choice: only that gets
+/// shorter. Without one clear sender it says so instead of picking one.
+pub(crate) fn sender(from: impl IntoIterator<Item = Result<MailAddrList, mailparse::MailParseError>>) -> String {
     const MAX: usize = 200;
-    let from = from.trim();
-    let len = |s: &str| s.chars().count();
-    if len(from) <= MAX {
-        return from.into();
+    let mut found = Vec::new();
+    for list in from {
+        let Ok(list) = list else { return t!("invite.senderUnclear") };
+        for a in list.into_inner() {
+            match a {
+                MailAddr::Single(s) => found.push(s),
+                MailAddr::Group(g) => found.extend(g.addrs),
+            }
+        }
     }
-    let (name, address) = from.rsplit_once('<').unwrap_or(("", from));
-    let address = address.trim().trim_end_matches('>');
-    let mut address = address.to_string();
-    if len(&address) > MAX - 4 {
-        address = format!("…{}", address.chars().skip(len(&address) - (MAX - 5)).collect::<String>());
+    // Reversed text could make an address read like another one.
+    let hidden = |c: char| {
+        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
+    };
+    let odd = |c: char| hidden(c) || c.is_whitespace() || "<>()\",;:".contains(c);
+    if found.iter().any(|s| s.addr.contains(odd) || s.addr.matches('@').count() != 1) {
+        return t!("invite.senderUnclear");
     }
-    let room = MAX - 4 - len(&address);
-    let name: String = name.trim().chars().take(room).collect();
-    if name.is_empty() { address } else { format!("{name}… <{address}>") }
+    // Of an address too long to be real, the end counts: the domain.
+    let tail = |a: &str, max: usize| match a.chars().count() {
+        n if n > max => format!("…{}", a.chars().skip(n - max + 1).collect::<String>()),
+        _ => a.to_string(),
+    };
+    match found.as_slice() {
+        [] => String::new(),
+        [one] => {
+            let address = tail(&one.addr, 150);
+            let name = one.display_name.as_deref().unwrap_or_default();
+            let name: String = name.chars().filter(|&c| !hidden(c) && !"<>\"".contains(c)).collect();
+            let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+            let room = MAX - 4 - address.chars().count();
+            match name.chars().count() {
+                0 => address,
+                n if n > room => format!("{}… <{address}>", name.chars().take(room).collect::<String>()),
+                _ => format!("{name} <{address}>"),
+            }
+        }
+        many => {
+            let list = many.iter().take(3).map(|s| tail(&s.addr, 50)).collect::<Vec<_>>().join(", ");
+            t!("invite.senders", n = many.len(), list = list)
+        }
+    }
+}
+
+/// The same from the headers of a mail; more than one `From` counts as several senders.
+/// A mail without any is unclear: nothing else in it, like the organizer, can stand in.
+pub(crate) fn header_sender(headers: &[MailHeader]) -> String {
+    let sender = sender(headers.get_all_headers("From").into_iter().map(addrparse_header));
+    if sender.is_empty() { t!("invite.senderUnclear") } else { sender }
 }
 
 pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
@@ -70,7 +106,7 @@ pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
         return Ok(result);
     }
     let mail = mailparse::parse_mail(raw).map_err(|_| t!("invite.mime"))?;
-    let sender = short_sender(&mail.headers.get_first_value("From").unwrap_or_default());
+    let sender = header_sender(&mail.headers);
     let mut calendar = false;
     let mut text = String::new();
     for part in mail.parts().filter(|p| p.subparts.is_empty()) {
@@ -294,23 +330,46 @@ mod tests {
         )
     }
     #[test]
-    fn a_long_name_never_hides_the_address_of_the_sender() {
-        assert_eq!(short_sender("Pat <pat@example.org>"), "Pat <pat@example.org>");
-        let fake = format!("\"boss@example.org{}\" <x@evil.example>", " ".repeat(300));
-        assert!(short_sender(&fake).ends_with("<x@evil.example>"), "{}", short_sender(&fake));
-        let two = format!("boss@example.org <boss@example.org> {} <x@evil.example>", "ä".repeat(300));
-        assert!(short_sender(&two).ends_with("… <x@evil.example>"));
-        let long = format!("Pat <{}@evil.example>", "a".repeat(400));
-        assert!(short_sender(&long).ends_with("a@evil.example"));
-        for s in [fake, two, long, "x".repeat(500)] {
-            assert!(short_sender(&s).chars().count() <= 200);
-        }
-        let mail = format!(
-            "From: \"{}\" <x@evil.example>\r\nContent-Type: text/plain\r\n\r\nhttps://zoom.us/j/1234\r\n",
-            "Boss ".repeat(80)
+    fn the_sender_shown_is_the_one_in_the_header() {
+        let of = |from: &str| {
+            let v = vault();
+            let mail = format!("{from}\r\nContent-Type: text/plain\r\n\r\nhttps://zoom.us/j/1234\r\n");
+            let s = import(&v, mail.as_bytes()).unwrap().links.remove(0).sender;
+            assert!(s.chars().count() <= 200, "{s}");
+            s
+        };
+        assert_eq!(of("From: Pat <pat@example.org>"), "Pat <pat@example.org>");
+        assert_eq!(of("From: \"Doe, Jane\" <jane@example.org>"), "Doe, Jane <jane@example.org>");
+        assert_eq!(of("From: pat@example.org"), "pat@example.org");
+        assert_eq!(of("From: =?utf-8?q?J=C3=B6rg?= <j@example.org>"), "Jörg <j@example.org>");
+        // A name that looks like an address, short or long enough to push the real one out.
+        assert_eq!(of("From: \"boss@example.org\" <x@evil.example>"), "boss@example.org <x@evil.example>");
+        assert!(
+            of(&format!("From: \"boss@example.org{}\" <x@evil.example>", " .".repeat(300)))
+                .ends_with("… <x@evil.example>")
         );
-        let v = vault();
-        assert!(import(&v, mail.as_bytes()).unwrap().links[0].sender.ends_with("<x@evil.example>"));
+        assert!(
+            of("From: =?utf-8?q?Boss_=3Cboss=40example.org=3E?= <x@evil.example>")
+                .ends_with("boss@example.org <x@evil.example>")
+        );
+        // Comments, long and with brackets.
+        assert!(
+            of(&format!("From: x@evil.example ({}boss@example.org . . .)", "p".repeat(300))).contains("x@evil.example")
+        );
+        for from in ["From: Boss <x@evil.example> (<boss@example.org>)", "From: x@evil.example (<boss@example.org>)"] {
+            let s = of(from);
+            assert!(s.contains("x@evil.example") && !s.ends_with("boss@example.org>"), "{s}");
+        }
+        // The end of the domain stays, and text cannot be turned around.
+        assert!(of(&format!("From: Pat <pat@{}evil.example>", "a.".repeat(200))).ends_with(".evil.example>"));
+        assert_eq!(of("From: \"Boss \u{202e}gro\" <x@evil.example>"), "Boss gro <x@evil.example>");
+        // Several senders are named, not chosen from.
+        for from in ["From: boss@example.org, X <x@evil.example>", "From: boss@example.org\r\nFrom: x@evil.example"] {
+            let s = of(from);
+            assert!(s.contains("boss@example.org, x@evil.example") && s != "boss@example.org, x@evil.example", "{s}");
+        }
+        assert_eq!(of("From: \"boss@example.org x\"@evil.example"), t!("invite.senderUnclear"));
+        assert_eq!(of("Subject: none"), t!("invite.senderUnclear"));
     }
     #[test]
     fn lifecycle() {
