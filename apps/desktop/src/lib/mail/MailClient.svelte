@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { mailLayer } from "./layers.svelte";
   import { onMount } from "svelte";
   import { api, type MailSource, type MailFolder, type MailHeader, type Letter, type MailDraft } from "../api";
   import { t } from "../i18n/index.svelte";
@@ -100,6 +101,7 @@
       busy = false;
     }
   }
+  mailLayer(() => !!row, () => back());
 </script>
 
 <div class="client" class:opened={!!row}>
@@ -124,7 +126,7 @@
     {#if letter}<button class="btn tonal" onclick={() => compose(true)}>{t("client.reply")}</button>{/if}
     {#if reading}<p role="status">{t("mail.busy")}</p>{/if}
     {#if row}
-      <MailReader {row} {letter} {back} {propose} {onEvent}/>
+      <MailReader {busy} {row} {letter} {back} {propose} {onEvent}/>
     {:else}
       <p class="placeholder">{t("client.choose")}</p>
     {/if}
