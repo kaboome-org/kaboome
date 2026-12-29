@@ -2372,7 +2372,11 @@ fn parse_share(url: &tauri::Url) -> Option<Shared> {
     let q = query(url);
     let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     match url.host_str() {
-        Some("mail") => Some(Shared { kind: "mail", ..Default::default() }),
+        Some("mail") => Some(Shared {
+            kind: "mail",
+            title: get("archive").chars().take(33).collect(),
+            ..Default::default()
+        }),
         Some("share") => shared_task(get("title"), get("text")),
         Some("event") => {
             let start = get("begin").parse::<i64>().ok().filter(|&ms| ms > 0);
@@ -2551,6 +2555,14 @@ pub fn run() {
             save_task,
             delete_task,
             mailbox::mail_enable,
+            mailbox::mail_archive_preview,
+            mailbox::mail_archive_confirm,
+            mailbox::mail_action,
+            mailbox::mail_later,
+            mailbox::mail_reminders,
+            mailbox::mail_smtp,
+            mailbox::mail_smtp_ready,
+            mailbox::mail_send,
             mailbox::mail_list,
             mailbox::mail_read,
             mailbox::mail_propose,

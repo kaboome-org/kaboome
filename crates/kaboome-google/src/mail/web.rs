@@ -291,7 +291,7 @@ pub(super) fn headers(
             ),
             _ => unreachable!(),
         };
-        result.push(super::widget::Header { sender, title, at, unread, source, id: id.into() });
+        result.push(super::widget::Header { imap_uid: None, sender, title, at, unread, source, id: id.into() });
     }
     let next = match source {
         Source::Gmail => page["nextPageToken"].as_str().map(str::to_owned),
