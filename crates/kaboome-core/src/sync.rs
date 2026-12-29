@@ -2309,6 +2309,7 @@ impl Syncer<'_> {
     fn offer_suggestions(&mut self, report: &Report) -> Result<()> {
         // Something could not be read or taken over: an event may only be missing here for now.
         let complete = report.unreadable == 0 && report.deferred == 0;
+        let me = self.member_tag();
         for mut s in self.vault.suggestions()? {
             let done = {
                 let _gate = self.vault.exclusive();
@@ -2324,8 +2325,11 @@ impl Syncer<'_> {
                     }
                     (None, None) => complete,
                     (None, Some((Item::Event(e), _))) if !s.offered => {
-                        // Only from someone who is a guest (still), for an event of the group.
-                        let guest = e.account == s.group && e.attendees.iter().any(|a| a.tag == s.tag);
+                        // Only from someone who is a guest (still), for an event of the group this
+                        // person hosts: the record merely claims it.
+                        let guest = e.account == s.group
+                            && e.host.as_deref() == Some(me.as_str())
+                            && e.attendees.iter().any(|a| a.tag == s.tag);
                         !(guest && self.vault.offer_suggestion(&mut s, &e)?)
                     }
                     (None, Some(_)) => true,

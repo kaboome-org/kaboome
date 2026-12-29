@@ -1750,6 +1750,23 @@ fn the_host_acts_on_an_event_while_a_suggestion_for_it_waits() {
 }
 
 #[test]
+fn a_suggestion_for_an_event_someone_else_hosts_is_not_offered() {
+    let dir = World::new("suggest-host-claim");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _phone) = cinema_with_sam(&shared, |_| {});
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+    b.sync(&shared, NOW);
+    // The record names Alex as the host, but by now the event says someone else is.
+    let mut e = cinema(&a.device);
+    e.host = Some("kai".into());
+    let hlc = a.device.vault.tick().unwrap();
+    a.device.vault.put_synced(&Item::Event(e), &hlc).unwrap();
+    a.sync(&shared, NOW);
+    assert!(a.device.vault.review().unwrap().is_empty());
+    assert!(a.device.vault.suggestions().unwrap().is_empty());
+}
+
+#[test]
 fn a_suggestion_goes_with_its_event() {
     for early in [true, false] {
         let dir = World::new("suggest-deleted");
