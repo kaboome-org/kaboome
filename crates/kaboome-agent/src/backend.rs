@@ -10,6 +10,7 @@
 use std::sync::Mutex;
 
 use jiff::Timestamp;
+use kaboome_core::t;
 use kaboome_core::vault::Vault;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,12 +28,16 @@ pub enum BackendKind {
     /// Ollama on this computer.
     #[default]
     Ollama,
+    /// Claude through the Claude Code CLI. Conversation and context go to Anthropic,
+    /// so it needs the user's consent.
+    Claude,
 }
 
 impl BackendKind {
     pub fn id(self) -> &'static str {
         match self {
             BackendKind::Ollama => "ollama",
+            BackendKind::Claude => "claude",
         }
     }
 
@@ -40,12 +45,25 @@ impl BackendKind {
     /// know, means the local model.
     pub fn load(v: &Vault) -> Self {
         match v.meta(META_KEY).ok().flatten().as_deref() {
-            Some(b"ollama") => BackendKind::Ollama,
+            Some(b"claude") => BackendKind::Claude,
             _ => BackendKind::default(),
         }
     }
 
-    pub fn store(self, v: &Vault) -> Result<(), String> {
+    /// Whether what the assistant sees stays on this device.
+    pub fn is_local(self) -> bool {
+        match self {
+            BackendKind::Ollama => true,
+            BackendKind::Claude => false,
+        }
+    }
+
+    /// Keeps the choice. A backend that is not local is only taken with `consent`:
+    /// the user has just been told what is sent to whom, and agreed.
+    pub fn store(self, v: &Vault, consent: bool) -> Result<(), String> {
+        if !self.is_local() && !consent {
+            return Err(t!("agent.claudeConsent"));
+        }
         v.set_meta(META_KEY, self.id().as_bytes()).map_err(|e| e.to_string())
     }
 }

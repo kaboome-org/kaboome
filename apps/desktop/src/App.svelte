@@ -5,6 +5,7 @@
   import { jsonAccept } from "./lib/files";
   import { LOCALES, i18n, t, tn } from "./lib/i18n/index.svelte";
   import ChatPanel from "./lib/ChatPanel.svelte";
+  import ClaudeConsent from "./lib/ClaudeConsent.svelte";
   import EventEditor from "./lib/EventEditor.svelte";
   import ReviewDrawer from "./lib/ReviewDrawer.svelte";
   import Setup from "./lib/Setup.svelte";
@@ -33,7 +34,7 @@
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
 
@@ -169,6 +170,29 @@
     return h.all_day ? fmtDayMonth(s) : `${fmtDayMonth(s)} ${fmtTime(s)}`;
   }
   let hasEditor = $state(false);
+  /** Who answers in the assistant on this device. */
+  let agentBackend = $state<AgentBackend>("ollama");
+  /** The question whether what the assistant sees may go to Anthropic. */
+  let askingClaude = $state(false);
+
+  $effect(() => {
+    if (hasEditor && status?.open) void api.agentBackend().then((b) => (agentBackend = b), () => {});
+  });
+
+  async function setBackend(backend: AgentBackend, consent = false) {
+    if (backend === agentBackend) return;
+    if (backend === "claude" && !consent) {
+      askingClaude = true;
+      return;
+    }
+    askingClaude = false;
+    try {
+      await api.agentSetBackend(backend, consent);
+      agentBackend = backend;
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
   let editorHint = $state(false);
   let loggingIn = $state<AccountName | null>(null);
   /** Sign-in was asked for, but the app has no OAuth client for the provider yet. */
@@ -1241,7 +1265,7 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining));
   const layers = $derived(
     [
-      !!asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!asking, askingClaude, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length,
   );
@@ -1261,6 +1285,7 @@
 
   function closeTopLayer() {
     if (asking) answer(false);
+    else if (askingClaude) askingClaude = false;
     else if (searching) searching = null;
     else if (editingEvent) editingEvent = null;
     else if (editing) editing = null;
@@ -1617,6 +1642,8 @@
         {/if}
         {#if hasEditor && chatUsed}
           <ChatPanel
+            backend={agentBackend}
+            onBackend={() => (settings = "assistant")}
             plan={planChat}
             shown={show.chat}
             onProposals={async () => {
@@ -2056,6 +2083,8 @@
   </div>
 </div>
 
+{#if askingClaude}<ClaudeConsent onYes={() => setBackend("claude", true)} onClose={() => (askingClaude = false)} />{/if}
+
 {#snippet settingsPage(tab: SettingsTab)}
   {#if tab === "general"}
     <SettingRow title={t("side.language")} hint={t("settings.languageHint")} stacked>
@@ -2263,6 +2292,12 @@
       {/if}
     {/if}
   {:else if tab === "assistant"}
+    <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")} stacked>
+      <div class="segmented" role="radiogroup" aria-label={t("settings.backend")}>
+        <button role="radio" aria-checked={agentBackend === "ollama"} class:on={agentBackend === "ollama"} onclick={() => setBackend("ollama")} disabled={!status?.open}>{t("settings.local")}</button>
+        <button role="radio" aria-checked={agentBackend === "claude"} class:on={agentBackend === "claude"} onclick={() => setBackend("claude")} disabled={!status?.open}>{t("settings.claude")}</button>
+      </div>
+    </SettingRow>
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
       <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>
     </SettingRow>

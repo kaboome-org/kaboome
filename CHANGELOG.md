@@ -7,6 +7,9 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- Claude for the assistant on the desktop, instead of the local model. It is off by default: a dialog says what then
+  goes to Anthropic, and the chat always shows it. It needs Claude Code on the computer; you sign in from Kaboome. As
+  before, the assistant only proposes. (#97)
 - Light, dark, or as the system says: a choice per device. (#102)
 - An agenda: the next two weeks as a list. (#102)
 - A small month to jump to any day; on the phone also the week above the calendar, which can be swiped. (#102)

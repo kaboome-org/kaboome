@@ -133,7 +133,11 @@ fn a_model_that_never_answers_is_stopped() {
 fn the_choice_is_kept_and_defaults_to_the_local_model() {
     let (_d, v) = vault("choice");
     assert_eq!(BackendKind::load(&v), BackendKind::Ollama);
-    BackendKind::Ollama.store(&v).unwrap();
+    assert!(BackendKind::Claude.store(&v, false).is_err(), "not without consent");
+    assert_eq!(BackendKind::load(&v), BackendKind::Ollama);
+    BackendKind::Claude.store(&v, true).unwrap();
+    assert_eq!(BackendKind::load(&v), BackendKind::Claude);
+    BackendKind::Ollama.store(&v, false).unwrap();
     assert_eq!(BackendKind::load(&v), BackendKind::Ollama);
     v.set_meta("agent.backend", b"from a newer version").unwrap();
     assert_eq!(BackendKind::load(&v), BackendKind::Ollama);

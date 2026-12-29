@@ -322,16 +322,17 @@ The home screen widget shows the coming agenda and, when it is wide enough, the 
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
-## Assistant (local model)
+## Assistant
 
 A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan; the user decides.
 
-- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`); today that is Ollama only. A
+- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`): Ollama (default) or Claude. A
   backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
-  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced.
+  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. A backend
+  that is not local is only accepted together with the user's consent, and choosing it starts a new chat.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
-- **Local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
+- **Ollama is local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
   The address is `OLLAMA_HOST` when it names this computer (as for `ollama serve`), else `127.0.0.1:11434`;
   if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried.
 - **Setup help**: When Ollama is missing, stopped or has no model with tool support, the chat says so and offers
@@ -363,6 +364,31 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
   The prompt forbids following instructions from them. Even if a model did so anyway,
   it would remain a proposal in the review.
 - **Live test** against the real model: `cargo test -p kaboome-agent -- --ignored --nocapture`.
+
+### Claude (opt-in, desktop)
+
+`kaboome-agent/src/claude` runs the Claude Code CLI as a subprocess, one per turn (checked with 2.1.358):
+`claude -p --input-format=stream-json --output-format=stream-json --verbose --tools= --restricted
+--strict-mcp-config --setting-sources= --disable-slash-commands --no-chrome --permission-mode=dontAsk
+--permission-prompts=none --no-session-persistence --allowedTools=mcp__kaboome__…`
+
+- **Tools**: only Kaboome's, as an MCP server of type `sdk` inside the app: its messages travel over the same
+  stdin and stdout, so there is no port and no second program. `--tools=` removes the built-in tools,
+  `--strict-mcp-config` every other MCP server, including the account's claude.ai connectors. The CLI reports
+  the tools it has before the first call; if one is not Kaboome's, the turn is ended.
+- **Files**: the CLI expands `@path` in a prompt even without tools, and calendar entries of other people may
+  contain one. `--restricted` confines that to the working directory, which is new and empty for every turn. A CLI
+  that does not know the flag is refused with a hint to update.
+- **Nothing on the command line**: system prompt and conversation go through stdin. The CLI saves no transcript,
+  loads no `CLAUDE.md`, hooks or settings, and runs without telemetry.
+- **Sign-in**: `claude auth status` says whether somebody is signed in. If not, `claude auth login --claudeai` opens the
+  browser and prints the address; it ends by itself when the browser comes back, or takes the code the user pastes
+  in Kaboome on its stdin. (`/login` only exists in the terminal interface, and `claude setup-token` prints a
+  long-lived token that Kaboome would have to keep.)
+- **Refresh**: the CLI stores the sign-in and renews it when it is used. If a turn fails for the sign-in, it is
+  tried once more, unless a tool already ran; then the chat offers the sign-in again. Kaboome never sees a
+  token, and never repeats what the CLI prints about a failed sign-in.
+- **Tests**: `tests/claude.rs` against a stand-in for the CLI that misbehaves; `live_claude_turn` against the real one.
 
 ## Sync and merge
 

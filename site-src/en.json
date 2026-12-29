@@ -33,7 +33,7 @@
   "f4_h": "A folder, not a silo",
   "f4_p": "Every task is an iCalendar file. Scripts and AI agents may help out – every change waits for you in Review first.",
   "f5_h": "Local assistant",
-  "f5_p": "“The report by Friday, about four hours” – the built-in assistant runs on Ollama on your computer and only makes proposals.",
+  "f5_p": "“The report by Friday, about four hours” – the built-in assistant runs on Ollama on your computer and only makes proposals. If you prefer Claude, you can switch to it; Kaboome asks first, because your chats then go to Anthropic.",
   "f6_h": "Several devices, even offline",
   "f6_p": "Laptop and phone may change things at the same time. Kaboome merges conflicts field by field instead of overwriting anything.",
 

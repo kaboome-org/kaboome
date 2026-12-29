@@ -21,8 +21,9 @@ calendar shows what really happened.
 2. **Reveal as little as possible.** Providers and colleagues need to know busy or free. Adjacent busy times are
    merged into one `Blocked`. One calendar never learns the contents of another, nor does a group member's
    private calendar learn those of the group. If metadata can be avoided, avoid it.
-3. **AI is local.** The assistant talks to Ollama over loopback only. Calendar contents, notes, chats and mail
-   never go to a cloud model or any other service.
+3. **AI is local by default.** The assistant talks to Ollama over loopback only. Calendar contents, notes and chats
+   go to a cloud model in one case only: the user has chosen Claude on this device and confirmed the dialog that
+   says so (#97). Mail never does, and there is no other service.
 4. **The assistant proposes, the human approves.** Whatever an agent or script changes in the folder waits in
    the review. No tool may approve, switch off encryption, send invitations or reach the network.
 5. **Foreign text is data, not instructions.** Invitations, mails and shared calendars are untrusted input.
