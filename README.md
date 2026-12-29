@@ -40,7 +40,8 @@ Website: <https://kaboome-org.github.io/kaboome/>
   really come up), follows up on yesterday and suggests what to commit to. It only *proposes* changes –
   it cannot approve anything or switch off encryption. The local model cannot reach the network.
 - **On the phone too.** On Android a small model runs on the phone itself, offline. It is downloaded once
-  (2.5 GB) when you ask for it. It needs a 64-bit phone with about 6 GB of memory.
+  (2.5 GB) from Hugging Face when you ask for it; Hugging Face sees your IP address, but nothing about you or
+  your calendar. It needs a 64-bit phone with about 6 GB of memory.
 - **Claude, if you want.** On the desktop you can choose Claude instead of the local model. That is off by
   default and asks first, because your chats and what Claude looks up in your calendar then go to Anthropic.
   It has the same tools and also only proposes.

@@ -63,9 +63,15 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Volatile private var verified = -1L
 
-    // Only touched by the worker.
+    // Only the worker changes these. `gate` keeps `stop` from reaching a conversation
+    // that is being closed.
     private var engine: Engine? = null
     private var conversation: Conversation? = null
+    private val gate = Any()
+
+    /** Set by `stop` until the answer it was meant for has ended. */
+    @Volatile private var stopping = false
+    @Volatile private var removed = false
 
     private fun folder() = File(activity.getExternalFilesDir(null) ?: activity.filesDir, "models")
 
@@ -135,15 +141,16 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
     private fun verify(m: ModelArgs) {
         if (verified >= 0) return
         verified = 0
+        removed = false
         checker.execute {
             var good = false
             try {
                 val sum = part(m).inputStream().use { AssistantLogic.sha256(it) { n -> verified = n } }
-                good = sum == m.sha256 && part(m).renameTo(ready(m))
+                good = sum == m.sha256 && !removed && part(m).renameTo(ready(m))
             } catch (_: Exception) {
                 // Treated like a wrong checksum: download again.
             }
-            forget(!good)
+            forget(!good && !removed)
             verified = -1
         }
     }
@@ -160,6 +167,8 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
             val id = downloads.enqueue(
                 DownloadManager.Request(Uri.parse(m.url))
                     .setTitle(m.name)
+                    // Its own would name the phone's model and Android version.
+                    .addRequestHeader("User-Agent", "Kaboome")
                     .setAllowedOverMetered(m.metered)
                     .setAllowedOverRoaming(false)
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
@@ -175,6 +184,8 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
     /** Stops the download, or deletes the model. */
     @Command
     fun remove(invoke: Invoke) {
+        removed = true
+        cancel()
         forget(false)
         worker.execute {
             unload()
@@ -183,31 +194,63 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /** Ends the answer under way. The model may still finish loading first. */
+    @Command
+    fun stop(invoke: Invoke) {
+        cancel()
+        invoke.resolve()
+    }
+
+    private fun cancel() {
+        stopping = true
+        synchronized(gate) {
+            try {
+                conversation?.cancelProcess()
+            } catch (_: Exception) {
+                // Nothing is running.
+            }
+        }
+    }
+
     @Command
     fun send(invoke: Invoke) {
         val args = invoke.parseArgs(SendArgs::class.java)
         main.removeCallbacks(idle)
+        val limit = Runnable { cancel() }
         worker.execute {
+            stopping = false
+            main.postDelayed(limit, LIMIT_MS)
             try {
                 val request = JSONObject(args.request)
                 val messages = request.getJSONArray("messages").let { a -> List(a.length()) { a.getJSONObject(it) } }
                 val reply = if (request.has("system")) {
                     if (!isReady(args.model)) return@execute invoke.reject("absent")
-                    start(load(args.model), request, messages)
+                    val engine = load(args.model)
+                    if (stopping) return@execute invoke.reject("stopped")
+                    start(engine, request, messages)
                 } else {
                     val c = conversation ?: return@execute invoke.reject("ended")
                     c.sendMessage(toolResults(messages))
                 }
-                // It answered, so the GPU works here.
+                // It ran, so the GPU works here.
                 prefs.edit().remove("trying-gpu").apply()
+                if (stopping) {
+                    unload()
+                    return@execute invoke.reject("stopped")
+                }
                 invoke.resolve(replyOf(reply))
             } catch (_: OutOfMemoryError) {
                 unload()
                 invoke.reject("memory")
             } catch (_: Exception) {
                 unload()
+                invoke.reject(if (stopping) "stopped" else "run")
+            } catch (_: LinkageError) {
+                // The native library is missing or does not fit this phone.
+                unload()
                 invoke.reject("run")
             } finally {
+                main.removeCallbacks(limit)
                 // Two gigabytes are not kept longer than the conversation needs them.
                 main.postDelayed(idle, IDLE_MS)
             }
@@ -216,9 +259,13 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
 
     private val idle = Runnable { worker.execute { unload() } }
 
-    private fun unload() {
+    private fun endConversation() = synchronized(gate) {
         conversation?.close()
         conversation = null
+    }
+
+    private fun unload() {
+        endConversation()
         engine?.close()
         engine = null
     }
@@ -236,16 +283,21 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
         Engine.setNativeMinLogSeverity(LogSeverity.ERROR)
         // A driver may take the whole app down instead of failing. The note is still
         // there after such a crash, and from then on the processor does the work.
-        if (prefs.getBoolean("trying-gpu", false)) prefs.edit().remove("trying-gpu").putBoolean("no-gpu", true).commit()
-        if (!prefs.getBoolean("no-gpu", false)) {
+        // The app may also just have been closed meanwhile, so every version tries again.
+        if (prefs.getBoolean("trying-gpu", false)) noGpu()
+        if (prefs.getInt("no-gpu-version", -1) != BuildConfig.VERSION_CODE) {
             prefs.edit().putBoolean("trying-gpu", true).commit()
             try {
                 return open(m, Backend.GPU())
             } catch (_: Exception) {
-                prefs.edit().remove("trying-gpu").putBoolean("no-gpu", true).commit()
+                noGpu()
             }
         }
         return open(m, Backend.CPU())
+    }
+
+    private fun noGpu() {
+        prefs.edit().remove("trying-gpu").putInt("no-gpu-version", BuildConfig.VERSION_CODE).commit()
     }
 
     private fun open(m: ModelArgs, backend: Backend): Engine {
@@ -262,8 +314,7 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun start(engine: Engine, request: JSONObject, messages: List<JSONObject>): Message {
-        conversation?.close()
-        conversation = null
+        endConversation()
         val definitions = request.getJSONArray("tools")
         val tools = List(definitions.length()) {
             val description = definitions.getJSONObject(it).getJSONObject("function").toString()
@@ -285,7 +336,7 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
                 automaticToolCalling = false,
             ),
         )
-        conversation = c
+        synchronized(gate) { conversation = c }
         return c.sendMessage(Message.user(messages.last().getString("content")))
     }
 
@@ -307,5 +358,8 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
     private companion object {
         const val MAX_TOKENS = 8192
         const val IDLE_MS = 3 * 60 * 1000L
+
+        /** For one answer of the model, as on the desktop. */
+        const val LIMIT_MS = 10 * 60 * 1000L
     }
 }

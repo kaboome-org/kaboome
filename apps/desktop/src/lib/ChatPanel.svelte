@@ -388,6 +388,9 @@
       onkeydown={onKey}
       disabled={busy}
     ></textarea>
+    {#if busy && backend === "device"}
+      <button class="send" onclick={() => api.deviceModelStop()} title={t("chat.stop")} aria-label={t("chat.stop")}><Icon name="close" /></button>
+    {:else}
     <button
       class="send"
       onclick={() => send()}
@@ -397,6 +400,7 @@
     >
       <Icon name="up" />
     </button>
+    {/if}
   </div>
 </aside>
 

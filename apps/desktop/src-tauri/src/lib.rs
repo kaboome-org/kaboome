@@ -300,6 +300,7 @@ fn device_error(e: tauri::plugin::mobile::PluginInvokeError) -> String {
         () if e.contains("space") => t!("agent.deviceSpace"),
         () if e.contains("absent") => t!("agent.deviceAbsent"),
         () if e.contains("memory") => t!("agent.deviceMemory"),
+        () if e.contains("stopped") => t!("agent.deviceStopped"),
         () => t!("agent.deviceFailed"),
     }
 }
@@ -2316,6 +2317,16 @@ fn device_model_download(app: tauri::AppHandle, metered: bool) -> Res<()> {
     Err(t!("agent.deviceAbsent"))
 }
 
+/// Ends the answer the phone's model is working on; `agent_chat` then returns.
+#[tauri::command(async)]
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn device_model_stop(app: tauri::AppHandle) -> Res<()> {
+    #[cfg(target_os = "android")]
+    return app.state::<AssistantPlugin>().0.run_mobile_plugin("stop", ()).map_err(device_error);
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
 /// Stops the download or deletes the model.
 #[tauri::command(async)]
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
@@ -2698,6 +2709,7 @@ pub fn run() {
             device_model,
             device_model_download,
             device_model_remove,
+            device_model_stop,
             claude_set_path,
             claude_login,
             claude_login_code,

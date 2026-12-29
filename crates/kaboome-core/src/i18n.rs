@@ -765,6 +765,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "There is not enough free memory for the model. Close other apps and try again.",
         "Für das Modell ist nicht genug Arbeitsspeicher frei. Schließe andere Apps und versuche es erneut.",
     ),
+    ("agent.deviceStopped", "Stopped.", "Angehalten."),
     (
         "agent.deviceFailed",
         "The model could not answer. Please try again, or start a new conversation.",

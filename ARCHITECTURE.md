@@ -374,14 +374,16 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
 - **Model**: Gemma 4 E2B (Apache-2.0, 2.48 GB), at a fixed revision on Hugging Face. It is not in the APK: the
   assistant offers it, says how big it is and uses Wi-Fi unless the user allows mobile data. Android's
   DownloadManager loads it, also while the app is closed. The file is only used if its SHA-256 is the one in
-  `device.rs`; before Android 11, where other apps may write to that folder, that is checked at every start.
+  `device.rs`. Hugging Face and its file servers see the phone's IP address and "Kaboome" as the program, nothing about
+  the user or the phone's model. This download uses Android's TLS, not the strict profile of the calendars; the
+  checksum vouches for the content. Before Android 11, where other apps may write to that folder, that is checked at every start.
 - **Which phones**: 64 bit with about 6 GB of memory or more. On others the assistant does not appear.
 - **What it gets**: a short prompt with the next 7 days written out (a model this small miscounts weekdays), the open
   tasks (3 KiB), 12 of the tools and the last 4 KiB of the conversation. A tool that is not among them does not
   run. The app runs the tools, not the runtime, so everything goes through the `Toolbox`.
 - **Proposals** wait in the review as on the desktop; on the phone the button for it appears when there are some.
-- **Speed and memory**: the GPU if it works, else the processor. If the app died while the GPU was tried for the
-  first time, it stays with the processor. The model leaves the memory three minutes after the last answer.
+- **Speed and memory**: the GPU if it works, else the processor. If the app ended while the GPU was tried for the
+  first time, it uses the processor until the next version. An answer ends after 10 minutes or when the user stops it. The model leaves the memory three minutes after the last answer.
 - iOS has no assistant yet.
 
 ### Claude (opt-in, desktop)

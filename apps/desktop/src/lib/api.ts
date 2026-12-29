@@ -414,6 +414,8 @@ export const api = {
   deviceModelDownload: (metered: boolean) => invoke<void>("device_model_download", { metered }),
   /** Stops the download, or deletes the model. */
   deviceModelRemove: () => invoke<void>("device_model_remove"),
+  /** Ends the answer under way. */
+  deviceModelStop: () => invoke<void>("device_model_stop"),
   /** Where Claude Code is; empty: look for it. */
   claudeSetPath: (path: string) => invoke<void>("claude_set_path", { path }),
   /** Starts the sign-in and returns its address. */

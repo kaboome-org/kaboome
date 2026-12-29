@@ -699,6 +699,7 @@ export const en = {
   "settings.deviceModelHint": "{size} GB. Without it the assistant cannot answer; it can be downloaded again.",
   "settings.deviceModelAbsent": "Not downloaded yet. The assistant offers it.",
   "settings.deviceDelete": "Delete",
+  "chat.stop": "Stop answering",
   "chat.new": "New conversation",
   "chat.close": "Close assistant",
   "chat.log": "Conversation",

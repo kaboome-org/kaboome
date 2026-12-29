@@ -684,6 +684,7 @@ export const de: Partial<Record<Key, string>> = {
   "settings.deviceModelHint": "{size} GB. Ohne das Modell kann der Assistent nicht antworten; es lässt sich wieder laden.",
   "settings.deviceModelAbsent": "Noch nicht geladen. Der Assistent bietet es an.",
   "settings.deviceDelete": "Löschen",
+  "chat.stop": "Antwort anhalten",
   "chat.new": "Neues Gespräch",
   "chat.close": "Assistent schließen",
   "chat.log": "Gesprächsverlauf",
