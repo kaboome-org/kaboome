@@ -37,6 +37,27 @@ pub struct Draft {
     pub sender: String,
 }
 
+/// A `From` header cut to what is shown. The name is anyone's choice, so only
+/// that gets shorter: cutting off the address would leave a name that may look
+/// like somebody else's. Of an address too long to be real, the end counts.
+pub(crate) fn short_sender(from: &str) -> String {
+    const MAX: usize = 200;
+    let from = from.trim();
+    let len = |s: &str| s.chars().count();
+    if len(from) <= MAX {
+        return from.into();
+    }
+    let (name, address) = from.rsplit_once('<').unwrap_or(("", from));
+    let address = address.trim().trim_end_matches('>');
+    let mut address = address.to_string();
+    if len(&address) > MAX - 4 {
+        address = format!("…{}", address.chars().skip(len(&address) - (MAX - 5)).collect::<String>());
+    }
+    let room = MAX - 4 - len(&address);
+    let name: String = name.trim().chars().take(room).collect();
+    if name.is_empty() { address } else { format!("{name}… <{address}>") }
+}
+
 pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
     if raw.len() > MAX_BYTES {
         return Err(t!("invite.size").into());
@@ -49,7 +70,7 @@ pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
         return Ok(result);
     }
     let mail = mailparse::parse_mail(raw).map_err(|_| t!("invite.mime"))?;
-    let sender = mail.headers.get_first_value("From").unwrap_or_default().chars().take(200).collect::<String>();
+    let sender = short_sender(&mail.headers.get_first_value("From").unwrap_or_default());
     let mut calendar = false;
     let mut text = String::new();
     for part in mail.parts().filter(|p| p.subparts.is_empty()) {
@@ -271,6 +292,25 @@ mod tests {
         format!(
             "BEGIN:VCALENDAR\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\nUID:../outside\r\nSEQUENCE:{seq}\r\nSUMMARY:Meeting {seq}\r\nDTSTART:20300101T100000Z\r\nDURATION:PT1H\r\nX-KABOOME-ENCRYPT:FALSE\r\nX-KABOOME-ORIGIN:google\r\nURL:https://zoom.us/j/123456789\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         )
+    }
+    #[test]
+    fn a_long_name_never_hides_the_address_of_the_sender() {
+        assert_eq!(short_sender("Pat <pat@example.org>"), "Pat <pat@example.org>");
+        let fake = format!("\"boss@example.org{}\" <x@evil.example>", " ".repeat(300));
+        assert!(short_sender(&fake).ends_with("<x@evil.example>"), "{}", short_sender(&fake));
+        let two = format!("boss@example.org <boss@example.org> {} <x@evil.example>", "ä".repeat(300));
+        assert!(short_sender(&two).ends_with("… <x@evil.example>"));
+        let long = format!("Pat <{}@evil.example>", "a".repeat(400));
+        assert!(short_sender(&long).ends_with("a@evil.example"));
+        for s in [fake, two, long, "x".repeat(500)] {
+            assert!(short_sender(&s).chars().count() <= 200);
+        }
+        let mail = format!(
+            "From: \"{}\" <x@evil.example>\r\nContent-Type: text/plain\r\n\r\nhttps://zoom.us/j/1234\r\n",
+            "Boss ".repeat(80)
+        );
+        let v = vault();
+        assert!(import(&v, mail.as_bytes()).unwrap().links[0].sender.ends_with("<x@evil.example>"));
     }
     #[test]
     fn lifecycle() {
