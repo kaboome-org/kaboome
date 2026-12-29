@@ -58,3 +58,5 @@ jobs:
         working-directory: apps/desktop
       - run: npm test
         working-directory: apps/desktop
+      # Build numbers of the releases (build.yml).
+      - run: node --test .github/scripts/build-config.test.mjs
