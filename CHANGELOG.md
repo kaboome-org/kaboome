@@ -16,7 +16,12 @@ the versions follow [SemVer](https://semver.org).
 - An event first shows at a glance; editing it is one step further. Reminders 10 or 30 minutes or a day before can be
   chosen with a tap. (#102)
 - "Plan the day": choose the tasks for a day and see how they compare with your appointments. (#102)
+- Working hours, if you want them: focus time then only lies within the days and hours you choose, on all your devices,
+  and Kaboome does not call for work outside them. By default any free time will do, as before. Update all your devices:
+  version 0.1 does not know this setting. (#93)
 - "Look back": what you worked on in a week, and focus time that passed unused. (#102)
+- A mail widget for Android, in three sizes: review invitations, join meetings, and if you turn it on, see your latest
+  mails. (#73, #102)
 - A Mail view for what Kaboome finds in mails: connected mailboxes, invitations from files, and meeting links that still
   need a time. It is not a mail program; mails are not kept, and everything waits in the review as before. (#102)
 - A new setup: note the code, connect a calendar, name a first task. A short tour follows; it can be opened again from
@@ -27,7 +32,6 @@ the versions follow [SemVer](https://semver.org).
 - Android: Kaboome looks for a new version once a day and offers to install it, with the release notes. It checks the
   file and its signature first. You can turn this off in the settings under *General*; GitHub only sees your IP address
   and the app's version. (#91)
-- Android Mail widget with invitation review, meeting links and an optional list of recent messages. (#73)
 
 **Installing on Android:** the APK does not come from a store, so Android asks for permission once per app that
 installs it. For the first installation that is your browser or file manager. For updates it is Kaboome itself:
@@ -42,6 +46,8 @@ Version 0.1.0 has no updater yet: install the next version by hand once, over th
   words, with its first dates. On the phone, dialogs come from below. (#102)
 - Settings have a place of their own: language, appearance, reminders, calendars, devices and keys. The side bar only
   keeps the month, the calendars to show, and the sync. Search shows what is coming up first. (#102)
+- The Android calendar widget in the new look, light and dark, in three sizes: the date with what comes next, the date
+  with the agenda, or the coming week above it. A day of the week scrolls the agenda there, "+" adds an event. (#102)
 - Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
 - The calendar is easier to read: soft colours with dark text, states as a bar over their days. Tasks and
   assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)

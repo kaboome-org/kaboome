@@ -533,6 +533,9 @@ struct WidgetRow {
     /// "day" (a heading) or "item"
     kind: &'static str,
     text: String,
+    /// Headings of the agenda: their day, `YYYY-MM-DD` (the week strip scrolls there).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<String>,
     time: String,
     /// The calendar's colour, `#rrggbb`.
     color: String,
@@ -812,7 +815,12 @@ fn widget_data(
         let day = s.to_zoned_datetime(tz.clone()).date().max(today);
         if current != Some(day) {
             current = Some(day);
-            rows.push(WidgetRow { kind: "day", text: day_label(day, today), ..Default::default() });
+            rows.push(WidgetRow {
+                kind: "day",
+                text: day_label(day, today),
+                date: Some(day.to_string()),
+                ..Default::default()
+            });
         }
         rows.push(row);
     }
@@ -1337,7 +1345,8 @@ mod tests {
             dentist.check.as_ref().is_some_and(|c| c.op == "event" && c.uid == "e"),
             "own events can be checked off"
         );
-        assert!(w.rows.iter().any(|r| r.kind == "day"), "under a day heading");
+        let heading = w.rows.iter().find(|r| r.kind == "day").expect("under a day heading");
+        assert_eq!(heading.date.as_deref().map(str::len), Some("2027-01-01".len()), "the week strip finds the day");
         let tasks: Vec<_> = w.tasks.iter().map(|r| (r.kind, r.text.as_str())).collect();
         assert!(tasks.contains(&("item", "Buy milk")), "{tasks:?}");
         assert!(tasks.iter().any(|(k, t)| *k == "day" && *t == "Errands"), "grouped by category: {tasks:?}");
