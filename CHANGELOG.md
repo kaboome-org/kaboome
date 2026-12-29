@@ -25,6 +25,11 @@ the versions follow [SemVer](https://semver.org).
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
   sync stopped. (#113)
 
+### Fixed
+
+- If Google or Outlook refuses access to one calendar, for example because its owner stopped sharing it, the others still
+  get their "Blocked" entries, copies and invitations. The sync names the calendar and tries it again. (#157)
+
 ### Security
 
 - **Cloud models of Ollama are no longer used.** 0.1.0, 0.2.0-rc.1 and 0.2.0-rc.2 listed them among the models on this

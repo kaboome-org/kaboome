@@ -1,6 +1,7 @@
 //! Several devices sharing one (mock) Google: distribution, offline concurrency,
 //! blockers, and what Google gets to see.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -1690,6 +1691,123 @@ fn an_event_also_shows_in_further_calendars_busy_or_with_details() {
     assert_eq!(copies(Account::WORK).len(), 1);
     a.sync_reaching(&w, "2026-11-02T17:00:00", &three);
     assert!(copies(Account::WORK).is_empty());
+}
+
+/// A calendar whose owner took the access away: `reading` too, or only writing.
+struct Refusing {
+    google: MockGoogle,
+    account: Account,
+    reading: bool,
+    answer: kaboome_core::google::ApiError,
+}
+
+impl Refusing {
+    fn check(&self, cal: Cal, reads: bool) -> Answer<()> {
+        let refused = cal == Cal::Primary(self.account) && (self.reading || !reads);
+        if refused { Err(self.answer.clone()) } else { Ok(()) }
+    }
+}
+
+impl CalendarApi for Refusing {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.google.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<kaboome_core::google::Page> {
+        self.check(cal, true)?;
+        self.google.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.check(cal, true)?;
+        self.google.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.check(cal, false)?;
+        self.google.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.check(cal, false)?;
+        self.google.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.check(cal, false)?;
+        self.google.delete(cal, id, etag)
+    }
+    fn cancel(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.check(cal, false)?;
+        self.google.cancel(cal, id, etag)
+    }
+}
+
+/// One of three calendars refuses (#157): the others get their "Blocked", copies,
+/// mirrors and invitations, the report names the one, and the next sync catches up.
+#[test]
+fn a_calendar_that_refuses_does_not_stop_the_others() {
+    use kaboome_core::google::ApiError;
+    let refusals = [
+        (false, ApiError::Refused("Google 403 forbidden: no access".into())),
+        (true, ApiError::Refused("Google 403 forbidden: no access".into())),
+        (true, ApiError::NotFound),
+    ];
+    for (reading, answer) in refusals {
+        let w = World::new("refused");
+        let mut a = w.device("a");
+        let add = |name: &str| a.vault.add_account(name, kaboome_core::accounts::Provider::Google).unwrap();
+        let (kim, lou, mia) = (add("Kim"), add("Lou"), add("Mia"));
+        let Item::Event(mut lunch) = event("lunch") else { unreachable!() };
+        lunch.also = vec![kim, lou, mia].into_iter().map(|c| (c, Visibility::Details)).collect();
+        a.add(Item::Event(lunch));
+        a.add(event("dentist"));
+        // Two invitations, one of them from the calendar that refuses.
+        a.add(Item::Event(open_event("from-lou", lou)));
+        a.add(Item::Event(open_event("from-mia", mia)));
+        w.invite(mia, "standup", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+
+        let sync = |d: &mut Device, api: &mut dyn CalendarApi| {
+            let mut report = Report::default();
+            let mut s = Syncer { vault: &mut d.vault, api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+            s.pull(&mut report).unwrap();
+            s.vault.replan(ts(NOW)).unwrap();
+            s.push(ts(NOW), &mut report).unwrap();
+            report
+        };
+        let kinds = |cal: Cal| -> BTreeSet<String> {
+            live(&w, cal).iter().filter_map(|e| e.marker().map(str::to_owned)).collect()
+        };
+        let kinds_are = |cal: Cal, want: &[&str]| {
+            assert_eq!(kinds(cal), want.iter().map(|k| k.to_string()).collect(), "{cal:?}, {reading} {answer:?}");
+        };
+        let mut api = Refusing { google: w.google(), account: lou, reading, answer: answer.clone() };
+        let report = sync(&mut a, &mut api);
+        kinds_are(Cal::Primary(kim), &["blocker", "plain"]);
+        kinds_are(Cal::Primary(lou), &[]);
+        kinds_are(Cal::Primary(mia), &["blocker", "plain", "invite"]);
+        assert!(kinds(Cal::Data).contains("mirror"));
+        let named: Vec<&String> = report.skipped.iter().filter(|s| s.contains("Lou")).collect();
+        assert!(named.len() == 1 && report.skipped.len() == 1, "named once: {:?}", report.skipped);
+
+        // Access is back: nothing was lost, and nothing is sent twice.
+        let report = sync(&mut a, &mut w.google());
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        kinds_are(Cal::Primary(lou), &["blocker", "plain", "invite"]);
+        assert_eq!(w.google().notices().len(), 2);
+    }
+}
+
+/// Being offline is no refusal: the sync ends, as before.
+#[test]
+fn any_other_error_of_a_calendar_still_ends_the_sync() {
+    use kaboome_core::google::ApiError;
+    let w = World::new("not-refused");
+    let mut a = w.device("a");
+    a.add(event("dentist"));
+    let mut api = Refusing {
+        google: w.google(),
+        account: Account::WORK,
+        reading: true,
+        answer: ApiError::Other("offline".into()),
+    };
+    let mut s = Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+    assert!(s.pull(&mut Report::default()).is_err());
 }
 
 #[test]
