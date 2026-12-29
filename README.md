@@ -74,6 +74,23 @@ and publishes the files as the [nightly pre-release](../../releases/tag/nightly)
 iOS builds are not signed, and nightlies are not necessarily tested; the release notes say how to install each one. The Android and iOS
 builds are meant for sideloading, not for the app stores.
 
+### Android: installing and updating
+
+1. Download `Kaboome-android.apk` from the [latest release](../../releases/latest) on the phone and open it.
+2. Android asks whether your browser (or file manager) may install apps, because the file does not come from a store.
+   Allow it, go back and install. You can turn that permission off again afterwards.
+
+From the version with the updater on, Kaboome looks for a new release once a day and offers it with its release
+notes. Nothing is installed without your confirmation. For its first update, Kaboome itself needs the permission
+to install apps; it shows the way: **Settings → Apps → Kaboome → Install unknown apps → Allow** (the names differ
+a little between devices). Before it installs, it compares the file with the release's `SHA256SUMS` and checks
+that it is signed with the same key as the installed app. Open Kaboome once after an update, so that syncing and
+reminders go on.
+
+**What GitHub sees:** your IP address and the app's version (`User-Agent: Kaboome/<version>`), at most once a day,
+and when you download an update. No calendar or account data. In the side menu under **Updates** you can turn
+the daily check off; then Kaboome only contacts GitHub when you tap **Check now** or install an update.
+
 ## Building
 
 Requirements: Rust (stable), Node.js 22+, and for the app the [Tauri prerequisites](https://tauri.app/start/prerequisites/).
@@ -102,7 +119,7 @@ you can also drop these files into your Kaboome folder or next to the program. T
 | Path | What |
 |---|---|
 | `crates/kaboome-core` | model, iCalendar, crypto, scheduler, review, sync |
-| `crates/kaboome-google` | Google Calendar API, OAuth (PKCE, loopback), strict TLS |
+| `crates/kaboome-google` | Google Calendar API, OAuth (PKCE, loopback), strict TLS, release check on GitHub |
 | `crates/kaboome-agent` | local assistant on Ollama |
 | `crates/kaboome-cli` | `kb` command line |
 | `apps/desktop` | desktop app (Tauri 2, Svelte 5) |
