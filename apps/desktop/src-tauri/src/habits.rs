@@ -310,7 +310,9 @@ pub fn alarms(state: State<AppState>) -> Res<Alarms> {
 pub fn ack_reminder(state: State<AppState>, uid: String, key: String) -> Res<()> {
     let now = Timestamp::now();
     if uid.strip_prefix("mail:") == Some(key.as_str()) {
-        return with_vault_wait(&state, |v| kaboome_google::mail::client::actions::acknowledge(v, &key).map_err(err));
+        with_vault_wait(&state, |v| kaboome_google::mail::client::actions::acknowledge(v, &key).map_err(err))?;
+        bell().ack(&uid, &key, now);
+        return Ok(());
     }
     with_vault_wait(&state, |v| v.ack_reminder(&uid, &key, now).map_err(err))?;
     bell().ack(&uid, &key, now);
@@ -1027,6 +1029,7 @@ pub fn apply_widget_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
             // "Done" on the phone's alarm screen.
             "ack" if a.action.uid.starts_with("mail:") && a.action.uid.strip_prefix("mail:") == a.action.key.as_deref() => {
                 if kaboome_google::mail::client::actions::acknowledge(v, &a.action.uid[5..]).is_ok() {
+                    bell().ack(&a.action.uid, &a.action.uid[5..], Timestamp::now());
                     any = true;
                 }
                 continue;

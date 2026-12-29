@@ -102,6 +102,6 @@ insert into the editable draft.
 Read and unread, archive and move to trash change the original mailbox only
 after a tap. IMAP moves require MOVE and the corresponding server folder.
 Kaboome never expunges a folder. Later reminders are encrypted on this device,
-ring until acknowledged and do not sync. Disconnecting clears them. Creating
+ring until acknowledged and do not sync. Moving a message to the archive or trash keeps the reminder. IMAP and Outlook may change its ID, so the reminder then keeps only a snapshot without a link. Disconnecting clears reminders. Creating
 a task opens a draft for review. Only the details you save with the task go
 through regular calendar sync.

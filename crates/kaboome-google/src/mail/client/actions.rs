@@ -16,7 +16,9 @@ pub enum Action {
 pub fn apply(v: &Vault, source: Source, folder: Folder, id: &str, action: Action) -> Res<()> {
     let mut i = account(v, source)?;
     let mut data = cache(v, source, folder)?;
-    let Some(row) = data.page.rows.iter_mut().find(|r| r.id == id) else { return Err(t!("mail.stale").into()) };
+    if !data.page.rows.iter().any(|r| r.id == id) {
+        return Err(t!("mail.stale").into());
+    }
     if (action == Action::Archive && folder != Folder::Inbox) || (action == Action::Trash && folder == Folder::Trash) {
         return Err(t!("mail.folder").into());
     }
@@ -71,7 +73,19 @@ pub fn apply(v: &Vault, source: Source, folder: Folder, id: &str, action: Action
             return Err(t!("mail.stale").into());
         }
     }
-    if destination.is_some() {
+    update_local(v, &mut i, &mut data, source, folder, id, action)
+}
+
+fn update_local(
+    v: &Vault,
+    i: &mut Inbox,
+    data: &mut Cache,
+    source: Source,
+    folder: Folder,
+    id: &str,
+    action: Action,
+) -> Res<()> {
+    if matches!(action, Action::Archive | Action::Trash) {
         data.page.rows.retain(|r| r.id != id);
         data.letters.retain(|r| r.id != id);
         if folder == Folder::Inbox {
@@ -81,8 +95,9 @@ pub fn apply(v: &Vault, source: Source, folder: Folder, id: &str, action: Action
                 i.recent.retain(|r| r.id != id);
             }
         }
-        remove_reminder(v, source, id, folder)?;
+        moved(v, source, id, folder, if action == Action::Archive { Folder::Archive } else { Folder::Trash })?;
     } else {
+        let row = data.page.rows.iter_mut().find(|r| r.id == id).ok_or_else(|| t!("mail.stale"))?;
         row.unread = action == Action::Unread;
         for h in &mut i.recent {
             if source != Source::Imap && h.id == id {
@@ -90,8 +105,8 @@ pub fn apply(v: &Vault, source: Source, folder: Folder, id: &str, action: Action
             }
         }
     }
-    save(v, source, &i)?;
-    seal(v, &key(source, folder), &data)
+    save(v, source, i)?;
+    seal(v, &key(source, folder), data)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,7 +127,9 @@ fn stored(v: &Vault, source: Source) -> Res<Vec<Reminder>> {
 pub fn reminders(v: &Vault) -> Res<Vec<Reminder>> {
     let mut reminders = Vec::new();
     for &source in SOURCES {
-        reminders.extend(stored(v, source)?);
+        if let Ok(rows) = stored(v, source) {
+            reminders.extend(rows);
+        }
     }
     reminders.sort_by_key(|r| r.at);
     Ok(reminders)
@@ -132,17 +149,25 @@ pub fn later(v: &Vault, source: Source, folder: Folder, id: &str, at: Timestamp)
     seal(v, &reminder_key(source), &rows)
 }
 
-fn remove_reminder(v: &Vault, source: Source, id: &str, folder: Folder) -> Res<()> {
+// Keep the alert even if the provider assigned another ID. A detached
+// snapshot has no actionable ID. Never reuse an IMAP UID in a new folder.
+fn moved(v: &Vault, source: Source, id: &str, folder: Folder, destination: Folder) -> Res<()> {
     let _gate = v.exclusive();
     let mut rows = stored(v, source)?;
-    rows.retain(|r| r.header.id != id || r.folder != folder);
-    seal(v, &reminder_key(source), &rows)
+    if let Some(r) = rows.iter_mut().find(|r| r.header.id == id && r.folder == folder) {
+        r.folder = destination;
+        if source != Source::Gmail {
+            r.header.id.clear();
+        }
+        seal(v, &reminder_key(source), &rows)?;
+    }
+    Ok(())
 }
 
 pub fn acknowledge(v: &Vault, key: &str) -> Res<()> {
     let _gate = v.exclusive();
     for &source in SOURCES {
-        let mut rows = stored(v, source)?;
+        let Ok(mut rows) = stored(v, source) else { continue };
         if let Some(index) = rows.iter().position(|r| r.key == key) {
             rows.remove(index);
             return seal(v, &reminder_key(source), &rows);
@@ -167,9 +192,15 @@ mod tests {
         later(&v, s, f, "id", at).unwrap();
         let first = reminders(&v).unwrap().remove(0).key;
         later(&v, s, f, "id", at).unwrap();
+        v.set_meta(&reminder_key(Source::Imap), b"unreadable").unwrap();
         acknowledge(&v, &first).unwrap();
+        update_local(&v, &mut account(&v, s).unwrap(), &mut cache(&v, s, f).unwrap(), s, f, "id", Action::Archive)
+            .unwrap();
+        assert!(cache(&v, s, f).unwrap().page.rows.is_empty());
         let rows = reminders(&v).unwrap();
         assert_eq!(rows.len(), 1);
+        assert!(rows[0].folder == Folder::Archive);
+        assert_eq!(rows[0].header.id, "id");
         assert!(v.snapshot().unwrap().is_empty());
         acknowledge(&v, &rows[0].key).unwrap();
         assert!(reminders(&v).unwrap().is_empty());
