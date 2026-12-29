@@ -14,6 +14,7 @@
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
   import FocusHours from "./lib/FocusHours.svelte";
+  import ArchivePreview from "./lib/mail/ArchivePreview.svelte";
   import { mailInvitations } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
   import { mailLayers } from "./lib/mail/layers.svelte";
@@ -480,13 +481,15 @@
   }
 
   /** Handed over by another app: a new task or event, once the folder is open. */
+  let archiveToken = $state("");
   let shared = $state<Shared | null>(null);
   $effect(() => {
     if (!shared || !status?.open) return;
     const s = shared;
     shared = null;
     if (s.kind === "mail") {
-      openMail();
+      if (/^[0-9a-v]{32}$/.test(s.title)) archiveToken = s.title;
+      else openMail();
       return;
     }
     if (s.kind === "task") {
@@ -1276,7 +1279,7 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1296,7 +1299,8 @@
   });
 
   function closeTopLayer() {
-    if (asking) answer(false);
+    if (archiveToken) archiveToken = "";
+    else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
     else if (searching) searching = null;
     else if (editingEvent) closeEditor();
@@ -2061,6 +2065,15 @@
         </form>
       {/if}
     </div>
+  {/if}
+
+  {#if archiveToken && status?.open}
+    {#key archiveToken}
+      <ArchivePreview token={archiveToken} close={ok => {
+        archiveToken = "";
+        if (ok) toast(t("mail.archived"), "ok");
+      }} />
+    {/key}
   {/if}
 
   {#if editingEvent}
