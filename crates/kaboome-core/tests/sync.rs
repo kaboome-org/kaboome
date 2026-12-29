@@ -3068,3 +3068,36 @@ fn settings_of_a_newer_version_are_not_written_over() {
     assert_eq!(there(), ev.description, "nor after a rotation");
     assert_eq!(a.vault.planner().unwrap().focus_break_mins, 30, "the choice waits here");
 }
+
+/// Focus time created by hand: the same on every device, and for the providers
+/// nothing but an anonymous free "Blocked" in its own calendar.
+#[test]
+fn focus_time_by_hand_is_blocked_and_nothing_else_for_the_providers() {
+    let w = World::new("hand-focus");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let (from, to) = (ts("2026-11-02T19:00:00"), ts("2026-11-02T20:00:00"));
+    let uid = a.vault.add_focus(Account::WORK, from, to, ts(NOW)).unwrap();
+    a.sync(&w, NOW);
+    assert_eq!(b.sync(&w, NOW).pushed, 0, "b has nothing to correct");
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+    assert!(matches!(&b.vault.snapshot().unwrap()[&uid], Item::Block(b) if b.pinned && b.is_focus()));
+
+    let g = w.google();
+    let shown: Vec<_> = g.events(Cal::Primary(Account::WORK)).into_iter().filter(|e| e.start == from).collect();
+    assert_eq!(shown.len(), 1);
+    assert_eq!((shown[0].summary.as_str(), shown[0].busy, shown[0].end), ("Blocked", false, to));
+    assert!(g.events(Cal::Primary(Account::PRIVATE)).is_empty(), "free time blocks no other calendar");
+    let seen = w.google_text();
+    for secret in ["Focus", "PINNED", uid.as_str(), "Phoenix"] {
+        assert!(!seen.contains(secret), "{secret} in {seen}");
+    }
+
+    b.vault.remove_focus(&uid, ts(NOW)).unwrap();
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert!(!a.vault.snapshot().unwrap().contains_key(&uid));
+    assert!(w.google().events(Cal::Primary(Account::WORK)).iter().all(|e| e.cancelled || e.start != from));
+}

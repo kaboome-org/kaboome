@@ -471,6 +471,10 @@ export const api = {
   /** `occurrence`: of a series, move just the occurrence starting there. */
   reschedule: (uid: string, start: Date, end: Date, occurrence: string | null = null) =>
     change(() => invoke<void>("reschedule", { uid, start: start.toISOString(), end: end.toISOString(), occurrence })),
+  /** Focus time by hand: pinned, for no task in particular. */
+  addFocus: (account: AccountName, start: Date, end: Date) =>
+    change(() => invoke<string>("add_focus", { account, start: start.toISOString(), end: end.toISOString() })),
+  removeFocus: (uid: string) => change(() => invoke<void>("remove_focus", { uid })),
   startTask: (uid: string) => change(() => invoke<void>("start_task", { uid })),
   /** Minutes just worked (0: nothing kept). */
   stopTask: () => change(() => invoke<number>("stop_task")),

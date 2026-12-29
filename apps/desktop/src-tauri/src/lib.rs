@@ -1547,6 +1547,19 @@ fn remove_event(v: &mut Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<
     Ok(())
 }
 
+/// Focus time the user reserves by hand (pinned). Returns its UID.
+#[tauri::command(async)]
+fn add_focus(state: State<AppState>, account: String, start: String, end: String) -> Res<String> {
+    let (start, end): (Timestamp, Timestamp) = (start.parse().map_err(err)?, end.parse().map_err(err)?);
+    with_vault_wait(&state, |v| v.add_focus(account_of(v, &account)?, start, end, Timestamp::now()).map_err(err))
+}
+
+/// Gives up focus time created or moved by hand.
+#[tauri::command(async)]
+fn remove_focus(state: State<AppState>, uid: String) -> Res<()> {
+    with_vault_wait(&state, |v| v.remove_focus(&uid, Timestamp::now()).map_err(err))
+}
+
 /// Drag and drop in the calendar: a new time for an event or a task block.
 /// A moved block stays where it was put (pinned); the plan adapts around it.
 #[tauri::command(async)]
@@ -2641,6 +2654,8 @@ pub fn run() {
             finish_task,
             confirm_block,
             commit_task,
+            add_focus,
+            remove_focus,
             split_task,
             log_work,
             states,

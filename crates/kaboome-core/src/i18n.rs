@@ -105,6 +105,26 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Working hours that end on the next morning cannot be set yet. A later version will offer them, once all your devices can read them",
         "Arbeitszeiten, die erst am nächsten Morgen enden, lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",
     ),
+    (
+        "vault.focusLength",
+        "Focus time takes at least 15 minutes and at most a day",
+        "Fokuszeit dauert mindestens 15 Minuten und höchstens einen Tag",
+    ),
+    (
+        "vault.focusPast",
+        "This time is over. Log what you worked on instead",
+        "Diese Zeit ist vorbei. Trag stattdessen nach, woran du gearbeitet hast",
+    ),
+    (
+        "vault.focusOverlap",
+        "There is focus time of your own at that time already. Move that one, or choose another time",
+        "Zu dieser Zeit liegt schon eigene Fokuszeit. Verschiebe sie oder wähle eine andere Zeit",
+    ),
+    (
+        "vault.focusNotHeld",
+        "Only focus time you created or moved yourself can be removed. The rest follows your tasks",
+        "Nur Fokuszeit, die du selbst angelegt oder verschoben hast, lässt sich entfernen. Die übrige richtet sich nach deinen Aufgaben",
+    ),
     ("vault.settings", "Settings: {error}", "Einstellungen: {error}"),
     ("vault.snapshotBroken", "Snapshot {path} is damaged: {error}", "Snapshot {path} beschädigt: {error}"),
     ("vault.pendingData", "{what} has unreviewed changes in data/", "{what} hat ungeprüfte Änderungen in data/"),
