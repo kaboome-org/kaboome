@@ -1,5 +1,6 @@
 <!-- A new version: a quiet banner with the notes, and the dialog about Android's permission. -->
 <script lang="ts">
+  import Dialog from "./Dialog.svelte";
   import { t } from "./i18n/index.svelte";
   import { cancelPermission, dismissUpdate, installUpdate, openInstallSettings, plainNotes, updates } from "./updates.svelte";
 
@@ -11,11 +12,11 @@
   <section class="update" aria-label={t("update.available", { version: offer.version })}>
     <strong role="status">{t("update.available", { version: offer.version })}</strong>
     <span class="picks">
-      <button class="btn small primary" onclick={() => installUpdate(offer.version)} disabled={loading} aria-busy={loading}>
+      <button class="btn primary" onclick={() => installUpdate(offer.version)} disabled={loading} aria-busy={loading}>
         {loading ? t("update.downloading", { percent: updates.percent ?? 0 }) : t("update.install")}
       </button>
-      <button class="btn small" onclick={() => dismissUpdate(offer.version, false)} disabled={loading}>{t("update.later")}</button>
-      <button class="btn small" onclick={() => dismissUpdate(offer.version, true)} disabled={loading}>{t("update.skip")}</button>
+      <button class="btn text" onclick={() => dismissUpdate(offer.version, false)} disabled={loading}>{t("update.later")}</button>
+      <button class="btn text" onclick={() => dismissUpdate(offer.version, true)} disabled={loading}>{t("update.skip")}</button>
     </span>
     {#if updates.percent === 100}<p role="status">{t("update.confirm")}</p>{/if}
     {#if updates.error}<p class="error" role="alert">{updates.error}</p>{/if}
@@ -29,21 +30,20 @@
 {/if}
 
 {#if updates.asking}
-  <div class="backdrop" role="presentation" onclick={cancelPermission}></div>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="update-permission">
-    <h2 id="update-permission">{t("update.permissionTitle")}</h2>
-    <p>{t("update.permissionBody")}</p>
-    <ol>
-      <li>{t("update.permissionStep1")}</li>
-      <li>{t("update.permissionStep2")}</li>
-      <li>{t("update.permissionStep3")}</li>
-    </ol>
-    <div class="row">
-      <button class="btn" onclick={cancelPermission}>{t("common.cancel")}</button>
-      <!-- svelte-ignore a11y_autofocus -->
-      <button class="btn primary" autofocus onclick={openInstallSettings}>{t("update.openSettings")}</button>
+  {#snippet footer()}
+    <button class="btn text" onclick={cancelPermission}>{t("common.cancel")}</button>
+    <button class="btn primary" onclick={openInstallSettings}>{t("update.openSettings")}</button>
+  {/snippet}
+  <Dialog label={t("update.permissionTitle")} title={t("update.permissionTitle")} width={520} onClose={cancelPermission} onSubmit={openInstallSettings} {footer}>
+    <div class="permission">
+      <p>{t("update.permissionBody")}</p>
+      <ol>
+        <li>{t("update.permissionStep1")}</li>
+        <li>{t("update.permissionStep2")}</li>
+        <li>{t("update.permissionStep3")}</li>
+      </ol>
     </div>
-  </div>
+  </Dialog>
 {/if}
 
 <style>
@@ -53,19 +53,20 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 12px;
-    padding: 8px 12px;
-    font-size: 13px;
-    border-bottom: 1px solid var(--line);
+    margin: 0 12px 12px;
+    padding: 10px 10px 10px 18px;
+    border-radius: 20px;
+    background: var(--accent-soft);
+    color: var(--on-accent-soft);
   }
-  .picks,
-  .row {
+  .picks {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
   }
-  .btn.small {
-    padding: 4px 12px;
-    font-size: 12px;
+  strong {
+    flex: 1 1 auto;
+    font-weight: 600;
   }
   .update p,
   details {
@@ -83,41 +84,8 @@
     overflow-wrap: anywhere;
     color: var(--text-soft);
   }
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    background: var(--bg);
-    opacity: 0.7;
-  }
-  .dialog {
-    position: fixed;
-    z-index: 21;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: min(520px, calc(100vw - 32px));
-    max-height: calc(100vh - 48px);
-    overflow-y: auto;
-    background: var(--surface);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
-    padding: 20px 24px;
-  }
-  h2 {
-    margin: 0 0 8px;
-    font-size: 20px;
-    font-weight: 500;
-  }
-  .dialog p,
-  li {
+  .permission :is(p, li) {
+    margin: 0 0 6px;
     color: var(--text-soft);
-  }
-  li {
-    margin-bottom: 6px;
-  }
-  .row {
-    justify-content: flex-end;
-    margin-top: 12px;
   }
 </style>

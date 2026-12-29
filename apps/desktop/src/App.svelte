@@ -8,8 +8,13 @@
   import EventEditor from "./lib/EventEditor.svelte";
   import ReviewDrawer from "./lib/ReviewDrawer.svelte";
   import Setup from "./lib/Setup.svelte";
-  import EventDetails from "./lib/EventDetails.svelte";
-  import NativeRemove from "./lib/NativeRemove.svelte";
+  import EventCard from "./lib/EventCard.svelte";
+  import MomentField from "./lib/MomentField.svelte";
+  import PlanDay from "./lib/PlanDay.svelte";
+  import QuickAdd, { type QuickType } from "./lib/QuickAdd.svelte";
+  import StateEditor from "./lib/StateEditor.svelte";
+  import WeekReview from "./lib/WeekReview.svelte";
+  import Dialog from "./lib/Dialog.svelte";
   // The one logo (brand/logo.svg); native icons and the website derive from it (brand/sync.sh).
   import logoUrl from "../../../brand/logo.svg";
   import TaskEditor from "./lib/TaskEditor.svelte";
@@ -27,7 +32,6 @@
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
-  import { matchSuggestion, suggestions } from "./lib/rrule";
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
@@ -44,8 +48,17 @@
   let showReview = $state(false);
   let editing = $state<TaskDto | null>(null);
   let editingEvent = $state<EventDto | null>(null);
-  /** A Google event shown read-only (no right to change it). */
-  let viewingEvent = $state<EventDto | null>(null);
+  /** The editor opens to delete: it asks which events of the series. */
+  let deletingEvent = $state(false);
+  type Point = { x: number; y: number };
+  /** An event shown at a glance, next to where it was clicked. */
+  let viewing = $state<{ event: EventDto; at: Point } | null>(null);
+  /** The short form for a new entry. */
+  let quick = $state<{ type: QuickType; start: Date; end: Date | null; allDay: boolean; at: Point } | null>(null);
+  let draft = $state<{ start: Date; end: Date; title: string } | null>(null);
+  let creating = $state(false);
+  let planning = $state(false);
+  let weekReview = $state(false);
   let highlight = $state<string | null>(null);
   let selected = $state<{ item: CalItem; x: number; y: number } | null>(null);
   let syncing = $state(false);
@@ -177,16 +190,7 @@
   let alarms = $state<Alarms>({ reminders: [], free_window: null, overrun: null });
   let logging = $state<{ task: TaskDto; from: string; to: string; done: boolean } | null>(null);
   let splitting = $state<{ task: TaskDto; steps: { title: string; min: number }[] } | null>(null);
-  let stateEdit = $state<{ item: StateDto; until: string; from: string; repeat: string; noFocus: boolean; focusMax: string; paused: string[] } | null>(null);
-  /** Repetition choices for the state being edited; a rule they do not cover stays as it is. */
-  const stateRepeats = $derived.by(() => {
-    if (!stateEdit) return [];
-    const from = new Date(fromLocalInput(stateEdit.from) ?? stateEdit.item.start);
-    const opts = suggestions(from).map((o) => ({ rrule: o.rrule, label: o.label }));
-    const cur = stateEdit.item.repeat;
-    if (cur && !opts.some((o) => o.rrule === cur)) opts.push({ rrule: cur, label: t("state.repeatOther") });
-    return opts;
-  });
+  let stateEdit = $state<StateDto | null>(null);
   let groupDialog = $state<{ kind: "invite" | "join"; account: AccountName; code: string; check: string } | null>(null);
   let keyDialog = $state<{ kind: "code" | "rekey"; value: string } | null>(null);
   /** Re-encrypting after a new personal key: the dialog shows it is busy. */
@@ -405,8 +409,7 @@
       api
         .getEvent(item.uid, item.recurring ? item.start : null)
         .then((ev) => {
-          if (ev.origin === "local" || ev.editable) editingEvent = ev;
-          else viewingEvent = ev;
+          viewing = { event: ev, at: beside(rect) };
         })
         .catch((e) => toast(String(e), "error"));
       return;
@@ -466,11 +469,21 @@
     editingEvent = ev;
   });
 
-  function newEvent(at?: Date, allDay = false, end?: Date) {
-    const s = at ?? new Date(Math.ceil(Date.now() / 1_800_000) * 1_800_000);
-    const ev = emptyEvent(s, allDay);
-    if (end && !allDay) ev.end = end.toISOString();
-    editingEvent = ev;
+  /** Where the pointer went down last: the short form opens next to it. */
+  let pointer: Point = { x: 280, y: 90 };
+  const nextHalfHour = () => new Date(Math.ceil(Date.now() / 1_800_000) * 1_800_000);
+
+  function add(type: QuickType, at: Point = { x: 276, y: 84 }) {
+    creating = false;
+    // On a day being looked at rather than today, at a plain hour.
+    const now = nextHalfHour();
+    const shown = new Date() >= start && new Date() < addDays(lastShown, 1);
+    const from = shown ? now : new Date(start.getFullYear(), start.getMonth(), start.getDate(), 10);
+    quick = { type, start: from, end: null, allDay: type === "state", at };
+  }
+  /** Free time clicked or marked in the calendar. */
+  function newEvent(at: Date, allDay = false, end?: Date) {
+    quick = { type: "event", start: at, end: end ?? null, allDay, at: { x: pointer.x + 24, y: pointer.y - 60 } };
   }
 
   /** Drag and drop in a view. */
@@ -494,6 +507,36 @@
     await refresh();
   }
 
+  /** Next to an entry: to its right, or to its left where that is too narrow. */
+  function beside(rect: DOMRect): Point {
+    const x = rect.right + 8;
+    return { x: x + 400 > window.innerWidth ? Math.max(12, rect.left - 408) : x, y: rect.top - 20 };
+  }
+
+  function editEvent(event: EventDto, toDelete = false) {
+    viewing = null;
+    deletingEvent = toDelete;
+    editingEvent = event;
+  }
+
+  /** Also the question about deleting ends, or the next event would open with it. */
+  function closeEditor() {
+    editingEvent = null;
+    deletingEvent = false;
+  }
+
+  /** Delete from the card. For a series the editor asks which events. */
+  async function deleteViewed(ev: EventDto) {
+    if (ev.occurrence && ev.repeat) return editEvent(ev, true);
+    if (!(await ask(t("card.deleteTitle"), t("card.deleteText", { title: ev.title || t("common.untitledPlain") }), t("common.delete"), true))) return;
+    viewing = null;
+    try {
+      await deleteEvent(ev);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
   /** Native events are removed at the provider right away (declined if they are an invitation). */
   async function deleteEvent(ev: EventDto, onlyThis = false) {
     await api.deleteEvent(ev.uid, onlyThis ? (ev.occurrence ?? null) : null);
@@ -502,11 +545,11 @@
   }
 
   async function removeViewed() {
-    const ev = viewingEvent;
+    const ev = viewing?.event;
     if (!ev) return;
     // Closes at once: the next invitation can be declined while this one still
     // waits for a running sync; the badge on Sync counts what is under way.
-    viewingEvent = null;
+    viewing = null;
     try {
       await deleteEvent(ev);
     } catch (e) {
@@ -750,49 +793,14 @@
     }
   }
 
-  /** A stored rule as the suggestion it matches (same text as the choice), else as it is. */
-  function suggestedRule(rrule: string | null | undefined, start: Date): string {
-    if (!rrule) return "";
-    const id = matchSuggestion(rrule, start);
-    return suggestions(start).find((o) => o.id === id)?.rrule ?? rrule;
-  }
-
   function editState(item: StateDto | null) {
-    const now = new Date();
-    const it: StateDto = item ?? { uid: "", title: "", notes: "", start: startOfDay(now).toISOString(), end: null, rules: [] };
-    const focusMax = it.rules.find((r) => r.startsWith("focusmax="));
-    const mins = focusMax ? /PT(?:(\d+)H)?(?:(\d+)M)?/.exec(focusMax.slice(9)) : null;
-    stateEdit = {
-      item: { ...it },
-      from: toLocalInput(it.start),
-      until: toLocalInput(it.end),
-      repeat: suggestedRule(it.repeat, new Date(it.start)),
-      noFocus: it.rules.includes("nofocus"),
-      focusMax: mins ? String(Number(mins[1] ?? 0) * 60 + Number(mins[2] ?? 0)) : "",
-      paused: it.rules.filter((r) => r.startsWith("pause=")).map((r) => r.slice(6)),
-    };
+    stateEdit = item ?? { uid: "", title: "", notes: "", start: startOfDay(new Date()).toISOString(), end: null, rules: [] };
   }
 
-  async function saveState() {
-    if (!stateEdit) return;
-    const e = stateEdit;
-    // Rules the form does not show (learned by the assistant) stay as they are.
-    const kept = e.item.rules.filter((r) => !r.startsWith("pause=") && r !== "nofocus" && !r.startsWith("focusmax="));
-    const rules = [
-      ...kept,
-      ...e.paused.map((uid) => `pause=${uid}`),
-      ...(e.noFocus ? ["nofocus"] : []),
-      ...(Number(e.focusMax) > 0 ? [`focusmax=PT${Math.round(Number(e.focusMax))}M`] : []),
-    ];
-    try {
-      await api.saveState({ ...e.item, start: fromLocalInput(e.from) ?? e.item.start, end: fromLocalInput(e.until), repeat: e.repeat || null, rules });
-      stateEdit = null;
-      toast(t("toast.stateSaved"), "ok");
-    } catch (err) {
-      toast(String(err), "error");
-    } finally {
-      await refresh();
-    }
+  async function saveState(item: StateDto) {
+    await api.saveState(item);
+    toast(t("toast.stateSaved"), "ok");
+    await refresh();
   }
 
   async function deleteState(item: StateDto) {
@@ -979,9 +987,23 @@
     editingEvent = ev;
   }
 
-  function planDay() {
+  /** The planning routine of the assistant. */
+  function planWithAssistant() {
+    planning = false;
     planChat++;
     openPanel("chat");
+  }
+
+  async function applyPlan(list: { task: TaskDto; day: Date | null }[]) {
+    try {
+      for (const { task, day } of list) await api.commitTask(task.work_uid, day ? dayKey(day) : null, null);
+      const day = list.find((c) => c.day)?.day;
+      toast(day ? tn("toast.planned", list.length, { day: fmtDay(day) }) : t("toast.taskSaved"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
   }
 
   async function openReview() {
@@ -1145,19 +1167,22 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape" && asking) return answer(false);
-    if (e.key === "Escape" && updates.asking) return void cancelPermission();
+    // It has the keyboard to itself (Dialog.svelte).
+    if (asking) return;
     if (e.key === "Escape" && searching) {
       searching = null;
       return;
     }
     if (e.key === "Escape") {
-      selected = null;
-      showSide = false;
+      // Dialogs built on Dialog.svelte close themselves.
+      if (!dialogOpen) {
+        selected = null;
+        showSide = false;
+      }
       deviceCode = null;
-      viewingEvent = null;
+      creating = false;
     }
-    if (asking || editing || editingEvent || viewingEvent || showReview || deviceCode || (e.target as HTMLElement).closest("input, textarea, select")) return;
+    if (dialogOpen || showReview || deviceCode || (e.target as HTMLElement).closest("input, textarea, select")) return;
     if (e.key === "t") goToday();
     if (e.key === "ArrowLeft" || e.key === "j") move(-1);
     if (e.key === "ArrowRight" || e.key === "k") move(1);
@@ -1165,8 +1190,7 @@
       // The editor takes the focus at once: the key must not land in its title.
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
-      if (e.key === "c") editing = emptyTask();
-      else newEvent();
+      add(e.key === "c" ? "task" : "event");
     }
     if (e.key === "a") {
       e.preventDefault();
@@ -1186,9 +1210,12 @@
 
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
+  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || updates.asking));
   const layers = $derived(
-    [!!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
-      .length,
+    [
+      !!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!quick, creating, !!stateEdit, planning, weekReview, !!logging, !!splitting,
+    ].filter(Boolean).length,
   );
   let historyDepth = 0;
   let ignorePops = 0;
@@ -1208,14 +1235,21 @@
     if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
     else if (searching) searching = null;
-    else if (editingEvent) editingEvent = null;
+    else if (editingEvent) closeEditor();
     else if (editing) editing = null;
-    else if (viewingEvent) viewingEvent = null;
+    else if (stateEdit) stateEdit = null;
+    else if (logging) logging = null;
+    else if (splitting) splitting = null;
+    else if (quick) quick = null;
+    else if (creating) creating = false;
+    else if (viewing) viewing = null;
     else if (deviceCode) deviceCode = null;
     else if (clientSetup) clientSetup = null;
     else if (editorHint) editorHint = false;
     else if (showReview) showReview = false;
     else if (selected) selected = null;
+    else if (planning) planning = false;
+    else if (weekReview) weekReview = false;
     else if (showSide) showSide = false;
   }
 
@@ -1293,7 +1327,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onKey} onpopstate={onPopState} />
+<svelte:window onkeydown={onKey} onpopstate={onPopState} onpointerupcapture={(e) => (pointer = { x: e.clientX, y: e.clientY })} />
 
 <div class="app">
   <header class="top">
@@ -1412,10 +1446,7 @@
     {/if}
     <aside class="side" class:open={showSide} id="sidebar" aria-label={t("side.label")}>
       {#if !narrow}
-        <div class="creates">
-          <button class="btn tonal create" onclick={() => newEvent()} title={t("side.newEventKey")} disabled={!status?.open}><Icon name="plus" size={22} />{t("side.newEvent")}</button>
-          <button class="btn tonal create" onclick={() => (editing = emptyTask())} title={t("side.newTaskKey")} disabled={!status?.open}><Icon name="plus" size={22} />{t("side.newTask")}</button>
-        </div>
+        <button class="btn tonal create" onclick={() => (creating = true)} aria-haspopup="menu" aria-expanded={creating} title={t("side.newEventKey")} disabled={!status?.open}><Icon name="plus" size={24} />{t("create.open")}</button>
       {/if}
       <MiniMonth {start} days={view.days} now={new Date(clock)} big={narrow} onPick={goTo} />
 
@@ -1720,6 +1751,7 @@
           {tasks}
           {lateDays}
           {highlight}
+          {draft}
           onSelect={selectItem}
           onCreate={newEvent}
           onStart={(d) => (start = d)}
@@ -1750,11 +1782,14 @@
         {/if}
         {#if show.tasks}
           <div class="tasks">
+            {#if narrow}
+              <button class="plancard" onclick={() => (planning = true)}><span><strong>{t("plan.title")}</strong>{t("plan.card")}</span><Icon name="forward" size={22} /></button>
+            {/if}
             <TaskList
               tasks={openTasks}
               {clock}
               onEdit={(task) => (editing = task)}
-              onNew={() => (editing = emptyTask())}
+              onNew={() => add("task", { x: window.innerWidth - 760, y: 200 })}
               onStart={(task, at) => startTask({ uid: task.work_uid, title: task.title }, at)}
               onPause={(task) => pauseTask(task.title)}
               onDone={toggleDone}
@@ -1771,9 +1806,10 @@
               }}
               onError={(m) => toast(m, "error")}
             />
+            {#if narrow}<button class="btn text" onclick={() => (weekReview = true)}>{t("week.title")}</button>{/if}
           </div>
-          {#if hasEditor}
-            <div class="panel-foot"><button class="btn primary" onclick={planDay}>{t("side.planDay")}</button></div>
+          {#if !narrow}
+            <div class="panel-foot"><button class="btn primary" onclick={() => (planning = true)}>{t("plan.title")}</button><button class="btn text" onclick={() => (weekReview = true)}>{t("week.open")}</button></div>
           {/if}
         {/if}
         {#if hasEditor && chatUsed}
@@ -1801,7 +1837,7 @@
       {/each}
     </nav>
     {#if solo !== "chat"}
-      <button class="fab" onclick={() => (solo === "tasks" ? (editing = emptyTask()) : newEvent())} aria-label={t(solo === "tasks" ? "tasks.add" : "side.newEvent")}><Icon name="plus" size={26} stroke={2.2} /></button>
+      <button class="fab" onclick={() => (solo === "tasks" ? add("task") : (creating = true))} aria-label={t(solo === "tasks" ? "tasks.add" : "create.open")}><Icon name="plus" size={26} stroke={2.2} /></button>
     {/if}
   {/if}
 
@@ -1877,19 +1913,57 @@
     </div>
   {/if}
 
-  {#if viewingEvent}
-    <div class="hint-backdrop" role="presentation" onclick={() => (viewingEvent = null)}></div>
-    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="view-title">
-      <h2 id="view-title">{viewingEvent.title || t("common.untitled")}</h2>
-      <p>{fmtRange(new Date(viewingEvent.start), new Date(viewingEvent.end))}</p>
-      <p class="muted">{t("details.readOnly")}</p>
-      <EventDetails event={viewingEvent} onError={(m) => toast(m, "error")} />
-      <div class="row">
-        <NativeRemove event={viewingEvent} onRemove={removeViewed} />
-        <span class="spacer"></span>
-        <button class="btn primary" onclick={() => (viewingEvent = null)}>{t("common.close")}</button>
-      </div>
+  {#if creating}
+    <div class="pop-backdrop dim" role="presentation" onclick={() => (creating = false)}></div>
+    <div class="createmenu" role="menu" aria-label={t("create.open")}>
+      {#each [["event", "calendar", "side.newEvent", "create.event"], ["task", "task", "side.newTask", "create.task"], ["state", "home", "strip.state", "create.state"]] as [type, icon, name, hint], i (type)}
+        <!-- svelte-ignore a11y_autofocus -->
+        <button role="menuitem" class={type} autofocus={i === 0} onclick={() => add(type as QuickType)}>
+          <span class="ic"><Icon name={icon as "task"} /></span>
+          <span><strong>{t(name as "strip.state")}</strong><small>{t(hint as "create.state")}</small></span>
+        </button>
+      {/each}
     </div>
+  {/if}
+
+  {#if viewing}
+    {@const ev = viewing.event}
+    <EventCard
+      event={ev}
+      at={viewing.at}
+      onEdit={() => editEvent(ev)}
+      onDelete={() => deleteViewed(ev)}
+      onRemoveNative={removeViewed}
+      onError={(m) => toast(m, "error")}
+      onClose={() => (viewing = null)}
+    />
+  {/if}
+
+  {#if quick}
+    <QuickAdd
+      {...quick}
+      onSaveEvent={(e) => saveEvent(e, false)}
+      onSaveTask={(x) => saveTask(x, false)}
+      onSaveState={saveState}
+      onMoreEvent={(e) => { quick = null; editEvent(e); }}
+      onMoreTask={(x) => { quick = null; editing = x; }}
+      onMoreState={(x) => { quick = null; stateEdit = x; }}
+      onDraft={(d) => (draft = d)}
+      onClose={() => (quick = null)}
+    />
+  {/if}
+
+  {#if planning}
+    <PlanDay tasks={openTasks} onApply={applyPlan} onAssistant={hasEditor ? planWithAssistant : undefined} onClose={() => (planning = false)} />
+  {/if}
+
+  {#if weekReview}
+    <WeekReview
+      version={items}
+      onFollowUp={(item, at) => { weekReview = false; selectItem(item, at); }}
+      onError={(m) => toast(m, "error")}
+      onClose={() => (weekReview = false)}
+    />
   {/if}
 
   {#if deviceCode}
@@ -1951,74 +2025,39 @@
   {/if}
 
   {#if logging}
-    <div class="hint-backdrop" role="presentation" onclick={() => (logging = null)}></div>
-    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="log-title">
-      <form onsubmit={(e) => { e.preventDefault(); saveLog(); }}>
-      <h2 id="log-title">{t("log.title", { title: logging.task.title })}</h2>
-      <div class="row"><label>{t("log.from")} <input type="datetime-local" bind:value={logging.from} required /></label></div>
-      <div class="row"><label>{t("log.to")} <input type="datetime-local" bind:value={logging.to} required /></label></div>
-      <div class="row"><label><input type="checkbox" bind:checked={logging.done} /> {t("log.done")}</label></div>
-      <div class="row">
-        <span class="spacer"></span>
-        <button class="btn" type="button" onclick={() => (logging = null)}>{t("common.cancel")}</button>
-        <button class="btn primary" type="submit">{t("log.save")}</button>
-      </div>
-      </form>
-    </div>
+    {@const log = logging}
+    <Dialog label={t("log.title", { title: log.task.title })} title={t("log.title", { title: log.task.title })} width={480} onClose={() => (logging = null)} onSubmit={saveLog}>
+      <section class="stack"><h3>{t("log.from")}</h3><MomentField value={log.from} label={t("log.from")} onChange={(v) => (log.from = v)} /></section>
+      <section class="stack"><h3>{t("log.to")}</h3><MomentField value={log.to} label={t("log.to")} onChange={(v) => (log.to = v)} /></section>
+      <label class="checkline"><input type="checkbox" bind:checked={log.done} /> {t("log.done")}</label>
+      {#snippet footer()}
+        <button class="btn text" onclick={() => (logging = null)}>{t("common.cancel")}</button>
+        <button class="btn primary" onclick={saveLog}>{t("log.save")}</button>
+      {/snippet}
+    </Dialog>
   {/if}
 
   {#if splitting}
-    <div class="hint-backdrop" role="presentation" onclick={() => (splitting = null)}></div>
-    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="split-title">
-      <form onsubmit={(e) => { e.preventDefault(); saveSplit(); }}>
-      <h2 id="split-title">{t("split.title", { title: splitting.task.title })}</h2>
-      <p>{t("split.hint")}</p>
-      {#each splitting.steps as step, i (i)}
-        <div class="row">
+    {@const split = splitting}
+    {@const enough = split.steps.filter((x) => x.title.trim()).length >= 2}
+    <Dialog label={t("split.title", { title: split.task.title })} title={t("split.title", { title: split.task.title })} width={520} onClose={() => (splitting = null)} onSubmit={() => enough && saveSplit()}>
+      <p class="lead">{t("split.hint")}</p>
+      {#each split.steps as step, i (i)}
+        <div class="checkline">
           <input class="grow" placeholder={t("split.step", { n: i + 1 })} aria-label={t("split.step", { n: i + 1 })} bind:value={step.title} />
           <input type="number" min="5" step="5" style="width: 5em" aria-label={t("split.minutes")} bind:value={step.min} /> min
         </div>
       {/each}
-      <div class="row">
-        <button class="link" type="button" onclick={() => splitting && (splitting.steps = [...splitting.steps, { title: "", min: 30 }])}>{t("split.add")}</button>
-        <span class="spacer"></span>
-        <button class="btn" type="button" onclick={() => (splitting = null)}>{t("common.cancel")}</button>
-        <button class="btn primary" type="submit" disabled={splitting.steps.filter((x) => x.title.trim()).length < 2}>{t("split.save")}</button>
-      </div>
-      </form>
-    </div>
+      <button class="btn text left" onclick={() => (split.steps = [...split.steps, { title: "", min: 30 }])}>{t("split.add")}</button>
+      {#snippet footer()}
+        <button class="btn text" onclick={() => (splitting = null)}>{t("common.cancel")}</button>
+        <button class="btn primary" onclick={saveSplit} disabled={!enough}>{t("split.save")}</button>
+      {/snippet}
+    </Dialog>
   {/if}
 
   {#if stateEdit}
-    <div class="hint-backdrop" role="presentation" onclick={() => (stateEdit = null)}></div>
-    <div class="hint" role="dialog" aria-modal="true" aria-labelledby="state-title">
-      <form onsubmit={(e) => { e.preventDefault(); saveState(); }}>
-      <h2 id="state-title">{t("state.title")}</h2>
-      <div class="row"><input class="grow" placeholder={t("state.namePlaceholder")} aria-label={t("state.name")} bind:value={stateEdit.item.title} required /></div>
-      <div class="row"><label>{t("state.from")} <input type="datetime-local" bind:value={stateEdit.from} required /></label></div>
-      <div class="row"><label>{t("state.until")} <input type="datetime-local" bind:value={stateEdit.until} required={!!stateEdit.repeat} /></label></div>
-      <div class="row"><label>{t("event.repeat")}
-        <select bind:value={stateEdit.repeat}>
-          <option value="">{t("rrule.none")}</option>
-          {#each stateRepeats as o (o.rrule)}<option value={o.rrule}>{o.label}</option>{/each}
-        </select></label></div>
-      <div class="row"><label><input type="checkbox" bind:checked={stateEdit.noFocus} /> {t("state.noFocus")}</label></div>
-      <div class="row"><label>{t("state.focusMax")} <input type="number" min="0" step="15" style="width: 5em" bind:value={stateEdit.focusMax} /></label></div>
-      {#if recurringTasks.length}
-        <p>{t("state.pause")}</p>
-        {#each recurringTasks as r (r.uid)}
-          <div class="row"><label><input type="checkbox" value={r.uid} bind:group={stateEdit.paused} /> {r.title}</label></div>
-        {/each}
-      {/if}
-      <div class="row"><textarea class="grow" rows="2" placeholder={t("state.notes")} aria-label={t("state.notes")} bind:value={stateEdit.item.notes}></textarea></div>
-      <div class="row">
-        {#if stateEdit.item.uid}<button class="btn danger" type="button" onclick={() => stateEdit && deleteState(stateEdit.item)}>{t("common.delete")}</button>{/if}
-        <span class="spacer"></span>
-        <button class="btn" type="button" onclick={() => (stateEdit = null)}>{t("common.cancel")}</button>
-        <button class="btn primary" type="submit">{t("common.save")}</button>
-      </div>
-      </form>
-    </div>
+    <StateEditor item={stateEdit} routines={recurringTasks} onSave={saveState} onDelete={deleteState} onClose={() => (stateEdit = null)} />
   {/if}
 
   {#if groupDialog}
@@ -2083,17 +2122,14 @@
   {/if}
 
   {#if asking}
-    <div class="hint-backdrop" role="presentation" onclick={() => answer(false)}></div>
-    <div class="hint" role="alertdialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-text">
-      <h2 id="ask-title">{asking.title}</h2>
-      <p id="ask-text">{asking.text}</p>
-      <div class="row">
-        <span class="spacer"></span>
-        <button class="btn" onclick={() => answer(false)}>{t("common.cancel")}</button>
+    <Dialog role="alertdialog" label={asking.title} title={asking.title} width={480} above onClose={() => answer(false)}>
+      <p class="lead">{asking.text}</p>
+      {#snippet footer()}
+        <button class="btn text" onclick={() => answer(false)}>{t("common.cancel")}</button>
         <!-- svelte-ignore a11y_autofocus -->
-        <button class="btn primary" class:danger={asking.danger} autofocus onclick={() => answer(true)}>{asking.ok}</button>
-      </div>
-    </div>
+        <button class="btn primary" class:danger={asking?.danger} autofocus onclick={() => answer(true)}>{asking?.ok}</button>
+      {/snippet}
+    </Dialog>
   {/if}
 
   {#if rotating && !keyDialog}
@@ -2127,7 +2163,7 @@
   {/if}
 
   {#if editingEvent}
-    <EventEditor event={editingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={() => (editingEvent = null)} />
+    <EventEditor event={editingEvent} deleting={deletingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={closeEditor} />
   {/if}
 
   {#if editing}
@@ -2255,18 +2291,116 @@
     min-height: 0;
     padding: 0 12px 12px;
   }
-  .creates {
-    display: flex;
-    gap: 8px;
-  }
   .create {
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-height: 52px;
+    gap: 12px;
+    align-self: flex-start;
+    flex: none;
+    min-height: 56px;
     border-radius: 18px;
-    padding: 0 18px 0 14px;
+    padding: 0 22px 0 18px;
+    font-size: 16px;
+  }
+  .createmenu {
+    position: fixed;
+    z-index: 21;
+    left: 16px;
+    top: 72px;
+    width: 320px;
+    padding: 8px;
+    background: var(--surface);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow);
+  }
+  .createmenu button {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    min-height: 60px;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    padding: 8px 14px;
+    text-align: left;
+  }
+  .createmenu button:hover {
+    background: var(--bg-hover);
+  }
+  .createmenu .ic {
+    width: 40px;
+    height: 40px;
+    flex: none;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--cal-0) var(--tint), var(--surface));
+    color: color-mix(in srgb, var(--cal-0) var(--ink), var(--text));
+  }
+  .createmenu .task .ic {
+    background: color-mix(in srgb, var(--cal-1) var(--tint), var(--surface));
+    color: color-mix(in srgb, var(--cal-1) var(--ink), var(--text));
+  }
+  .createmenu .state .ic {
+    background: var(--state-bg);
+    color: var(--state-text);
+  }
+  .createmenu strong {
+    display: block;
+    font-weight: 600;
     font-size: 15px;
+  }
+  .createmenu small {
+    font-size: 13px;
+    color: var(--text-soft);
+  }
+  .plancard {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border: 0;
+    border-radius: 24px;
+    background: var(--accent-soft);
+    color: var(--on-accent-soft);
+    padding: 16px 20px;
+    margin-bottom: 12px;
+    text-align: left;
+  }
+  .plancard span {
+    flex: 1;
+  }
+  .plancard strong {
+    display: block;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .stack h3 {
+    margin: 0;
+    color: var(--text-soft);
+  }
+  .lead {
+    margin: 0;
+    color: var(--text-soft);
+    line-height: 1.5;
+  }
+  .checkline {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .checkline .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .left {
+    align-self: flex-start;
   }
   .side {
     width: 244px;
@@ -3052,6 +3186,29 @@
     .side.open {
       transform: none;
       visibility: visible;
+    }
+    /* Dialogs and menus come from below. */
+    .hint,
+    .popover,
+    .createmenu {
+      left: 0 !important;
+      right: 0;
+      top: auto !important;
+      bottom: 0;
+      width: auto;
+      max-width: none;
+      max-height: calc(100% - 32px);
+      overflow-y: auto;
+      transform: none;
+      border-radius: 28px 28px 0 0;
+      padding: 22px 20px calc(22px + env(safe-area-inset-bottom));
+    }
+    .popover {
+      z-index: 21;
+    }
+    .pop-backdrop {
+      z-index: 20;
+      background: var(--scrim);
     }
     .toasts {
       bottom: calc(90px + env(safe-area-inset-bottom));

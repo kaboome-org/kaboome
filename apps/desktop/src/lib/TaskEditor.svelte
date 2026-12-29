@@ -6,6 +6,8 @@
   import { accountLabel, accountStyle, accounts } from "./accounts.svelte";
   import Checklist from "./Checklist.svelte";
   import { fmtMinutes, fromLocalInput, toLocalInput } from "./dates";
+  import Dialog from "./Dialog.svelte";
+  import MomentField from "./MomentField.svelte";
 
   let {
     task,
@@ -143,23 +145,34 @@
     }
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape") onClose();
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
-  }
 </script>
 
-<svelte:window onkeydown={onKey} />
+{#snippet footer()}
+  {#if confirmPlain}
+    <div class="confirm" role="alertdialog" aria-label={tr("event.confirmLabel")}>
+      <strong>{tr("event.plainConfirm")}</strong>
+      {tr("task.plainConfirmText")}
+      <div class="actions">
+        <button class="btn" onclick={() => (confirmPlain = false)}>{tr("common.cancel")}</button>
+        <button class="btn primary danger" onclick={save} disabled={busy}>{tr("common.yesPlaintext")}</button>
+      </div>
+    </div>
+  {:else}
+    {#if !isNew}<button class="btn text danger" onclick={remove} disabled={busy}>{tr("common.delete")}</button>{/if}
+    <span class="spacer"></span>
+    <button class="btn text" onclick={onClose}>{tr("common.cancel")}</button>
+    <button class="btn primary" onclick={save} disabled={busy || !t.title.trim()}>{tr("common.save")}</button>
+  {/if}
+{/snippet}
 
-<div class="backdrop" role="presentation" onclick={onClose}></div>
-<div class="dialog" role="dialog" aria-modal="true" aria-label={isNew ? tr("task.new") : tr("task.edit")}>
-  <input class="title" placeholder={tr("task.titlePlaceholder")} aria-label={tr("event.title")} bind:value={t.title} bind:this={titleInput} />
+<Dialog label={isNew ? tr("task.new") : tr("task.edit")} title={isNew ? tr("task.new") : tr("task.edit")} width={640} full {onClose} onSubmit={() => t.title.trim() && save()} {footer}>
+  <input class="headline" placeholder={tr("task.titlePlaceholder")} aria-label={tr("event.title")} bind:value={t.title} bind:this={titleInput} />
 
   <div class="rows">
     <span class="lbl" id="task-prio">{tr("task.priority")}</span>
-    <div class="seg" role="radiogroup" aria-labelledby="task-prio">
+    <div class="inline" role="radiogroup" aria-labelledby="task-prio">
       {#each priorities as p (p.v)}
-        <button role="radio" aria-checked={t.priority === p.v} class:on={t.priority === p.v} onclick={() => (t.priority = p.v)}>{tr(p.label)}</button>
+        <button class="option" role="radio" aria-checked={t.priority === p.v} class:on={t.priority === p.v} onclick={() => (t.priority = p.v)}>{tr(p.label)}</button>
       {/each}
     </div>
 
@@ -211,29 +224,23 @@
     {#if recurring}
       <span class="lbl" id="task-window">{tr("task.window")}</span>
       <div class="inline" role="group" aria-labelledby="task-window">
-        <input type="datetime-local" bind:value={earliest} aria-label={tr("task.windowFrom")} />
+        <MomentField value={earliest} label={tr("task.windowFrom")} time="07:00" onChange={(v) => (earliest = v)} />
         {tr("task.to")}
-        <input type="datetime-local" bind:value={due} aria-label={tr("task.windowTo")} />
+        <MomentField value={due} label={tr("task.windowTo")} time="21:00" onChange={(v) => (due = v)} />
         <span class="hint">{tr("task.windowHint")}</span>
       </div>
     {:else}
-      <label class="lbl" for="task-due">{tr("task.deadline")}</label>
-      <div class="inline">
-        <input id="task-due" type="datetime-local" bind:value={due} />
-        {#if due}<button class="link" onclick={() => (due = "")} aria-label={tr("task.removeDeadline")}>{tr("common.remove")}</button>{/if}
-      </div>
+      <span class="lbl">{tr("task.deadline")}</span>
+      <MomentField value={due} label={tr("task.deadline")} empty={tr("task.noDeadline")} time="18:00" onChange={(v) => (due = v)} />
 
-      <label class="lbl" for="task-earliest">{tr("task.earliest")}</label>
-      <div class="inline">
-        <input id="task-earliest" type="datetime-local" bind:value={earliest} />
-        {#if earliest}<button class="link" onclick={() => (earliest = "")} aria-label={tr("task.removeEarliest")}>{tr("common.remove")}</button>{/if}
-      </div>
+      <span class="lbl">{tr("task.earliest")}</span>
+      <MomentField value={earliest} label={tr("task.earliest")} empty={tr("task.anyTime")} time="08:00" onChange={(v) => (earliest = v)} />
     {/if}
 
     <span class="lbl" id="task-account">{tr("event.calendar")}</span>
-    <div class="seg" role="radiogroup" aria-labelledby="task-account">
+    <div class="inline" role="radiogroup" aria-labelledby="task-account">
       {#each accounts.list as a (a.account)}
-        <button role="radio" aria-checked={t.account === a.account} class:on={t.account === a.account} onclick={() => (t.account = a.account)}>
+        <button class="option" role="radio" aria-checked={t.account === a.account} class:on={t.account === a.account} onclick={() => (t.account = a.account)}>
           <i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}
         </button>
       {/each}
@@ -264,7 +271,7 @@
     <span class="lbl" id="task-google">{tr("event.atGoogle")}</span>
     <div class="inline">
       <label class="toggle">
-        <input type="checkbox" bind:checked={t.encrypt} aria-describedby="task-google" />
+        <input type="checkbox" class="switch" bind:checked={t.encrypt} aria-describedby="task-google" />
         {t.encrypt ? tr("common.encrypted") : tr("common.plaintext")}
       </label>
       {#if !t.encrypt}<span class="warn" role="alert">{tr("task.plainWarn")}</span>{/if}
@@ -276,74 +283,21 @@
     {/if}
   </div>
 
-  {#if confirmPlain}
-    <div class="confirm" role="alertdialog" aria-label={tr("event.confirmLabel")}>
-      <strong>{tr("event.plainConfirm")}</strong>
-      {tr("task.plainConfirmText")}
-      <div class="actions">
-        <button class="btn" onclick={() => (confirmPlain = false)}>{tr("common.cancel")}</button>
-        <button class="btn primary danger-bg" onclick={save} disabled={busy}>{tr("common.yesPlaintext")}</button>
-      </div>
-    </div>
-  {/if}
-
   {#if error}<div class="error" role="alert">{error}</div>{/if}
-
-  <div class="actions">
-    {#if !isNew}<button class="btn danger" onclick={remove} disabled={busy}>{tr("common.delete")}</button>{/if}
-    <span class="spacer"></span>
-    <button class="btn" onclick={onClose}>{tr("common.cancel")}</button>
-    <button class="btn primary" onclick={save} disabled={busy || !t.title.trim()}>{tr("common.save")}</button>
-  </div>
-</div>
+</Dialog>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    background: var(--scrim);
-    z-index: 20;
-  }
-  .dialog {
-    position: fixed;
-    z-index: 21;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: min(560px, calc(100vw - 32px));
-    max-height: calc(100vh - 48px);
-    overflow-y: auto;
-    background: var(--surface);
-    border-radius: 28px;
-    box-shadow: var(--shadow);
-    padding: 24px 28px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  .title {
-    font-size: 24px;
-    font-weight: 600;
-    letter-spacing: -0.3px;
-    background: none;
-    border: 0;
-    border-bottom: 2px solid var(--line);
-    border-radius: 0;
-    padding: 6px 2px;
-  }
-  .title:focus {
-    outline: 0;
-    border-bottom: 2px solid var(--accent);
-  }
   .rows {
     display: grid;
-    grid-template-columns: 110px 1fr;
-    gap: 12px 14px;
-    align-items: center;
+    grid-template-columns: 120px minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
   }
   .rows > .lbl {
     color: var(--text-soft);
+    font-weight: 600;
     font-size: 13px;
+    padding-top: 9px;
   }
   .inline {
     display: flex;
@@ -352,104 +306,92 @@
     flex-wrap: wrap;
   }
   .inline input[type="number"] {
-    width: 64px;
-  }
-  .seg {
-    display: inline-flex;
-    flex-wrap: wrap;
-    border: 1px solid var(--line);
-    /* Not a pill: when the choices wrap, a pill becomes an oval. */
-    border-radius: 16px;
-    overflow: hidden;
-    width: fit-content;
-  }
-  .seg button {
-    border: 0;
-    background: transparent;
-    padding: 6px 12px;
-    font-size: 13px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .seg button + button {
-    border-left: 1px solid var(--line);
-  }
-  .seg button.on {
-    background: var(--accent-soft);
-    font-weight: 600;
+    width: 72px;
   }
   .dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    display: inline-block;
-  }
-  .dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 4px;
     background: var(--acc, var(--cal-0));
   }
-  .hint {
+  .hint,
+  .warn-soft {
     color: var(--text-soft);
-    font-size: 12px;
+    font-size: 13px;
   }
   .toggle {
     display: inline-flex;
-    gap: 6px;
+    gap: 10px;
     align-items: center;
+    min-height: 36px;
   }
   .warn {
     color: var(--danger);
-    font-size: 12px;
-  }
-  .warn-soft {
-    color: var(--text-soft);
-    font-size: 12px;
+    font-size: 13px;
   }
   .notes {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
   }
   .notes textarea {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 13px;
+    resize: vertical;
+    padding: 12px 14px;
   }
   .small {
-    padding: 3px 10px;
-    font-size: 12px;
+    padding: 6px 14px;
+    font-size: 13px;
   }
   .link {
     border: 0;
     background: none;
     color: var(--accent);
     padding: 0;
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 600;
   }
   .confirm {
+    flex: 1;
     background: var(--danger-soft);
     color: var(--danger);
-    border-radius: var(--radius);
-    padding: 12px 14px;
+    border-radius: 18px;
+    padding: 14px 18px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
-  .danger-bg {
-    background: var(--danger);
-    border-color: var(--danger);
+  .confirm .btn:not(.primary) {
+    color: var(--text);
   }
   .error {
     background: var(--danger-soft);
     color: var(--danger);
     border-radius: var(--radius);
-    padding: 8px 12px;
+    padding: 10px 14px;
   }
   .actions {
     display: flex;
+    justify-content: flex-end;
     gap: 8px;
-    align-items: center;
   }
   .spacer {
     flex: 1;
+  }
+  @media (max-width: 760px) {
+    .rows {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+    }
+    .rows > .lbl {
+      padding-top: 8px;
+    }
+    .rows > .lbl:empty {
+      display: none;
+    }
+    .option {
+      min-height: 44px;
+    }
   }
 </style>

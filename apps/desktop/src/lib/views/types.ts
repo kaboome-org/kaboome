@@ -16,6 +16,8 @@ export interface ViewProps {
   lateDays: Set<string>;
   /** UID to draw attention to (from a deep link). */
   highlight?: string | null;
+  /** A new event being entered right now, shown where it would be. */
+  draft?: { start: Date; end: Date; title: string } | null;
   onSelect: (item: CalItem, anchor: DOMRect) => void;
   /** New event at `start`; `allDay` for a whole-day entry; `end` when a time
    *  span was marked by dragging. */
