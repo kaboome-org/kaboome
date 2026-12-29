@@ -478,11 +478,13 @@ reserves **focus time** on each day that adds up to what is committed to it.
 - **Placement**: focus blocks of 30 minutes to 2 hours, with a 15-minute break between two of a day, in the free
   time of that day from now on. A focus block belongs to no task. The three times are **planner settings**.
 - **Planner settings** (`settings.rs`): break (0 to 60 minutes), shortest and longest block, and the length from which
-  a gap counts as a free window, in steps of 15 minutes. The app changes them for all devices of the user: what differs
+  a gap counts as a free window, in steps of 15 minutes. They apply to all devices of the user: what differs
   from the defaults is one encrypted record `settings` in the data calendar, merged setting by setting (higher HLC wins).
   If two changes made apart leave the longest block below the shortest, every device uses the shortest for both.
-  Versions up to 0.2.0-rc.1 skip this kind of record: their sync goes on, but they plan with the defaults, so blocks may
-  move back and forth until they are updated. The assistant and the folder cannot change these settings.
+  **Reader first**: versions up to 0.2.0-rc.1 skip this kind of record and plan with the defaults, and on overfull days
+  old and new devices would rewrite blocks in every sync. So for now every device reads the settings and plans with
+  them, but the app only shows them; changing them comes in a later release (#137). The assistant and the folder cannot
+  change them either.
 - **Moving is not optional**: when an event gets in the way of a focus block, the block moves. If it could stay under
   the event, a day would look covered although it is not. A block that must stay where it is gets pinned.
 - **Stability**: existing focus blocks that still fit stay (shortened if less is needed); started ones are

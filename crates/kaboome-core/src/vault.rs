@@ -724,7 +724,8 @@ impl Vault {
         Ok(Planner::of(&load_settings(&self.db)?))
     }
 
-    /// The user's choice in the app, for all devices. Only what differs from what
+    /// The user's choice, for all devices. Not offered by the app yet: versions up to
+    /// 0.2.0-rc.1 ignore it, and the plans of old and new devices would not settle. Only what differs from what
     /// was `shown` was chosen: the rest may have changed on another device since.
     pub fn set_planner(&mut self, shown: &Planner, new: &Planner) -> Result<()> {
         if !new.is_valid() {

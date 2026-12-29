@@ -1282,12 +1282,13 @@ fn planner_settings_change_the_plan_and_are_checked() {
     assert_eq!(gap(&blocks(&v)), 15, "the default");
 
     let p = v.planner().unwrap();
-    store_planner(&mut v, &p, &Planner { focus_break_mins: 30, focus_max_mins: 60, ..p }, now).unwrap();
+    v.set_planner(&p, &Planner { focus_break_mins: 30, focus_max_mins: 60, ..p }).unwrap();
+    v.replan(now).unwrap();
     assert_eq!(blocks(&v).len(), 4, "{:?}", blocks(&v));
     assert!(blocks(&v).windows(2).all(|w| gap(w) >= 30), "{:?}", blocks(&v));
 
     let bad = Planner { focus_min_mins: 120, focus_max_mins: 60, ..p };
-    assert_eq!(store_planner(&mut v, &p, &bad, now).unwrap_err(), t!("vault.badPlanner"));
+    assert_eq!(v.set_planner(&p, &bad).unwrap_err().to_string(), t!("vault.badPlanner"));
     assert_eq!(v.planner().unwrap().focus_max_mins, 60, "unchanged");
 }
 
