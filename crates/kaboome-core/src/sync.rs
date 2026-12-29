@@ -20,7 +20,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::AccountList;
-use crate::checklist::{Tick, normalize};
+use crate::checklist::{Op, Tick, normalize};
 use crate::crypto::{CryptoError, CryptoProvider, IvSequence, Sealer, WorkingKeys};
 use crate::google::{ApiError, Cal, CalendarApi, RemoteEvent};
 use crate::group;
@@ -115,6 +115,10 @@ fn entry_context(cal: Cal, ev: &RemoteEvent) -> String {
 
 #[derive(Debug, Default)]
 pub struct Report {
+    /// Pending imports whose files must remain untouched until review.
+    pub protected: BTreeSet<String>,
+    /// Leave the cursor in place if a remote revision of a protected item arrived.
+    pub deferred: usize,
     /// Items taken over from Google (other devices, native events).
     pub received: usize,
     /// Items removed here because they were deleted elsewhere.
@@ -163,9 +167,10 @@ const MEMBER: &str = "member";
 /// A guest's answer to a group event someone else hosts (sealed with the group key).
 const RSVP: &str = "rsvp";
 
-/// What this person checked off or acknowledged in a group event someone else
-/// hosts: only for their own devices, so sealed with their own key in the data
-/// calendar. Also the bookkeeping key (table `owned`) for what stands there.
+/// What this person acknowledged in a group's items, and what they checked off
+/// in a group event someone else hosts: only for their own devices, so sealed
+/// with their own key in the data calendar. Also the bookkeeping key (table
+/// `owned`) for what stands there.
 const MARKS: &str = "marks";
 /// Bookkeeping key for the marks both sides had last (the base for merging).
 const MARKS_BASE: &str = "marks-base";
@@ -180,6 +185,9 @@ const RETIRED_KEYS: &str = "retired-keys";
 /// Marks of a series are exchanged this long. Checked-off occurrences stay on
 /// the devices that have them, the log of ticks goes.
 const KEEP_MARKS: SignedDuration = SignedDuration::from_hours(24 * 90);
+/// Acknowledgements are exchanged this long; reminders alert for a day at most
+/// (`reminders::PENDING_FOR`).
+const KEEP_ACKS: SignedDuration = SignedDuration::from_hours(24 * 7);
 
 /// What a marks record holds: `t` + tick or `d` + occurrence, see `marks_of`.
 #[derive(Serialize, Deserialize)]
@@ -188,18 +196,70 @@ struct MarksPayload {
     marks: BTreeSet<String>,
 }
 
-/// Check marks and acknowledged reminders of an event, one string each.
-fn marks_of(e: &Event) -> BTreeSet<String> {
-    let ticks = e.ticks.iter().map(|t| format!("t{}", t.encode()));
-    ticks.chain(e.done.iter().map(|d| format!("d{d}"))).collect()
+/// The checklist log of an item, if it can have one.
+fn ticks_mut(i: &mut Item) -> Option<&mut Vec<Tick>> {
+    match i {
+        Item::Task(t) => Some(&mut t.ticks),
+        Item::Event(e) => Some(&mut e.ticks),
+        _ => None,
+    }
 }
 
-/// Puts `marks` (see `marks_of`) into an event. Unknown ones are left out.
-fn set_marks(e: &mut Event, marks: &BTreeSet<String>) {
-    e.ticks = marks.iter().filter_map(|m| m.strip_prefix('t')).filter_map(Tick::decode).collect();
-    normalize(&mut e.ticks);
-    e.done = marks.iter().filter_map(|m| m.strip_prefix('d')).filter_map(|d| d.parse().ok()).collect();
-    e.done.sort();
+/// Takes the acknowledged reminders out of an item.
+fn take_acks(i: &mut Item) -> Vec<Tick> {
+    ticks_mut(i).map_or_else(Vec::new, |t| t.extract_if(.., |t| t.op == Op::Ack).collect())
+}
+
+/// An item as it is in `cal`. Whoever acknowledges a reminder silences their own
+/// devices only, so a group's records say nothing of it (see `MARKS`), and what
+/// other versions of Kaboome write there does not count.
+fn without_acks(cal: Cal, mut i: Item) -> Item {
+    if cal != Cal::Data {
+        take_acks(&mut i);
+    }
+    i
+}
+
+/// Puts acknowledged reminders into an item.
+fn with_acks(mut i: Item, acks: Vec<Tick>) -> Item {
+    if let Some(ticks) = ticks_mut(&mut i) {
+        ticks.extend(acks);
+        normalize(ticks);
+    }
+    i
+}
+
+/// Check marks and acknowledged reminders of an item, one string each; with
+/// `acks_only` just the latter.
+fn marks_of(i: &Item, acks_only: bool) -> BTreeSet<String> {
+    let (ticks, done) = match i {
+        Item::Task(t) => (&t.ticks, &t.done_at),
+        Item::Event(e) => (&e.ticks, &e.done),
+        _ => return BTreeSet::new(),
+    };
+    let ticks = ticks.iter().filter(|t| !acks_only || t.op == Op::Ack).map(|t| format!("t{}", t.encode()));
+    ticks.chain(done.iter().filter(|_| !acks_only).map(|d| format!("d{d}"))).collect()
+}
+
+/// Puts `marks` (see `marks_of`) into an item in place of those it has. Unknown
+/// ones are left out.
+fn set_marks(i: &mut Item, marks: &BTreeSet<String>, acks_only: bool) {
+    let new = marks.iter().filter_map(|m| tick_mark(m)).filter(|t| !acks_only || t.op == Op::Ack);
+    if let Some(ticks) = ticks_mut(i) {
+        ticks.retain(|t| acks_only && t.op != Op::Ack);
+        ticks.extend(new);
+        normalize(ticks);
+    }
+    if let Item::Event(e) = i
+        && !acks_only
+    {
+        e.done = marks.iter().filter_map(|m| done_mark(m)).collect();
+        e.done.sort();
+    }
+}
+
+fn tick_mark(m: &str) -> Option<Tick> {
+    m.strip_prefix('t').and_then(Tick::decode)
 }
 
 /// The occurrence of a checked-off one among the marks (see `marks_of`).
@@ -207,9 +267,14 @@ fn done_mark(m: &str) -> Option<Timestamp> {
     m.strip_prefix('d').and_then(|d| d.parse().ok())
 }
 
-/// When a mark was made, or the occurrence that is checked off.
-fn mark_time(m: &str) -> Option<Timestamp> {
-    done_mark(m).or_else(|| m.strip_prefix('t').and_then(Tick::decode).map(|t| t.at))
+/// Whether a mark is too old at `now` to be exchanged. `series`: of an item that
+/// repeats, whose marks would pile up otherwise.
+fn expired(m: &str, series: bool, now: Timestamp) -> bool {
+    match tick_mark(m) {
+        Some(t) if t.op == Op::Ack => t.at < now - KEEP_ACKS,
+        Some(t) => series && t.at < now - KEEP_MARKS,
+        None => series && done_mark(m).is_some_and(|t| t < now - KEEP_MARKS),
+    }
 }
 
 /// Marks as kept in the table `owned` (none contains a line break).
@@ -319,13 +384,14 @@ impl Syncer<'_> {
         };
         let seen: BTreeSet<String> = page.events.iter().map(|e| e.id.clone()).collect();
         let unreadable = report.unreadable;
+        let deferred = report.deferred;
         for ev in page.events {
             self.receive(cal, ev, report)?;
         }
         // Something was sealed with a key this device lacks (rotated on another
         // device or by another member): keep the old position, so it is read
         // again once the key is here.
-        if report.unreadable > unreadable {
+        if report.unreadable > unreadable || report.deferred > deferred {
             return Ok(());
         }
         // A full listing is the whole truth about a calendar's native events: what
@@ -352,7 +418,9 @@ impl Syncer<'_> {
         }
         drop(stmt);
         for uid in uids {
-            self.push_item(&uid, report)?;
+            if !report.protected.contains(&uid) {
+                self.push_item(&uid, report)?;
+            }
         }
         self.reconcile_owned(now, report)?;
         self.reconcile_mirrors(now, report)?;
@@ -758,10 +826,22 @@ impl Syncer<'_> {
         ev: &RemoteEvent,
         report: &mut Report,
     ) -> Result<()> {
+        if report.protected.contains(uid) {
+            report.deferred += 1;
+            return Ok(());
+        }
         // Local edits may arrive meanwhile on another connection (the app's).
         let _gate = self.vault.exclusive();
-        let base = self.row(uid)?.and_then(|r| r.base);
-        let local = self.vault.item_with_clock(uid)?;
+        let base = self.row(uid)?.and_then(|r| r.base).map(|b| without_acks(cal, b));
+        // Acknowledged reminders are the user's own: no change to a group's item.
+        let mut acks = Vec::new();
+        let local = self.vault.item_with_clock(uid)?.map(|(mut l, h)| {
+            if cal != Cal::Data {
+                acks = take_acks(&mut l);
+            }
+            (l, h)
+        });
+        let remote = remote.map(|(r, rh)| (without_acks(cal, r), rh));
         let Some((r, rh)) = remote else {
             self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
             // If it was edited here while deleted elsewhere, the edit wins and is sent
@@ -791,7 +871,7 @@ impl Syncer<'_> {
             }
             Some((l, _)) if l == r => {}
             Some((l, _)) if base.as_ref() == Some(&l) => {
-                self.vault.put_synced(&r, &rh)?;
+                self.vault.put_synced(&with_acks(r.clone(), acks), &rh)?;
                 report.received += 1;
             }
             // Only changed here: pushed later.
@@ -799,7 +879,7 @@ impl Syncer<'_> {
             Some((l, lh)) => {
                 let merged = merge(base.as_ref(), (&l, &lh), (&r, &rh), self.vault.tz());
                 let hlc = self.vault.tick()?;
-                self.vault.put_synced(&merged, &hlc)?;
+                self.vault.put_synced(&with_acks(merged, acks), &hlc)?;
                 report.merged += 1;
             }
         }
@@ -812,7 +892,7 @@ impl Syncer<'_> {
             let row = self.row(uid)?;
             let in_sync = match (&local, &row) {
                 (None, None) => true,
-                (Some((l, _)), Some(r)) => r.base.as_ref() == Some(l),
+                (Some((l, _)), Some(r)) => r.base.as_ref() == Some(&without_acks(r.cal, l.clone())),
                 _ => false,
             };
             if in_sync {
@@ -912,7 +992,7 @@ impl Syncer<'_> {
             }
         }
         let id = row.as_ref().map_or_else(|| keys.opaque_id(self.provider, RECORD, &[uid]), |r| r.event_id.clone());
-        let Some((item, hlc)) = local else {
+        let Some((item, hlc)) = local.map(|(i, h)| (without_acks(cal, i), h)) else {
             let row = row.expect("without a local version there is a row");
             return match self.api.delete(cal, &row.event_id, &row.etag) {
                 Ok(()) | Err(ApiError::NotFound) => {
@@ -1522,69 +1602,87 @@ impl Syncer<'_> {
         Ok(())
     }
 
-    /// Group events someone else hosts: what this person checked off or
-    /// acknowledged there, merged between their own devices. Neither the host nor
-    /// the group's calendar learns of it.
+    /// What this person acknowledged in a group's items, and checked off in group
+    /// events someone else hosts, merged between their own devices. Neither the
+    /// others nor the group's calendar learn of it.
     fn reconcile_marks(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         if !self.api.connected(Cal::Data.account()) {
             return Ok(());
         }
         let me = self.member_tag();
-        let hosted: Vec<String> = self
-            .vault
-            .snapshot_shared()?
-            .values()
-            .filter(|i| matches!(i, Item::Event(e) if e.hosted_by_other(&me)))
-            .map(|i| i.uid().to_owned())
-            .collect();
+        // Only in events of another host: everywhere else check marks are shared.
+        let acks_only = |i: &Item| !matches!(i, Item::Event(e) if e.hosted_by_other(&me));
+        let (mut known, mut bases) = (self.owned_by(MARKS)?, self.owned_by(MARKS_BASE)?);
         let mut ids = BTreeSet::new();
-        for uid in hosted {
-            let id = self.keys.opaque_id(self.provider, MARKS, &[&uid]);
-            ids.insert(id.clone());
-            let theirs = self.owned_by(MARKS)?.remove(&id);
+        let mut uids = Vec::new();
+        for i in self.vault.snapshot_shared()?.values() {
+            if matches!(i, Item::Task(_) | Item::Event(_)) && self.group_of(i)?.is_some() {
+                let id = self.keys.opaque_id(self.provider, MARKS, &[i.uid()]);
+                if known.contains_key(&id) || bases.contains_key(&id) || !marks_of(i, acks_only(i)).is_empty() {
+                    uids.push((i.uid().to_owned(), id.clone()));
+                }
+                ids.insert(id);
+            }
+        }
+        for (uid, id) in uids {
+            let theirs = known.remove(&id);
             let stands = theirs.as_ref().map_or("", |(_, m)| m.as_str());
             if stands == LOCKED {
                 continue;
             }
             let reseal = stands == RESEAL;
-            let last = split_marks(&self.owned_by(MARKS_BASE)?.remove(&id).map(|(_, m)| m).unwrap_or_default());
+            let last = split_marks(&bases.remove(&id).map(|(_, m)| m).unwrap_or_default());
             let mut there = if reseal { BTreeSet::new() } else { split_marks(stands) };
+            // Nothing left in it that any device still exchanges.
+            let over;
             let merged = {
                 let _gate = self.vault.exclusive();
-                let Some((Item::Event(mut e), _)) = self.vault.item_with_clock(&uid)? else { continue };
-                // The host's version: only what differs from it is this person's.
-                let Some(Item::Event(host)) = self.row(&uid)?.and_then(|r| r.base) else { continue };
+                let Some((mut item, _)) = self.vault.item_with_clock(&uid)? else { continue };
+                // The shared version: only what differs from it is this person's.
+                let Some(shared) = self.row(&uid)?.and_then(|r| r.base) else { continue };
                 if self.vault.review()?.iter().any(|c| c.key() == uid) {
                     continue;
                 }
-                let (all, hosts) = (marks_of(&e), marks_of(&host));
-                // Old marks of a series leave the record, so that it does not grow for
-                // ever. Checked-off occurrences stay in the event here: no change.
-                let series = e.rrule.is_some();
-                let old = |m: &str| series && mark_time(m).is_some_and(|t| t < now - KEEP_MARKS);
-                there.retain(|m| !old(m));
-                let mine: BTreeSet<String> =
-                    all.difference(&hosts).filter(|m| done_mark(m).is_none() || !old(m)).cloned().collect();
-                // Missing there because it got old by another device's clock.
-                let aging = |m: &str| {
-                    series && done_mark(m).is_some_and(|t| t < now - KEEP_MARKS + SignedDuration::from_hours(24))
+                let acks_only = acks_only(&item);
+                let (all, shared) = (marks_of(&item, acks_only), marks_of(&shared, acks_only));
+                let series = match &item {
+                    Item::Task(t) => t.is_recurring(),
+                    Item::Event(e) => e.rrule.is_some(),
+                    _ => false,
                 };
+                // Old marks leave the record, so that it does not grow for ever.
+                let old = |m: &str| expired(m, series, now);
+                over = !there.is_empty() && there.iter().all(|m| old(m));
+                there.retain(|m| !old(m));
+                // Here they stay as they are: no change. Only a series' log goes.
+                let log = |m: &str| series && tick_mark(m).is_some_and(|t| t.at < now - KEEP_MARKS);
+                let mine: BTreeSet<String> = all.difference(&shared).filter(|m| !old(m) || log(m)).cloned().collect();
+                // Missing there because it got old by another device's clock.
+                let aging = |m: &str| expired(m, series, now + SignedDuration::from_hours(24));
                 // Three-way: added on one side stays, removed on one side goes.
-                let mut merged: BTreeSet<String> = mine
+                let merged: BTreeSet<String> = mine
                     .union(&there)
                     .filter(|m| !last.contains(*m) || (mine.contains(*m) && (there.contains(*m) || aging(m))))
-                    .filter(|m| !hosts.contains(*m))
+                    .filter(|m| !shared.contains(*m) && !old(m))
                     .cloned()
                     .collect();
-                merged.retain(|m| !old(m));
                 if merged != mine {
                     let kept = all.difference(&mine).chain(&merged).cloned().collect();
-                    set_marks(&mut e, &kept);
+                    set_marks(&mut item, &kept, acks_only);
                     let hlc = self.vault.tick()?;
-                    self.vault.put_synced(&Item::Event(e), &hlc)?;
+                    self.vault.put_synced(&item, &hlc)?;
                 }
                 merged
             };
+            if over
+                && merged.is_empty()
+                && let Some((etag, _)) = &theirs
+            {
+                self.delete_remote(Cal::Data, &id, etag)?;
+                self.forget_marks(&id)?;
+                report.owned_deleted += 1;
+                continue;
+            }
             let mut etag = theirs.map(|(etag, _)| etag);
             if reseal || merged != there {
                 let mut bytes = Vec::new();
@@ -1616,7 +1714,7 @@ impl Syncer<'_> {
                 self.set_owned_key(MARKS_BASE, &id, "", &join_marks(&merged))?;
             }
         }
-        // Events gone from here (or hosted here now). Only those this device had
+        // Items gone from here (or from the group). Only those this device had
         // marks for: it may just not have got the others yet.
         for id in self.owned_by(MARKS_BASE)?.into_keys().filter(|id| !ids.contains(id)) {
             if let Some((etag, _)) = self.owned_by(MARKS)?.remove(&id).filter(|(_, m)| m != LOCKED) {
@@ -1980,7 +2078,9 @@ impl Syncer<'_> {
         let Some((cal, event_id, etag, path, ics)) = raw else { return Ok(None) };
         let cal = Cal::from_key(&cal).ok_or_else(|| SyncError(t!("sync.unknownCalendar", cal = cal)))?;
         let base = match (path, ics) {
-            (Some(path), Some(ics)) => Some(Item::from_ics(&ics, &path, self.vault.tz()).map_err(SyncError)?),
+            (Some(path), Some(ics)) => {
+                Some(without_acks(cal, Item::from_ics(&ics, &path, self.vault.tz()).map_err(SyncError)?))
+            }
             _ => None,
         };
         Ok(Some(Row { cal, event_id, etag, base }))

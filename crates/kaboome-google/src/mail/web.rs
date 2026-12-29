@@ -132,6 +132,12 @@ pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
     };
     let bytes = get(&agent, &access, &list, 512 * 1024)?.ok_or("Inbox unavailable")?;
     let page: Value = serde_json::from_slice(&bytes)?;
+    if super::widget::enabled(v)?
+        && let Ok(recent) = headers(&agent, &access, source)
+    {
+        inbox.recent = recent;
+        save(v, source, inbox)?;
+    }
     let ids = unseen(&page, field, &inbox.seen, since);
     for id in ids.into_iter().rev().take(25) {
         let escaped = url_encode(&id);
@@ -166,6 +172,61 @@ pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
         save(v, source, inbox)?;
     }
     Ok(())
+}
+
+// A separate, read-only view of current headers. Never feed these IDs to the
+// invitation cursor, even when archived messages move back into the window.
+fn headers(agent: &ureq::Agent, access: &oauth::AccessToken, source: Source) -> Res<Vec<super::widget::Header>> {
+    let (list, field) = match source {
+        Source::Outlook => (
+            format!(
+                "{GRAPH}/mailFolders/inbox/messages?$select=id,receivedDateTime,from,subject,isRead&$orderby=receivedDateTime%20desc&$top=10"
+            ),
+            "value",
+        ),
+        Source::Gmail => (format!("{GMAIL}?labelIds=INBOX&maxResults=10"), "messages"),
+        _ => unreachable!(),
+    };
+    let page: Value = serde_json::from_slice(&get(agent, access, &list, 256 * 1024)?.ok_or("Missing headers")?)?;
+    let mut result = Vec::new();
+    let short = |v: &Value| v.as_str().unwrap_or_default().chars().take(200).collect::<String>();
+    for m in page[field].as_array().into_iter().flatten().take(10) {
+        let Some(id) = m["id"].as_str().filter(|s| s.len() <= 2048) else { continue };
+        let (sender, title, at, unread) = match source {
+            Source::Gmail => {
+                let url = format!(
+                    "{GMAIL}/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&fields=internalDate,labelIds,payload(headers)",
+                    url_encode(id)
+                );
+                let Some(bytes) = get(agent, access, &url, 65536)? else { continue };
+                let msg: Value = serde_json::from_slice(&bytes)?;
+                let header = |name: &str| {
+                    msg["payload"]["headers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                        .map(|h| short(&h["value"]))
+                        .unwrap_or_default()
+                };
+                (
+                    header("From"),
+                    header("Subject"),
+                    msg["internalDate"].as_str().unwrap_or_default().parse()?,
+                    msg["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "UNREAD")),
+                )
+            }
+            Source::Outlook => (
+                short(&m["from"]["emailAddress"]["address"]),
+                short(&m["subject"]),
+                m["receivedDateTime"].as_str().unwrap_or_default().parse::<Timestamp>()?.as_millisecond(),
+                m["isRead"] == false,
+            ),
+            _ => unreachable!(),
+        };
+        result.push(super::widget::Header { sender, title, at, unread, source, id: id.into() });
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

@@ -29,18 +29,27 @@ the versions follow [SemVer](https://semver.org).
 - "+" beside "Calendars" adds a Google or Outlook calendar and goes right on to its sign-in, joins a group, or adds a
   context calendar. (#102)
 - "Undo" after moving an event or choosing a day for a task. (#102)
+- Android: Kaboome looks for a new version once a day and offers to install it, with the release notes. It checks the
+  file and its signature first. You can turn this off in the settings under *General*; GitHub only sees your IP address
+  and the app's version. (#91)
+- Android Mail widget with invitation review, meeting links and an optional list of recent messages. (#73)
+
+**Installing on Android:** the APK does not come from a store, so Android asks for permission once per app that
+installs it. For the first installation that is your browser or file manager. For updates it is Kaboome itself:
+*Settings → Apps → Kaboome → Install unknown apps → Allow*. The app shows the way when you install the first update.
+Version 0.1.0 has no updater yet: install the next version by hand once, over the existing app.
 
 ### Changed
 
 - A new look: new colours for light and dark, clearer buttons and fields, and the typeface Figtree, which is part of
   the app (nothing is loaded from a font service). Calendars get new colours, also in the Android widget. (#102)
-- The calendar is easier to read: soft colours with dark text, states as a bar over their days, and past entries step
-  back. Tasks and assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
 - New editors for events, tasks and states, with their own pickers for day and time. A custom repetition is described in
   words, with its first dates. On the phone, dialogs come from below. (#102)
 - Settings have a place of their own: language, appearance, reminders, calendars, devices and keys. The side bar only
   keeps the month, the calendars to show, and the sync. Search shows what is coming up first. (#102)
 - Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
+- The calendar is easier to read: soft colours with dark text, states as a bar over their days. Tasks and
+  assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
 
 ### Fixed
 
@@ -49,6 +58,8 @@ the versions follow [SemVer](https://semver.org).
 - The shortcuts "e" and "c" no longer type their letter into the title of the new entry.
 - After you change your personal key, a device that does not have the new key yet no longer stops syncing, and it no
   longer overwrites which reminders and repeating tasks you already dealt with. (#87)
+- When someone in a group acknowledges a reminder, for example the host of an event, it no longer falls silent for the
+  others as well. (#85, #88)
 
 ## [0.1.0] - 2026-12-27
 

@@ -337,6 +337,7 @@ export interface MailDraft {
   title: string;
   link: string;
   details: string;
+  sender?: string;
 }
 
 /** A connected mailbox (read-only) and what was found in it. */
@@ -372,6 +373,25 @@ export interface AgentModels {
   claude: ClaudeStatus | null;
 }
 
+/** A newer version of Kaboome, with its release notes (Markdown, shown as text only). */
+export interface Release {
+  version: string;
+  notes: string;
+  size: number;
+}
+
+export interface UpdateStatus {
+  /** Whether this platform updates itself (Android). */
+  supported: boolean;
+  /** Whether it looks for updates by itself. */
+  enabled: boolean;
+  current: string;
+  checked: string | null;
+  offer: Release | null;
+  /** An installation waits for the permission to install apps. */
+  waiting: boolean;
+}
+
 export const api = {
   status: () => invoke<Status>("status"),
   calendar: (from: Date, to: Date) =>
@@ -380,6 +400,8 @@ export const api = {
   saveTask: (task: TaskDto, allowPlaintext: boolean) =>
     change(() => invoke<string>("save_task", { task, allowPlaintext })),
   deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
+  /** Android: whether the widget lists the latest mails (sender, subject, time); without `enabled` it only asks. */
+  recentMail: (enabled?: boolean) => invoke<boolean>("recent_mail", { enabled }),
   mailStatus: () => invoke<MailStatus[]>("mail_status"),
   /** Signs in to a mailbox with a grant of its own (reading only). */
   mailAuthorize: (source: MailSource) => invoke<void>("mail_authorize", { source }),
@@ -488,6 +510,17 @@ export const api = {
   setEventDone: (uid: string, start: Date, done: boolean) =>
     change(() => invoke<void>("set_event_done", { uid, start: start.toISOString(), done })),
   openInEditor: () => invoke<void>("open_in_editor"),
+  updateStatus: () => invoke<UpdateStatus>("update_status"),
+  updateEnable: (on: boolean) => invoke<UpdateStatus>("update_enable", { on }),
+  /** Asks GitHub now; also shows a version that was skipped. */
+  updateCheck: () => invoke<UpdateStatus>("update_check"),
+  updateDismiss: (version: string, skip: boolean) => invoke<UpdateStatus>("update_dismiss", { version, skip }),
+  /** Downloads, checks and installs. "permission": Android does not allow Kaboome to install apps yet. */
+  updateInstall: (version: string) => invoke<"permission" | "cancelled" | "done">("update_install", { version }),
+  updateAllowed: () => invoke<boolean>("update_allowed"),
+  /** Android's settings page "Install unknown apps"; the installation then waits for the permission. */
+  updateSettings: () => invoke<void>("update_settings"),
+  updateCancel: () => invoke<void>("update_cancel"),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   importClient: (provider: Provider, json: string) => invoke<void>("import_client", { provider, json }),
   qrSvg: (text: string) => invoke<string>("qr_svg", { text }),
@@ -517,7 +550,7 @@ export const api = {
 /** A new event. Whole-day entries start free: they rarely block the day. */
 /** Handed over by another app (Android share sheet, "save in calendar"). */
 export interface Shared {
-  kind: "task" | "event";
+  kind: "task" | "event" | "mail";
   title: string;
   notes: string;
   location: string;

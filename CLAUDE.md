@@ -58,7 +58,7 @@ the folder has no encrypted volume of its own, and nothing is certified.
 - **Familiar and fast.** Modelled on Google Calendar, smooth with a full calendar, accessible throughout. Views are
   kept separate so that others can be added. Default: 7 days on desktop, 3 on the phone.
 - **Phone and desktop differ on purpose.** The folder and the review of its changes are desktop only; the phone
-  shows the results. Its assistant is smaller, and only what it proposes is reviewed there.
+  shows the results. Its assistant is smaller; what it proposes and imported meeting invitations are reviewed there.
 - **Files and tools must work for a small local model.** Plain formats, `kb` commands with clear errors, no
   guessing required.
 - **Lean.** Few dependencies, no framework where a function will do.

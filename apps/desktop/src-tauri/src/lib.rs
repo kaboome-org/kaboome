@@ -25,6 +25,7 @@ mod autosync;
 mod habits;
 #[cfg(test)]
 mod tests;
+mod updates;
 
 /// The Google client of the app (a "Desktop app" client; its secret is not
 /// confidential, see Google's docs on installed apps). Empty if the build had none.
@@ -1928,6 +1929,20 @@ fn span(item: &Item) -> Option<(String, String)> {
 
 use kaboome_google::mail;
 
+#[tauri::command]
+async fn recent_mail(state: State<'_, AppState>, enabled: Option<bool>) -> Res<bool> {
+    on_vault(&state, move |v| {
+        if let Some(on) = enabled {
+            mail::widget::set_enabled(v, on).map_err(err)?;
+            if on {
+                autosync::request();
+            }
+        }
+        mail::widget::enabled(v).map_err(err)
+    })
+    .await
+}
+
 #[tauri::command(async)]
 fn mail_status(state: State<AppState>) -> Res<Vec<mail::Status>> {
     with_vault_wait(&state, |v| mail::status(v).map_err(err))
@@ -1938,7 +1953,8 @@ async fn mail_remove(state: State<'_, AppState>, source: mail::Source, link: Opt
     on_vault(&state, move |v| match link {
         Some(url) => mail::dismiss(v, source, &url).map_err(err),
         None => mail::forget(v, source).map_err(err),
-    }).await
+    })
+    .await
 }
 
 #[tauri::command(async)]
@@ -2060,6 +2076,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
 fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> Res<()> {
     with_vault_wait(&state, |v| {
         v.approve(&keys, allow_plaintext).map_err(err)?;
+        mail::widget::clear_review(v, &keys).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(())
     })
@@ -2067,7 +2084,10 @@ fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> 
 
 #[tauri::command(async)]
 fn reject(state: State<AppState>, keys: Vec<String>) -> Res<()> {
-    with_vault_wait(&state, |v| v.reject(&keys).map(|_| ()).map_err(err))
+    with_vault_wait(&state, |v| {
+        v.reject(&keys).map_err(err)?;
+        mail::widget::clear_review(v, &keys).map_err(err)
+    })
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -2090,7 +2110,7 @@ struct SyncResult {
 /// One sync with Google/Outlook, on the folder the caller holds (see `autosync`).
 fn sync_now(v: &mut Vault) -> Res<SyncResult> {
     let (mut r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "android"))]
     {
         kaboome_google::invitations::reconcile(v).map_err(err)?;
         r.skipped.extend(mail::poll(v, autosync::online));
@@ -2480,7 +2500,7 @@ fn parse_link(url: &tauri::Url) -> Option<String> {
 /// event to add to the calendar ("save in calendar").
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 struct Shared {
-    /// "task" or "event".
+    /// "task", "event" or "mail".
     kind: &'static str,
     title: String,
     notes: String,
@@ -2505,6 +2525,7 @@ fn parse_share(url: &tauri::Url) -> Option<Shared> {
     let q = query(url);
     let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     match url.host_str() {
+        Some("mail") => Some(Shared { kind: "mail", ..Default::default() }),
         Some("share") => shared_task(get("title"), get("text")),
         Some("event") => {
             let start = get("begin").parse::<i64>().ok().filter(|&ms| ms > 0);
@@ -2636,7 +2657,7 @@ pub fn run() {
     kaboome_google::device::set_builtin_outlook_client(OUTLOOK_CLIENT);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(meetings()).plugin(assistant());
+    let builder = builder.plugin(meetings()).plugin(updates::plugin()).plugin(assistant());
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
@@ -2667,6 +2688,7 @@ pub fn run() {
             }
             habits::start_reminders(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
             autosync::start(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
+            updates::start(&handle);
             Ok(())
         })
         // On macOS, closing the window keeps Kaboome running (for reminders), like
@@ -2686,6 +2708,7 @@ pub fn run() {
             tasks,
             save_task,
             delete_task,
+            recent_mail,
             mail_status,
             mail_remove,
             mail_authorize,
@@ -2770,6 +2793,14 @@ pub fn run() {
             set_event_done,
             set_locale,
             open_url,
+            updates::update_status,
+            updates::update_enable,
+            updates::update_check,
+            updates::update_dismiss,
+            updates::update_install,
+            updates::update_allowed,
+            updates::update_settings,
+            updates::update_cancel,
             qr_svg,
             habits::check_line,
             habits::set_task_done,

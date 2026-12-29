@@ -87,6 +87,11 @@ pub enum Failed {
 /// (sign-in, keys, groups: see `exclusive`).
 static SYNC: Mutex<()> = Mutex::new(());
 
+/// Widget actions can wait until the next tick if a mailbox is syncing.
+pub fn try_exclusive() -> Option<MutexGuard<'static, ()>> {
+    SYNC.try_lock().ok()
+}
+
 /// Waits for a running sync and keeps the next one out until dropped: for
 /// commands that change keys, accounts or calendars over the network.
 pub fn exclusive() -> MutexGuard<'static, ()> {
@@ -217,7 +222,12 @@ pub fn start(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) {
                 continue;
             }
             let _ = app.emit("sync-running", true);
-            let out = report(run(&vault));
+            let r = run(&vault);
+            if !matches!(r, Err(Failed::Offline)) {
+                // Online anyway: a phone that stays in the pocket learns of updates here.
+                crate::updates::check_if_due(&app);
+            }
+            let out = report(r);
             let _ = app.emit("sync-running", false);
             if let Some(s) = out {
                 let _ = app.emit("synced", s);

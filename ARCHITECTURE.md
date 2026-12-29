@@ -124,6 +124,10 @@ In the Google description: `kaboome:<v1|v2>:<key-id>:<base64url(iv12 ‖ ciphert
   - Hybrid post-quantum key exchange `X25519MLKEM768`.
   - Pinning to the Google Trust Services root certificates.
   - This is not fully CNSA 2.0 compliant, because Google offers neither ML-KEM-1024 nor P-384. Like the metadata, this cannot be avoided.
+- **TLS to GitHub** (updates on Android, see [Android](#android)): as above, plus `X25519`, because
+  `api.github.com` and `github.com` refuse ML-KEM and P-384 (checked 2026-12). Only for these two hosts; the
+  downloads come from a host that accepts the strict profile. Such a connection is not post-quantum. That is
+  acceptable only because it carries public data, never anything about the user.
 - **Runtime**:
   - Keys are held in memory only while the app is unlocked, and are zeroed after use (`zeroize`).
   - `mlock`, no core dumps, auto-lock after inactivity.
@@ -211,9 +215,9 @@ in a single data calendar, at fake dates.
   The data calendar cannot be hidden in Outlook. TLS: Microsoft offers no ML-KEM, the connection
   ends at P-384. Setup: [docs/OUTLOOK_SETUP.md](docs/OUTLOOK_SETUP.md).
 
-### Optional mailboxes (desktop only)
+### Optional mailboxes (desktop and Android)
 
-After calendar sync the desktop reads new Inbox messages over IMAP with implicit TLS
+After calendar sync the app reads new Inbox messages over IMAP with implicit TLS
 or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in grants
 no mailbox access. Kaboome parses MIME locally and discards the raw messages.
 It seals the app password or refresh token, connection time, cursors and undated
@@ -222,6 +226,21 @@ that state syncs. The development keystore still keeps those keys on disk.
 Calendar invitations already known by UID stay with their provider. Other invitations,
 changes and cancellations go through folder review. Approval syncs an encrypted
 personal event by default and sends no RSVP. See [Invitation setup](docs/INVITATIONS.md).
+
+On Android, placing the Mail widget enables a private `mail-widget.json` snapshot.
+It holds pending invitation summaries, sender, times and join links. With a separate
+opt-in, the app reads recent headers independently of the import cursor and keeps
+a sealed cache per inbox. The widget shows the newest ten across accounts.
+No message bodies, calendar notes or credentials enter this snapshot. Removing the
+last widget deletes it. Android backup is disabled.
+Taps go through private, atomically renamed files under `mail-actions/`. The app
+checks the keyed digest of the pending change against the sealed import record
+under the vault lock before applying the normal review action. A stale tap cannot
+approve a newer proposal. Link-only drafts need times in the app.
+Authenticated pending mobile invitations leave calendar sync running. Pull and
+push skip those UIDs and retain the pull cursor for deferred remote changes.
+Other unreviewed folder edits still block sync. Personal key changes reseal the
+local inboxes and review records.
 
 ## Local folder (vdir)
 
@@ -321,6 +340,19 @@ The home screen widget shows the coming agenda and, when it is wide enough, the 
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
+
+**Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
+- **Check**: `releases/latest` of the GitHub repository, at the start and after a background sync, at most once a
+  day (after a failure at most once an hour), with `If-None-Match`, and not before GitHub's rate limit allows it. It
+  can be turned off. GitHub sees the IP address and `User-Agent: Kaboome/<version>`. Only a higher SemVer
+  version with an APK and `SHA256SUMS` is offered; pre-releases (the nightly) never are.
+- **Download** into the private cache, only over https from the hosts named in `releases::agent_for`; redirects
+  are followed by hand and checked against the same list. Size and SHA-256 must match the release.
+- **Installation**: the package name, the offered version and the same signing certificate as the installed app
+  are checked before Android is asked to install (`PackageInstaller`). The checksums come from the same place
+  as the APK, so they only catch damage; the certificate is what proves the origin.
+- **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in
+  `update.json` for at most half an hour, because Android may restart the app when it is granted.
 
 ## Assistant
 
@@ -565,13 +597,16 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   answers only, no dragging) and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
   ID `HMAC(K_id_group, "rsvp" ‖ uid ‖ member tag)`); the host's devices put the answer into `PARTSTAT` and send
   the event again. The provider sees only the encrypted records and "Blocked".
-- **A guest's own marks**: reminders a guest acknowledged and lines or occurrences they checked off in an event
-  someone else hosts stay theirs. They are no change to the event: the guest's devices exchange them as a `marks`
-  record in their own data calendar (sealed with their own key, ID `HMAC(K_id, "marks" ‖ uid)`, merged as a
-  set), so acknowledging on one device silences the others, and a cancellation by the host still removes the event. Host and group learn nothing of it. A
-  series' marks are exchanged for 90 days, so the record stays small; occurrences checked off longer ago stay on
-  the devices that have them. A device that lacks the key after a rotation leaves the record alone. Finished days of
-  a group series are taken out of it by the host's devices only.
+- **A person's own marks**: an acknowledged reminder silences only the devices of whoever acknowledged it. In a
+  group's items (with or without a host, tasks too) it is therefore left out of the shared record, and ignored
+  there if an older version wrote it. The person's devices exchange it as a `marks` record in their own data
+  calendar (sealed with their own key, ID `HMAC(K_id, "marks" ‖ uid)`, merged as a set). In an event someone else
+  hosts, the lines and occurrences a guest checked off stay theirs in the same way; everywhere else in a group
+  check marks are shared. Marks are no change to the item: a cancellation by the host still removes the event.
+  Acknowledgements are exchanged for 7 days and a series' other marks for 90, so the record stays small;
+  occurrences checked off longer ago stay on the devices that have them. A device that lacks the key after a
+  rotation leaves the record alone. Finished days of a series someone hosts are taken out of it by the host's
+  devices only.
 - **Taking a task on**: committing a group task to a day records who did (`X-KABOOME-BY`); only that member
   reserves focus time for it, the others see it as taken.
 - **Leaving**: turning off the sharing at Google is enough: the data source the key could decrypt is gone.
@@ -668,7 +703,8 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
 - **Loud until acknowledged**: once the alarm rings it does not stop by itself (the sound, the bar at the top
   of the app, on phones the full-screen alarm; the notifications again every five minutes) until everything
   alerting is acknowledged. "Silence" only pauses the sound for five minutes. The acknowledgement is a tick
-  (`ack`) in `X-KABOOME-TICKS`, synced, so acknowledging on one device silences the others. Unacknowledged
+  (`ack`) in `X-KABOOME-TICKS`, synced, so acknowledging on one device silences the person's others (in a group
+  not those of the other members). Unacknowledged
   reminders stay pending for 24 hours. Reminders of native events come once; the app keeps them until they
   are acknowledged on that device or their event is over.
 - **Five minutes of calm** (`reminders::Bell`, `COOLDOWN`): a ringing alarm takes along every reminder due
