@@ -595,7 +595,7 @@
                   title={p.item.title}
                   aria-label={describe(p.item, p.start, p.end)}
                 >
-                  <span class="t" aria-hidden="true">{#if p.height < SHORT_PX && readable(p.item)}<span class="open"><Icon name="unlock" size={12} stroke={2.4} /></span>{/if}{#if p.height < SHORT_PX && p.item.fixed}<span class="open"><Icon name="lock" size={12} stroke={2.4} /></span>{/if}{p.item.title || t("common.untitled")}{#if p.height < SHORT_PX}<span class="at">, {fmtTime(p.start)}</span>{/if}</span>
+                  <span class="t" aria-hidden="true">{#if p.height < SHORT_PX && readable(p.item)}<span class="open"><Icon name="eye" size={12} stroke={2.4} /></span>{/if}{#if p.height < SHORT_PX && p.item.fixed}<span class="open"><Icon name="lock" size={12} stroke={2.4} /></span>{/if}{p.item.title || t("common.untitled")}{#if p.height < SHORT_PX}<span class="at">, {fmtTime(p.start)}</span>{/if}</span>
                   {#if p.height >= SHORT_PX}
                     <span class="when" aria-hidden="true">{fmtTime(p.start)} – {fmtTime(p.end)}{p.item.location ? ` · ${p.item.location}` : ""}</span>
                   {/if}
@@ -604,7 +604,7 @@
                   {/if}
                   {#if p.height >= SHORT_PX}
                     <span class="marks" aria-hidden="true">
-                      {#if readable(p.item)}<Icon name="unlock" size={13} stroke={2.2} />{/if}
+                      {#if readable(p.item)}<Icon name="eye" size={13} stroke={2.2} />{/if}
                       {#if p.item.recurring}<Icon name="repeat" size={13} stroke={2.2} />{/if}
                       {#if p.item.fixed}<Icon name="lock" size={13} stroke={2.2} />{/if}
                       {#if p.item.pinned && p.item.status === "planned"}<Icon name="pin" size={13} stroke={2.2} />{/if}

@@ -346,7 +346,8 @@ Whatever was changed in the folder is treated as untrusted input.
    a task to a day is the user's decision; the harness only proposes it.
 5. **Fixed times**: an own event can keep its time ("Keep this time", `X-KABOOME-PINNED:TRUE`, `Event::fixed`). The
    assistant sees it in `list_calendar`, its tools refuse to move it and say why, and `AGENTS.md` tells the same to
-   others. A change from the folder that moves such an event is marked in the review (`Change::moves_fixed`), also if it
+   others. A change from the folder that moves such an event, deletes it or leaves out one of its occurrences is marked
+   in the review and in `kb status` (`Change::moves_fixed`), also if it
    takes the property away at the same time; it is not refused, because the human decides and an organizer's new time for
    an imported invitation comes the same way. The user can move the event as ever. The field is part of the encrypted
    record and merged like the others; it is in no blocker, copy or invitation. Native events have no such field. A

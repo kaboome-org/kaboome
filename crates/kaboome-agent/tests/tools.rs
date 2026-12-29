@@ -491,3 +491,35 @@ fn a_fixed_event_is_not_moved() {
     );
     assert!(v.review().unwrap().is_empty(), "nothing is proposed");
 }
+
+/// Neither deleting a fixed event (to create it anew elsewhere) nor leaving out one
+/// of its occurrences gets past the review unnoticed.
+#[test]
+fn the_ways_around_a_fixed_time_are_pointed_out() {
+    let (_d, mut v) = vault("fixed-around");
+    let event =
+        json!({ "title": "Dentist", "start": "2026-11-03T14:00", "end": "2026-11-03T15:00", "repeat": "weekly" });
+    execute(&mut v, "propose_new_event", &event, now()).unwrap();
+    approve_all(&mut v);
+    let Some(Item::Event(mut e)) = v.snapshot().unwrap().into_values().find(|i| i.summary() == "Dentist") else {
+        panic!()
+    };
+    e.fixed = true;
+    let item = Item::Event(e.clone());
+    v.save_user_item(&item, false).unwrap();
+
+    let path = v.data_dir().join(item.rel_path());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let start = text.lines().find(|l| l.starts_with("DTSTART")).unwrap().to_owned();
+    let left_out = start.replace("DTSTART", "EXDATE").replace("20261103", "20261110");
+    std::fs::write(&path, text.replace(&start, &format!("{start}\r\n{left_out}"))).unwrap();
+    let changes = v.review().unwrap();
+    assert!(matches!(&changes[..], [c @ Change::Modified { .. }] if c.moves_fixed()), "{changes:?}");
+    std::fs::write(&path, &text).unwrap();
+    assert!(v.review().unwrap().is_empty());
+
+    let told = execute(&mut v, "propose_delete", &json!({ "uid": e.uid }), now()).unwrap().text;
+    assert!(told.contains("time of this event is fixed"), "{told}");
+    let changes = v.review().unwrap();
+    assert!(matches!(&changes[..], [c @ Change::Deleted(_)] if c.moves_fixed()), "{changes:?}");
+}

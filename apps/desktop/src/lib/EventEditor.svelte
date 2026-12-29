@@ -447,7 +447,7 @@
 
     {#if !google}
       <div class="row">
-        <span class="ic"><Icon name={e.encrypt ? "lock" : "unlock"} size={22} /></span>
+        <span class="ic"><Icon name={e.encrypt ? "hidden" : "eye"} size={22} /></span>
         <label class="switchrow">
           <span><strong>{t("event.encrypt")}</strong><small class:warn={!e.encrypt} role={e.encrypt ? undefined : "alert"}>{t(e.encrypt ? "event.encryptHint" : "event.plainWarn")}</small></span>
           <input type="checkbox" class="switch" bind:checked={e.encrypt} />

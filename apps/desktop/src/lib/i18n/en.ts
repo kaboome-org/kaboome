@@ -378,7 +378,7 @@ export const en = {
   "event.fixed": "Keep this time",
   "event.fixedHint": "The assistant does not move this event. You still can.",
   "card.fixed": "Time fixed",
-  "review.movesFixed": "This event's time is fixed. The change moves it anyway: approve it only if you want that.",
+  "review.movesFixed": "This event's time is fixed. The change moves it, deletes it or leaves out an occurrence: approve it only if you want that.",
   "event.encrypt": "Encrypted",
   "event.encryptHint": "The provider only sees that you are busy.",
   "task.noDeadline": "No deadline",

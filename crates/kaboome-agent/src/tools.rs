@@ -572,7 +572,13 @@ for it, also not by deleting it and creating it anew; plan around it.",
                 _ => {}
             }
             v.propose_delete(&uid).map_err(|e| e.to_string())?;
-            proposal(format!("Proposed: delete “{}”. Waiting for approval.", item.summary()))
+            let fixed = if matches!(&item, Item::Event(e) if e.fixed) {
+                " The time of this event is fixed: the user wants to keep it. Do not create it anew at another time, \
+and tell the user that you proposed to delete a fixed event."
+            } else {
+                ""
+            };
+            proposal(format!("Proposed: delete “{}”. Waiting for approval.{fixed}", item.summary()))
         }
         "propose_decline_events" => {
             let day = |k: &str| -> Result<jiff::civil::Date, String> {

@@ -667,6 +667,9 @@ fn status(v: &Vault) -> Res<()> {
         if c.exposes_plaintext() {
             println!("      ⚠ Approving sends the content to Google in PLAIN TEXT (--allow-plaintext required)");
         }
+        if c.moves_fixed() {
+            println!("      ⚠ The time of this event is fixed (moved, deleted or an occurrence left out)");
+        }
         println!();
     }
     println!("{} pending change(s). Approve: kb approve <id>  ·  Discard: kb reject <id>", changes.len());

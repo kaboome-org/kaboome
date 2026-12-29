@@ -366,7 +366,7 @@ export const de: Partial<Record<Key, string>> = {
   "event.fixed": "Zeit fixieren",
   "event.fixedHint": "Der Assistent verschiebt diesen Termin nicht. Du selbst kannst es weiterhin.",
   "card.fixed": "Zeit fixiert",
-  "review.movesFixed": "Die Zeit dieses Termins ist fixiert. Die Änderung verschiebt ihn trotzdem: Übernimm sie nur, wenn du das willst.",
+  "review.movesFixed": "Die Zeit dieses Termins ist fixiert. Die Änderung verschiebt oder löscht ihn oder lässt ein Vorkommen aus: Übernimm sie nur, wenn du das willst.",
   "event.encrypt": "Verschlüsselt",
   "event.encryptHint": "Der Anbieter sieht nur, dass du beschäftigt bist.",
   "task.noDeadline": "Keine Frist",
