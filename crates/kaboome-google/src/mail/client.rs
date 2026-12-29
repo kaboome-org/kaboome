@@ -73,7 +73,7 @@ pub fn enable(v: &Vault, source: Source, grant: Option<Zeroizing<String>>) -> Re
     save(v, source, &account)
 }
 
-fn account(v: &Vault, source: Source) -> Res<Inbox> {
+pub(super) fn account(v: &Vault, source: Source) -> Res<Inbox> {
     load(v, source)?.filter(|i| i.full).ok_or_else(|| t!("mail.consent").into())
 }
 
@@ -299,7 +299,17 @@ pub fn safe_error(source: Source, e: &(dyn std::error::Error + 'static)) -> Stri
         return msg;
     }
     let text = e.to_string();
-    for known in [t!("mail.settings"), t!("mail.consent"), t!("mail.folder"), t!("mail.stale")] {
+    for known in [
+        t!("mail.address"),
+        t!("mail.draft"),
+        t!("mail.smtp"),
+        t!("mail.rejected"),
+        t!("mail.sendFailed"),
+        t!("mail.settings"),
+        t!("mail.consent"),
+        t!("mail.folder"),
+        t!("mail.stale"),
+    ] {
         if text == known {
             return known;
         }

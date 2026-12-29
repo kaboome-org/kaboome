@@ -10,6 +10,7 @@ use kaboome_core::{
     vault::Vault,
 };
 pub mod client;
+pub mod send;
 mod web;
 pub mod widget;
 use kaboome_core::t;

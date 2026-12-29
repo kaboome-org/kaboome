@@ -735,3 +735,11 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
 - Total size of the description per event at Google: if a record exceeds the limit,
   it is split across `extendedProperties`.
 - Volume handling (creating, mounting and unmounting the APFS volume) comes in milestone 3.
+
+### Outbound mail
+
+Only the visible composer's Send action invokes the submission command. It
+validates a single recipient and rejects header control characters. Gmail and
+SMTP use a MIME builder. Graph submits a plain-text message. SMTP credentials
+are sealed with the IMAP mailbox and require TLS. No outbox, automatic send,
+background retry or assistant tool can submit a draft.

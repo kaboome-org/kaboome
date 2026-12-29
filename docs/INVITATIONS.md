@@ -87,3 +87,14 @@ Folder listings are fetched separately from invitation detection. Opening
 messages fetches MIME up to 2 MiB and caches the readable text locally.
 No remote images are loaded. The latest 20 opened messages per folder are
 cached with up to 65,536 characters each. Disconnecting removes that cache.
+
+## Composing and replying
+
+Only Send submits a message. The plain-text composer uses the chosen mailbox
+and one visible recipient. Gmail uses its profile address. Outlook uses the
+signed-in account. For IMAP enter the sender address and separate SMTP host,
+port, username and app password. Choose implicit TLS (usually 465) or mandatory
+STARTTLS (usually 587). Saving checks authentication without sending a message.
+SMTP does not guarantee a copy in Sent. If submission times out, check your
+mailbox before resending. Free-time suggestions disclose only the slots you
+insert into the editable draft.
