@@ -20,6 +20,7 @@
     tasks,
     lateDays,
     highlight = null,
+    draft = null,
     onSelect,
     onCreate,
     onStart,
@@ -652,6 +653,14 @@
                   <span class="when">{fmtTime(ghost.s)} – {fmtTime(ghost.e)}</span>
                 </div>
               {/if}
+              {#if draft && draft.start < addDays(startOfDay(day), 1) && draft.end > startOfDay(day)}
+                {@const from = Math.max(0, (draft.start.getTime() - startOfDay(day).getTime()) / 3_600_000)}
+                {@const to = Math.min(24, (draft.end.getTime() - startOfDay(day).getTime()) / 3_600_000)}
+                <div class="ev draft" style="top: {from * HOUR}px; height: {Math.max(HOUR / 4, (to - from) * HOUR) - 1}px; left: 1px; width: calc(100% - 4px)" aria-hidden="true">
+                  <span class="t">{draft.title || t("event.new")}</span>
+                  <span class="when">{fmtTime(draft.start)} – {fmtTime(draft.end)}</span>
+                </div>
+              {/if}
               {#if mark?.moved && sameDay(mark.day, day)}
                 {@const [a, b] = markSpan(mark)}
                 {@const ms = new Date(startOfDay(day).getTime() + a * 60_000)}
@@ -1034,6 +1043,12 @@
   .ev.ghost.marked {
     background: var(--accent);
     color: var(--on-accent);
+  }
+  .ev.draft {
+    --acc: var(--accent);
+    z-index: 3;
+    pointer-events: none;
+    box-shadow: 0 0 0 2px var(--accent);
   }
   .ev.ghost {
     z-index: 6;

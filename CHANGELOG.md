@@ -10,6 +10,12 @@ the versions follow [SemVer](https://semver.org).
 - Light, dark, or as the system says: a choice per device. (#102)
 - An agenda: the next two weeks as a list. (#102)
 - A small month to jump to any day; on the phone also the week above the calendar, which can be swiped. (#102)
+- Quick entry: type "Dentist Friday 14:00" and Kaboome offers day and time. This works on your device, with fixed rules
+  and without a model. Events, tasks and states share one short form; everything else is behind "More options". (#102)
+- An event first shows at a glance; editing it is one step further. Reminders 10 or 30 minutes or a day before can be
+  chosen with a tap. (#102)
+- "Plan the day": choose the tasks for a day and see how they compare with your appointments. (#102)
+- "Look back": what you worked on in a week, and focus time that passed unused. (#102)
 - "Undo" after moving an event or choosing a day for a task. (#102)
 
 ### Changed
@@ -18,6 +24,8 @@ the versions follow [SemVer](https://semver.org).
   the app (nothing is loaded from a font service). Calendars get new colours, also in the Android widget. (#102)
 - The calendar is easier to read: soft colours with dark text, states as a bar over their days, and past entries step
   back. Tasks and assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
+- New editors for events, tasks and states, with their own pickers for day and time. A custom repetition is described in
+  words, with its first dates. On the phone, dialogs come from below. (#102)
 - Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
 
 ### Fixed

@@ -321,6 +321,42 @@ textarea:focus {
   box-shadow: var(--shadow-small);
 }
 
+/* A value that opens a picker. */
+.field {
+  min-height: 44px;
+  min-width: 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--bg-hover);
+  font-size: 15px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.field.open {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* The title of an entry, the first line of its form. */
+input.headline {
+  width: 100%;
+  border: 0;
+  border-bottom: 2px solid var(--accent);
+  border-radius: 0;
+  background: none;
+  padding: 6px 2px 10px;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+}
+
+input.headline:focus {
+  outline: 0;
+}
+
 /* On/off: a real checkbox drawn as a switch (<input type="checkbox" class="switch">). */
 input.switch {
   appearance: none;

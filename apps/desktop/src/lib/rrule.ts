@@ -1,7 +1,7 @@
 // Recurrence choices like Google Calendar: suggestions derived from the start
 // date, plus a custom rule. Produces the RRULE subset the core expands
 // (crates/kaboome-core/src/recur.rs).
-import { i18n, t } from "./i18n/index.svelte";
+import { i18n, t, tn } from "./i18n/index.svelte";
 
 export type Freq = "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY";
 
@@ -179,4 +179,75 @@ export function monthlyLabel(kind: RuleForm["monthly"], start: Date): string {
   if (kind === "day") return t("rrule.monthlyOnDay", { day: start.getDate() });
   const { nth } = weekOfMonth(start);
   return t("rrule.monthlyOnNth", { nth: ordinal(nth, kind === "last"), day: weekdayName(weekdayIndex(start)) });
+}
+
+const list = (parts: string[]) => new Intl.ListFormat(i18n.intl, { type: "conjunction" }).format(parts);
+
+/** A rule in words, from the form: "Every 2 weeks on Tue and Thu, 10 times". */
+export function describeForm(f: RuleForm, start: Date): string {
+  const n = Math.max(1, Math.floor(f.interval));
+  const every = n === 1 ? t(`rrule.each.${f.freq}`) : t("rrule.everyN", { n, unit: tn(`rrule.unit.${f.freq}`, n) });
+  let on = "";
+  if (f.freq === "WEEKLY") {
+    const days = f.byDay.length ? [...new Set(f.byDay)].sort() : [weekdayIndex(start)];
+    on = list(days.map((d) => weekdayName(d, days.length > 2 ? "short" : "long")));
+  } else if (f.freq === "MONTHLY") {
+    const { nth } = weekOfMonth(start);
+    on = f.monthly === "day" ? t("rrule.dayN", { day: start.getDate() }) : t("rrule.theNth", { nth: ordinal(nth, f.monthly === "last"), day: weekdayName(weekdayIndex(start)) });
+  } else if (f.freq === "YEARLY") {
+    on = new Intl.DateTimeFormat(i18n.intl, { month: "long", day: "numeric" }).format(start);
+  }
+  let text = on ? t("rrule.on", { every, on }) : every;
+  if (f.end === "count") text += tn("rrule.times", Math.max(1, Math.floor(f.count)));
+  if (f.end === "until" && f.until) {
+    const [y, m, d] = f.until.split("-").map(Number);
+    text += t("rrule.untilText", { date: new Intl.DateTimeFormat(i18n.intl, { dateStyle: "medium" }).format(new Date(y, m - 1, d)) });
+  }
+  return text;
+}
+
+/** A stored rule in words; one the form cannot show stays as it is. */
+export function describeRule(rrule: string, start: Date): string {
+  const f = parse(rrule, start);
+  return f ? describeForm(f, start) : rrule;
+}
+
+/** The first `max` days the rule falls on, by the same steps as the core
+ *  (`recur::occurrences`), for the preview in the editor. */
+export function firstDays(f: RuleForm, start: Date, max: number): Date[] {
+  const [y, m, d] = [start.getFullYear(), start.getMonth(), start.getDate()];
+  const n = Math.max(1, Math.floor(f.interval));
+  const limit = f.end === "count" ? Math.min(max, Math.max(1, Math.floor(f.count))) : max;
+  const until = f.end === "until" && f.until ? f.until : null;
+  const day0 = new Date(y, m, d);
+  const out: Date[] = [];
+  for (let step = 0; step < 400 && out.length < limit; step++) {
+    let days: Date[];
+    if (f.freq === "DAILY") days = [new Date(y, m, d + step * n)];
+    else if (f.freq === "WEEKLY") {
+      const byDay = f.byDay.length ? [...new Set(f.byDay)].sort() : [weekdayIndex(start)];
+      days = byDay.map((w) => new Date(y, m, d - weekdayIndex(start) + step * n * 7 + w));
+    } else if (f.freq === "YEARLY") {
+      // 29 February falls on the 28th in other years.
+      const last = new Date(y + step * n, m + 1, 0).getDate();
+      days = [new Date(y + step * n, m, Math.min(d, last))];
+    } else if (f.monthly === "day") {
+      // Months without that day are skipped.
+      const x = new Date(y, m + step * n, d);
+      days = x.getDate() === d ? [x] : [];
+    } else {
+      const first = new Date(y, m + step * n, 1);
+      const offset = (weekdayIndex(start) - weekdayIndex(first) + 7) % 7;
+      const length = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+      const date = f.monthly === "last" ? 1 + offset + 7 * Math.floor((length - 1 - offset) / 7) : 1 + offset + 7 * (weekOfMonth(start).nth - 1);
+      days = date <= length ? [new Date(first.getFullYear(), first.getMonth(), date)] : [];
+    }
+    for (const x of days) {
+      if (x < day0) continue;
+      const pad = (v: number) => String(v).padStart(2, "0");
+      if (until && `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}` > until) return out;
+      if (out.length < limit) out.push(x);
+    }
+  }
+  return out;
 }
