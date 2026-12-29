@@ -9,8 +9,8 @@ use kaboome_core::{
 use mailparse::MailHeaderMap;
 use serde_json::{Value, json};
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct Header {
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Header {
     pub sender: String,
     pub title: String,
     pub at: i64,

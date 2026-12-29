@@ -13,10 +13,10 @@ use serde_json::Value;
 use std::io::Read;
 use zeroize::Zeroizing;
 
-const GRAPH: &str = "https://graph.microsoft.com/v1.0/me";
+pub(super) const GRAPH: &str = "https://graph.microsoft.com/v1.0/me";
 const MAIL_READ: &str = "Mail.Read";
 const GRAPH_SCOPES: &[&str] = &["offline_access", MAIL_READ];
-const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+pub(super) const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const READ: &str = "https://www.googleapis.com/auth/gmail.readonly";
 
 pub fn authorize(v: &Vault, source: Source, open: &dyn Fn(&str) -> bool) -> Res<Zeroizing<String>> {
@@ -39,7 +39,7 @@ pub fn authorize(v: &Vault, source: Source, open: &dyn Fn(&str) -> bool) -> Res<
     }
 }
 
-fn get(agent: &ureq::Agent, access: &oauth::AccessToken, url: &str, limit: usize) -> Res<Option<Vec<u8>>> {
+pub(super) fn get(agent: &ureq::Agent, access: &oauth::AccessToken, url: &str, limit: usize) -> Res<Option<Vec<u8>>> {
     let mut response = agent.get(url).header("Authorization", format!("Bearer {}", access.token.as_str())).call()?;
     if response.status().as_u16() == 404 {
         return Ok(None);
@@ -54,7 +54,7 @@ fn get(agent: &ureq::Agent, access: &oauth::AccessToken, url: &str, limit: usize
     response.body_mut().as_reader().take(limit as u64 + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() <= limit).then_some(bytes))
 }
-fn graph_message(escaped: &str) -> String {
+pub(super) fn graph_message(escaped: &str) -> String {
     format!("{GRAPH}/messages/{escaped}/$value")
 }
 
@@ -69,7 +69,7 @@ fn graph_list(since: Timestamp) -> String {
     )
 }
 
-fn gmail_raw(bytes: &[u8], since: Timestamp) -> Res<Option<Vec<u8>>> {
+pub(super) fn gmail_raw(bytes: &[u8], since: Timestamp) -> Res<Option<Vec<u8>>> {
     let json: Value = serde_json::from_slice(bytes)?;
     // Gmail's list endpoint only accepts whole seconds and returns IDs.
     // Check milliseconds from the message metadata before decoding MIME.
@@ -110,32 +110,69 @@ fn connection_time(v: &Vault, source: Source, inbox: &mut Inbox, now: Timestamp)
     Ok(now)
 }
 
-pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
-    let since = connection_time(v, source, inbox, Timestamp::now())?;
-    let agent = match source {
-        Source::Outlook => http::agent_microsoft(),
-        _ => http::agent(),
-    };
-    let (access, list, field) = match source {
-        Source::Imap => return Err("Not a web inbox".into()),
+const FULL_GRAPH: &[&str] = &["offline_access", "Mail.ReadWrite", "Mail.Send"];
+const FULL_GMAIL: &[&str] = &["https://www.googleapis.com/auth/gmail.modify"];
+
+pub fn authorize_full(v: &Vault, source: Source, open: &dyn Fn(&str) -> bool) -> Res<Zeroizing<String>> {
+    match source {
+        Source::Gmail => {
+            Ok(oauth::login_scoped(&http::agent(), &device::client(v)?, &AwsLc, None, open, FULL_GMAIL, &[])?.token)
+        }
         Source::Outlook => {
-            let (access, rotated) =
-                msoauth::refresh_for(&agent, &device::outlook_client(v)?, &inbox.secret, GRAPH_SCOPES)?;
+            let grant = msoauth::login_scoped(
+                &http::agent_microsoft(),
+                &device::outlook_client(v)?,
+                &AwsLc,
+                None,
+                open,
+                &FULL_GRAPH[..2],
+                FULL_GRAPH[1],
+                &[FULL_GRAPH[2].to_owned()],
+            )?;
+            if grant.extra.is_empty() {
+                return Err(t!("oauth.missingScopes", scopes = FULL_GRAPH[2]).into());
+            }
+            Ok(grant.token)
+        }
+        Source::Imap => Err(t!("mail.settings").into()),
+    }
+}
+
+pub(super) fn access(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<(ureq::Agent, oauth::AccessToken)> {
+    match source {
+        Source::Imap => Err(t!("mail.settings").into()),
+        Source::Outlook => {
+            let agent = http::agent_microsoft();
+            let scopes = if inbox.full { FULL_GRAPH } else { GRAPH_SCOPES };
+            let (access, rotated) = msoauth::refresh_for(&agent, &device::outlook_client(v)?, &inbox.secret, scopes)?;
             if let Some(token) = rotated {
                 inbox.secret = token;
-                // Persist rotation even when listing the inbox fails.
                 save(v, source, inbox)?;
             }
-            (access, graph_list(since), "value")
+            Ok((agent, access))
         }
-        Source::Gmail => (oauth::refresh(&agent, &device::client(v)?, &inbox.secret)?, gmail_list(since), "messages"),
+        Source::Gmail => {
+            let agent = http::agent();
+            let access = oauth::refresh(&agent, &device::client(v)?, &inbox.secret)?;
+            Ok((agent, access))
+        }
+    }
+}
+
+pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
+    let since = connection_time(v, source, inbox, Timestamp::now())?;
+    let (agent, access) = access(v, source, inbox)?;
+    let (list, field) = match source {
+        Source::Imap => unreachable!(),
+        Source::Outlook => (graph_list(since), "value"),
+        Source::Gmail => (gmail_list(since), "messages"),
     };
     let bytes = get(&agent, &access, &list, 512 * 1024)?.ok_or("Inbox unavailable")?;
     let page: Value = serde_json::from_slice(&bytes)?;
     if super::widget::enabled(v)?
-        && let Ok(recent) = headers(&agent, &access, source)
+        && let Ok(recent) = headers(&agent, &access, source, super::client::Folder::Inbox, 10, "")
     {
-        inbox.recent = recent;
+        inbox.recent = recent.rows;
         save(v, source, inbox)?;
     }
     let ids = unseen(&page, field, &inbox.seen, since);
@@ -174,28 +211,51 @@ pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
     Ok(())
 }
 
+fn display_sender<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    let name = crate::invitations::sender(values.into_iter().map(mailparse::addrparse));
+    if name.is_empty() { t!("invite.senderUnclear") } else { name }
+}
+
 // A separate, read-only view of current headers. Never feed these IDs to the
 // invitation cursor, even when archived messages move back into the window.
-fn headers(agent: &ureq::Agent, access: &oauth::AccessToken, source: Source) -> Res<Vec<super::widget::Header>> {
+pub(super) fn headers(
+    agent: &ureq::Agent,
+    access: &oauth::AccessToken,
+    source: Source,
+    folder: super::client::Folder,
+    limit: usize,
+    cursor: &str,
+) -> Res<super::client::Page> {
+    use super::client::Folder;
+    let (graph, gmail) = match folder {
+        Folder::Inbox => ("inbox", "labelIds=INBOX"),
+        Folder::Sent => ("sentitems", "labelIds=SENT"),
+        Folder::Archive => ("archive", "q=-in%3Ainbox%20-in%3Asent%20-in%3Adrafts%20-in%3Aspam%20-in%3Atrash"),
+        Folder::Trash => ("deleteditems", "labelIds=TRASH&includeSpamTrash=true"),
+    };
+    let party = if folder == Folder::Sent { "To" } else { "From" };
+    let graph_party = if folder == Folder::Sent { "toRecipients" } else { "from" };
+    let skip = cursor.parse::<usize>().unwrap_or_default();
+    let token = if cursor.is_empty() { String::new() } else { format!("&pageToken={}", url_encode(cursor)) };
     let (list, field) = match source {
         Source::Outlook => (
             format!(
-                "{GRAPH}/mailFolders/inbox/messages?$select=id,receivedDateTime,from,subject,isRead&$orderby=receivedDateTime%20desc&$top=10"
+                "{GRAPH}/mailFolders/{graph}/messages?$select=id,receivedDateTime,{graph_party},subject,isRead&$orderby=receivedDateTime%20desc&$top={limit}&$skip={skip}"
             ),
             "value",
         ),
-        Source::Gmail => (format!("{GMAIL}?labelIds=INBOX&maxResults=10"), "messages"),
+        Source::Gmail => (format!("{GMAIL}?{gmail}&maxResults={limit}{token}"), "messages"),
         _ => unreachable!(),
     };
     let page: Value = serde_json::from_slice(&get(agent, access, &list, 256 * 1024)?.ok_or("Missing headers")?)?;
     let mut result = Vec::new();
     let short = |v: &Value| v.as_str().unwrap_or_default().chars().take(200).collect::<String>();
-    for m in page[field].as_array().into_iter().flatten().take(10) {
+    for m in page[field].as_array().into_iter().flatten().take(limit) {
         let Some(id) = m["id"].as_str().filter(|s| s.len() <= 2048) else { continue };
         let (sender, title, at, unread) = match source {
             Source::Gmail => {
                 let url = format!(
-                    "{GMAIL}/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&fields=internalDate,labelIds,payload(headers)",
+                    "{GMAIL}/{}?format=metadata&metadataHeaders={party}&metadataHeaders=Subject&fields=internalDate,labelIds,payload(headers)",
                     url_encode(id)
                 );
                 let Some(bytes) = get(agent, access, &url, 65536)? else { continue };
@@ -209,14 +269,22 @@ fn headers(agent: &ureq::Agent, access: &oauth::AccessToken, source: Source) -> 
                         .filter_map(|h| h["value"].as_str())
                 };
                 (
-                    crate::invitations::sender(values("From").map(mailparse::addrparse)),
+                    if folder == Folder::Sent {
+                        values("To").next().unwrap_or_default().chars().take(200).collect()
+                    } else {
+                        display_sender(values("From"))
+                    },
                     values("Subject").next().unwrap_or_default().chars().take(200).collect(),
                     msg["internalDate"].as_str().unwrap_or_default().parse()?,
                     msg["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "UNREAD")),
                 )
             }
             Source::Outlook => (
-                short(&m["from"]["emailAddress"]["address"]),
+                if folder == Folder::Sent {
+                    short(&m["toRecipients"][0]["emailAddress"]["address"])
+                } else {
+                    display_sender(m["from"]["emailAddress"]["address"].as_str())
+                },
                 short(&m["subject"]),
                 m["receivedDateTime"].as_str().unwrap_or_default().parse::<Timestamp>()?.as_millisecond(),
                 m["isRead"] == false,
@@ -225,12 +293,23 @@ fn headers(agent: &ureq::Agent, access: &oauth::AccessToken, source: Source) -> 
         };
         result.push(super::widget::Header { sender, title, at, unread, source, id: id.into() });
     }
-    Ok(result)
+    let next = match source {
+        Source::Gmail => page["nextPageToken"].as_str().map(str::to_owned),
+        Source::Outlook if page["@odata.nextLink"].is_string() => Some((skip + result.len()).to_string()),
+        _ => None,
+    };
+    Ok(super::client::Page { rows: result, next })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reader_preserves_sender_domain_and_marks_missing_addresses() {
+        let header = format!("{} <actual@example.org>", "Display name ".repeat(40));
+        assert!(display_sender([header.as_str()]).ends_with("<actual@example.org>"));
+        assert_eq!(display_sender([]), t!("invite.senderUnclear"));
+    }
     #[test]
     fn legacy_connection_time_survives_empty_polls() {
         let dir = std::env::temp_dir().join(Vault::new_uid(&AwsLc).unwrap());
