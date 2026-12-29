@@ -90,3 +90,10 @@ pub fn mail_later(state: State<AppState>, source: Source, folder: Folder, id: St
 pub fn mail_reminders(state: State<AppState>) -> Res<Vec<Reminder>> {
     with_vault_wait(&state, |v| actions::reminders(v).map_err(err))
 }
+
+#[tauri::command(async)]
+pub fn mail_archive_preview(state: State<AppState>, token: String) -> Res<kaboome_google::mail::widget::Header> {
+    let _sync = autosync::exclusive();
+    let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
+    kaboome_google::mail::widget::archive_target(&v, &token).map_err(|_| t!("mail.stale"))
+}

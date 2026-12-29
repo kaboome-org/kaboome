@@ -17,6 +17,9 @@ pub struct Header {
     pub unread: bool,
     pub source: Source,
     pub id: String,
+    /// IMAP external links use Message-ID. Only UIDVALIDITY:UID can address a move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imap_uid: Option<String>,
 }
 
 pub fn enabled(v: &Vault) -> Res<bool> {
@@ -36,12 +39,14 @@ pub fn set_enabled(v: &Vault, on: bool) -> Res<()> {
     Ok(())
 }
 
-pub(super) fn imap_headers(session: &mut Session, count: u32) -> Res<Vec<Header>> {
+pub(super) fn imap_headers(session: &mut Session, count: u32, validity: u32) -> Res<Vec<Header>> {
     if count == 0 {
         return Ok(Vec::new());
     }
-    let msgs = session
-        .fetch(format!("{}:*", count.saturating_sub(9).max(1)), "(FLAGS INTERNALDATE BODY.PEEK[HEADER]<0.16384>)")?;
+    let msgs = session.fetch(
+        format!("{}:*", count.saturating_sub(9).max(1)),
+        "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER]<0.16384>)",
+    )?;
     Ok(msgs
         .iter()
         .filter_map(|m| {
@@ -54,6 +59,7 @@ pub(super) fn imap_headers(session: &mut Session, count: u32) -> Res<Vec<Header>
                 unread: !m.flags().contains(&imap::types::Flag::Seen),
                 source: Source::Imap,
                 id: get("Message-ID"),
+                imap_uid: Some(format!("{validity}:{}", m.uid?)),
             })
         })
         .collect())
@@ -114,6 +120,36 @@ fn draft_token(v: &Vault, source: Source, draft: &Draft) -> Res<String> {
     Ok(keys.opaque_id(&AwsLc, "mail-draft", &[source.key(), &draft.link, &draft.sender, &draft.title]))
 }
 
+fn archive_token(v: &Vault, h: &Header) -> Res<Option<String>> {
+    let id = if h.source == Source::Imap {
+        let Some(id) = h.imap_uid.as_deref() else { return Ok(None) };
+        id
+    } else {
+        &h.id
+    };
+    let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    Ok(Some(keys.opaque_id(&AwsLc, "widget-archive", &[h.source.key(), id, &h.at.to_string(), &h.sender, &h.title])))
+}
+
+/// Resolve a current widget tap into a preview only. No deep link changes mail.
+pub fn archive_target(v: &Vault, token: &str) -> Res<Header> {
+    if token.len() == 32 && enabled(v)? {
+        for &source in SOURCES {
+            let Some(i) = load(v, source)?.filter(|i| i.full) else { continue };
+            for h in &i.recent {
+                if archive_token(v, h)?.as_deref() == Some(token) {
+                    let id = h.imap_uid.as_ref().unwrap_or(&h.id);
+                    let page = client::list(v, source, client::Folder::Inbox, true, false)?;
+                    if let Some(row) = page.rows.into_iter().find(|r| r.id == *id && r.at == h.at) {
+                        return Ok(row);
+                    }
+                }
+            }
+        }
+    }
+    Err(t!("mail.stale").into())
+}
+
 pub fn snapshot(v: &Vault) -> Res<Value> {
     let _gate = v.exclusive();
     let mut rows = Vec::new();
@@ -135,13 +171,21 @@ pub fn snapshot(v: &Vault) -> Res<Value> {
                     "meet":d.link,"provider":format!("{p:?}")}));
             }
             if show {
-                recent.extend(inbox.recent);
+                recent.extend(inbox.recent.into_iter().map(|h| (h, inbox.full)));
             }
         }
     }
-    recent.sort_by_key(|h| std::cmp::Reverse(h.at));
+    recent.sort_by_key(|(h, _)| std::cmp::Reverse(h.at));
     recent.truncate(10);
-    rows.extend(recent.into_iter().map(|h| json!(h)));
+    for (h, full) in recent {
+        let mut row = json!(h);
+        row.as_object_mut().unwrap().remove("imap_uid");
+        if full && let Some(token) = archive_token(v, &h)? {
+            row["archive"] = json!(token);
+            row["token"] = json!(token);
+        }
+        rows.push(row);
+    }
     Ok(json!({"connected":connected, "rows":rows}))
 }
 
@@ -221,6 +265,35 @@ mod tests {
     }
 
     #[test]
+    fn archive_preview_requires_full_access_and_current_uid() {
+        let v = vault();
+        let s = Source::Imap;
+        let mut i = Inbox::default();
+        i.recent.push(Header {
+            source: s,
+            id: "<mid@example.org>".into(),
+            sender: "A".into(),
+            title: "Test".into(),
+            at: 0,
+            unread: true,
+            imap_uid: Some("1:2".into()),
+        });
+        set_enabled(&v, true).unwrap();
+        save(&v, s, &i).unwrap();
+        assert!(snapshot(&v).unwrap()["rows"][0]["archive"].is_null());
+        i.full = true;
+        save(&v, s, &i).unwrap();
+        let snapshot = snapshot(&v).unwrap();
+        let row = &snapshot["rows"][0];
+        let token = row["archive"].as_str().unwrap();
+        assert!(row["imap_uid"].is_null());
+        assert_eq!(row["id"], "<mid@example.org>");
+        i.recent[0].imap_uid = Some("2:2".into());
+        save(&v, s, &i).unwrap();
+        assert!(archive_target(&v, token).is_err());
+        assert!(archive_target(&v, "forged").is_err());
+    }
+    #[test]
     fn headers_are_opt_in_bounded_and_after_drafts() {
         let mut v = vault();
         for &source in SOURCES {
@@ -233,6 +306,7 @@ mod tests {
                     unread: true,
                     source,
                     id: at.to_string(),
+                    imap_uid: None,
                 })
                 .collect();
             inbox.receive(&v, b"From: Sam\r\nSubject: Call\r\n\r\nprivate body https://zoom.us/j/1234").unwrap();

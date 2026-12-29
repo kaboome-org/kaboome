@@ -185,8 +185,15 @@ mod tests {
         let s = Source::Gmail;
         let f = Folder::Inbox;
         enable(&v, s, Some(Zeroizing::new("mock".into()))).unwrap();
-        let header =
-            Header { source: s, id: "id".into(), sender: "Test".into(), title: "Private".into(), at: 0, unread: true };
+        let header = Header {
+            imap_uid: None,
+            source: s,
+            id: "id".into(),
+            sender: "Test".into(),
+            title: "Private".into(),
+            at: 0,
+            unread: true,
+        };
         seal(&v, &key(s, f), &Cache { page: Page { rows: vec![header], next: None }, letters: vec![] }).unwrap();
         let at = Timestamp::now() + jiff::SignedDuration::from_hours(3);
         later(&v, s, f, "id", at).unwrap();
