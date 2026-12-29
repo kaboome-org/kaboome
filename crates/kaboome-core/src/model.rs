@@ -842,6 +842,14 @@ impl Rule {
 }
 
 impl State {
+    /// Whether this sets hours over midnight that `before` did not have. Not offered
+    /// yet: 0.2.0-rc.1 and older stop syncing at such a record, so every device has to
+    /// be able to read it first. What a later version wrote is planned with and kept.
+    pub fn adds_night_hours(&self, before: Option<&State>) -> bool {
+        let night = |r: &&Rule| matches!(r, Rule::FocusHours(h) if h.over_midnight());
+        self.rules.iter().filter(night).any(|r| before.is_none_or(|b| !b.rules.contains(r)))
+    }
+
     /// Every occurrence overlapping `from`..`to`; `None` as end: until further notice.
     pub fn occurrences(&self, tz: &TimeZone, from: Timestamp, to: Timestamp) -> Vec<(Timestamp, Option<Timestamp>)> {
         match (self.rrule.as_deref().map(crate::recur::parse), self.end) {

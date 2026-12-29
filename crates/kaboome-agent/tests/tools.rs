@@ -327,6 +327,9 @@ fn states_carry_rules_for_recurring_tasks() {
         .is_err(),
         "pause is for recurring tasks"
     );
+    let night = json!({ "title": "Nights", "start": "2026-11-02T00:00", "rules": ["focushours=MO/22:00-06:00"] });
+    let refused = execute(&mut v, "propose_state", &night, now()).err().expect("cannot be set yet");
+    assert_eq!(refused, kaboome_core::t!("vault.nightHours"));
     execute(
         &mut v,
         "propose_state",

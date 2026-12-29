@@ -15,12 +15,10 @@ the versions follow [SemVer](https://semver.org).
 - On Android the mail widget can open an archive confirmation for eligible messages. Check the sender and subject
   before confirming.
 
-- Working hours can cross midnight, for example 22:00 to 06:00. The time after midnight counts to the day the hours began
-  on. **Update all your devices first:** 0.2.0-rc.1 and older stop syncing when they meet such hours, until they are
-  updated. (#113)
-
 ### Changed
 
+- Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They
+  cannot be set yet: a later version will offer them, once all your devices can read them. (#113)
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
   sync stopped. (#113)
 

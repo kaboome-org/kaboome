@@ -95,6 +95,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "not a Kaboome folder: {path} is missing (run `kb init` first)",
         "kein Kaboome-Ordner: {path} fehlt (erst `kb init`)",
     ),
+    (
+        "vault.nightHours",
+        "Working hours that end on the next morning cannot be set yet. A later version will offer them, once all your devices can read them",
+        "Arbeitszeiten, die erst am nächsten Morgen enden, lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",
+    ),
     ("vault.settings", "Settings: {error}", "Einstellungen: {error}"),
     ("vault.snapshotBroken", "Snapshot {path} is damaged: {error}", "Snapshot {path} beschädigt: {error}"),
     ("vault.pendingData", "{what} has unreviewed changes in data/", "{what} hat ungeprüfte Änderungen in data/"),
