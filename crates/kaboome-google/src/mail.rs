@@ -9,6 +9,7 @@ use kaboome_core::{
     keystore::Keystore,
     vault::Vault,
 };
+pub mod client;
 mod web;
 pub mod widget;
 use kaboome_core::t;
@@ -20,7 +21,7 @@ use std::{
 pub use web::authorize;
 use zeroize::Zeroizing;
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Imap,
@@ -48,6 +49,8 @@ impl Source {
 }
 #[derive(Serialize, Deserialize, Default)]
 struct Inbox {
+    #[serde(default)]
+    full: bool,
     secret: Zeroizing<String>,
     host: String,
     port: u16,
@@ -68,6 +71,7 @@ struct Inbox {
 pub struct Status {
     pub source: Source,
     pub drafts: Vec<Draft>,
+    pub full: bool,
 }
 
 /// All mail.* entries are sealed. Prepare the entire batch before changing
@@ -121,12 +125,13 @@ pub fn status(v: &Vault) -> Res<Vec<Status>> {
     let mut result = Vec::new();
     for &source in SOURCES {
         if let Some(inbox) = load(v, source)? {
-            result.push(Status { source, drafts: inbox.drafts });
+            result.push(Status { source, drafts: inbox.drafts, full: inbox.full });
         }
     }
     Ok(result)
 }
 pub fn forget(v: &Vault, source: Source) -> Res<()> {
+    client::purge(v, source)?;
     Ok(v.set_meta(source.key(), b"")?)
 }
 pub fn dismiss(v: &Vault, source: Source, link: &str) -> Res<()> {
@@ -145,6 +150,7 @@ pub fn connect_imap(v: &Vault, host: String, port: u16, user: String, password: 
     let mut session = connect(&inbox).map_err(|_| t!("mail.connect"))?;
     session.examine("INBOX").map_err(|_| t!("mail.inbox"))?;
     let _ = session.logout();
+    client::purge(v, Source::Imap)?;
     save(v, Source::Imap, &inbox)
 }
 
@@ -289,6 +295,7 @@ pub fn poll(v: &Vault, online: impl Fn() -> bool) -> Vec<String> {
 }
 
 pub fn store_login(v: &Vault, source: Source, secret: Zeroizing<String>) -> Res<()> {
+    client::purge(v, source)?;
     save(v, source, &Inbox { secret, connected_at: Some(jiff::Timestamp::now()), ..Default::default() })
 }
 

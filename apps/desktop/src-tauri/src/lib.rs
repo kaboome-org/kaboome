@@ -24,6 +24,7 @@ use kaboome_core::t;
 
 mod autosync;
 mod habits;
+mod mailbox;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -2549,6 +2550,10 @@ pub fn run() {
             tasks,
             save_task,
             delete_task,
+            mailbox::mail_enable,
+            mailbox::mail_list,
+            mailbox::mail_read,
+            mailbox::mail_propose,
             recent_mail,
             mail_status,
             mail_remove,

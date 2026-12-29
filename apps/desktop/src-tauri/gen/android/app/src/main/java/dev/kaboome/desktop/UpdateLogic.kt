@@ -13,7 +13,7 @@ object UpdateLogic {
   /**
    * Why `file` must not replace `installed`, or null if it may. `offered` is the
    * release's version, which updates.rs found to be newer (SemVer). The version
-   * code alone cannot tell: it is the same for 0.2.0-rc.1 and 0.2.0.
+   * code only rises (build-config.mjs), so a file with a lower one is not that release.
    */
   fun refusal(installed: Apk, file: Apk?, offered: String): String? = when {
     file == null || file.name != installed.name -> "package"
