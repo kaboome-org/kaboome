@@ -297,6 +297,8 @@
       setTasks(nextTasks);
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
+      // The open settings follow what a sync brings.
+      if (settings && planner) planner = await api.planner();
       if (showReview || status.pending > 0) reviewItems = await api.review();
       else reviewItems = [];
     } catch (e) {
@@ -1229,18 +1231,20 @@
   }
   let planner = $state<Planner | null>(null);
   async function setPlanner(next: Planner) {
-    const before = planner;
+    if (!planner) return;
+    const before = $state.snapshot(planner);
     planner = next;
     try {
-      await api.setPlanner(next);
+      await api.setPlanner(before, next);
       await refresh();
     } catch (e) {
       planner = before;
       toast(String(e), "error");
     }
   }
+  const loadPlanner = () => api.planner().then((p) => (planner = p)).catch((e) => toast(String(e), "error"));
   function openSettings(tab: SettingsTab = "general") {
-    if (status?.open) api.planner().then((p) => (planner = p)).catch((e) => toast(String(e), "error"));
+    if (status?.open) void loadPlanner();
     if (status?.open) api.focusHours().then((h) => (hours = h)).catch((e) => toast(String(e), "error"));
     accountMenu = false;
     showSide = false;
