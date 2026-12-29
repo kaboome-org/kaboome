@@ -153,7 +153,9 @@ pub fn later(v: &Vault, source: Source, folder: Folder, id: &str, at: Timestamp)
 // snapshot has no actionable ID. Never reuse an IMAP UID in a new folder.
 fn moved(v: &Vault, source: Source, id: &str, folder: Folder, destination: Folder) -> Res<()> {
     let _gate = v.exclusive();
-    let mut rows = stored(v, source)?;
+    // A legacy reminder may be on an old key. The server move has already
+    // succeeded. Leave the record untouched and update the mailbox cache.
+    let Ok(mut rows) = stored(v, source) else { return Ok(()) };
     if let Some(r) = rows.iter_mut().find(|r| r.header.id == id && r.folder == folder) {
         r.folder = destination;
         if source != Source::Gmail {
@@ -164,16 +166,18 @@ fn moved(v: &Vault, source: Source, id: &str, folder: Folder, destination: Folde
     Ok(())
 }
 
-pub fn acknowledge(v: &Vault, key: &str) -> Res<()> {
+/// Only an alarm that has already rung starts the quiet period.
+pub fn acknowledge(v: &Vault, key: &str) -> Res<bool> {
     let _gate = v.exclusive();
     for &source in SOURCES {
         let Ok(mut rows) = stored(v, source) else { continue };
         if let Some(index) = rows.iter().position(|r| r.key == key) {
-            rows.remove(index);
-            return seal(v, &reminder_key(source), &rows);
+            let due = rows.remove(index).at <= Timestamp::now();
+            seal(v, &reminder_key(source), &rows)?;
+            return Ok(due);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -209,8 +213,10 @@ mod tests {
         assert!(rows[0].folder == Folder::Archive);
         assert_eq!(rows[0].header.id, "id");
         assert!(v.snapshot().unwrap().is_empty());
-        acknowledge(&v, &rows[0].key).unwrap();
+        assert!(!acknowledge(&v, &rows[0].key).unwrap());
         assert!(reminders(&v).unwrap().is_empty());
         assert!(apply(&v, s, f, "missing", Action::Trash).is_err());
+        moved(&v, Source::Imap, "1:2", f, Folder::Archive).unwrap();
+        assert_eq!(v.meta(&reminder_key(Source::Imap)).unwrap().unwrap(), b"unreadable");
     }
 }

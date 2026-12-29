@@ -216,7 +216,13 @@ impl TokenSink for Text {
             Token::TagToken(tag) => {
                 let name = tag.name.as_ref();
                 let mut hidden = self.hidden.borrow_mut();
-                if matches!(name, "style" | "script" | "template" | "title") {
+                // Raw text can contain strings that look like opening tags.
+                // Only the matching closing tag ends these elements.
+                if let Some(raw) = hidden.last().filter(|s| s.as_str() != "template") {
+                    if tag.kind == TagKind::EndTag && raw == name {
+                        hidden.pop();
+                    }
+                } else if matches!(name, "style" | "script" | "template" | "title") {
                     if tag.kind == TagKind::StartTag {
                         hidden.push(name.to_owned());
                     } else if hidden.last().is_some_and(|last| last == name) {
@@ -289,8 +295,9 @@ fn parse(id: String, raw: &[u8]) -> Res<Letter> {
             _ => (),
         }
     }
-    let text = text.unwrap_or_else(|| plain(&html.unwrap_or_default()));
-    let meeting = kaboome_core::meeting::find(&text);
+    let html = html.as_deref().map(plain);
+    let text = text.filter(|s| !s.trim().is_empty()).or_else(|| html.clone()).unwrap_or_default();
+    let meeting = kaboome_core::meeting::find(&text).or_else(|| html.as_deref().and_then(kaboome_core::meeting::find));
     let mut chars = text.chars();
     let text = chars.by_ref().take(65536).collect();
     Ok(Letter { id, text, meeting, reply, message_id: get("Message-ID"), calendar, truncated: chars.next().is_some() })
@@ -354,6 +361,11 @@ mod tests {
         let l = html(r#"<a href="https://zoom.us/j/1234567890">Join</a><a href="javascript:bad">no</a>"#);
         assert!(l.text.contains("Join <https://zoom.us/j/1234567890>") && !l.text.contains("javascript"));
         assert!(l.meeting.is_some());
+        assert_eq!(plain(r#"<script>const s = "<style>";</script>Visible"#), "Visible");
+        let body = b"Content-Type: multipart/alternative; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nJoin us\r\n--x\r\nContent-Type: text/html\r\n\r\n<a href='https://zoom.us/j/1234567890'>Join us</a>\r\n--x--\r\n";
+        let letter = parse("1".into(), body).unwrap();
+        assert_eq!(letter.text.trim(), "Join us");
+        assert!(letter.meeting.is_some());
     }
     #[test]
     fn inert_reader_and_uid_scope() {
