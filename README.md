@@ -15,7 +15,7 @@ Website: <https://kaboome-org.github.io/kaboome/>
 
 ## Features
 
-- **You commit, Kaboome makes room.** The task list on the left is sorted by category. Drag a task onto a
+- **You commit, Kaboome makes room.** The task list beside the calendar is sorted by day or category. Drag a task onto a
   day to commit to it; Kaboome reserves *focus time* on that day that adds up to what you committed to,
   and replans whenever something changes. What you work on in it, you choose when it begins. When a
   deadline gets tight, focus time turns from *free* to *busy*. See [docs/PRINCIPLES.md](docs/PRINCIPLES.md).
@@ -88,7 +88,7 @@ that it is signed with the same key as the installed app. Open Kaboome once afte
 reminders go on.
 
 **What GitHub sees:** your IP address and the app's version (`User-Agent: Kaboome/<version>`), at most once a day,
-and when you download an update. No calendar or account data. In the side menu under **Updates** you can turn
+and when you download an update. No calendar or account data. In the settings under **General** you can turn
 the daily check off; then Kaboome only contacts GitHub when you tap **Check now** or install an update.
 
 ## Building

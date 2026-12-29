@@ -1,4 +1,4 @@
-// New versions of the app: what the banner and the side menu show, and the way
+// New versions of the app: what the banner and the settings show, and the way
 // from "Download and install" over Android's permission to the installation.
 // The work is done in Rust (updates.rs); nothing here depends on Android.
 import { listen } from "@tauri-apps/api/event";

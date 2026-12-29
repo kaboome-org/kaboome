@@ -330,6 +330,29 @@ export interface Chat {
   messages: AgentMessage[];
 }
 
+/** The hours focus time is kept to; days: 0 is Monday, times `HH:MM` up to `24:00`. */
+export interface FocusHours {
+  days: number[];
+  from: string;
+  to: string;
+}
+
+export type MailSource = "imap" | "gmail" | "outlook";
+
+/** A meeting link from a mail that names no time. */
+export interface MailDraft {
+  title: string;
+  link: string;
+  details: string;
+  sender?: string;
+}
+
+/** A connected mailbox (read-only) and what was found in it. */
+export interface MailStatus {
+  source: MailSource;
+  drafts: MailDraft[];
+}
+
 /** Whether the local Ollama answers, is installed but stopped, or is missing. */
 export type OllamaState = "running" | "stopped" | "missing";
 
@@ -360,6 +383,18 @@ export const api = {
   saveTask: (task: TaskDto, allowPlaintext: boolean) =>
     change(() => invoke<string>("save_task", { task, allowPlaintext })),
   deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
+  /** Android: whether the widget lists the latest mails (sender, subject, time); without `enabled` it only asks. */
+  recentMail: (enabled?: boolean) => invoke<boolean>("recent_mail", { enabled }),
+  mailStatus: () => invoke<MailStatus[]>("mail_status"),
+  /** Signs in to a mailbox with a grant of its own (reading only). */
+  mailAuthorize: (source: MailSource) => invoke<void>("mail_authorize", { source }),
+  imapConnect: (host: string, port: number, user: string, password: string) => invoke<void>("imap_connect", { host, port, user, password }),
+  /** Dismisses one link, or without `link` disconnects the mailbox. */
+  mailRemove: (source: MailSource, link: string | null) => invoke<void>("mail_remove", { source, link }),
+  /** An ICS or EML file; what it holds waits in the review. */
+  importInvitation: (raw: number[]) => invoke<{ staged: number; links: MailDraft[] }>("import_invitation", { raw }),
+  /** Puts a link with a time into the review; false if it is there already. */
+  scheduleInvitation: (draft: MailDraft, start: string, end: string) => invoke<boolean>("schedule_invitation", { draft, start, end }),
   review: () => invoke<ReviewItem[]>("review"),
   approve: (keys: string[], allowPlaintext: boolean) =>
     change(() => invoke<void>("approve", { keys, allowPlaintext })),
@@ -418,6 +453,9 @@ export const api = {
   states: () => invoke<StateDto[]>("states"),
   saveState: (item: StateDto) => change(() => invoke<string>("save_state", { item })),
   deleteState: (uid: string) => change(() => invoke<void>("delete_state", { uid })),
+  /** Null: any free time will do (the default). */
+  focusHours: () => invoke<FocusHours | null>("focus_hours"),
+  setFocusHours: (hours: FocusHours | null) => change(() => invoke<void>("set_focus_hours", { hours })),
   alarms: () => invoke<Alarms>("alarms"),
   ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
   extendOverrun: (uid: string, minutes: number) => change(() => invoke<void>("extend_overrun", { uid, minutes })),
