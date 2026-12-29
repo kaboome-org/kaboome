@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <!-- Updates from GitHub (UpdatePlugin.kt); the user allows it in the settings first. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -137,6 +139,11 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:taskAffinity="dev.kaboome.desktop.alarm" />
+
+        <!-- What Android's package installer says about an update (UpdatePlugin.kt). -->
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

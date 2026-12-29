@@ -1,7 +1,10 @@
 # Builds Kaboome for desktop and Android on every push to main (and by hand)
 # and publishes the result as the rolling pre-release "nightly". A version tag
 # (v1.2.3) builds the same files and publishes them as a regular release with
-# the notes from CHANGELOG.md; "nightly" is left alone (see CONTRIBUTING.md).
+# the notes from CHANGELOG.md and a SHA256SUMS, which the Android app needs to
+# update itself; "nightly" is left alone (see CONTRIBUTING.md).
+# A release candidate (v1.2.3-rc.1) is published the same way, but as a
+# pre-release that never counts as the latest one, so nobody is offered it.
 #
 # - macOS (universal: Apple silicon and Intel), Windows x64 and ARM64,
 #   Linux x64 and ARM64, Android (ARM64 and ARMv7), iOS (unsigned).
@@ -23,7 +26,7 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"]
   workflow_dispatch:
 
 permissions:
@@ -125,7 +128,26 @@ jobs:
       - name: Build
         shell: bash
         working-directory: apps/desktop
-        run: npm run tauri -- build ${{ matrix.args }}
+        run: |
+          # As a file: the quotes of JSON do not survive npm and cmd.exe on Windows.
+          node ../../.github/scripts/build-config.mjs > build-config.json
+          npm run tauri -- build ${{ matrix.args }} --config build-config.json
+
+      # Debian compares 0.2.0-rc.1 as newer than 0.2.0; with a tilde it is older.
+      # (The .rpm has it from Tauri, the Windows installer compares as SemVer.)
+      - name: Order release candidates before the release for apt
+        if: runner.os == 'Linux'
+        run: |
+          for deb in target/release/bundle/deb/*.deb; do
+            version=$(dpkg-deb -f "$deb" Version)
+            case "$version" in *-rc.*) ;; *) continue ;; esac
+            dpkg-deb -R "$deb" "$RUNNER_TEMP/deb"
+            sed -i "s/^Version: .*/Version: ${version/-rc./~rc.}/" "$RUNNER_TEMP/deb/DEBIAN/control"
+            dpkg-deb --root-owner-group -b "$RUNNER_TEMP/deb" "$deb"
+            rm -r "$RUNNER_TEMP/deb"
+            dpkg-deb -f "$deb" Version
+            dpkg --compare-versions "$(dpkg-deb -f "$deb" Version)" lt "${version%-rc.*}"
+          done
 
       - name: Name the files after their platform
         shell: bash
@@ -193,7 +215,8 @@ jobs:
         working-directory: apps/desktop
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          npm run tauri -- android build --apk --target aarch64 armv7
+          node ../../.github/scripts/build-config.mjs > build-config.json
+          npm run tauri -- android build --apk --target aarch64 armv7 --config build-config.json
 
       # Kotlin unit tests (src/test); the build above generated the Gradle settings.
       - name: Android unit tests
@@ -207,6 +230,9 @@ jobs:
         run: |
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           unsigned=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk' | head -1)
+          # The number decides whether Android installs it over the one before.
+          code=$(node -p 'JSON.parse(require("fs").readFileSync("apps/desktop/build-config.json", "utf8")).bundle.android.versionCode')
+          "$tools/aapt2" dump badging "$unsigned" | head -1 | tee /dev/stderr | grep -q "versionCode='$code'"
           if [ -n "$KEYSTORE" ]; then
             printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
           elif [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -268,7 +294,8 @@ jobs:
           npm run tauri -- ios init --ci
           # Xcode's "Build Rust Code" phase talks to the running `tauri ios build`,
           # so a plain xcodebuild fails; build through the Tauri CLI instead.
-          npm run tauri -- ios build --ci --no-sign --archive-only
+          node ../../.github/scripts/build-config.mjs > build-config.json
+          npm run tauri -- ios build --ci --no-sign --archive-only --config build-config.json
           mkdir -p "$RUNNER_TEMP/ipa/Payload" "$GITHUB_WORKSPACE/dist-out"
           app=$(find src-tauri/gen/apple/build -name '*.app' -path '*Products/Applications*' | head -1)
           if [ -z "$app" ]; then app=$(find src-tauri/gen/apple/build -name '*.app' | head -1); fi
@@ -328,7 +355,7 @@ jobs:
   release-tag:
     needs: [version, desktop, android, ios]
     if: >-
-      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag'
+      always() && github.event_name == 'push' && github.ref_type == 'tag'
       && needs.version.result == 'success' && needs.desktop.result == 'success' && needs.android.result == 'success'
       && (needs.ios.result == 'success' || needs.ios.result == 'cancelled')
     runs-on: ubuntu-latest
@@ -347,14 +374,22 @@ jobs:
           TAG: ${{ github.ref_name }}
           IOS: ${{ needs.ios.result }}
         run: |
+          # The app compares an update with these before it installs it.
+          (cd assets && sha256sum -- * > ../SHA256SUMS)
+          mv SHA256SUMS assets/
+          cat assets/SHA256SUMS
           ls -l assets
           .github/scripts/release-notes.sh "$TAG" > notes.md
           if [ "$IOS" != success ]; then
             printf '\n> The iOS build is missing: no macOS runner was free. It may be added later.\n' >> notes.md
           fi
+          # A release candidate is for testers: the app and the website look for
+          # the latest release, and must not find it.
+          kind=()
+          case "$TAG" in *-rc.*) kind=(--prerelease --latest=false) ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" assets/* --clobber
-            gh release edit "$TAG" --notes-file notes.md
+            gh release edit "$TAG" --notes-file notes.md "${kind[@]}"
           else
-            gh release create "$TAG" assets/* --verify-tag --title "$TAG" --notes-file notes.md
+            gh release create "$TAG" assets/* --verify-tag --title "$TAG" --notes-file notes.md "${kind[@]}"
           fi
