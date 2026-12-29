@@ -43,6 +43,19 @@ class WidgetLogicTest {
   }
 
   @Test
+  fun a_sender_shows_with_name_and_initials() {
+    assertEquals("Doe, Jane", WidgetLogic.senderName("\"Doe, Jane\" <jane@example.org>"))
+    assertEquals("jane@example.org", WidgetLogic.senderName("<jane@example.org>"))
+    assertEquals("jane@example.org", WidgetLogic.senderName("jane@example.org"))
+    assertEquals("", WidgetLogic.senderName(""))
+    assertEquals("DJ", WidgetLogic.initials("Doe, Jane"))
+    assertEquals("ÄB", WidgetLogic.initials("ärzte Berlin GmbH"))
+    assertEquals("JE", WidgetLogic.initials("jane@example.org"))
+    assertEquals("", WidgetLogic.initials("—"))
+    assertEquals(WidgetLogic.avatarSlot("Jane"), WidgetLogic.avatarSlot("jane"))
+  }
+
+  @Test
   fun a_new_event_starts_at_the_next_half_hour() {
     val at = { h: Int, m: Int -> GregorianCalendar(2027, Calendar.MARCH, 10, h, m).timeInMillis }
     assertEquals(at(13, 30), WidgetLogic.nextHalfHour(at(13, 20)))

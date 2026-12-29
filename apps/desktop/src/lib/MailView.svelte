@@ -12,10 +12,13 @@
   import MomentField from "./MomentField.svelte";
 
   let {
+    mobile = false,
     waiting,
     refresh,
     onReview,
   }: {
+    /** Android: the home screen widget can list the latest mails. */
+    mobile?: boolean;
     /** Proposals from mails that wait in the review. */
     waiting: number;
     refresh: () => Promise<void>;
@@ -29,6 +32,7 @@
   let links = $state<MailDraft[]>([]);
   let message = $state<{ text: string; bad: boolean } | null>(null);
   let busy = $state(false);
+  let recent = $state(false);
   let imap = $state<{ host: string; port: number; user: string; password: string } | null>(null);
   let times = $state<Record<string, { start: string; min: number }>>({});
   const timeOf = (d: MailDraft) => times[d.link] ?? { start: "", min: 60 };
@@ -45,6 +49,7 @@
     try {
       await action?.();
       inboxes = await api.mailStatus();
+      if (mobile) recent = await api.recentMail();
       return true;
     } catch (e) {
       message = { text: String(e), bad: true };
@@ -122,6 +127,9 @@
       </button>
     {/each}
     <p>{t("invite.mail")}</p>
+    {#if mobile}
+      <label class="recent"><span><strong>{t("mail.widget")}</strong><small>{t("invite.recent")}</small></span><input type="checkbox" class="switch" checked={recent} disabled={busy} onchange={(e) => { const on = e.currentTarget.checked; void run(() => api.recentMail(on)); }} /></label>
+    {/if}
     <h2>{t("mail.file")}</h2>
     <p>{t("invite.hint")}</p>
     <label class="btn tonal pick" class:off={busy}><Icon name="inbox" size={18} />{t("mail.choose")}<input type="file" accept=".ics,.eml,text/calendar,message/rfc822" disabled={busy} onchange={(e) => { void load(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} /></label>
@@ -145,6 +153,7 @@
       <article>
         <h3>{draft.title || t("common.untitled")}</h3>
         <p class="link">{draft.link}</p>
+        {#if draft.sender}<p>{draft.sender}</p>{/if}
         {#if draft.details}<p class="details">{draft.details}</p>{/if}
         <div class="line">
           <MomentField value={when.start} label={t("invite.start")} time="10:00" onChange={(start) => (times[draft.link] = { ...when, start })} />
@@ -287,6 +296,15 @@
   .ic.on {
     background: var(--accent-soft);
     color: var(--on-accent-soft);
+  }
+  .recent {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 0 4px;
+  }
+  .recent span {
+    flex: 1;
   }
   .pick {
     align-self: flex-start;

@@ -10,6 +10,7 @@ use kaboome_core::{
     vault::Vault,
 };
 mod web;
+pub mod widget;
 use kaboome_core::t;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -57,6 +58,8 @@ struct Inbox {
     seen: Vec<String>,
     #[serde(default)]
     connected_at: Option<jiff::Timestamp>,
+    #[serde(default)]
+    recent: Vec<widget::Header>,
     drafts: Vec<Draft>,
     #[serde(skip)]
     skipped: usize,
@@ -68,19 +71,25 @@ pub struct Status {
 }
 
 fn save(v: &Vault, source: Source, inbox: &Inbox) -> Res<()> {
+    seal(v, source.key(), inbox)
+}
+fn seal(v: &Vault, key: &str, value: &impl Serialize) -> Res<()> {
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let sealer = Sealer { provider: &AwsLc, keys: &keys, ivs: &ivs };
-    let raw = Zeroizing::new(serde_json::to_vec(inbox)?);
-    let sealed = sealer.seal("mail", source.key(), &raw)?;
-    Ok(v.set_meta(source.key(), sealed.as_bytes())?)
+    let raw = Zeroizing::new(serde_json::to_vec(value)?);
+    let sealed = sealer.seal("mail", key, &raw)?;
+    Ok(v.set_meta(key, sealed.as_bytes())?)
 }
 fn load(v: &Vault, source: Source) -> Res<Option<Inbox>> {
-    let Some(bytes) = v.meta(source.key())?.filter(|b| !b.is_empty()) else { return Ok(None) };
+    unseal(v, source.key())
+}
+fn unseal<T: serde::de::DeserializeOwned>(v: &Vault, key: &str) -> Res<Option<T>> {
+    let Some(bytes) = v.meta(key)?.filter(|b| !b.is_empty()) else { return Ok(None) };
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let sealer = Sealer { provider: &AwsLc, keys: &keys, ivs: &ivs };
-    let raw = sealer.open("mail", source.key(), std::str::from_utf8(&bytes)?)?;
+    let raw = sealer.open("mail", key, std::str::from_utf8(&bytes)?)?;
     Ok(Some(serde_json::from_slice(&raw)?))
 }
 pub fn status(v: &Vault) -> Res<Vec<Status>> {
@@ -176,6 +185,12 @@ impl Inbox {
         if self.validity != validity {
             self.last = 0;
             self.validity = validity;
+        }
+        if widget::enabled(v)?
+            && let Ok(recent) = widget::imap_headers(&mut session, folder.exists)
+        {
+            self.recent = recent;
+            save(v, Source::Imap, self)?;
         }
         if folder.exists == 0 {
             return Ok(());

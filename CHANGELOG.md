@@ -19,6 +19,8 @@ the versions follow [SemVer](https://semver.org).
   and Kaboome does not call for work outside them. By default any free time will do, as before. Update all your devices:
   version 0.1 does not know this setting. (#93)
 - "Look back": what you worked on in a week, and focus time that passed unused. (#102)
+- A mail widget for Android, in three sizes: review invitations, join meetings, and if you turn it on, see your latest
+  mails. (#73, #102)
 - A Mail view for what Kaboome finds in mails: connected mailboxes, invitations from files, and meeting links that still
   need a time. It is not a mail program; mails are not kept, and everything waits in the review as before. (#102)
 - A new setup: note the code, connect a calendar, name a first task. A short tour follows; it can be opened again from
