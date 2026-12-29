@@ -7,9 +7,10 @@ the versions follow [SemVer](https://semver.org).
 
 ## [0.2.0-rc.2] - 2026-12-29
 
-The second release candidate, for testing. It adds a mail client, the assistant on Android, and Claude as a choice for the
-assistant on the desktop. All three are off until you turn them on. Kaboome offers this candidate to nobody: install it by
-hand, over 0.2.0-rc.1 or 0.1.0. If you do, the Android app offers you 0.2.0 once it is out.
+The second release candidate, for testing. It adds a mail client, the assistant on Android, and Claude as a choice for
+the assistant on the desktop. All three are off until you turn them on, and the app for iOS has none of them yet.
+Kaboome offers this candidate to nobody: install it by hand, over 0.2.0-rc.1 or 0.1.0. If you do, the Android app offers
+you 0.2.0 once it is out.
 
 **Before you try it:**
 - Keep a backup of your Kaboome folder, and update all your devices.
@@ -23,10 +24,13 @@ hand, over 0.2.0-rc.1 or 0.1.0. If you do, the Android app offers you 0.2.0 once
 **Mail** (optional, for Gmail, Outlook and IMAP)
 - Read and search the messages it has loaded, archive them, move them to the trash, mark them as read or unread, set a
   local reminder, or start a task from a message. This needs a permission of its own: mailboxes you connected only for
-  invitations keep the narrow one. Message lists and opened texts stay encrypted on this device. (#94)
+  invitations keep the narrow one. Message lists and opened texts stay encrypted on this device. For Gmail and Outlook
+  you sign in again for it. That replaces the earlier sign-in to that provider on this device, together with its loaded
+  messages and the suggestions that have no date yet. (#94)
 - Write and answer mails. You can insert free times from your calendar, with a preview. Nothing is sent before you press
   Send. IMAP accounts use an SMTP server that you enter. (#95)
-- The Android mail widget can start archiving a message; Kaboome shows sender and subject and asks first. (#96)
+- The Android mail widget can start archiving a message; Kaboome shows sender and subject and asks first. The
+  button only appears with full access to the mailbox and with the list of the latest mails turned on. (#96)
 
 **Assistant**
 - The assistant on Android, with a model that runs on the phone and needs no internet. It is downloaded from Hugging Face
@@ -38,7 +42,7 @@ hand, over 0.2.0-rc.1 or 0.1.0. If you do, the Android app offers you 0.2.0 once
 
 ### Changed
 
-- The Android app grows from about 28 to 52 MB, because of the part that runs the assistant's model. (#97)
+- The Android app grows from about 28 to 54 MB, mostly because of the part that runs the assistant's model. (#97)
 - The file for iOS may be added to a release later than the others. (#129)
 
 ### Not yet tested on a device
