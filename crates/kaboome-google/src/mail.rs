@@ -219,7 +219,7 @@ impl Inbox {
             self.validity = validity;
         }
         if widget::enabled(v)?
-            && let Ok(recent) = widget::imap_headers(&mut session, folder.exists)
+            && let Ok(recent) = widget::imap_headers(&mut session, folder.exists, validity)
         {
             self.recent = recent;
             save(v, Source::Imap, self)?;

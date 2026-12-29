@@ -123,6 +123,7 @@ fn imap_page(i: &Inbox, folder: Folder, cursor: &str) -> Res<Page> {
             let (headers, _) = mailparse::parse_headers(m.header()?).ok()?;
             let get = |name| headers.get_first_value(name).unwrap_or_default().chars().take(300).collect();
             Some(Header {
+                imap_uid: None,
                 source: Source::Imap,
                 id: format!("{validity}:{}", m.uid?),
                 sender: if folder == Folder::Sent { get("To") } else { invitations::header_sender(&headers) },
