@@ -2,7 +2,8 @@
 import type { Key } from "./en";
 
 export const de: Partial<Record<Key, string>> = {
-  "invite.mail": "Optionaler Postfachzugriff liest nach dem Kalenderabgleich Nachrichten. Nur Terminvorschläge und Meeting-Links bleiben erhalten.",
+  "invite.recent": "Die letzten zehn E-Mails im Widget zeigen (Absender, Betreff, Zeit und Lesestatus)",
+  "invite.mail": "Optionaler Postfachzugriff liest nach dem Kalenderabgleich Nachrichten. Standardmäßig bleiben nur Terminvorschläge und Meeting-Links erhalten.",
   "invite.user": "Benutzername",
   "invite.password": "App-Passwort",
   "invite.connect": "Verbinden",
@@ -481,6 +482,7 @@ export const de: Partial<Record<Key, string>> = {
   "tour.tasks": "Du wählst den Tag",
   "tour.tasksText": "Zieh eine Aufgabe auf einen Tag, oder nimm „Tag planen“. Kaboome hält dann Fokuszeit dafür frei.",
   "tour.tasksPhone": "Wähle unter „Aufgaben“ einen Tag für eine Aufgabe, oder nimm „Tag planen“. Kaboome hält dann Fokuszeit dafür frei.",
+  "mail.widget": "Neueste Mails im Widget",
   "mail.nav": "Mail",
   "mail.title": "Termine aus Mails",
   "mail.sources": "Woher Termine kommen",

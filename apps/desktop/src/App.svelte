@@ -79,6 +79,7 @@
   let lastSync = $state<Date | null>(null);
   let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info"; undo?: () => void }[]>([]);
   let hidden = $state<Record<string, boolean>>({});
+  let hasEditor = $state(false);
   // Beside the calendar: the task list or the assistant. On phones and in narrow
   // windows one of the three at a time, chosen in the bar at the bottom.
   let panel = $state<PanelState>(loadPanel());
@@ -92,10 +93,9 @@
   const show = $derived.by(() => {
     // The assistant exists on the desktop only.
     const tab = hasEditor ? panel.tab : "tasks";
-    // So do the mailboxes.
-    if (hasEditor && (narrow ? solo === "mail" : mail)) return { tasks: false, calendar: false, chat: false, mail: true };
+    if (hasMail && (narrow ? solo === "mail" : mail)) return { tasks: false, calendar: false, chat: false, mail: true };
     if (narrow) {
-      const only = (solo === "chat" || solo === "mail") && !hasEditor ? "calendar" : solo;
+      const only = (solo === "chat" && !hasEditor) || solo === "mail" ? "calendar" : solo;
       return { tasks: only === "tasks", calendar: only === "calendar", chat: only === "chat", mail: false };
     }
     return { tasks: panel.open && tab === "tasks", calendar: !(panel.open && panel.wide), chat: panel.open && tab === "chat", mail: false };
@@ -173,7 +173,9 @@
     const s = new Date(h.start);
     return h.all_day ? fmtDayMonth(s) : `${fmtDayMonth(s)} ${fmtTime(s)}`;
   }
-  let hasEditor = $state(false);
+  const android = /Android/i.test(navigator.userAgent);
+  /** Mailboxes exist on the desktop and on Android. */
+  const hasMail = $derived(hasEditor || android);
   let editorHint = $state(false);
   let loggingIn = $state<AccountName | null>(null);
   /** Sign-in was asked for, but the app has no OAuth client for the provider yet. */
@@ -243,7 +245,8 @@
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
   /** Proposals from mails among them (kaboome-google `invitations.rs`). */
-  const fromMail = $derived(pending > 0 ? reviewItems.filter((i) => i.key.startsWith("invite-")).length : 0);
+  const invitations = $derived(reviewItems.filter((i) => i.key.startsWith("invite-") && i.item_kind === "event"));
+  const fromMail = $derived(pending > 0 ? invitations.length : 0);
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
 
@@ -290,6 +293,7 @@
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
       if (showReview || status.pending > 0) reviewItems = await api.review();
+      else reviewItems = [];
     } catch (e) {
       // "Sync is running" is expected while syncing.
       if (!syncing && !bgSyncing) toast(String(e), "error");
@@ -336,7 +340,7 @@
     }
     clearTimeout(syncTimer);
     const taken = changes.changed;
-    if (pending > 0) {
+    if (!android && pending > 0) {
       if (!auto) {
         reviewItems = await api.review();
         showReview = true;
@@ -360,7 +364,7 @@
       syncing = false;
       await refresh();
       // Changes made while it ran go out with the next one.
-      if (changes.changed > 0 && pending === 0) syncSoon();
+      if (changes.changed > 0 && (android || pending === 0)) syncSoon();
     }
   }
 
@@ -479,6 +483,10 @@
     if (!shared || !status?.open) return;
     const s = shared;
     shared = null;
+    if (s.kind === "mail") {
+      openMail();
+      return;
+    }
     if (s.kind === "task") {
       editing = { ...emptyTask(), title: s.title, notes: s.notes };
       return;
@@ -1403,7 +1411,7 @@
     <div class="brand">
       <img class="logo" src={logoUrl} alt="" />
       <span>Kaboome</span>
-      {#if hasEditor && !narrow}
+      {#if hasMail && !narrow}
         <div class="segmented areas" role="group" aria-label={t("nav.label")}>
           <button class:on={!mail} aria-pressed={!mail} onclick={showCalendar} aria-label={t("main.calendar")} title={t("main.calendar")}><Icon name="calendar" /></button>
           <button class:on={mail} aria-pressed={mail} onclick={openMail} aria-label={t("mail.nav")} title={t("mail.nav")}><Icon name="mail" /></button>
@@ -1554,7 +1562,7 @@
     </aside>
 
     {#if show.mail}
-      <MailView waiting={fromMail} {refresh} onReview={openReview} />
+      <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview} />
     {/if}
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
@@ -1664,7 +1672,7 @@
 
   {#if narrow && status?.open}
     <nav class="tabs" aria-label={t("nav.label")}>
-      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"], ["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
+      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"]] : []), ...(hasMail ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
         <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} onclick={() => (solo = id as typeof solo)}>
           <span><Icon name={icon as "task"} size={22} /></span>{t(label as "panels.tasks")}
         </button>
@@ -2063,7 +2071,7 @@
 
   {#if showReview}
     <ReviewDrawer
-      items={reviewItems}
+      items={android ? invitations : reviewItems}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
         toast(tn("toast.approved", keys.length), "ok");

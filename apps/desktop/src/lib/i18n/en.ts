@@ -2,7 +2,8 @@
 // `{name}` is filled in by `t()`; `_one` / `_other` pairs are used by `tn()`.
 export const en = {
   // Accounts and generic words
-  "invite.mail": "Optional inbox access reads messages after calendar sync. Only invitation proposals and meeting links are kept.",
+  "invite.recent": "Show the ten latest emails in the widget (sender, subject, time and read status)",
+  "invite.mail": "Optional inbox access reads messages after calendar sync. By default only invitation proposals and meeting links are kept.",
   "invite.user": "Username",
   "invite.password": "App password",
   "invite.connect": "Connect",
@@ -493,6 +494,7 @@ export const en = {
   "tour.tasks": "You choose the day",
   "tour.tasksText": "Drag a task onto a day, or use “Plan the day”. Kaboome then keeps focus time free for it.",
   "tour.tasksPhone": "Under “Tasks”, choose a day for a task or use “Plan the day”. Kaboome then keeps focus time free for it.",
+  "mail.widget": "Latest mails in the widget",
   "mail.nav": "Mail",
   "mail.title": "Meetings from mails",
   "mail.sources": "Where meetings come from",

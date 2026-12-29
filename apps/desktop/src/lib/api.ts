@@ -344,6 +344,7 @@ export interface MailDraft {
   title: string;
   link: string;
   details: string;
+  sender?: string;
 }
 
 /** A connected mailbox (read-only) and what was found in it. */
@@ -382,6 +383,8 @@ export const api = {
   saveTask: (task: TaskDto, allowPlaintext: boolean) =>
     change(() => invoke<string>("save_task", { task, allowPlaintext })),
   deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
+  /** Android: whether the widget lists the latest mails (sender, subject, time); without `enabled` it only asks. */
+  recentMail: (enabled?: boolean) => invoke<boolean>("recent_mail", { enabled }),
   mailStatus: () => invoke<MailStatus[]>("mail_status"),
   /** Signs in to a mailbox with a grant of its own (reading only). */
   mailAuthorize: (source: MailSource) => invoke<void>("mail_authorize", { source }),
@@ -515,7 +518,7 @@ export const api = {
 /** A new event. Whole-day entries start free: they rarely block the day. */
 /** Handed over by another app (Android share sheet, "save in calendar"). */
 export interface Shared {
-  kind: "task" | "event";
+  kind: "task" | "event" | "mail";
   title: string;
   notes: string;
   location: string;
