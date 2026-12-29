@@ -7,7 +7,9 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
 import android.net.Uri
+import android.text.format.DateUtils
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
@@ -31,19 +33,48 @@ class MailWidget : AppWidgetProvider() {
     val open = PendingIntent.getActivity(context, 31, inbox(context), PendingIntent.FLAG_IMMUTABLE)
     val tap = PendingIntent.getActivity(context, 32, Intent(context, MailTapActivity::class.java)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION), PendingIntent.FLAG_MUTABLE)
-    val views = RemoteViews(context.packageName, R.layout.widget_mail).apply {
-      setTextViewText(R.id.mail_header, if (de) "✉  Einladungen & Postfach" else "✉  Invitations & mail")
-      setTextViewText(R.id.mail_empty, if (connected) {
-        if (de) "Keine offenen Einladungen" else "No pending invitations"
-      } else if (de) "Postfach verbinden" else "Connect a mailbox")
-      setOnClickPendingIntent(R.id.mail_header, open)
-      setOnClickPendingIntent(R.id.mail_empty, open)
-      setRemoteAdapter(R.id.mail_list, Intent(context, MailWidgetService::class.java))
-      setEmptyView(R.id.mail_list, R.id.mail_empty)
-      setPendingIntentTemplate(R.id.mail_list, tap)
+    val rows = rows(context)
+    // Invitations that wait, and unread ones among the latest mails.
+    val count = rows.count { it.has("kind") || it.optBoolean("unread") }
+    val empty = when {
+      !connected -> if (de) "Postfach verbinden" else "Connect a mailbox"
+      else -> if (de) "Keine offenen Einladungen" else "No pending invitations"
     }
-    manager.updateAppWidget(ids, views)
+    for (id in ids) {
+      val options = manager.getAppWidgetOptions(id)
+      val size = WidgetLogic.size(
+        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0),
+        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0),
+      )
+      val views = if (size == WidgetLogic.Size.SMALL) {
+        RemoteViews(context.packageName, R.layout.widget_mail_small).apply {
+          val first = rows.firstOrNull()
+          setTextViewText(R.id.mail_number, count.toString())
+          setTextViewText(R.id.mail_label, if (de) "offen" else "waiting")
+          setTextViewText(R.id.mail_first, first?.optString("title") ?: empty)
+          setTextViewText(R.id.mail_first_sub, first?.brief(context, false) ?: "")
+          setViewVisibility(R.id.mail_first_sub, if (first == null) View.GONE else View.VISIBLE)
+        }
+      } else {
+        RemoteViews(context.packageName, R.layout.widget_mail).apply {
+          setTextViewText(R.id.mail_count, count.toString())
+          setViewVisibility(R.id.mail_count, if (count == 0) View.GONE else View.VISIBLE)
+          setTextViewText(R.id.mail_empty, empty)
+          setOnClickPendingIntent(R.id.mail_empty, open)
+          // The data tells the two lists apart: extras alone would not.
+          setRemoteAdapter(R.id.mail_list, Intent(context, MailWidgetService::class.java).setData(Uri.parse("kaboome://mail-rows/$size")))
+          setEmptyView(R.id.mail_list, R.id.mail_empty)
+          setPendingIntentTemplate(R.id.mail_list, tap)
+        }
+      }
+      views.setOnClickPendingIntent(R.id.mail_header, open)
+      manager.updateAppWidget(id, views)
+    }
     manager.notifyAppWidgetViewDataChanged(ids, R.id.mail_list)
+  }
+
+  override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
+    onUpdate(context, manager, intArrayOf(id))
   }
 
   companion object {
@@ -69,8 +100,20 @@ private fun JSONObject.time(): String {
   return if (has("end")) date + " – " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(getLong("end"))) else date
 }
 
+/** As short as it is clear: no year, and today only the time. */
+private fun JSONObject.brief(c: Context, range: Boolean = true): String {
+  if (!has("at")) return time()
+  val at = getLong("at")
+  val day = if (WidgetLogic.dayKey(at, 0) == WidgetLogic.dayKey(System.currentTimeMillis(), 0)) 0 else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_NO_YEAR
+  return DateUtils.formatDateRange(c, at, if (range && has("end")) getLong("end") else at, DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL or day)
+}
+
+private val AVATARS = listOf(R.drawable.widget_avatar_0, R.drawable.widget_avatar_1, R.drawable.widget_avatar_2, R.drawable.widget_avatar_3, R.drawable.widget_avatar_4, R.drawable.widget_avatar_5, R.drawable.widget_avatar_6, R.drawable.widget_avatar_7)
+
 class MailWidgetService : RemoteViewsService() {
   override fun onGetViewFactory(intent: Intent) = object : RemoteViewsFactory {
+    /** The medium widget has room for two lines a row, not for buttons. */
+    private val compact = intent.data?.lastPathSegment == WidgetLogic.Size.MEDIUM.name
     private var rows = emptyList<JSONObject>()
     override fun onCreate() = onDataSetChanged()
     override fun onDestroy() { rows = emptyList() }
@@ -86,11 +129,8 @@ class MailWidgetService : RemoteViewsService() {
       val de = KaboomeService.de()
       val kind = row.optString("kind")
       val provider = when (row.optString("provider")) {
-        "Zoom" -> "🔵 Zoom"
-        "Webex" -> "🟢 Webex"
-        "Teams" -> "🟣 Teams"
-        "Meet" -> "📹 Meet"
-        else -> if (kind.isEmpty()) "✉" else "📅"
+        "Meet" -> "Google Meet"
+        else -> row.optString("provider")
       }
       val change = when (kind) {
         "cancel" -> if (de) "Absage · " else "Cancellation · "
@@ -99,21 +139,44 @@ class MailWidgetService : RemoteViewsService() {
       }
       fun tap(op: String) = Intent().putExtra("op", op).putExtra("key", row.key())
       return view.apply {
-        setTextViewText(R.id.mail_when, "$provider  ·  $change" + row.time())
-        setTextViewText(R.id.mail_title, (if (row.optBoolean("unread")) "●  " else "") + row.optString("title"))
-        setTextViewText(R.id.mail_sender, row.optString("sender"))
+        // An invitation is about its title, a mail about who wrote it.
+        val sender = WidgetLogic.senderName(row.optString("sender"))
+        val invitation = kind.isNotEmpty()
+        setTextViewText(R.id.mail_title, if (invitation || sender.isEmpty()) row.optString("title") else sender)
+        setTextViewText(R.id.mail_sender, if (invitation) WidgetLogic.senderFull(row.optString("sender")).ifEmpty { if (de) "Absender unbekannt" else "Unknown sender" } else row.brief(this@MailWidgetService) + "  ·  " + row.optString("title"))
+        setViewVisibility(R.id.mail_sender, if (invitation && compact) View.GONE else View.VISIBLE)
+        setInt(R.id.mail_sender, "setMaxLines", if (invitation) 2 else 1)
+        setTextViewText(R.id.mail_when, listOf(change + row.brief(this@MailWidgetService, !compact), provider).filter { it.isNotEmpty() }.joinToString("  ·  "))
+        setViewVisibility(R.id.mail_when, if (invitation) View.VISIBLE else View.GONE)
+        val slot = WidgetLogic.avatarSlot(sender)
+        setTextViewText(R.id.mail_avatar, WidgetLogic.initials(sender.ifEmpty { row.optString("title") }))
+        setInt(R.id.mail_avatar, "setBackgroundResource", AVATARS[slot])
+        KaboomeWidget.ink(this, R.id.mail_avatar, KaboomeWidget.ROW_INKS[slot])
+        // Read mails step back; an invitation always waits for an answer.
+        setInt(R.id.mail_title, "setPaintFlags", Paint.ANTI_ALIAS_FLAG or if (invitation || row.optBoolean("unread")) Paint.FAKE_BOLD_TEXT_FLAG else 0)
         setOnClickFillInIntent(R.id.mail_detail, tap("open"))
-        setViewVisibility(R.id.mail_actions, if (kind.isEmpty()) View.GONE else View.VISIBLE)
-        setTextViewText(R.id.mail_add, when (kind) {
+        setViewVisibility(R.id.mail_actions, if (compact || !invitation) View.GONE else View.VISIBLE)
+        val add = when (kind) {
           "cancel" -> if (de) "Entfernen" else "Remove"
           "update" -> if (de) "Aktualisieren" else "Update"
           "draft" -> if (de) "Zeit wählen" else "Choose time"
           else -> if (de) "Zum Kalender" else "Add to calendar"
-        })
+        }
+        setTextViewText(R.id.mail_add, add)
         setTextViewText(R.id.mail_decline, if (de) "Ablehnen" else "Decline")
         setTextViewText(R.id.mail_join, if (de) "Teilnehmen" else "Join")
         val soon = EventLogic.joinSoon(row.optLong("at"), row.optLong("end"), System.currentTimeMillis())
-        setViewVisibility(R.id.mail_join, if (soon && row.optString("meet").isNotEmpty()) View.VISIBLE else View.GONE)
+        val join = soon && row.optString("meet").isNotEmpty()
+        setViewVisibility(R.id.mail_join, if (join) View.VISIBLE else View.GONE)
+        // Three buttons need the whole width, two line up with the text.
+        setViewPadding(R.id.mail_actions, if (join) 0 else (48 * resources.displayMetrics.density).toInt(), 0, 0, 0)
+        setViewPadding(R.id.mail_row, 0, 0, 0, if (compact) 0 else (8 * resources.displayMetrics.density).toInt())
+        // There is no room for who sent it here, so the icon leads to the review instead of accepting.
+        setViewVisibility(R.id.mail_quick, if (compact && invitation) View.VISIBLE else View.GONE)
+        setImageViewResource(R.id.mail_quick, if (join) R.drawable.widget_ic_join else R.drawable.widget_ic_add_event)
+        setContentDescription(R.id.mail_quick, if (join) (if (de) "Teilnehmen" else "Join") else if (de) "Prüfen" else "Review")
+        setOnClickFillInIntent(R.id.mail_quick, tap(if (join) "join" else "review"))
+        setViewVisibility(R.id.mail_archive, View.GONE)
         setOnClickFillInIntent(R.id.mail_add, tap("accept"))
         setOnClickFillInIntent(R.id.mail_decline, tap("decline"))
         setOnClickFillInIntent(R.id.mail_join, tap("join"))
@@ -133,7 +196,7 @@ class MailTapActivity : Activity() {
       val op = intent.getStringExtra("op")
       if (!row.has("kind")) {
         openMail(row)
-      } else if (op == "accept" && row.optString("kind") == "draft") {
+      } else if (op == "review" || op == "accept" && row.optString("kind") == "draft") {
         startActivity(MailWidget.inbox(this))
       } else if (op == "accept" || op == "decline") {
         val dir = File(dataDir, "mail-actions").apply { mkdirs() }

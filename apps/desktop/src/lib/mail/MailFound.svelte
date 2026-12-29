@@ -233,6 +233,8 @@
       overflow: visible;
       flex: none;
       width: auto;
+      /* Before the mailboxes. Not by column-reverse: that starts scrolled to the end. */
+      order: -1;
     }
     .empty {
       padding: 32px 0;

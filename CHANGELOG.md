@@ -5,6 +5,16 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+## [0.2.0-rc.1] - 2026-12-29
+
+A release candidate, for testing. Kaboome gets a new look on the desktop and the phone, a setup that takes you by the hand,
+and a view for meetings from your mails. On Android it can now update itself. Kaboome offers this candidate to nobody:
+install it by hand. If you do, the Android app offers you 0.2.0 once it is out.
+
+**Before you try it:**
+- Keep a backup of your Kaboome folder, and update all your devices.
+- On Android there is no way back to 0.1.0 except uninstalling, and that deletes the app's data on the phone. So sync
+  first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar again.
 
 ### Added
 
@@ -16,9 +26,18 @@ the versions follow [SemVer](https://semver.org).
 - An event first shows at a glance; editing it is one step further. Reminders 10 or 30 minutes or a day before can be
   chosen with a tap. (#102)
 - "Plan the day": choose the tasks for a day and see how they compare with your appointments. (#102)
+- Working hours, if you want them: focus time then only lies within the days and hours you choose, on all your devices,
+  and Kaboome does not call for work outside them. By default any free time will do, as before. Update all your devices:
+  version 0.1 does not know this setting. (#93)
 - "Look back": what you worked on in a week, and focus time that passed unused. (#102)
+- A mail widget for Android, in three sizes: see which invitations wait, and join meetings. In the large size you can
+  add, update, remove or decline an invitation right there, next to the address of its sender. That takes effect at
+  once, without the review, and no reply is sent. (#73, #102)
+- If you turn it on, the mail widget also lists your latest mails with sender and subject. Anyone who can see your home
+  screen can read them; it is off by default. (#73)
 - A Mail view for what Kaboome finds in mails: connected mailboxes, invitations from files, and meeting links that still
-  need a time. It is not a mail program; mails are not kept, and everything waits in the review as before. (#102)
+  need a time. It is not a mail program; mails are not kept, and what is found waits in the review as before. Only the
+  large mail widget decides directly. (#102)
 - A new setup: note the code, connect a calendar, name a first task. A short tour follows; it can be opened again from
   the account menu. (#102)
 - "+" beside "Calendars" adds a Google or Outlook calendar and goes right on to its sign-in, joins a group, or adds a
@@ -27,7 +46,6 @@ the versions follow [SemVer](https://semver.org).
 - Android: Kaboome looks for a new version once a day and offers to install it, with the release notes. It checks the
   file and its signature first. You can turn this off in the settings under *General*; GitHub only sees your IP address
   and the app's version. (#91)
-- Android Mail widget with invitation review, meeting links and an optional list of recent messages. (#73)
 
 **Installing on Android:** the APK does not come from a store, so Android asks for permission once per app that
 installs it. For the first installation that is your browser or file manager. For updates it is Kaboome itself:
@@ -42,6 +60,8 @@ Version 0.1.0 has no updater yet: install the next version by hand once, over th
   words, with its first dates. On the phone, dialogs come from below. (#102)
 - Settings have a place of their own: language, appearance, reminders, calendars, devices and keys. The side bar only
   keeps the month, the calendars to show, and the sync. Search shows what is coming up first. (#102)
+- The Android calendar widget in the new look, light and dark, in three sizes: the date with what comes next, the date
+  with the agenda, or the coming week above it. A day of the week scrolls the agenda there, "+" adds an event. (#102)
 - Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
 - The calendar is easier to read: soft colours with dark text, states as a bar over their days. Tasks and
   assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
@@ -55,6 +75,19 @@ Version 0.1.0 has no updater yet: install the next version by hand once, over th
   longer overwrites which reminders and repeating tasks you already dealt with. (#87)
 - When someone in a group acknowledges a reminder, for example the host of an event, it no longer falls silent for the
   others as well. (#85, #88)
+- Devices that use different calendars of the same account no longer send an open invitation twice: one calendar sends
+  it, and Kaboome tells you if a change cannot reach the guests from the device you are on. Update all your devices.
+  (#83, #90)
+
+### Not yet tested on a device
+
+This is where your reports help most. All of it was tested automatically or with simulated data, but nobody has tried it
+on a real device or account:
+
+- **Updating from within the app** on Android: the download, Android's permission, and the installation.
+- **The mail widget** on a real home screen, and its links into Gmail, Outlook and other mail apps.
+- **The new look on a phone**: gestures, the back button, and the calendar widget in different launchers.
+- **Mailboxes**: finding invitations in a real Gmail, Outlook or IMAP inbox.
 
 ## [0.1.0] - 2026-12-27
 
@@ -126,5 +159,6 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
-[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.1...HEAD
+[0.2.0-rc.1]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0-rc.1
 [0.1.0]: https://github.com/kaboome-org/kaboome/releases/tag/v0.1.0

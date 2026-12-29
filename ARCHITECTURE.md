@@ -172,6 +172,17 @@ in a single data calendar, at fake dates.
     moves the event to `private` encrypted and as `PRIVATE`, while the guests keep what they got (the app says
     so before and after). Entries are created as private, so others who read the calendar see only busy.
     The home calendar gets no "Blocked" for it.
+    Devices may use different calendars for the same account, so before the guests are invited, a `claim` record
+    in the data calendar (sealed with the own key, ID `HMAC(K_id, "claim" ‖ account ‖ uid)`) says which calendar
+    sends: an HMAC of provider and calendar (for Outlook also the login). Of two claims for one invitation the
+    later counts on every device (Google accepts only one; Outlook has no self-chosen IDs, so two devices could
+    write one within the same moment and both send). Devices using another calendar send nothing; their changes
+    reach the guests through a device that uses that one. A device that cannot read the claim does nothing. The
+    invitation carries the tag of its claim (`extendedProperties.private.kbc`): the same tag means the same
+    calendar under another name (a renamed login); only one with another tag is cancelled as a duplicate, and
+    one without (sent by an older version) is left alone. A claim that is gone while its invitation stands is
+    made anew with the invitation's tag. The record goes when the event is deleted, private or in another
+    account.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
     choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar
@@ -226,6 +237,15 @@ that state syncs. The development keystore still keeps those keys on disk.
 Calendar invitations already known by UID stay with their provider. Other invitations,
 changes and cancellations go through folder review. Approval syncs an encrypted
 personal event by default and sends no RSVP. See [Invitation setup](docs/INVITATIONS.md).
+
+The full client is a second opt-in. OAuth grants use Gmail modify/send or
+Graph Mail.ReadWrite/Mail.Send. IMAP uses the configured TLS connection.
+Reading a folder or opening a message does not advance the invitation cursor.
+The reader prefers plain text and tokenizes HTML into inert text locally.
+Folder headers and the last 20 opened texts per folder are sealed separately in
+device metadata under `mail.*`. They rotate with the personal key, are purged
+on disconnect or login replacement, and never enter the data calendar.
+The app renders untrusted messages as text. No remote resources load.
 
 On Android, placing the Mail widget enables a private `mail-widget.json` snapshot.
 It holds pending invitation summaries, sender, times and join links. With a separate
@@ -298,7 +318,7 @@ The view is prepared semantically, not as a text diff:
   `X-KABOOME-DAY` (task: the day the user committed it to, `20261102`),
   `X-KABOOME-BLOCK` (task: the focus block of that day it is meant for, optional),
   `X-KABOOME-BY` (group task: the member tag of whoever took it on),
-  `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`; repeated),
+  `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`, `focushours=MO,TU/09:00-17:00`; repeated),
   `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
   `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
   `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
@@ -329,7 +349,10 @@ Whatever was changed in the folder is treated as untrusted input.
 ### Android
 On Android there is no folder for an agent and no assistant. The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
-The home screen widget shows the coming agenda and, when it is wide enough, the task list beside it.
+The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
+and the agenda, large the coming week above the agenda and, when it is wide enough, the task list beside it. Its colours
+are resources made from `src/app.css`, so it follows light and dark by itself. A tapped day scrolls the agenda to that
+day's heading (`date` in `widget.json`).
 - **Agenda**: from today through the planning horizon (`horizon_days`, kept between 7 and 31 days, at most 200
   rows), so it can be scrolled through; ended events drop out. The app writes it to `widget.json` in its private
   data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the lists
@@ -509,6 +532,14 @@ and **rules** (`X-KABOOME-RULE`):
 | `effort=<task uid>/PT30M` | occurrences of that recurring task take this long |
 | `nofocus` | no focus time is reserved (what is committed is reported as at risk) |
 | `focusmax=PT2H` | at most this much focus time per day and calendar |
+| `focushours=MO,TU,WE,TH,FR/09:00-17:00` | focus time only within these hours (local time); several such rules of one state add up, days none of them names get none; two states with hours both have to hold |
+
+**Working hours** are optional. By default any time without a busy event will do. Whoever prefers fixed hours chooses
+them in the setup or in the settings: they are stored as a state with the fixed UID `focus-hours`, without an end, whose
+only rule is `focushours`. So they sync like any state, every device plans the same, and the assistant can read them.
+The app shows them in the settings, not in the calendar, the list of states or the search. Outside the hours the
+"free time" alarm stays quiet too; focus blocks the user moved there (pinned) stay. A device with version 0.1 does not
+know the rule: it reports the record as unreadable and plans without it until it is updated.
 
 The rules are learned in conversations with the assistant (`propose_state`) and can be read and corrected
 in the app like any other item. States never go to a group's calendar. In the app they are a calendar of

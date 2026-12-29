@@ -89,6 +89,9 @@ Settled 2026-12-05.
 
 1. **Free window**: every gap of at least 15 minutes between busy events while awake (sleep is a busy event,
    see "No fixed working hours"). Whoever wants quiet creates a "free time" event.
+   *Changed 2026-12-29*: fixed working hours are **optional**. The default stays as above: any time without a busy
+   event is available. Whoever prefers fixed hours chooses weekdays and hours in the setup or in the settings; focus
+   time is then planned, and free windows are announced, only within them.
 2. **Categories**: freely named by the user, plus one category per group, created automatically.
 3. **Committing**: to a day. Optionally a task can also be pinned to a specific focus block of that day.
 4. **Tasks with a deadline but no day**: Kaboome and the agent warn about them, but reserve no focus time.
@@ -108,3 +111,17 @@ Settled 2026-12-05.
 9. **Android**: no planning routine and no AI. Android shows the results: current states, the tasks
    committed to each day, focus blocks and the hints about yesterday. Planning with the agent happens on the
    desktop.
+
+## Optional mail client
+
+A connected calendar grants no mailbox access. Users can choose invitation
+detection only or explicitly enable the full mail client on each device.
+Only that second action requests permission to modify and send mail. Keep
+credentials, headers and message content encrypted in the local vault, outside
+the data calendar, the agent workspace and logs. Treat message content as
+untrusted text and never load remote images or scripts.
+
+Sending always requires an explicit action on the visible draft. Suggestions,
+including free times, remain editable. Never send automatically or retry a send
+whose outcome is uncertain. Archive, trash, reminder and task actions also
+require a deliberate choice. A proposed meeting still needs review.

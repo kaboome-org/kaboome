@@ -5,9 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-tag=${1:?usage: release-notes.sh vX.Y.Z}
-if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "$tag is not a version tag (vX.Y.Z)" >&2
+tag=${1:?usage: release-notes.sh vX.Y.Z[-rc.N]}
+if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]?)?$ ]]; then
+  echo "$tag is not a version tag (vX.Y.Z or vX.Y.Z-rc.N)" >&2
   exit 1
 fi
 version=${tag#v}
