@@ -33,6 +33,8 @@ pub struct Draft {
     pub title: String,
     pub link: String,
     pub details: String,
+    #[serde(default)]
+    pub sender: String,
 }
 
 pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
@@ -43,10 +45,11 @@ pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
     if let Ok(s) = std::str::from_utf8(raw)
         && s.trim_start_matches('\u{feff}').trim_start().to_ascii_uppercase().starts_with("BEGIN:VCALENDAR")
     {
-        result.staged = stage(v, s.trim_start_matches('\u{feff}').trim(), None)? as usize;
+        result.staged = stage(v, s.trim_start_matches('\u{feff}').trim(), None, "")? as usize;
         return Ok(result);
     }
     let mail = mailparse::parse_mail(raw).map_err(|_| t!("invite.mime"))?;
+    let sender = mail.headers.get_first_value("From").unwrap_or_default().chars().take(200).collect::<String>();
     let mut calendar = false;
     let mut text = String::new();
     for part in mail.parts().filter(|p| p.subparts.is_empty()) {
@@ -64,6 +67,7 @@ pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
                 v,
                 &part.get_body().map_err(|_| t!("invite.mime"))?,
                 ct.params.get("method").map(String::as_str),
+                &sender,
             )? as usize;
         } else if matches!(ct.mimetype.as_str(), "text/plain" | "text/html") {
             text.push_str(&part.get_body().map_err(|_| t!("invite.mime"))?);
@@ -77,7 +81,7 @@ pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
         if let Some(id) = d.id {
             lines.insert(0, format!("Meeting ID: {id}"));
         }
-        result.links.push(Draft { title, link, details: lines.join("\n") });
+        result.links.push(Draft { title, link, sender, details: lines.join("\n") });
     }
     Ok(result)
 }
@@ -98,10 +102,10 @@ pub fn schedule(v: &Vault, draft: Draft, start: jiff::Timestamp, end: jiff::Time
     c.push(Prop::new("DTSTART", model::fmt_utc(start)));
     c.push(Prop::new("DTEND", model::fmt_utc(end)));
     root.children.push(c);
-    stage(v, &ics::write(&root), None)
+    stage(v, &ics::write(&root), None, &draft.sender)
 }
 
-fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
+fn stage(v: &Vault, s: &str, mime_method: Option<&str>, sender: &str) -> Res<bool> {
     // Bound nesting before building a recursively owned component tree.
     if s.lines().filter(|l| l.trim_start().to_ascii_uppercase().starts_with("BEGIN")).count() > 128 {
         return Err(t!("invite.components").into());
@@ -224,6 +228,9 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>) -> Res<bool> {
             changed = true;
         }
     }
+    if changed && cfg!(any(target_os = "android", test)) {
+        crate::mail::widget::remember(v, &uid, sender)?;
+    }
     v.set_meta(&meta, version.as_bytes())?;
     Ok(changed)
 }
@@ -244,6 +251,9 @@ pub fn reconcile(v: &Vault) -> Res<()> {
         let marker = format!("duplicate.{key}");
         if provider.origin == Origin::Google && v.meta(&marker)?.is_none() && v.review()?.is_empty() {
             v.propose_delete(uid)?;
+            if cfg!(any(target_os = "android", test)) {
+                crate::mail::widget::remember(v, uid, "")?;
+            }
             v.set_meta(&marker, b"1")?;
         }
     }
