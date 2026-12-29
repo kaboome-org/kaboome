@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "./i18n/index.svelte";
-  import { api, emptyTask, type Provider } from "./api";
+  import { api, emptyTask, type FocusHours as Hours, type Provider } from "./api";
+  import FocusHours from "./FocusHours.svelte";
   import logoUrl from "../../../../brand/logo.svg";
   import { fmtMinutes } from "./dates";
   import Icon from "./Icon.svelte";
@@ -56,12 +57,12 @@
   let { onDone, start = "choose" }: { onDone: () => void; start?: "choose" | "connect" } = $props();
 
   // svelte-ignore state_referenced_locally
-  let mode = $state<"choose" | "join" | "code" | "connect" | "first">(start);
+  let mode = $state<"choose" | "join" | "code" | "connect" | "hours" | "first">(start);
   // svelte-ignore state_referenced_locally
   const only = start === "connect";
   /** The steps of a new setup; a second device has no code to note. */
   let fresh = $state(false);
-  const steps = $derived(fresh ? (["code", "connect", "first"] as const) : (["join", "connect", "first"] as const));
+  const steps = $derived(fresh ? (["code", "connect", "hours", "first"] as const) : (["join", "connect", "first"] as const));
   const step = $derived((steps as readonly string[]).indexOf(mode));
   /** Provider picked in the connect step; set while its client file is missing. */
   let provider = $state<Provider | null>(null);
@@ -88,8 +89,22 @@
   /** The last step: a first task, and whether this device rings. Only the sign-in was asked for: done. */
   function toFirst() {
     if (only) return onDone();
-    mode = "first";
+    // A second device gets the hours with the first sync.
+    mode = fresh && mode === "connect" ? "hours" : "first";
     api.deviceAlerts().then((on) => (rings = on)).catch(() => {});
+  }
+  let hours = $state<Hours | null>(null);
+  async function saveHours() {
+    busy = true;
+    error = "";
+    try {
+      if (hours) await api.setFocusHours($state.snapshot(hours));
+      mode = "first";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
   }
   let task = $state("");
   let duration = $state(60);
@@ -252,6 +267,10 @@
           </button>
         {/each}
         {#if waiting}<p class="small" role="status">{t("setup.connectWaiting")}</p>{:else}<p class="small">{t("setup.laterHint")}</p>{/if}
+      {:else if mode === "hours"}
+        <h1 id="setup-title">{t("setup.hoursTitle")}</h1>
+        <p>{t("setup.hoursText")}</p>
+        <FocusHours value={hours} onChange={(next) => (hours = next)} />
       {:else}
         <h1 id="setup-title">{t("setup.firstTitle")}</h1>
         <p>{t("setup.firstText")}</p>
@@ -288,13 +307,16 @@
       {:else if mode === "connect"}
         <span></span>
         <button class="btn text go" onclick={toFirst} disabled={waiting}>{t("setup.later")}</button>
+      {:else if mode === "hours"}
+        <span></span>
+        <button class="btn primary go" onclick={saveHours} disabled={busy}>{t("setup.continue")}</button>
       {:else}
         <span></span>
         <button class="btn primary go" onclick={finish} disabled={busy}>{t("setup.open")}</button>
       {/if}
     </footer>
   </section>
-  <SetupPicture chaos={mode === "choose"} connected={mode === "first"} />
+  <SetupPicture chaos={mode === "choose"} connected={mode === "hours" || mode === "first"} {hours} />
 </div>
 
 <style>

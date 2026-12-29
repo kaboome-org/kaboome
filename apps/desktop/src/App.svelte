@@ -14,6 +14,7 @@
   import Settings, { type SettingsTab } from "./lib/Settings.svelte";
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
+  import FocusHours from "./lib/FocusHours.svelte";
   import { mailInvitations, reviewButton } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
   import MomentField from "./lib/MomentField.svelte";
@@ -40,7 +41,7 @@
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
   import { gigabytes } from "./lib/size";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
 
@@ -1230,7 +1231,21 @@
   }
   /** Calendars a group can live in: a further Google calendar that is signed in. */
   const joinable = $derived((status?.accounts ?? []).filter((a) => !a.private && !a.group && a.provider === "google" && (a.email || status?.backend === "Mock")));
+  /** `undefined` until it is known: then the choice is not shown yet. */
+  let hours = $state<Hours | null | undefined>(undefined);
+  async function setHours(next: Hours | null) {
+    const before = hours;
+    hours = next;
+    try {
+      await api.setFocusHours(next);
+      await refresh();
+    } catch (e) {
+      hours = before;
+      toast(String(e), "error");
+    }
+  }
   function openSettings(tab: SettingsTab = "general") {
+    if (status?.open) api.focusHours().then((h) => (hours = h)).catch((e) => toast(String(e), "error"));
     accountMenu = false;
     showSide = false;
     settings = tab;
@@ -2148,6 +2163,9 @@
         <input type="checkbox" class="switch" checked={deviceRings} onchange={(e) => setDeviceRings(e.currentTarget.checked)} aria-label={t("device.ring")} />
       </SettingRow>
     {/if}
+    {#if status?.open && hours !== undefined}
+      <div class="hoursrow"><strong>{t("hours.title")}</strong><FocusHours value={hours} onChange={setHours} /></div>
+    {/if}
     <UpdateSettings onResult={toast} />
     <SettingRow title={t("settings.blocks")} stacked>
       <div class="legend" aria-label={t("side.legend")}>
@@ -2534,6 +2552,16 @@
     color: color-mix(in srgb, var(--cal-1) var(--ink), var(--text));
     font-size: 15px;
     font-weight: 700;
+  }
+  .hoursrow {
+    padding: 16px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .hoursrow strong {
+    display: block;
+    margin-bottom: 10px;
+    font-size: 15px;
+    font-weight: 600;
   }
   .calhead {
     display: flex;

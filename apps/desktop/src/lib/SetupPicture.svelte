@@ -1,9 +1,10 @@
 <script lang="ts">
   // The picture beside the setup: loose entries that fall into place.
   import { t } from "./i18n/index.svelte";
+  import type { FocusHours } from "./api";
   import { weekdayName } from "./rrule";
 
-  let { chaos, connected }: { chaos: boolean; connected: boolean } = $props();
+  let { chaos, connected, hours }: { chaos: boolean; connected: boolean; hours: FocusHours | null } = $props();
 
   /** Day, hour, length, kind, and how far off it lies in the beginning. */
   const ENTRIES = [
@@ -17,6 +18,21 @@
     [6, 15, 2, "a", "walk", 14, 8, -16],
   ] as const;
   const FOCUS = [[0, 11, 2], [2, 9, 2], [4, 9.5, 2]] as const;
+  const clock = (time: string) => Number(time.slice(0, 2)) + Number(time.slice(3)) / 60;
+  /** Focus time for the picture: where it is, or the first free place in the hours. */
+  const focus = $derived.by((): [number, number, number][] => {
+    if (!hours) return FOCUS.map(([d, h, l]) => [d, h, l]);
+    const [from, to] = [Math.max(7, clock(hours.from)), Math.min(22, clock(hours.to))];
+    const out: [number, number, number][] = [];
+    for (const d of hours.days.filter((x) => x % 2 === 0)) {
+      for (let h = from; h + 2 <= to; h += 0.5) {
+        if (ENTRIES.some(([day, at, len]) => day === d && at < h + 2 && at + len > h)) continue;
+        out.push([d, h, 2]);
+        break;
+      }
+    }
+    return out;
+  });
   const box = (d: number, h: number, l: number) => `left: calc(${(d / 7) * 100}% + 3px); width: calc(${100 / 7}% - 6px); top: ${((h - 7) / 15) * 100}%; height: calc(${(l / 15) * 100}% - 3px);`;
 </script>
 
@@ -24,10 +40,11 @@
   <div class="card">
     <div class="heads">{#each [0, 1, 2, 3, 4, 5, 6] as d (d)}<span>{weekdayName(d, "short").replace(".", "").slice(0, 2)}</span>{/each}</div>
     <div class="grid">
+      {#if hours}{#each hours.days as d (d)}<i style="left: {(d / 7) * 100}%; width: {100 / 7}%; top: {((Math.max(7, clock(hours.from)) - 7) / 15) * 100}%; bottom: {((22 - Math.min(22, clock(hours.to))) / 15) * 100}%"></i>{/each}{/if}
       {#each ENTRIES as [d, h, l, kind, key, x, y, turn], i (i)}
         <span class={kind} style="{box(d, h, l)} --x: {x}; --y: {y}; --turn: {turn}deg">{t(`setup.pic.${key}`)}</span>
       {/each}
-      {#each FOCUS as [d, h, l], i (i)}<span class="focus" class:there={connected} style={box(d, h, l)}>{t("strip.focus")}</span>{/each}
+      {#each focus as [d, h, l] (d)}<span class="focus" class:there={connected} style={box(d, h, l)}>{t("strip.focus")}</span>{/each}
     </div>
   </div>
 </div>
@@ -67,6 +84,10 @@
     position: relative;
     border-top: 1px solid var(--line);
     background: repeating-linear-gradient(to right, transparent 0 calc(100% / 7 - 1px), var(--line) calc(100% / 7 - 1px) calc(100% / 7));
+  }
+  .grid i {
+    position: absolute;
+    background: var(--bg);
   }
   .grid span {
     position: absolute;
