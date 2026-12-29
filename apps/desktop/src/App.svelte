@@ -5,6 +5,7 @@
   import { jsonAccept } from "./lib/files";
   import { LOCALES, i18n, t, tn } from "./lib/i18n/index.svelte";
   import ChatPanel from "./lib/ChatPanel.svelte";
+  import ClaudeConsent from "./lib/ClaudeConsent.svelte";
   import EventEditor from "./lib/EventEditor.svelte";
   import ReviewDrawer from "./lib/ReviewDrawer.svelte";
   import Setup from "./lib/Setup.svelte";
@@ -15,7 +16,7 @@
   import EventCard from "./lib/EventCard.svelte";
   import FocusHours from "./lib/FocusHours.svelte";
   import ArchivePreview from "./lib/mail/ArchivePreview.svelte";
-  import { mailInvitations } from "./lib/mail/found";
+  import { mailInvitations, reviewButton } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
   import { mailLayers } from "./lib/mail/layers.svelte";
   import MomentField from "./lib/MomentField.svelte";
@@ -41,7 +42,8 @@
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
+  import { gigabytes } from "./lib/size";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
 
@@ -94,11 +96,10 @@
   let tight = $state(window.matchMedia("(max-width: 1000px)").matches);
   $effect(() => savePanel($state.snapshot(panel)));
   const show = $derived.by(() => {
-    // The assistant exists on the desktop only.
-    const tab = hasEditor ? panel.tab : "tasks";
+    const tab = hasAssistant ? panel.tab : "tasks";
     if (hasMail && (narrow ? solo === "mail" : mail)) return { tasks: false, calendar: false, chat: false, mail: true };
     if (narrow) {
-      const only = (solo === "chat" && !hasEditor) || solo === "mail" ? "calendar" : solo;
+      const only = (solo === "chat" && !hasAssistant) || solo === "mail" ? "calendar" : solo;
       return { tasks: only === "tasks", calendar: only === "calendar", chat: only === "chat", mail: false };
     }
     return { tasks: panel.open && tab === "tasks", calendar: !(panel.open && panel.wide), chat: panel.open && tab === "chat", mail: false };
@@ -123,7 +124,7 @@
     solo = "calendar";
   }
   function toggleChat() {
-    if (!hasEditor) return;
+    if (!hasAssistant) return;
     if (show.chat) closePanel();
     else openPanel("chat");
   }
@@ -179,6 +180,45 @@
   const android = /Android/i.test(navigator.userAgent);
   /** Mailboxes exist on the desktop and on Android. */
   const hasMail = $derived(hasEditor || android);
+  /** The assistant: on the desktop, and on phones that can run its model. */
+  let hasAssistant = $state(false);
+  let deviceModel = $state<DeviceModelStatus | null>(null);
+  /** Who answers in the assistant on this device. */
+  let agentBackend = $state<AgentBackend>("ollama");
+  /** The question whether what the assistant sees may go to Anthropic. */
+  let askingClaude = $state(false);
+
+  $effect(() => {
+    if (hasAssistant && status?.open) void api.agentBackend().then((b) => (agentBackend = b), () => {});
+  });
+
+  // The settings show whether the phone has its model; the chat downloads it.
+  $effect(() => {
+    if (settings === "assistant" && !hasEditor) void api.deviceModel().then((m) => (deviceModel = m), () => {});
+  });
+  async function deleteModel() {
+    try {
+      await api.deviceModelRemove();
+      deviceModel = await api.deviceModel();
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  async function setBackend(backend: AgentBackend, consent = false) {
+    if (backend === agentBackend) return;
+    if (backend === "claude" && !consent) {
+      askingClaude = true;
+      return;
+    }
+    askingClaude = false;
+    try {
+      await api.agentSetBackend(backend, consent);
+      agentBackend = backend;
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
   let editorHint = $state(false);
   let loggingIn = $state<AccountName | null>(null);
   /** Sign-in was asked for, but the app has no OAuth client for the provider yet. */
@@ -394,8 +434,8 @@
     if (s.result) {
       lastAutoError = "";
       report(s.result, true);
-    } else if (s.error && s.error !== lastAutoError && pending === 0 && status?.ready !== false) {
-      // (With changes waiting for review it cannot sync; the badge says so.)
+    } else if (s.error && s.error !== lastAutoError && (android || pending === 0) && status?.ready !== false) {
+      // (On a computer it cannot sync while changes wait for the review; the badge says so.)
       lastAutoError = s.error;
       toast(t("toast.syncFailed", { error: s.error }), "error");
     }
@@ -1279,7 +1319,7 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!archiveToken, !!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, askingClaude, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1302,6 +1342,7 @@
     if (archiveToken) archiveToken = "";
     else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
+    else if (askingClaude) askingClaude = false;
     else if (searching) searching = null;
     else if (editingEvent) closeEditor();
     else if (editing) editing = null;
@@ -1346,7 +1387,11 @@
       if (!tight) showSide = false;
     };
     mqTight.addEventListener("change", onTight);
-    api.hasEditor().then((h) => (hasEditor = h));
+    api.hasEditor().then(async (h) => {
+      hasEditor = h;
+      if (!h) deviceModel = await api.deviceModel();
+      hasAssistant = h || !!deviceModel?.supported;
+    }).catch(() => {});
     void loadContext();
     api.deviceAlerts().then((r) => (deviceRings = r)).catch(() => {});
     // Deep links: one that started the app, and those arriving while it runs.
@@ -1448,8 +1493,8 @@
     <span class="spacer"></span>
 
     <button class="icon-btn" class:on={!!searching} onclick={() => (searching ? (searching = null) : void openSearch())} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
-    {#if hasEditor}
-      <!-- Review is for changes in the data folder (agents, VS Code): desktop only. -->
+    {#if reviewButton(hasEditor, pending, fromMail)}
+      <!-- Changes in the data folder (agents, VS Code) on the desktop, what the assistant proposed on a phone. -->
       <button
         class="btn review"
         class:attention={pending > 0}
@@ -1669,8 +1714,10 @@
             <div class="panel-foot"><button class="btn primary" onclick={() => (planning = true)}>{t("plan.title")}</button><button class="btn text" onclick={() => (weekReview = true)}>{t("week.open")}</button></div>
           {/if}
         {/if}
-        {#if hasEditor && chatUsed}
+        {#if hasAssistant && chatUsed}
           <ChatPanel
+            backend={agentBackend}
+            onBackend={() => (settings = "assistant")}
             plan={planChat}
             shown={show.chat}
             onProposals={async () => {
@@ -1686,7 +1733,7 @@
 
   {#if narrow && status?.open}
     <nav class="tabs" aria-label={t("nav.label")}>
-      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"]] : []), ...(hasMail ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
+      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasAssistant ? [["chat", "chat", "header.assistant"]] : []), ...(hasMail ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
         <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} aria-label={id === "mail" ? mailLabel : undefined} onclick={() => (solo = id as typeof solo)}>
           <span><Icon name={icon as "task"} size={22} />{#if id === "mail" && fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</span>{t(label as "panels.tasks")}
         </button>
@@ -1785,7 +1832,7 @@
   {/if}
 
   {#if settings}
-    <Settings tab={settings} tabs={hasEditor ? ["general", "calendars", "assistant", "devices"] : ["general", "calendars", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
+    <Settings tab={settings} tabs={hasAssistant ? ["general", "calendars", "assistant", "devices"] : ["general", "calendars", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
   {/if}
 
   {#if adding}
@@ -1857,7 +1904,7 @@
   {/if}
 
   {#if planning}
-    <PlanDay tasks={openTasks} onApply={applyPlan} onAssistant={hasEditor ? planWithAssistant : undefined} onClose={() => (planning = false)} />
+    <PlanDay tasks={openTasks} onApply={applyPlan} onAssistant={hasAssistant ? planWithAssistant : undefined} onClose={() => (planning = false)} />
   {/if}
 
   {#if weekReview}
@@ -2094,7 +2141,7 @@
 
   {#if showReview}
     <ReviewDrawer
-      items={android ? invitations : reviewItems}
+      items={reviewItems}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
         toast(tn("toast.approved", keys.length), "ok");
@@ -2118,6 +2165,8 @@
     {/each}
   </div>
 </div>
+
+{#if askingClaude}<ClaudeConsent onYes={() => setBackend("claude", true)} onClose={() => (askingClaude = false)} />{/if}
 
 {#snippet settingsPage(tab: SettingsTab)}
   {#if tab === "general"}
@@ -2329,7 +2378,17 @@
         <button class="link small" onclick={() => pickContextAccount(contextAccounts[0].account)}>+ {t("ctx.add")}</button>
       {/if}
     {/if}
+  {:else if tab === "assistant" && !hasEditor}
+    <SettingRow title={t("settings.deviceModel")} hint={deviceModel?.stage === "ready" ? t("settings.deviceModelHint", { size: gigabytes(deviceModel.bytes) }) : t("settings.deviceModelAbsent")}>
+      {#if deviceModel?.stage === "ready"}<button class="btn text" onclick={deleteModel}>{t("settings.deviceDelete")}</button>{/if}
+    </SettingRow>
   {:else if tab === "assistant"}
+    <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")} stacked>
+      <div class="segmented" role="radiogroup" aria-label={t("settings.backend")}>
+        <button role="radio" aria-checked={agentBackend === "ollama"} class:on={agentBackend === "ollama"} onclick={() => setBackend("ollama")} disabled={!status?.open}>{t("settings.local")}</button>
+        <button role="radio" aria-checked={agentBackend === "claude"} class:on={agentBackend === "claude"} onclick={() => setBackend("claude")} disabled={!status?.open}>{t("settings.claude")}</button>
+      </div>
+    </SettingRow>
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
       <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>
     </SettingRow>
