@@ -453,11 +453,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Could not fetch the address book of {account}: {error}",
         "Adressbuch von {account} nicht abrufbar: {error}",
     ),
-    (
-        "vault.memberName",
-        "a name of at most 80 characters, on one line",
-        "ein Name mit höchstens 80 Zeichen in einer Zeile",
-    ),
     ("device.alreadyGroup", "this calendar is a group already", "Dieser Kalender ist schon eine Gruppe"),
     (
         "device.groupNotPrivate",

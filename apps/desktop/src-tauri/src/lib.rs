@@ -183,8 +183,6 @@ struct AccountStatus {
     expired: bool,
     /// A group: a calendar shared with others, its tasks synced through it.
     group: bool,
-    /// In a group: the name the other members see.
-    member_name: String,
     /// People from this account's address book are suggested when inviting (opt-in).
     contacts: bool,
 }
@@ -236,7 +234,6 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                 needs_calendar: email.is_some() && chosen.as_deref() == Some(""),
                 expired: email.is_some() && kaboome_google::device::login_expired(v, a),
                 group: info.group_key.is_some(),
-                member_name: info.member_name,
                 contacts: kaboome_google::device::contacts_enabled(v, a).unwrap_or(false),
                 calendar: chosen
                     .filter(|c| !c.is_empty())
@@ -1950,15 +1947,6 @@ async fn group_invite(state: State<'_, AppState>, account: String) -> Res<Invita
     .await
 }
 
-/// The name the group's other members see (in the encrypted member record).
-#[tauri::command(async)]
-fn set_member_name(state: State<AppState>, account: String, name: String) -> Res<()> {
-    with_vault_wait(&state, |v| {
-        let a = account_of(v, &account)?;
-        v.set_member_name(a, &name).map_err(err)
-    })
-}
-
 /// Joins a group with the code of an invitation; returns the check code.
 #[tauri::command]
 async fn group_join(state: State<'_, AppState>, account: String, code: String) -> Res<String> {
@@ -2905,7 +2893,6 @@ pub fn run() {
             group_invite,
             group_join,
             rotate_group_key,
-            set_member_name,
             rotate_own_key,
             search_events,
             chats,

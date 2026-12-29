@@ -431,6 +431,10 @@ impl Vault {
     /// Stores an item that came from sync (another device or Google): snapshot and
     /// `data/` together, without review. Refuses if the file has unreviewed edits.
     pub fn put_synced(&mut self, item: &Item, hlc: &str) -> Result<()> {
+        self.aside(item.uid(), |v| v.put_synced_now(item, hlc))
+    }
+
+    fn put_synced_now(&mut self, item: &Item, hlc: &str) -> Result<()> {
         let old = self.item_with_clock(item.uid())?.map(|(i, _)| i);
         self.ensure_untouched(item.uid(), old.as_ref())?;
         if old.as_ref().is_none_or(|o| o.rel_path() != item.rel_path()) {
@@ -451,6 +455,10 @@ impl Vault {
 
     /// Removes an item because it was deleted elsewhere.
     pub fn remove_synced(&mut self, uid: &str) -> Result<()> {
+        self.aside(uid, |v| v.remove_synced_now(uid))
+    }
+
+    fn remove_synced_now(&mut self, uid: &str) -> Result<()> {
         let Some((old, _)) = self.item_with_clock(uid)? else { return Ok(()) };
         self.ensure_untouched(uid, Some(&old))?;
         self.db.execute("DELETE FROM snapshot WHERE uid = ?1", params![uid])?;
@@ -594,7 +602,7 @@ impl Vault {
         if id.is_private() {
             return Err(VaultError::Invalid(t!("vault.privateRequired")));
         }
-        if !self.review()?.is_empty() {
+        if !self.own_review()?.is_empty() {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = id.as_str())));
         }
         let snapshot = self.snapshot()?;
@@ -696,25 +704,6 @@ impl Vault {
             .filter(|e| !e.removed)
             .ok_or_else(|| VaultError::Invalid(t!("vault.unknownAccount", id = id.as_str())))?;
         (entry.group_key, entry.hlc) = (sealed, hlc);
-        self.save_account_list(&list)
-    }
-
-    /// The name the other members of group `id` see (empty: only the address).
-    /// Synced to the user's other devices with the account list, or they would
-    /// keep rewriting each other's member record.
-    pub fn set_member_name(&self, id: Account, name: &str) -> Result<()> {
-        let name = name.trim();
-        if name.chars().count() > 80 || name.chars().any(char::is_control) {
-            return Err(VaultError::Invalid(t!("vault.memberName")));
-        }
-        let mut list = self.account_list()?;
-        let hlc = self.tick()?;
-        let entry = list
-            .0
-            .get_mut(&id)
-            .filter(|e| !e.removed && e.group_key.is_some())
-            .ok_or_else(|| VaultError::Invalid(t!("device.notGroup")))?;
-        (entry.member_name, entry.hlc) = (name.to_owned(), hlc);
         self.save_account_list(&list)
     }
 
@@ -1020,6 +1009,10 @@ impl Vault {
     /// Refused if the item has unreviewed edits from the folder, so nothing a
     /// harness wrote gets overwritten unseen.
     pub fn save_user_item(&mut self, item: &Item, allow_plaintext: bool) -> Result<()> {
+        self.aside(item.uid(), |v| v.save_user_item_now(item, allow_plaintext))
+    }
+
+    fn save_user_item_now(&mut self, item: &Item, allow_plaintext: bool) -> Result<()> {
         if self.review()?.iter().any(|c| c.key() == item.uid()) {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = item.summary())));
         }
@@ -1044,6 +1037,10 @@ impl Vault {
 
     /// Deletes an item on behalf of the user (app), without review.
     pub fn delete_user_item(&mut self, uid: &str) -> Result<()> {
+        self.aside(uid, |v| v.delete_user_item_now(uid))
+    }
+
+    fn delete_user_item_now(&mut self, uid: &str) -> Result<()> {
         if self.review()?.iter().any(|c| c.key() == uid) {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = uid)));
         }
@@ -1318,7 +1315,7 @@ fn open_db(path: &Path) -> Result<Connection> {
          -- What guests of group events this person hosts would change (see suggest.rs).
          CREATE TABLE IF NOT EXISTS suggestions (
              account TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, uid TEXT NOT NULL,
-             tag TEXT NOT NULL, edit BLOB NOT NULL, offered TEXT, PRIMARY KEY (account, event_id));",
+             tag TEXT NOT NULL, edit BLOB NOT NULL, offered INTEGER NOT NULL, PRIMARY KEY (account, event_id));",
     )?;
     restrict_permissions(path)?;
     Ok(db)

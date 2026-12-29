@@ -30,7 +30,7 @@ const info = (account: string, name: string): AccountInfo => ({
   calendar: null,
   needs_calendar: false,
   expired: false,
-  group: false, member_name: "",
+  group: false,
   contacts: false,
 });
 

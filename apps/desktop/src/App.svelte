@@ -940,17 +940,6 @@
     }
   }
 
-  /** The name the group's other members see, sent encrypted with the next sync. */
-  async function nameInGroup(account: AccountName, name: string) {
-    try {
-      await api.setMemberName(account, name);
-      toast(t("group.nameSaved"), "ok");
-    } catch (e) {
-      toast(String(e), "error");
-    }
-    await refresh();
-  }
-
   async function rotateGroup(account: AccountName) {
     if (!(await ask(t("side.rotateGroup"), t("side.rotateGroupConfirm", { account: accountName(account) }), t("side.rotateGroup"), true))) return;
     try {
@@ -2284,10 +2273,6 @@
               {#if a.group}
                 <button class="link small" onclick={() => invite(a.account)}>{t("side.invite")}</button>
                 <button class="link small" onclick={() => rotateGroup(a.account)}>{t("side.rotateGroup")}</button>
-                <label class="contacts" title={t("group.nameHint")}>
-                  {t("group.name")}
-                  <input type="text" maxlength="80" value={a.member_name} placeholder={a.email ?? ""} onchange={(ev) => nameInGroup(a.account, (ev.target as HTMLInputElement).value)} />
-                </label>
               {:else}
                 <button class="link small" onclick={() => makeGroup(a.account)}>{t("side.makeGroup")}</button>
                 <button class="link small" onclick={() => { settings = null; groupDialog = { kind: "join", account: a.account, code: "", check: "" }; }}>{t("side.join")}</button>

@@ -1705,23 +1705,95 @@ fn a_rejected_suggestion_is_gone_and_a_second_one_adds_to_the_first() {
 }
 
 #[test]
-fn members_see_each_others_names_and_the_provider_does_not() {
+fn the_host_acts_on_an_event_while_a_suggestion_for_it_waits() {
+    let dir = World::new("suggest-host");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _phone) = cinema_with_sam(&shared, |_| {});
+    let mut tablet = a.world.device("tablet");
+    sync_other(&mut a, &mut tablet, &shared, NOW);
+    b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    let suggested = |d: &Device| {
+        let review = d.vault.review().unwrap();
+        assert_eq!(review.len(), 1, "{review:?}");
+        d.vault.suggestion_of(&review[0]).unwrap().expect("still Sam's suggestion")
+    };
+    suggested(&a.device);
+
+    // The reminder can be acknowledged, and that silences Alex's other device.
+    let start = cinema(&a.device).start;
+    let at = start - jiff::SignedDuration::from_mins(1);
+    assert!(alerts(&a.device, "cinema", at));
+    let alert = format!("cinema~{}", kaboome_core::model::fmt_utc(start));
+    a.device.vault.ack_reminder(&alert, "start", at).unwrap();
+    assert!(!alerts(&a.device, "cinema", at));
+    suggested(&a.device);
+    a.sync(&shared, "2026-11-02T14:59:00");
+    sync_other(&mut a, &mut tablet, &shared, "2026-11-02T14:59:00");
+    assert!(!alerts(&tablet, "cinema", at), "the suggestion does not hold the acknowledgement back");
+    suggested(&tablet);
+
+    // An answer comes in, and the host changes something else: both stay.
+    b.device.vault.set_rsvp("cinema", "ACCEPTED").unwrap();
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    assert_eq!(cinema(&a.device).attendees[0].status, "ACCEPTED");
+    let mut e = cinema(&a.device);
+    e.location = "Old mill".into();
+    a.device.vault.save_user_item(&Item::Event(e), false).unwrap();
+    a.device.vault.set_event_done("cinema", start, true).unwrap();
+    suggested(&a.device);
+    a.device.vault.approve(&["cinema".into()], false).unwrap();
+    let e = cinema(&a.device);
+    assert_eq!((e.summary.as_str(), e.location.as_str(), e.done.len()), ("Bowling", "Old mill", 1));
+}
+
+#[test]
+fn a_suggestion_goes_with_its_event() {
+    for early in [true, false] {
+        let dir = World::new("suggest-deleted");
+        let shared = dir.root.join("shared.cbor");
+        let (mut a, mut b, _phone) = cinema_with_sam(&shared, |_| {});
+        b.device.edit("calendars/home/cinema.ics", |t| t.replace("Cinema night", "Bowling"));
+        b.sync(&shared, NOW);
+        if !early {
+            a.sync(&shared, NOW);
+            assert_eq!(a.device.vault.review().unwrap().len(), 1);
+        }
+        a.device.vault.delete_user_item("cinema").unwrap();
+        for _ in 0..2 {
+            a.sync(&shared, NOW);
+            b.sync(&shared, NOW);
+        }
+        assert!(suggestions_at(&shared).is_empty(), "early {early}");
+        assert!(a.device.vault.suggestions().unwrap().is_empty() && a.device.vault.review().unwrap().is_empty());
+        assert!(!b.items().iter().any(|i| i.uid() == "cinema"));
+    }
+}
+
+#[test]
+fn a_members_name_from_a_later_version_is_read_and_kept() {
     let dir = World::new("member-name");
     let shared = dir.root.join("shared.cbor");
     let (mut a, mut b, mut phone) = cinema_with_sam(&shared, |_| {});
     signed_in(&b.device, b.local, "sam@y.org");
     signed_in(&phone, b.local, "sam@y.org");
-    b.device.vault.set_member_name(b.local, "Sam Q. Public").unwrap();
+    // What setting a name will do (nothing in this version does).
+    let mut list = b.device.vault.account_list().unwrap();
+    let info = list.0.get_mut(&b.local).unwrap();
+    (info.member_name, info.hlc) = ("Sam Q. Public".into(), b.device.vault.tick().unwrap());
+    b.device.vault.save_account_list(&list).unwrap();
     b.sync(&shared, NOW);
     a.sync(&shared, NOW);
     assert_eq!(a.device.vault.members(a.local).unwrap()[0].name, "Sam Q. Public");
     let text = format!("{:?}", MockGoogle::open(&shared).unwrap().events(Cal::Primary(shared_id())));
     assert!(!text.contains("Public"));
-    // Sam's other device knows the name too, so the two do not rewrite each other's record.
+    // Sam's other device knows the name from the list: neither rewrites the other's record.
     sync_other(&mut b, &mut phone, &shared, NOW);
-    let r = b.sync(&shared, NOW);
-    assert_eq!(r.owned_written, 0, "{r:?}");
-    assert!(b.device.vault.set_member_name(b.local, "two\nlines").is_err());
+    assert_eq!(b.sync(&shared, NOW).owned_written, 0);
+    a.sync(&shared, NOW);
+    assert_eq!(a.device.vault.members(a.local).unwrap()[0].name, "Sam Q. Public");
 }
 
 /// Alex hosts "cinema" for Sam in a group; Sam has a laptop (in the result) and

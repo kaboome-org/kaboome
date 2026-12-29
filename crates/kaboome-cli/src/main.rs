@@ -51,7 +51,6 @@ Groups (a Google calendar shared with others, its tasks synced through it):
   group create <account>       Make the account's calendar a group with a new key
   group invite <account>       Show an invitation code (valid 5 minutes) for a member
   group join <account> <code>  Join with an invitation code
-  group name <account> <name>  Your name as the other members see it (empty for none)
   group rotate <account>       New group key (members need a new invitation)
   key rotate                   New personal key; prints the new recovery code once
   key rekey                    Take over the recovery code after a rotation on another
@@ -546,11 +545,7 @@ fn account_arg(p: &mut lexopt::Parser) -> Res<Account> {
 
 fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
     // Guests' suggestions may wait, see `device::sync`.
-    let mut waiting = false;
-    for c in v.review()? {
-        waiting |= v.suggestion_of(&c)?.is_none();
-    }
-    if waiting {
+    if !v.own_review()?.is_empty() {
         status(v)?;
         return Err("approve or discard the pending changes first, then run kb sync again".into());
     }
@@ -814,10 +809,6 @@ fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             let code = p.value()?.string()?;
             let check = kaboome_google::device::group_join(v, account, &code, Timestamp::now())?;
             println!("Joined. Check code – compare with the inviter's: {check}");
-        }
-        "name" => {
-            v.set_member_name(account, &p.value()?.string()?)?;
-            println!("The other members see the name after the next sync (stored encrypted).");
         }
         "rotate" => {
             kaboome_google::device::rotate_group_key(v, account)?;

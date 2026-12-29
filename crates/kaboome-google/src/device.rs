@@ -572,7 +572,7 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Removed> {
     if account.is_private() {
         return Err(t!("vault.privateRequired").into());
     }
-    if !v.review()?.is_empty() {
+    if !v.own_review()?.is_empty() {
         return Err(t!("device.pendingReview").into());
     }
     // Remove the blockers too, not just as on sign-out: nothing will replace them.
@@ -702,8 +702,11 @@ fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Pla
     let mut report = Report::default();
     for change in v.review()? {
         let readable = !matches!(change, Change::Invalid { .. });
-        let known = crate::mail::widget::is_proposal(v, &change)? || v.suggestion_of(&change)?.is_some();
-        if !(proposals && readable) && !known {
+        // A guest's suggestion holds nothing up, its event keeps syncing (see `suggest`).
+        if v.suggestion_of(&change)?.is_some() {
+            continue;
+        }
+        if !(proposals && readable) && !crate::mail::widget::is_proposal(v, &change)? {
             return Err(t!("device.pendingReview").into());
         }
         report.protected.insert(change.key().to_owned());

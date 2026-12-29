@@ -7,7 +7,6 @@ use jiff::Timestamp;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{AwsLc, CryptoProvider};
 use crate::model::{Account, Event, Item};
 use crate::vault::{Change, Result, Vault};
 
@@ -87,18 +86,12 @@ pub struct Suggestion {
     /// The guest who made it (see `group::member_tag`).
     pub tag: String,
     pub edit: Edit,
-    /// Fingerprint of the change it became in the review; `None`: not there yet.
-    pub offered: Option<String>,
+    /// It is in the review, or was until the host decided. Set only after it got
+    /// there: one nobody has seen must not count as decided.
+    pub offered: bool,
 }
 
 impl Vault {
-    /// Fingerprint of a change in the review: exactly this one is the guest's.
-    fn change_fingerprint(&self, before: &Event, after: &Event) -> String {
-        let ics = |e: &Event| Item::Event(e.clone()).to_ics(self.tz());
-        let text = format!("{}\0{}", ics(before), ics(after));
-        data_encoding::HEXLOWER.encode(&AwsLc.sha384(text.as_bytes())[..16])
-    }
-
     pub fn suggestions(&self) -> Result<Vec<Suggestion>> {
         let mut stmt = self.db().prepare(
             "SELECT account, event_id, etag, uid, tag, edit, offered FROM suggestions ORDER BY account, event_id",
@@ -138,19 +131,71 @@ impl Vault {
     }
 
     /// Puts a suggestion into the review: the event as the guest would have it.
-    pub(crate) fn offer_suggestion(&self, s: &mut Suggestion, before: &Event, after: &Event) -> Result<()> {
-        // Remembered first: a change nobody can explain would stop the sync.
-        s.offered = Some(self.change_fingerprint(before, after));
+    /// `false`: it changes nothing (any more).
+    pub(crate) fn offer_suggestion(&self, s: &mut Suggestion, event: &Event) -> Result<bool> {
+        let Some(after) = s.edit.apply(event) else { return Ok(false) };
+        self.propose_update(&Item::Event(after))?;
+        s.offered = true;
         self.save_suggestion(s)?;
-        self.propose_update(&Item::Event(after.clone()))
+        Ok(true)
     }
 
     /// The guest's suggestion behind a change in the review. Only if it is still
     /// exactly that: whatever else changed in the file is an ordinary edit.
     pub fn suggestion_of(&self, change: &Change) -> Result<Option<Suggestion>> {
-        let Change::Modified { before: Item::Event(b), after: Item::Event(a) } = change else { return Ok(None) };
-        let fp = self.change_fingerprint(b, a);
-        Ok(self.suggestions()?.into_iter().find(|s| s.uid == a.uid && s.offered.as_ref() == Some(&fp)))
+        let Change::Modified { before: Item::Event(b), after: a @ Item::Event(_) } = change else { return Ok(None) };
+        let wanted = a.to_ics(self.tz());
+        let is_it = |s: &Suggestion| {
+            s.uid == b.uid && s.edit.apply(b).is_some_and(|e| Item::Event(e).to_ics(self.tz()) == wanted)
+        };
+        Ok(self.suggestions()?.into_iter().filter(is_it).max_by_key(|s| s.offered))
+    }
+
+    /// Whether the folder has a change of `uid` that must not be overwritten. A
+    /// guest's suggestion is none: it can be offered again (see `aside`).
+    pub(crate) fn is_pending(&self, uid: &str) -> Result<bool> {
+        match self.review()?.iter().find(|c| c.key() == uid) {
+            Some(c) => Ok(self.suggestion_of(c)?.is_none()),
+            None => Ok(false),
+        }
+    }
+
+    /// The changes in the review apart from guests' suggestions.
+    pub fn own_review(&self) -> Result<Vec<Change>> {
+        let mut out = Vec::new();
+        for c in self.review()? {
+            if self.suggestion_of(&c)?.is_none() {
+                out.push(c);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Does `f`, which changes item `uid`, with a guest's suggestion for it out of
+    /// the way, and offers that again on what the event is then. So a suggestion
+    /// never keeps the host (or the sync) from doing something with their event.
+    pub(crate) fn aside<T>(&mut self, uid: &str, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        // Cheap for everything nobody suggested anything for (all but a few items of a sync).
+        let any: bool =
+            self.db()
+                .query_row("SELECT EXISTS (SELECT 1 FROM suggestions WHERE uid = ?1)", params![uid], |r| r.get(0))?;
+        if !any {
+            return f(self);
+        }
+        let _gate = self.exclusive();
+        let change = self.review()?.into_iter().find(|c| c.key() == uid);
+        let Some(mut s) = change.map(|c| self.suggestion_of(&c)).transpose()?.flatten() else { return f(self) };
+        s.offered = false;
+        self.save_suggestion(&s)?;
+        self.reject(&[uid.to_owned()])?;
+        let result = f(self);
+        if let Some((Item::Event(e), _)) = self.item_with_clock(uid)?
+            && e.account == s.group
+            && !self.review()?.iter().any(|c| c.key() == uid)
+        {
+            self.offer_suggestion(&mut s, &e)?;
+        }
+        result
     }
 
     /// Who suggested a change in the review: the address first, as members choose
