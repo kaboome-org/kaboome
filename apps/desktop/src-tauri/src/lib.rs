@@ -25,6 +25,7 @@ mod autosync;
 mod habits;
 #[cfg(test)]
 mod tests;
+mod updates;
 
 /// The Google client of the app (a "Desktop app" client; its secret is not
 /// confidential, see Google's docs on installed apps). Empty if the build had none.
@@ -2138,6 +2139,15 @@ fn current_model(v: &Vault) -> String {
         .unwrap_or_else(|| kaboome_agent::DEFAULT_MODEL.into())
 }
 
+/// The model this device's assistant runs on.
+fn chosen_backend(v: &Vault) -> Box<dyn kaboome_agent::Backend> {
+    match kaboome_agent::BackendKind::load(v) {
+        kaboome_agent::BackendKind::Ollama => {
+            Box::new(kaboome_agent::OllamaBackend { ollama: kaboome_agent::Ollama::local(), model: current_model(v) })
+        }
+    }
+}
+
 #[tauri::command]
 async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
     let current = with_vault(&state, |v| Ok(current_model(v)))?;
@@ -2194,11 +2204,10 @@ async fn agent_chat(
     text: String,
     chat_id: Option<String>,
 ) -> Res<ChatTurn> {
-    let model = with_vault(&state, |v| Ok(current_model(v)))?;
+    let backend = with_vault(&state, |v| Ok(chosen_backend(v)))?;
     let shared = Arc::clone(&state.vault);
     let turn = tauri::async_runtime::spawn_blocking(move || {
-        let ollama = kaboome_agent::Ollama::local();
-        kaboome_agent::run_turn(&ollama, &model, &shared, &history, &text, &|step| {
+        kaboome_agent::run_turn(&*backend, &shared, &history, &text, &|step| {
             let _ = app.emit("agent-step", step);
         })
         .map(|turn| (turn, history))
@@ -2397,7 +2406,7 @@ pub fn run() {
     kaboome_google::device::set_builtin_outlook_client(OUTLOOK_CLIENT);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(meetings());
+    let builder = builder.plugin(meetings()).plugin(updates::plugin());
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
@@ -2423,6 +2432,7 @@ pub fn run() {
             }
             habits::start_reminders(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
             autosync::start(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
+            updates::start(&handle);
             Ok(())
         })
         // On macOS, closing the window keeps Kaboome running (for reminders), like
@@ -2515,6 +2525,14 @@ pub fn run() {
             set_event_done,
             set_locale,
             open_url,
+            updates::update_status,
+            updates::update_enable,
+            updates::update_check,
+            updates::update_dismiss,
+            updates::update_install,
+            updates::update_allowed,
+            updates::update_settings,
+            updates::update_cancel,
             qr_svg,
             habits::check_line,
             habits::set_task_done,
