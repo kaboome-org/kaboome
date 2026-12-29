@@ -125,7 +125,13 @@ pub fn send(v: &Vault, source: Source, draft: DraftMail) -> Res<()> {
     if source == Source::Imap {
         let config: Smtp = unseal(v, SMTP)?.ok_or_else(|| t!("mail.smtp"))?;
         let message = message(&draft, &config.from, mid)?;
-        transport(&config)?.send(&message).map_err(|e| {
+        let smtp = transport(&config)?;
+        // Resolve, authenticate and verify TLS before there is any message
+        // on the wire. A failed preflight has an unambiguous outcome.
+        if !smtp.test_connection().map_err(|_| t!("mail.smtp"))? {
+            return Err(t!("mail.smtp").into());
+        }
+        smtp.send(&message).map_err(|e| {
             if unreachable(&e) {
                 t!("mail.smtp")
             } else if e.is_transient() || e.is_permanent() || e.is_tls() || e.is_client() {

@@ -166,16 +166,18 @@ fn moved(v: &Vault, source: Source, id: &str, folder: Folder, destination: Folde
     Ok(())
 }
 
-pub fn acknowledge(v: &Vault, key: &str) -> Res<()> {
+/// Only an alarm that has already rung starts the quiet period.
+pub fn acknowledge(v: &Vault, key: &str) -> Res<bool> {
     let _gate = v.exclusive();
     for &source in SOURCES {
         let Ok(mut rows) = stored(v, source) else { continue };
         if let Some(index) = rows.iter().position(|r| r.key == key) {
-            rows.remove(index);
-            return seal(v, &reminder_key(source), &rows);
+            let due = rows.remove(index).at <= Timestamp::now();
+            seal(v, &reminder_key(source), &rows)?;
+            return Ok(due);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -211,7 +213,7 @@ mod tests {
         assert!(rows[0].folder == Folder::Archive);
         assert_eq!(rows[0].header.id, "id");
         assert!(v.snapshot().unwrap().is_empty());
-        acknowledge(&v, &rows[0].key).unwrap();
+        assert!(!acknowledge(&v, &rows[0].key).unwrap());
         assert!(reminders(&v).unwrap().is_empty());
         assert!(apply(&v, s, f, "missing", Action::Trash).is_err());
         moved(&v, Source::Imap, "1:2", f, Folder::Archive).unwrap();
