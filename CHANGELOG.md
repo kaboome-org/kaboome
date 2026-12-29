@@ -16,6 +16,11 @@ installs it. For the first installation that is your browser or file manager. Fo
 *Settings → Apps → Kaboome → Install unknown apps → Allow*. The app shows the way when you install the first update.
 Version 0.1.0 has no updater yet: install the next version by hand once, over the existing app.
 
+### Fixed
+
+- After you change your personal key, a device that does not have the new key yet no longer stops syncing, and it no
+  longer overwrites which reminders and repeating tasks you already dealt with. (#87)
+
 ## [0.1.0] - 2026-12-27
 
 The first public version of the rebuilt, local-first Kaboome: a calendar that reserves focus time for the tasks you
