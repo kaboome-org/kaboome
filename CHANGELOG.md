@@ -61,6 +61,9 @@ Version 0.1.0 has no updater yet: install the next version by hand once, over th
   longer overwrites which reminders and repeating tasks you already dealt with. (#87)
 - When someone in a group acknowledges a reminder, for example the host of an event, it no longer falls silent for the
   others as well. (#85, #88)
+- Devices that use different calendars of the same account no longer send an open invitation twice: one calendar sends
+  it, and Kaboome tells you if a change cannot reach the guests from the device you are on. Update all your devices.
+  (#83, #90)
 
 ## [0.1.0] - 2026-12-27
 

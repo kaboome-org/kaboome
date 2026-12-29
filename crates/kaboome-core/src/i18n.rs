@@ -386,6 +386,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "the invitation for {when} was cancelled in the calendar; the event stays here with “Nobody notified”",
         "die Einladung für {when} wurde im Kalender abgesagt; der Termin bleibt hier mit „Niemand benachrichtigt“",
     ),
+    (
+        "sync.inviteElsewhere",
+        "the invitation for {when} was sent from another calendar; the guests hear of changes only through a device that uses that calendar",
+        "die Einladung für {when} wurde aus einem anderen Kalender verschickt; Änderungen erfahren die Gäste nur über ein Gerät, das diesen Kalender nutzt",
+    ),
     ("sync.mirrorNotEvent", "copy {id} is not a calendar event", "Kopie {id} ist kein Kalendertermin"),
     (
         "sync.mirrorReadOnly",
