@@ -246,7 +246,7 @@ pub fn execute_read(v: &Vault, name: &str, args: &Value, now: Timestamp) -> Resu
         "list_states" => list_states(v, now),
         "task_history" => task_history(v, args, now),
         "review_yesterday" => review_yesterday(v, args, now),
-        "read_context" => Ok(read_context(v, usize::MAX)),
+        "read_context" => Ok(read_context(v, usize::MAX, true)),
         "search_chats" => {
             let limit = args["limit"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
             let found = crate::chats::search(v, args["query"].as_str().unwrap_or_default(), limit);
@@ -978,12 +978,13 @@ fn review_yesterday(v: &Vault, args: &Value, now: Timestamp) -> Result<String, S
 }
 
 /// `data/context/*` (text files), alphabetically, up to `max` bytes.
-pub fn read_context(v: &Vault, max: usize) -> String {
+pub fn read_context(v: &Vault, max: usize, learned: bool) -> String {
     let dir = v.data_dir().join("context");
     let Ok(entries) = std::fs::read_dir(&dir) else { return "No context files (data/context/ is empty).".into() };
     let mut files: Vec<_> = entries
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| learned || !e.file_name().eq_ignore_ascii_case(LEARNED))
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "md" || x == "txt"))
         .collect();

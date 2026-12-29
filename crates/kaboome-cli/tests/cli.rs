@@ -790,6 +790,8 @@ impl Client {
         self.id += 1;
         let v = self.raw(&json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params }).to_string());
         assert_eq!((&v["jsonrpc"], &v["id"]), (&json!("2.0"), &json!(self.id)), "{v}");
+        assert!(v.get("result").is_some() != v.get("error").is_some(), "one of the two: {v}");
+        assert!(method == "tools/list" || v["result"].get("tools").is_none(), "{v}");
         v
     }
 
@@ -882,6 +884,23 @@ fn mcp_only_reads_unless_told_otherwise() {
     }
     assert!(w.vault().review().unwrap().is_empty());
     assert!(!w.dir().join("data/context/learned.md").exists());
+}
+
+/// `remember` fills it from the chats, which stay on this computer.
+#[test]
+fn mcp_leaves_out_what_the_assistant_noted_from_chats() {
+    let w = mcp_world("mcp-learned");
+    let context = w.dir().join("data/context");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(context.join("learned.md"), "- 2026-11-02: SECRET from a chat\n").unwrap();
+    let mut c = Client::start(&w, &[]);
+    let text = c.call("read_context", json!({})).to_string();
+    assert!(!text.contains("SECRET") && !text.contains("learned"), "{text}");
+    fs::write(context.join("holidays.md"), "School holidays from Monday\n").unwrap();
+    let text = c.call("read_context", json!({})).to_string();
+    assert!(text.contains("School holidays") && !text.contains("SECRET"), "{text}");
+    let tools = c.ask("tools/list", json!({})).to_string();
+    assert!(!tools.contains("learned before"), "the description promises it: {tools}");
 }
 
 #[test]

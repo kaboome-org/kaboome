@@ -142,8 +142,8 @@ command line, which you build yourself for now (see [Building](#building)).
 **Who sees what:** whatever the client looks up goes, in plain text, to that client, to the model behind it and to
 whoever runs that model. That can be the events of all your calendars (including those from other people), your tasks
 and their notes, states, worked time and the files in `data/context/`. Kaboome cannot see or limit what happens to it
-then. Never included: earlier chats with the assistant, keys, sign-ins, your mailbox and the text of mails. A task or
-event made from a mail counts as any other.
+then. Never included: earlier chats with the assistant and what it noted from them (`learned.md`), keys, sign-ins, your
+mailbox and the text of mails. A task or event made from a mail counts as any other.
 
 1. Allow it once on this device. The command shows the above and asks; `kb --dir ~/Kaboome mcp deny` takes it back.
 

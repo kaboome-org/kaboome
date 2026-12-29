@@ -497,7 +497,8 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
 - **Tools**: `tools::READING`; with `--allow-proposals` also `tools::PROPOSING`, whose results wait in the review. Both
   are explicit lists, and a test fails when a new tool is in neither. Never offered: `search_chats` and `read_chat`
   (conversations that may have been meant for the local model only) and `remember` (writes without a review into a file
-  the assistant reads in every chat, so a client could leave instructions there).
+  the assistant reads in every chat, so a client could leave instructions there). `read_context` leaves
+  that file, `learned.md`, out: it comes from the chats.
 - **One implementation**: the Claude backend above and `kb mcp` answer `tools/list` and `tools/call` with the same code, on
   the same `Toolbox`. The folder is opened for each call and not held in between.
 - **Foreign text**: the server's instructions and every result say that it is data. A client may ignore that; what is
