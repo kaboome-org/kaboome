@@ -19,6 +19,16 @@ class WidgetLogicTest {
   }
 
   @Test
+  fun the_address_of_a_sender_comes_before_a_name_anyone_can_choose() {
+    assertEquals("jane@example.org · Doe, Jane", WidgetLogic.senderFull("\"Doe, Jane\" <jane@example.org>"))
+    assertEquals("x@evil.example · boss@example.org", WidgetLogic.senderFull("\"boss@example.org\" <x@evil.example>"))
+    assertEquals("x@evil.example · Boss", WidgetLogic.senderFull("Boss <boss@example.org> <x@evil.example>"))
+    assertEquals("jane@example.org", WidgetLogic.senderFull("jane@example.org"))
+    assertEquals("jane@example.org", WidgetLogic.senderFull("<jane@example.org>"))
+    assertEquals("", WidgetLogic.senderFull(""))
+  }
+
+  @Test
   fun the_key_of_a_day_has_plain_digits_in_every_language() {
     val before = Locale.getDefault()
     try {
