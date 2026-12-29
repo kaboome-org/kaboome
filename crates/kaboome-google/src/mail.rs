@@ -5,7 +5,7 @@ use crate::{
     invitations::{self, Draft, MAX_BYTES},
 };
 use kaboome_core::{
-    crypto::{AwsLc, IvSequence, Sealer},
+    crypto::{AwsLc, IvSequence, MasterKeys, Sealer},
     keystore::Keystore,
     vault::Vault,
 };
@@ -68,6 +68,23 @@ struct Inbox {
 pub struct Status {
     pub source: Source,
     pub drafts: Vec<Draft>,
+}
+
+/// All mail.* entries are sealed. Prepare the entire batch before changing
+/// anything, including review records and inboxes that have no drafts.
+pub(crate) fn reseal(v: &mut Vault, old: &MasterKeys, new: &MasterKeys) -> Res<()> {
+    let (old, new) = (old.derive(&AwsLc)?, new.derive(&AwsLc)?);
+    let ivs = IvSequence::new(&AwsLc)?;
+    let from = Sealer { provider: &AwsLc, keys: &old, ivs: &ivs };
+    let to = Sealer { provider: &AwsLc, keys: &new, ivs: &ivs };
+    let mut updates = Vec::new();
+    for key in v.meta_keys("mail.")? {
+        let Some(bytes) = v.meta(&key)? else { continue };
+        let raw = from.open("mail", &key, std::str::from_utf8(&bytes)?)?;
+        let sealed = to.seal("mail", &key, &raw)?;
+        updates.push((key, sealed));
+    }
+    Ok(v.set_meta_batch(&updates)?)
 }
 
 fn save(v: &Vault, source: Source, inbox: &Inbox) -> Res<()> {

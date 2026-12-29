@@ -908,8 +908,10 @@ pub fn write_widget(app: &tauri::AppHandle, v: &Vault, last: &mut WidgetFiles) {
         }
     };
     if dir.join("mail-widget.enabled").exists() {
-        let data = kaboome_google::mail::widget::snapshot(v).unwrap_or_default();
-        write("mail-widget.json", data.to_string(), &mut last.mail);
+        match kaboome_google::mail::widget::snapshot(v) {
+            Ok(data) => write("mail-widget.json", data.to_string(), &mut last.mail),
+            Err(_) => crate::log_error(app, "mail widget", "Snapshot unavailable"),
+        }
     } else {
         last.mail = None;
         let _ = std::fs::remove_file(dir.join("mail-widget.json"));

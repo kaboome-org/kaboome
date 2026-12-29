@@ -260,6 +260,7 @@
   const nextDays = $derived(Array.from({ length: 8 }, (_, i) => addDays(startOfDay(new Date(clock)), i)));
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
+  const invitations = $derived(reviewItems.filter(i => i.key.startsWith("invite-") && i.item_kind === "event"));
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
   const runningMin = (task: TaskDto) =>
@@ -303,6 +304,7 @@
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
       if (showReview || status.pending > 0) reviewItems = await api.review();
+      else reviewItems = [];
     } catch (e) {
       // "Sync is running" is expected while syncing.
       if (!syncing && !bgSyncing) toast(String(e), "error");
@@ -349,7 +351,7 @@
     }
     clearTimeout(syncTimer);
     const taken = changes.changed;
-    if (pending > 0) {
+    if (!android && pending > 0) {
       if (!auto) {
         reviewItems = await api.review();
         showReview = true;
@@ -373,7 +375,7 @@
       syncing = false;
       await refresh();
       // Changes made while it ran go out with the next one.
-      if (changes.changed > 0 && pending === 0) syncSoon();
+      if (changes.changed > 0 && (android || pending === 0)) syncSoon();
     }
   }
 
@@ -1358,8 +1360,8 @@
         <span class="label">{t("side.planDay")}</span>
       </button>
     {:else if android && status?.open}
-      <button class="btn" class:attention={pending > 0} onclick={openReview} aria-label={t("invite.title")}>
-        ✉{#if pending > 0}<span class="badge">{pending}</span>{/if}
+      <button class="btn" class:attention={invitations.length > 0} onclick={openReview} aria-label={t("invite.title")}>
+        ✉{#if invitations.length > 0}<span class="badge">{invitations.length}</span>{/if}
       </button>
     {/if}
     {#if hasEditor}
@@ -2234,7 +2236,7 @@
   {#if showReview}
     <ReviewDrawer
       mobile={android}
-      items={!android ? reviewItems : reviewItems.filter(i => i.key.startsWith("invite-") && i.item_kind === "event")}
+      items={android ? invitations : reviewItems}
       {refresh}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);

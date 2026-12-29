@@ -77,6 +77,10 @@ pub(crate) fn remember(v: &Vault, uid: &str, sender: &str) -> Res<()> {
     Ok(())
 }
 
+pub(crate) fn is_proposal(v: &Vault, change: &Change) -> Res<bool> {
+    Ok(pending(v, change)?.is_some())
+}
+
 fn pending(v: &Vault, c: &Change) -> Res<Option<Value>> {
     let (kind, item) = match c {
         Change::Added(i) => ("add", i),
@@ -250,5 +254,39 @@ mod tests {
         assert_eq!(rows[2]["unread"], true);
         set_enabled(&v, false).unwrap();
         assert!(load(&v, Source::Outlook).unwrap().unwrap().recent.is_empty());
+    }
+    const INVITE: &[u8] = b"From: Pat <pat@example.org>\r\nContent-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc\r\nSEQUENCE:1\r\nSUMMARY:Lunch\r\nDTSTART:20300101T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    fn with_mock() -> Vault {
+        let v = vault();
+        let file = std::env::temp_dir().join(Vault::new_uid(&AwsLc).unwrap());
+        v.set_meta("google", format!("mock:{}", file.display()).as_bytes()).unwrap();
+        v
+    }
+
+    #[test]
+    fn sync_goes_on_while_an_invitation_waits() {
+        let mut v = with_mock();
+        crate::device::sync(&mut v, jiff::Timestamp::now()).unwrap();
+        invitations::import(&v, INVITE).unwrap();
+        crate::device::sync(&mut v, jiff::Timestamp::now()).unwrap();
+        assert_eq!(v.review().unwrap().len(), 1);
+        assert!(v.snapshot().unwrap().is_empty());
+        let uid = v.review().unwrap()[0].key().to_owned();
+        clear_review(&v, &[uid]).unwrap();
+        assert!(crate::device::sync(&mut v, jiff::Timestamp::now()).is_err());
+    }
+
+    #[test]
+    fn the_widget_survives_a_key_rotation() {
+        let mut v = with_mock();
+        invitations::import(&v, INVITE).unwrap();
+        store_login(&v, Source::Gmail, Zeroizing::new("mock".into())).unwrap();
+        let old = keystore(&v).load(&AwsLc).unwrap().recovery_code(&AwsLc);
+        crate::device::rotate_own_key(&mut v).unwrap();
+        assert!(snapshot(&v).unwrap()["connected"].as_bool().unwrap());
+        crate::device::rekey(&mut v, &old).unwrap();
+        assert_eq!(status(&v).unwrap().len(), 1);
+        assert_eq!(snapshot(&v).unwrap()["rows"].as_array().unwrap().len(), 1);
     }
 }
