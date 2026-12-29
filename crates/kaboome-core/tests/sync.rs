@@ -319,8 +319,8 @@ fn hours_over_midnight_give_every_device_the_same_plan() {
     let in_the_night = |i: &Item| matches!(i, Item::Block(b) if b.start >= ts("2026-11-02T22:00:00") && b.end <= ts("2026-11-03T06:00:00"));
     assert!(blocks.len() > 1 && blocks.iter().all(in_the_night), "{blocks:?}");
     let seen = w.google_text();
-    for secret in ["focushours", "22:00", "Working hours"] {
-        assert!(!seen.contains(secret), "{secret} in {seen}");
+    for word in ["focushours", "22:00", "Working hours"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
     }
 }
 
@@ -3017,8 +3017,8 @@ fn planner_settings_reach_every_device_and_nobody_else() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].start, "2000-01-01T00:00:00Z".parse().unwrap(), "at the dummy date like every record");
     let seen = w.google_text();
-    for secret in ["focus_break", "focus_max", "free_window", "mins"] {
-        assert!(!seen.contains(secret), "{secret} in {seen}");
+    for word in ["focus_break", "focus_max", "free_window", "mins"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
     }
 }
 
@@ -3097,8 +3097,8 @@ fn focus_time_by_hand_is_blocked_and_nothing_else_for_the_providers() {
     assert_eq!((shown[0].summary.as_str(), shown[0].busy, shown[0].end), ("Blocked", false, to));
     assert!(g.events(Cal::Primary(Account::PRIVATE)).is_empty(), "free time blocks no other calendar");
     let seen = w.google_text();
-    for secret in ["Focus", "PINNED", uid.as_str(), "Phoenix"] {
-        assert!(!seen.contains(secret), "{secret} in {seen}");
+    for word in ["Focus", "PINNED", uid.as_str(), "Phoenix"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
     }
 
     b.vault.remove_focus(&uid, ts(NOW)).unwrap();
