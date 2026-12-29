@@ -529,6 +529,7 @@ export const en = {
   "hours.fixedHint": "Focus time only lies within these hours, on all your devices. Outside them Kaboome does not ask you to start a task.",
   "setup.hoursTitle": "When do you work?",
   "setup.hoursText": "Kaboome keeps focus time free for what you plan to do. It can use any gap, or only your working hours.",
+  "quick.keep": "Keep as text",
   "rrule.none": "Does not repeat",
   "rrule.daily": "Daily",
   "rrule.weeklyOn": "Weekly on {day}",

@@ -2,6 +2,7 @@ package dev.kaboome.desktop
 
 import java.util.Calendar
 import java.util.GregorianCalendar
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -15,6 +16,17 @@ class WidgetLogicTest {
     assertEquals(WidgetLogic.Size.SMALL, WidgetLogic.size(172, 344))
     // Launchers that report nothing get the full widget, as before.
     assertEquals(WidgetLogic.Size.LARGE, WidgetLogic.size(0, 0))
+  }
+
+  @Test
+  fun the_key_of_a_day_has_plain_digits_in_every_language() {
+    val before = Locale.getDefault()
+    try {
+      Locale.setDefault(Locale.forLanguageTag("ar-EG-u-nu-arab"))
+      assertEquals("2027-03-10", WidgetLogic.dayKey(GregorianCalendar(2027, Calendar.MARCH, 10, 12, 0).timeInMillis, 0))
+    } finally {
+      Locale.setDefault(before)
+    }
   }
 
   @Test

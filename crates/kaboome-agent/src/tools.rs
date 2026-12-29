@@ -51,7 +51,8 @@ deadline, repetition, and their checklist (numbered lines with their current sta
         ),
         f(
             "find_free_time",
-            "Free time slots (without busy events, focus time and worked time) within a time window.",
+            "Free time slots (without busy events, focus time and worked time) within a time window. Any time of day: \
+hours the user set for focus time do not limit it, so check them before suggesting a slot for focus work.",
             json!({ "from": date, "days": { "type": "integer", "minimum": 1, "maximum": 14 },
                   "min_minutes": { "type": "integer" } }),
             &["from", "days"]

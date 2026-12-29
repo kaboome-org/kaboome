@@ -9,6 +9,7 @@
   import Dialog from "./Dialog.svelte";
   import { t, tn } from "./i18n/index.svelte";
   import Icon from "./Icon.svelte";
+  import { foundLinks, type Found } from "./mail";
   import MomentField from "./MomentField.svelte";
 
   let {
@@ -37,10 +38,7 @@
   let times = $state<Record<string, { start: string; min: number }>>({});
   const timeOf = (d: MailDraft) => times[d.link] ?? { start: "", min: 60 };
 
-  const drafts = $derived([
-    ...links.map((draft) => ({ draft, source: null as MailSource | null })),
-    ...inboxes.flatMap((i) => i.drafts.map((draft) => ({ draft, source: i.source as MailSource | null }))),
-  ]);
+  const drafts = $derived(foundLinks(links, inboxes));
   const missing = $derived((["gmail", "outlook", "imap"] as const).filter((s) => !inboxes.some((i) => i.source === s)));
 
   async function run(action?: () => Promise<unknown>): Promise<boolean> {
@@ -88,25 +86,26 @@
     await refresh();
   }
 
-  async function propose(draft: MailDraft, source: MailSource | null) {
+  /** Out of every mailbox it was found in, or it would come back from the next. */
+  async function forget({ draft, sources }: Found) {
+    for (const source of sources) await api.mailRemove(source, draft.link);
+    links = links.filter((d) => d.link !== draft.link);
+  }
+  async function propose(found: Found) {
+    const { draft } = found;
     const { start, min } = timeOf(draft);
     const from = fromLocalInput(start);
     if (!from) return;
     let staged = false;
     const ok = await run(async () => {
       staged = await api.scheduleInvitation(draft, from, new Date(Date.parse(from) + min * 60_000).toISOString());
-      if (source) await api.mailRemove(source, draft.link);
+      await forget(found);
     });
     if (ok) {
-      links = links.filter((d) => d !== draft);
       delete times[draft.link];
       message = { text: staged ? tn("mail.staged", 1) : t("invite.none"), bad: false };
     }
     await refresh();
-  }
-  function dismiss(draft: MailDraft, source: MailSource | null) {
-    if (source) void run(() => api.mailRemove(source, draft.link));
-    else links = links.filter((d) => d !== draft);
   }
 </script>
 
@@ -148,7 +147,8 @@
         <Icon name="forward" />
       </button>
     {/if}
-    {#each drafts as { draft, source } (draft.link)}
+    {#each drafts as found (found.draft.link)}
+      {@const { draft, sources } = found}
       {@const when = timeOf(draft)}
       <article>
         <h3>{draft.title || t("common.untitled")}</h3>
@@ -162,9 +162,9 @@
           </div>
         </div>
         <footer>
-          <small>{source ? t("mail.from", { name: NAMES[source] }) : t("mail.fromFile")}</small>
-          <button class="btn text" disabled={busy} onclick={() => dismiss(draft, source)}>{t("mail.dismiss")}</button>
-          <button class="btn primary" disabled={busy || !when.start} onclick={() => propose(draft, source)}>{t("invite.stage")}</button>
+          <small>{sources.length ? t("mail.from", { name: sources.map((s) => NAMES[s]).join(", ") }) : t("mail.fromFile")}</small>
+          <button class="btn text" disabled={busy} onclick={() => run(() => forget(found))}>{t("mail.dismiss")}</button>
+          <button class="btn primary" disabled={busy || !when.start} onclick={() => propose(found)}>{t("invite.stage")}</button>
         </footer>
       </article>
     {/each}

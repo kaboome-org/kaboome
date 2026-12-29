@@ -25,10 +25,11 @@
     // Without any day there would be no focus time at all.
     if (days.length) onChange({ ...value, days });
   }
-  function pick(time: string) {
+  /** `stay`: typed in the exact field, which remains open. */
+  function pick(time: string, stay = false) {
     if (!value || !open) return;
     const next = { ...value, [open]: open === "to" && time === "00:00" ? "24:00" : time };
-    open = null;
+    if (!stay) open = null;
     // The other end moves along rather than leaving an impossible span.
     if (next.from >= next.to) {
       const hour = (h: number) => `${String(Math.max(0, Math.min(24, h))).padStart(2, "0")}:00`;
@@ -56,7 +57,7 @@
       <span>{t("task.to")}</span>
       <button type="button" class="field" class:open={open === "to"} aria-expanded={open === "to"} onclick={() => (open = open === "to" ? null : "to")} aria-label={t("when.to", { time: value.to })}>{value.to}</button>
     </div>
-    {#if open}{#key open}<TimePanel value={value[open]} onPick={pick} />{/key}{/if}
+    {#if open}{#key open}<!-- A time field knows no 24:00. --><TimePanel value={value[open] === "24:00" ? "00:00" : value[open]} onPick={pick} />{/key}{/if}
   {/if}
   <p>{t(value ? "hours.fixedHint" : "hours.anyHint")}</p>
 </div>
