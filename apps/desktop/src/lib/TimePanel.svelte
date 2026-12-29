@@ -42,7 +42,9 @@
       type="time"
       bind:value={typed}
       onkeydown={(e) => {
-        if (e.key !== "Enter" || e.metaKey || e.ctrlKey) return;
+        if (e.key !== "Enter") return;
+        // Saves the whole dialog, with what stands here.
+        if (e.metaKey || e.ctrlKey) return commit(true);
         // Not the form around it.
         e.preventDefault();
         commit(false);
