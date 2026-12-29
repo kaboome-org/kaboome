@@ -67,7 +67,11 @@
   const KINDS = ["quick.sick", "quick.away", "quick.kids"] as const;
   const placeholder = $derived(t(type === "event" ? "quick.event" : type === "task" ? "quick.task" : "quick.state"));
 
-  const found = $derived(type === "state" ? null : recognize(title, new Date()));
+  /** A day or time that is meant as text ("Monday review"): not offered again. */
+  let declined = $state("");
+  const read = $derived(type === "state" ? null : recognize(title, new Date()));
+  const meaning = $derived(read ? `${read.day?.getTime()} ${read.start} ${read.end}` : "");
+  const found = $derived(read && meaning !== declined ? read : null);
   const foundText = $derived.by(() => {
     if (!found) return "";
     const day = fmtDayMonth(found.day ?? fromDateInput(dateOf(span.start)));
@@ -132,8 +136,8 @@
     e.preventDefault();
     void save();
   }
+  /** Everything typed goes along as it is; nothing is cut out unasked. */
   function more() {
-    if (found) useFound();
     if (type === "event") onMoreEvent(asEvent());
     else if (type === "task") onMoreTask(asTask());
     else onMoreState(asState());
@@ -152,7 +156,10 @@
     }}
   >
     {#if found}
-      <button type="button" class="btn tonal found" onclick={useFound}>{t("quick.found", { when: foundText })}</button>
+      <div class="found">
+        <button type="button" class="btn tonal" onclick={useFound}>{t("quick.found", { when: foundText })}</button>
+        <button type="button" class="btn text" onclick={() => { declined = meaning; input.focus(); }}>{t("quick.keep")}</button>
+      </div>
     {/if}
     <div class="segmented" role="radiogroup" aria-label={t("quick.type")}>
       {#each TYPES as [id, label] (id)}
@@ -203,9 +210,14 @@
     font-size: 20px;
   }
   .found {
-    align-self: flex-start;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .found .btn {
     text-align: left;
     font-size: 13px;
+    padding-inline: 14px;
   }
   .segmented > button {
     padding: 0 6px;
