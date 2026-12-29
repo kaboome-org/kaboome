@@ -728,7 +728,7 @@ impl Vault {
     }
 
     /// The user's choice, for all devices. Not offered by the app yet: versions up to
-    /// 0.2.0-rc.1 ignore it, and the plans of old and new devices would not settle. Only what differs from what
+    /// 0.2.0-rc.2 ignore it, and the plans of old and new devices would not settle. Only what differs from what
     /// was `shown` was chosen: the rest may have changed on another device since.
     pub fn set_planner(&mut self, shown: &Planner, new: &Planner) -> Result<()> {
         if !new.is_valid() {

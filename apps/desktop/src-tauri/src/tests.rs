@@ -323,9 +323,18 @@ fn only_live_accounts_are_accepted() {
 #[test]
 fn agent_model_falls_back_to_the_default_until_one_is_chosen() {
     let (_dir, v) = temp_vault("model");
-    assert_eq!(current_model(&v), kaboome_agent::DEFAULT_MODEL);
+    assert_eq!(current_model(&v, kaboome_agent::BackendKind::Ollama), kaboome_agent::DEFAULT_MODEL);
     v.set_meta("agent.model", b"qwen3:8b").unwrap();
-    assert_eq!(current_model(&v), "qwen3:8b");
+    assert_eq!(current_model(&v, kaboome_agent::BackendKind::Ollama), "qwen3:8b");
+
+    // Every backend keeps its own model, and Claude is not taken without consent.
+    use kaboome_agent::BackendKind;
+    assert_eq!(current_model(&v, BackendKind::Claude), "default");
+    v.set_meta(model_key(BackendKind::Claude), b"sonnet").unwrap();
+    assert_eq!(current_model(&v, BackendKind::Claude), "sonnet");
+    assert_eq!(current_model(&v, BackendKind::Ollama), "qwen3:8b");
+    assert!(BackendKind::Claude.store(&v, false).is_err());
+    assert!(BackendKind::load(&v).is_local());
 }
 
 // ---------------------------------------------------------------- tasks

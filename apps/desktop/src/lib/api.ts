@@ -381,6 +381,30 @@ export interface MailStatus {
 
 /** Whether the local Ollama answers, is installed but stopped, or is missing. */
 export type OllamaState = "running" | "stopped" | "missing";
+/** Who answers in the assistant on this device. */
+export type AgentBackend = "ollama" | "device" | "claude";
+/** The model on the phone: not there, on its way, being checked, ready. */
+export interface DeviceModelStatus {
+  supported: boolean;
+  stage: "absent" | "downloading" | "waiting" | "verifying" | "ready" | "failed";
+  /** Bytes loaded or checked so far, and in total. */
+  done: number;
+  bytes: number;
+}
+export type ClaudeStatus = "signed-in" | "signed-out" | "missing";
+/** The error of a turn when Claude needs a (new) sign-in. */
+export const CLAUDE_SIGNED_OUT = "claude-signed-out";
+
+export interface AgentModels {
+  backend: AgentBackend;
+  /** Nothing the assistant sees leaves this device. */
+  local: boolean;
+  models: string[];
+  current: string;
+  /** Only for the backend in use. */
+  ollama: OllamaState | null;
+  claude: ClaudeStatus | null;
+}
 
 /** A newer version of Kaboome, with its release notes (Markdown, shown as text only). */
 export interface Release {
@@ -451,7 +475,25 @@ export const api = {
   removeContextCalendar: (id: string) => invoke<void>("remove_context_calendar", { id }),
   /** The app came to the front: sync now if one is due. */
   syncIfDue: () => invoke<void>("sync_if_due"),
-  agentModels: () => invoke<{ models: string[]; current: string; ollama: OllamaState }>("agent_models"),
+  agentModels: () => invoke<AgentModels>("agent_models"),
+  agentBackend: () => invoke<AgentBackend>("agent_backend"),
+  /** `consent`: the user has just confirmed what goes to Anthropic. */
+  agentSetBackend: (backend: AgentBackend, consent: boolean) => invoke<void>("agent_set_backend", { backend, consent }),
+  deviceModel: () => invoke<DeviceModelStatus>("device_model"),
+  /** `metered`: also over mobile data. */
+  deviceModelDownload: (metered: boolean) => invoke<void>("device_model_download", { metered }),
+  /** Stops the download, or deletes the model. */
+  deviceModelRemove: () => invoke<void>("device_model_remove"),
+  /** Ends the answer under way. */
+  deviceModelStop: () => invoke<void>("device_model_stop"),
+  /** Where Claude Code is; empty: look for it. */
+  claudeSetPath: (path: string) => invoke<void>("claude_set_path", { path }),
+  /** Starts the sign-in and returns its address. */
+  claudeLogin: () => invoke<string>("claude_login"),
+  claudeLoginCode: (code: string) => invoke<void>("claude_login_code", { code }),
+  /** False while it waits; an error when it did not work. */
+  claudeLoginDone: () => invoke<boolean>("claude_login_done"),
+  claudeLoginCancel: () => invoke<void>("claude_login_cancel"),
   /** Starts the installed Ollama and waits until it answers. */
   agentStartOllama: () => invoke<OllamaState>("agent_start_ollama"),
   agentSetModel: (model: string) => invoke<void>("agent_set_model", { model }),
