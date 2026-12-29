@@ -31,8 +31,15 @@ pub fn day_entry_uid(series: &str, occurrence: Timestamp) -> String {
     format!("{series}-{}", fmt_utc(occurrence).to_lowercase())
 }
 
+/// Which day of `series` the entry `uid` keeps: `day_entry_uid` backwards.
+pub fn day_of_entry(series: &str, uid: &str) -> Option<Timestamp> {
+    let day = uid.strip_prefix(series)?.strip_prefix('-')?.to_ascii_uppercase();
+    let dt = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", day).ok()?;
+    dt.to_zoned_datetime(TimeZone::UTC).ok().map(|z| z.timestamp())
+}
+
 /// The calendar entry for a checked-off day of a recurring task.
-fn task_day_entry(t: &Task, uid: String, window_start: Timestamp, tz: &TimeZone) -> Event {
+pub(crate) fn task_day_entry(t: &Task, uid: String, window_start: Timestamp, tz: &TimeZone) -> Event {
     let day = day_of(window_start, tz);
     let start = day_start(day, tz);
     let end = day.tomorrow().map(|d| day_start(d, tz)).unwrap_or(start + SignedDuration::from_hours(24));

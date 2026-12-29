@@ -132,7 +132,8 @@ impl Device {
         self.approve_all();
     }
 
-    /// As if a later version had written it: hours over midnight cannot be set yet.
+    /// As if a later version had written it: hours over midnight and goals per week
+    /// cannot be set yet.
     fn add_from_later(&mut self, item: Item) {
         self.vault.put_synced(&item, "1.0.later").unwrap();
     }
@@ -173,6 +174,7 @@ fn task(uid: &str) -> Item {
         done: false,
         encrypt: true,
         rrule: None,
+        goal: None,
         done_at: vec![],
         moved: vec![],
         ticks: vec![],
@@ -364,6 +366,120 @@ fn hours_over_midnight_cannot_be_set_yet() {
     a.add_from_later(night);
     a.edit("states/focus-hours.ics", |t| t.replace("Working hours", "Night shift"));
     assert_eq!(a.vault.snapshot().unwrap()["focus-hours"].summary(), "Night shift");
+}
+
+/// Sport every day, three days a week are enough.
+fn sport() -> Item {
+    let Item::Task(t) = task("sport") else { unreachable!() };
+    Item::Task(Task {
+        summary: "Swimming lengths".into(),
+        description: "- [0/40] Lengths".into(),
+        duration: SignedDuration::from_mins(45),
+        day: None,
+        earliest: Some(ts("2026-11-02T07:00:00")),
+        due: Some(ts("2026-11-02T21:00:00")),
+        rrule: Some("FREQ=DAILY".into()),
+        goal: Some(3),
+        ..t
+    })
+}
+
+/// Days checked off apart add up, both devices free the rest of the week, and the
+/// provider learns nothing about any of it.
+#[test]
+fn a_goal_per_week_is_counted_from_all_devices_and_ends_the_week() {
+    let w = World::new("goal");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add_from_later(sport());
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    assert_eq!(b.task("sport").goal, Some(3));
+    let days = |d: &Device| -> Vec<i8> {
+        let snap = d.vault.snapshot().unwrap();
+        let focus = snap.values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None });
+        let mut days: Vec<i8> = focus.map(|b| b.start.to_zoned_datetime(d.vault.tz().clone()).day()).collect();
+        days.sort();
+        days
+    };
+    assert_eq!(days(&a)[..8], [2, 3, 4, 5, 6, 7, 8, 9], "time is reserved every day until it is reached");
+
+    // Monday on one device; Tuesday and Wednesday, with an amount, on the other.
+    let of = |d: &str| format!("sport~{d}T060000Z");
+    a.vault.set_task_done(&of("20261102"), true).unwrap();
+    let tuesday = ts("2026-11-03T18:00:00");
+    let key = kaboome_core::checklist::parse("- [0/40] Lengths").unwrap()[0].key.clone();
+    b.vault.check_line(&of("20261103"), &key, kaboome_core::checklist::Op::Add(25), tuesday).unwrap();
+    b.vault.set_task_done(&of("20261103"), true).unwrap();
+    b.vault.set_task_done(&of("20261104"), true).unwrap();
+    let thursday = "2026-11-05T06:00:00";
+    for d in [&mut a, &mut b] {
+        d.vault.replan(ts(thursday)).unwrap();
+    }
+    assert!(days(&a).contains(&6) && days(&b).contains(&6), "neither knows of three days yet");
+    for d in [&mut a, &mut b, &mut a, &mut b] {
+        d.sync(&w, thursday);
+    }
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+    assert_eq!(b.sync(&w, thursday).pushed, 0, "nothing to correct");
+    for d in [&a, &b] {
+        let snap = d.vault.snapshot().unwrap();
+        let p = kaboome_core::goal::progress("sport", ts("2026-11-05T07:00:00"), &snap, d.vault.tz()).unwrap();
+        assert_eq!((p.done, p.target), (3, 3), "also after the days have left the series");
+        assert!(d.task("sport").done_at.is_empty());
+        let ahead: Vec<i8> = days(d).into_iter().filter(|d| *d >= 5).collect();
+        assert_eq!(ahead[0], 9, "free until Monday: {ahead:?}");
+        // The amount stays with its day.
+        let Some(Item::Event(day)) = snap.get("sport-20261103t060000z") else { panic!("{:?}", snap.keys()) };
+        assert_eq!(day.ticks.iter().map(|t| t.op).collect::<Vec<_>>(), [kaboome_core::checklist::Op::Add(25)]);
+    }
+
+    // (Nothing that ciphertext in Base64 could contain by chance.)
+    let seen = w.google_text();
+    for word in ["Swimming", "Lengths", "GOAL:", "3/WEEK", "TICKS:", "sport~", "sport-"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
+    }
+}
+
+/// A goal set later is kept when an older field changes elsewhere at the same time.
+#[test]
+fn a_goal_is_merged_like_any_other_field() {
+    let w = World::new("goal-merge");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(plain) = sport() else { unreachable!() };
+    a.add(Item::Task(Task { goal: None, ..plain }));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.vault.set_task_done("sport~20261102T060000Z", true).unwrap();
+    b.edit("tasks/sport.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    write_record(&w, &a, "sport", &|ics| ics.replace("RRULE:", "X-KABOOME-GOAL:3/WEEK\r\nRRULE:"));
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    for d in [&a, &b] {
+        let t = d.task("sport");
+        assert_eq!((t.goal, t.priority, t.done_at.len()), (Some(3), 1, 1));
+    }
+}
+
+/// Until every device can read them, nobody sets a goal; one that is there is kept.
+#[test]
+fn a_goal_per_week_cannot_be_set_yet() {
+    let w = World::new("goal-refused");
+    let mut a = w.device("a");
+    let e = a.vault.save_user_item(&sport(), false).unwrap_err().to_string();
+    assert!(e.contains("X-KABOOME-GOAL"), "{e}");
+    assert!(a.vault.review().unwrap().is_empty(), "nothing is left behind");
+    a.vault.propose(&sport()).unwrap();
+    let changes = a.vault.review().unwrap();
+    assert!(matches!(&changes[..], [kaboome_core::vault::Change::Invalid { .. }]), "{changes:?}");
+    let keys = vec![changes[0].key().to_owned()];
+    assert!(a.vault.approve(&keys, true).is_err());
+    a.vault.reject(&keys).unwrap();
+
+    a.add_from_later(sport());
+    a.edit("tasks/sport.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    assert_eq!((a.task("sport").goal, a.task("sport").priority), (Some(3), 1));
+    fs::write(a.file("tasks/sport.ics"), sport().to_ics(a.vault.tz()).replace("3/WEEK", "5/WEEK")).unwrap();
+    assert!(matches!(&a.vault.review().unwrap()[..], [kaboome_core::vault::Change::Invalid { .. }]));
 }
 
 /// Writes `d`'s version of an item to Google like a sync does, with `change` made

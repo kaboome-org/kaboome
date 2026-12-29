@@ -106,6 +106,16 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Arbeitszeiten, die erst am nächsten Morgen enden, lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",
     ),
     (
+        "vault.countAmount",
+        "Only counters take an amount, and at most 1000 at once",
+        "Nur Zähler nehmen eine Menge an, höchstens 1000 auf einmal",
+    ),
+    (
+        "vault.goal",
+        "Goals per week (X-KABOOME-GOAL) cannot be set yet. A later version will offer them, once all your devices can read them",
+        "Wochenziele (X-KABOOME-GOAL) lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",
+    ),
+    (
         "vault.focusLength",
         "Focus time takes at least 15 minutes and at most a day",
         "Fokuszeit dauert mindestens 15 Minuten und höchstens einen Tag",
@@ -219,6 +229,12 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Arbeit lässt sich nur für eine vergangene Zeit von mindestens einer Minute nachtragen",
     ),
     ("item.rule", "invalid X-KABOOME-RULE {value}", "ungültige X-KABOOME-RULE {value}"),
+    ("item.goal", "invalid X-KABOOME-GOAL {value}", "ungültiges X-KABOOME-GOAL {value}"),
+    (
+        "item.goalNeedsRecurring",
+        "X-KABOOME-GOAL is only for recurring tasks (RRULE)",
+        "X-KABOOME-GOAL gibt es nur bei wiederkehrenden Aufgaben (RRULE)",
+    ),
     ("item.also", "invalid X-KABOOME-ALSO {value}", "ungültiges X-KABOOME-ALSO {value}"),
     ("item.invite", "invalid X-KABOOME-INVITE {value}", "ungültiges X-KABOOME-INVITE {value}"),
     ("item.inviteNoGuests", "an invitation needs guests", "eine Einladung braucht Gäste"),
@@ -740,6 +756,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("app.unknownProvider", "unknown provider (google or outlook)", "unbekannter Anbieter (google oder outlook)"),
     ("app.titleMissing", "Title is missing", "Titel fehlt"),
     ("app.checkDuration", "The effort must be more than zero", "Der Aufwand muss größer als null sein"),
+    ("app.goalWeek", "{done} of {target} this week", "{done} von {target} diese Woche"),
     ("app.focus", "Focus", "Fokus"),
     ("app.rulePause", "pauses “{task}”", "pausiert „{task}“"),
     ("app.ruleEffort", "“{task}” takes {mins} min", "„{task}“ dauert {mins} min"),

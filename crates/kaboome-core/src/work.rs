@@ -181,10 +181,8 @@ impl Vault {
     pub fn check_line(&mut self, task_uid: &str, key: &str, op: Op, now: Timestamp) -> Result<()> {
         let (mut t, occurrence) = self.stored_task(task_uid)?;
         let entries = checklist::parse(&t.description).map_err(|e| VaultError::Invalid(e.to_string()))?;
-        if !entries.iter().any(|e| e.key == key) {
-            return Err(VaultError::Invalid(t!("vault.lineNotFound")));
-        }
-        t.ticks.push(Tick { at: whole_second(now), occurrence, key: key.to_owned(), op });
+        let Some(op) = countable(&entries, &t.ticks, occurrence, key, op)? else { return Ok(()) };
+        push_tick(&mut t.ticks, Tick { at: whole_second(now), occurrence, key: key.to_owned(), op });
         if t.is_recurring() {
             // Old occurrences only matter for a while (history, statistics).
             let keep_from = now - KEEP_TICKS;
@@ -254,10 +252,8 @@ impl Vault {
             _ => return Err(VaultError::Invalid(t!("vault.notOwnEventLines"))),
         };
         let entries = checklist::parse(&e.description).map_err(|x| VaultError::Invalid(x.to_string()))?;
-        if !entries.iter().any(|x| x.key == key) {
-            return Err(VaultError::Invalid(t!("vault.lineNotFound")));
-        }
-        e.ticks.push(Tick { at: whole_second(now), occurrence: Some(start), key: key.to_owned(), op });
+        let Some(op) = countable(&entries, &e.ticks, Some(start), key, op)? else { return Ok(()) };
+        push_tick(&mut e.ticks, Tick { at: whole_second(now), occurrence: Some(start), key: key.to_owned(), op });
         if e.rrule.is_some() {
             let keep_from = now - KEEP_TICKS;
             e.ticks.retain(|x| x.occurrence.is_none_or(|o| o >= keep_from));
@@ -608,6 +604,40 @@ fn is_plaintext(uid: &str, v: &Vault) -> Result<bool> {
     Ok(matches!(v.snapshot_shared()?.get(uid), Some(Item::Event(e)) if !e.encrypt))
 }
 
+/// What to record on the line `key` for `op`: only counters take more than one at a
+/// time, and nothing is taken back that was not counted (`None`: nothing to record).
+fn countable(
+    entries: &[checklist::Entry],
+    ticks: &[Tick],
+    occurrence: Option<Timestamp>,
+    key: &str,
+    op: Op,
+) -> Result<Option<Op>> {
+    let entry =
+        entries.iter().find(|e| e.key == key).ok_or_else(|| VaultError::Invalid(t!("vault.lineNotFound")))?;
+    let (Op::Add(n), checklist::EntryKind::Count { .. }) = (op, entry.kind) else {
+        return match op {
+            Op::Add(n) if n.abs() != 1 => Err(VaultError::Invalid(t!("vault.countAmount"))),
+            op => Ok(Some(op)),
+        };
+    };
+    if n == 0 || n.abs() > checklist::MAX_ADD {
+        return Err(VaultError::Invalid(t!("vault.countAmount")));
+    }
+    let counted = checklist::state(entry, ticks, occurrence).count;
+    let n = n.max(-(counted.min(i32::MAX as u32) as i32));
+    Ok((n != 0).then_some(Op::Add(n)))
+}
+
+/// Records `tick`. The log is a set with whole seconds: the same step twice within a
+/// second would count once, so the second one gets the next free second.
+fn push_tick(ticks: &mut Vec<Tick>, mut tick: Tick) {
+    while ticks.contains(&tick) {
+        tick.at += SignedDuration::from_secs(1);
+    }
+    ticks.push(tick);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,6 +683,7 @@ mod tests {
             done: false,
             encrypt: true,
             rrule: None,
+            goal: None,
             done_at: vec![],
             moved: vec![],
             ticks: vec![],
@@ -1040,6 +1071,32 @@ mod tests {
             Some(Item::Event(e)) => Some(e.clone()),
             _ => None,
         }
+    }
+
+    #[test]
+    fn counters_take_amounts_and_no_step_gets_lost() {
+        let (_d, mut v) = setup(1);
+        let mut h = habit(&mut v);
+        h.description = "- [0/60] Push-ups\n- [ ] Stretch".into();
+        v.save_user_item(&Item::Task(h.clone()), false).unwrap();
+        let entries = checklist::parse(&h.description).unwrap();
+        let (ups, stretch) = (entries[0].key.clone(), entries[1].key.clone());
+        let day = ts("2026-11-02T07:00:00");
+        let today = format!("h~{}", crate::model::fmt_utc(day));
+        let now = ts("2026-11-02T09:00:00");
+        let count = |v: &Vault| {
+            let Some(Item::Task(t)) = v.snapshot().unwrap().remove("h") else { unreachable!() };
+            checklist::state(&entries[0], &t.ticks, Some(day)).count
+        };
+        let mut add = |n: i32| v.check_line(&today, &ups, Op::Add(n), now).map(|()| count(&v));
+        // Twice the same within one second is twice.
+        assert_eq!((add(20).unwrap(), add(20).unwrap(), add(1).unwrap(), add(1).unwrap()), (20, 40, 41, 42));
+        assert_eq!(add(-5).unwrap(), 37);
+        // More than there is cannot be taken back, or the next ones would not count.
+        assert_eq!((add(-100).unwrap(), add(-1).unwrap(), add(10).unwrap()), (0, 0, 10));
+        assert!(add(0).is_err() && add(1001).is_err() && add(-1001).is_err());
+        assert!(v.check_line(&today, &stretch, Op::Add(2), now).is_err(), "a box is checked or not");
+        v.check_line(&today, &stretch, Op::Add(1), now).unwrap();
     }
 
     #[test]
