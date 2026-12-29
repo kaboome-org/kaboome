@@ -767,7 +767,7 @@ export const de: Partial<Record<Key, string>> = {
   "mcp.askTasks": "deine Aufgaben mit Notizen (auch aus Mails erstellte), Zustände, Fokuszeit und gearbeitete Zeit",
   "mcp.askContext": "deine Kontextdateien",
   "mcp.askLimits": "Kaboome kann weder sehen noch begrenzen, was ein solches Programm damit macht. Was gesendet wurde, lässt sich nicht zurückholen. Die Wahl gilt nur für dieses Gerät, und du kannst es jederzeit wieder verbieten.",
-  "mcp.askNever": "Nie dabei: Chats mit dem Assistenten, deine Schlüssel, Anmeldungen und dein Postfach. Kein Programm kann ohne deine Freigabe etwas ändern.",
+  "mcp.askNever": "Nie dabei: Chats mit dem Assistenten und was er sich daraus gemerkt hat, deine Schlüssel, Anmeldungen und dein Postfach. Kein Programm kann ohne deine Freigabe etwas ändern.",
   "mcp.askYes": "Erlauben",
   "mcp.proposals": "Darf Änderungen vorschlagen",
   "mcp.proposalsHint": "Sie warten in der Prüfung, bis du sie freigibst.",

@@ -782,7 +782,7 @@ export const en = {
   "mcp.askTasks": "your tasks with notes (also those made from a mail), states, focus time and worked time",
   "mcp.askContext": "your context files",
   "mcp.askLimits": "Kaboome cannot see or limit what such a program does with it. What was sent cannot be taken back. The choice counts for this device only, and you can forbid it again at any time.",
-  "mcp.askNever": "Never included: chats with the assistant, your keys, sign-ins and mailbox. No program can change anything without your approval.",
+  "mcp.askNever": "Never included: chats with the assistant and what it noted from them, your keys, sign-ins and mailbox. No program can change anything without your approval.",
   "mcp.askYes": "Allow",
   "mcp.proposals": "May suggest changes",
   "mcp.proposalsHint": "They wait in the review until you approve them.",
