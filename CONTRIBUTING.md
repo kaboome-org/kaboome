@@ -30,9 +30,10 @@ releases with fixes only raise the patch version. The rolling `nightly` pre-rele
    section for that version, with the date. `.github/scripts/release-notes.sh v0.2.0` checks all of this.
 2. Once it is merged and the Build workflow on `main` is green, tag that merge commit and push the tag:
    `git tag -a v0.2.0 -m "Kaboome v0.2.0" <commit> && git push origin v0.2.0`.
-3. The Build workflow builds all platforms and publishes the release with the notes from the changelog. If a
-   build never got a runner, use "Re-run failed jobs". Then check that the release has all files, including
-   `SHA256SUMS`: without it the Android app does not offer the update.
+3. The Build workflow publishes the release with the notes from the changelog as soon as all desktop and Android
+   builds are green. The iOS build is added when it is done. If a build never got a runner, use "Re-run failed
+   jobs" on that run; the finished builds are kept. Then check that the release has all files, including
+   `SHA256SUMS`: without it the Android app does not offer the update. The iOS build has a `.sha256` of its own.
 
 **Release candidates** go the same way with a version like `0.2.0-rc.1` everywhere (manifests, lock files, a section
 `[0.2.0-rc.1]` in the changelog) and the tag `v0.2.0-rc.1`. They are published as a pre-release and never as the latest

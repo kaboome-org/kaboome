@@ -350,30 +350,16 @@ jobs:
           gh release create nightly assets/* --target "$SHA" --prerelease --title "Nightly (${SHA:0:7})" --notes-file notes.md
 
   # A regular release for a version tag. Unlike the nightly it needs every
-  # desktop and Android build; only an iOS build that never got a runner may be
-  # missing. "Re-run failed jobs" adds it to the release later.
+  # desktop and Android build. It does not wait for iOS: GitHub often has no macOS
+  # runner for it, and such a job counts as failed. `release-ios` adds it later.
   release-tag:
-    needs: [version, desktop, android, ios]
-    if: >-
-      always() && github.event_name == 'push' && github.ref_type == 'tag'
-      && needs.version.result == 'success' && needs.desktop.result == 'success' && needs.android.result == 'success'
+    needs: [version, desktop, android]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: read
     steps:
       - uses: actions/checkout@v7
-      - name: iOS built, or without a runner?
-        id: ios
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ needs.ios.result }}
-        run: |
-          echo "needs.ios.result: $RESULT"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > jobs.json
-          state=$(node .github/scripts/ios-missing.mjs < jobs.json)
-          echo "iOS: $state"
-          echo "state=$state" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         with:
           path: assets
@@ -383,16 +369,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          IOS: ${{ steps.ios.outputs.state }}
         run: |
+          # From release-ios only, also if it was faster.
+          rm -f assets/*.ipa
           # The app compares an update with these before it installs it.
           (cd assets && sha256sum -- * > ../SHA256SUMS)
           mv SHA256SUMS assets/
           cat assets/SHA256SUMS
           ls -l assets
           .github/scripts/release-notes.sh "$TAG" > notes.md
-          if [ "$IOS" != built ]; then
-            printf '\n> The iOS build is missing: no macOS runner was free. It may be added later.\n' >> notes.md
+          if ! gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -q '\.ipa$'; then
+            printf '\n> The iOS build is not here yet. It is added once GitHub has a macOS runner for it.\n' >> notes.md
           fi
           # A release candidate is for testers: the app and the website look for
           # the latest release, and must not find it.
@@ -404,3 +391,32 @@ jobs:
           else
             gh release create "$TAG" assets/* --verify-tag --title "$TAG" --notes-file notes.md "${kind[@]}"
           fi
+
+  # Adds the iOS build to the release, whenever it is done. If it never got a
+  # runner, "Re-run failed jobs" on the run of the tag does it later.
+  release-ios:
+    needs: [ios, release-tag]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: kaboome-ios
+          path: assets
+      - name: Add the iOS build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # A checksum of its own: SHA256SUMS is what running apps read, so it is
+          # not replaced after the release is out.
+          (cd assets && for f in *.ipa; do sha256sum -- "$f" > "$f.sha256"; done)
+          ls -l assets
+          gh release upload "$TAG" assets/*.ipa assets/*.sha256 --clobber
+          # The notes without the line about the missing iOS build.
+          .github/scripts/release-notes.sh "$TAG" > notes.md
+          gh release edit "$TAG" --notes-file notes.md
