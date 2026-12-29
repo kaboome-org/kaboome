@@ -14,6 +14,7 @@
   import Settings, { type SettingsTab } from "./lib/Settings.svelte";
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
+  import { mailInvitations } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
   import MomentField from "./lib/MomentField.svelte";
   import PlanDay from "./lib/PlanDay.svelte";
@@ -32,6 +33,9 @@
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
   import { THEMES, theme } from "./lib/theme.svelte";
+  import UpdateBanner from "./lib/UpdateBanner.svelte";
+  import UpdateSettings from "./lib/UpdateSettings.svelte";
+  import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
@@ -76,6 +80,7 @@
   let lastSync = $state<Date | null>(null);
   let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info"; undo?: () => void }[]>([]);
   let hidden = $state<Record<string, boolean>>({});
+  let hasEditor = $state(false);
   // Beside the calendar: the task list or the assistant. On phones and in narrow
   // windows one of the three at a time, chosen in the bar at the bottom.
   let panel = $state<PanelState>(loadPanel());
@@ -89,10 +94,9 @@
   const show = $derived.by(() => {
     // The assistant exists on the desktop only.
     const tab = hasEditor ? panel.tab : "tasks";
-    // So do the mailboxes.
-    if (hasEditor && (narrow ? solo === "mail" : mail)) return { tasks: false, calendar: false, chat: false, mail: true };
+    if (hasMail && (narrow ? solo === "mail" : mail)) return { tasks: false, calendar: false, chat: false, mail: true };
     if (narrow) {
-      const only = (solo === "chat" || solo === "mail") && !hasEditor ? "calendar" : solo;
+      const only = (solo === "chat" && !hasEditor) || solo === "mail" ? "calendar" : solo;
       return { tasks: only === "tasks", calendar: only === "calendar", chat: only === "chat", mail: false };
     }
     return { tasks: panel.open && tab === "tasks", calendar: !(panel.open && panel.wide), chat: panel.open && tab === "chat", mail: false };
@@ -170,7 +174,9 @@
     const s = new Date(h.start);
     return h.all_day ? fmtDayMonth(s) : `${fmtDayMonth(s)} ${fmtTime(s)}`;
   }
-  let hasEditor = $state(false);
+  const android = /Android/i.test(navigator.userAgent);
+  /** Mailboxes exist on the desktop and on Android. */
+  const hasMail = $derived(hasEditor || android);
   /** Who answers in the assistant on this device. */
   let agentBackend = $state<AgentBackend>("ollama");
   /** The question whether what the assistant sees may go to Anthropic. */
@@ -262,8 +268,9 @@
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
-  /** Proposals from mails among them (kaboome-google `invitations.rs`). */
-  const fromMail = $derived(pending > 0 ? reviewItems.filter((i) => i.key.startsWith("invite-")).length : 0);
+  const invitations = $derived(mailInvitations(reviewItems));
+  const fromMail = $derived(pending > 0 ? invitations.length : 0);
+  const mailLabel = $derived(fromMail ? `${t("mail.nav")}, ${tn("mail.waiting", fromMail)}` : t("mail.nav"));
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
 
@@ -310,6 +317,7 @@
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
       if (showReview || status.pending > 0) reviewItems = await api.review();
+      else reviewItems = [];
     } catch (e) {
       // "Sync is running" is expected while syncing.
       if (!syncing && !bgSyncing) toast(String(e), "error");
@@ -356,7 +364,7 @@
     }
     clearTimeout(syncTimer);
     const taken = changes.changed;
-    if (pending > 0) {
+    if (!android && pending > 0) {
       if (!auto) {
         reviewItems = await api.review();
         showReview = true;
@@ -380,7 +388,7 @@
       syncing = false;
       await refresh();
       // Changes made while it ran go out with the next one.
-      if (changes.changed > 0 && pending === 0) syncSoon();
+      if (changes.changed > 0 && (android || pending === 0)) syncSoon();
     }
   }
 
@@ -499,6 +507,10 @@
     if (!shared || !status?.open) return;
     const s = shared;
     shared = null;
+    if (s.kind === "mail") {
+      openMail();
+      return;
+    }
     if (s.kind === "task") {
       editing = { ...emptyTask(), title: s.title, notes: s.notes };
       return;
@@ -1269,10 +1281,10 @@
 
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
-  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining));
+  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!asking, askingClaude, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!asking, updates.asking, askingClaude, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length,
   );
@@ -1292,6 +1304,7 @@
 
   function closeTopLayer() {
     if (asking) answer(false);
+    else if (updates.asking) void cancelPermission();
     else if (askingClaude) askingClaude = false;
     else if (searching) searching = null;
     else if (editingEvent) closeEditor();
@@ -1360,7 +1373,10 @@
     const unlistenSynced = listen<{ result: SyncResult | null; error: string | null }>("synced", (e) => onAutoSynced(e.payload));
     const unlistenRunning = listen<boolean>("sync-running", (e) => (bgSyncing = e.payload));
     // Back in front (a phone waking up): sync right away if one is due.
+    const unwatchUpdates = watchUpdates();
+    void resumeUpdate();
     const focus = () => {
+      void resumeUpdate();
       void api.syncIfDue();
       void refresh();
     };
@@ -1374,6 +1390,7 @@
       clearInterval(tick);
       window.removeEventListener("focus", focus);
       document.removeEventListener("visibilitychange", visible);
+      unwatchUpdates();
       unlistenSynced.then((f) => f());
       unlistenRunning.then((f) => f());
       mq.removeEventListener("change", onNarrow);
@@ -1405,10 +1422,10 @@
     <div class="brand">
       <img class="logo" src={logoUrl} alt="" />
       <span>Kaboome</span>
-      {#if hasEditor && !narrow}
+      {#if hasMail && !narrow}
         <div class="segmented areas" role="group" aria-label={t("nav.label")}>
           <button class:on={!mail} aria-pressed={!mail} onclick={showCalendar} aria-label={t("main.calendar")} title={t("main.calendar")}><Icon name="calendar" /></button>
-          <button class:on={mail} aria-pressed={mail} onclick={openMail} aria-label={t("mail.nav")} title={t("mail.nav")}><Icon name="mail" /></button>
+          <button class:on={mail} aria-pressed={mail} onclick={openMail} aria-label={mailLabel} title={mailLabel}><Icon name="mail" />{#if fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</button>
         </div>
       {/if}
     </div>
@@ -1513,6 +1530,8 @@
     </div>
   {/if}
 
+  <UpdateBanner />
+
   <div class="main">
     {#if showSide}
       <div class="side-backdrop" role="presentation" onclick={() => (showSide = false)}></div>
@@ -1554,7 +1573,7 @@
     </aside>
 
     {#if show.mail}
-      <MailView waiting={fromMail} {refresh} onReview={openReview} />
+      <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview} />
     {/if}
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
@@ -1666,9 +1685,9 @@
 
   {#if narrow && status?.open}
     <nav class="tabs" aria-label={t("nav.label")}>
-      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"], ["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
-        <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} onclick={() => (solo = id as typeof solo)}>
-          <span><Icon name={icon as "task"} size={22} /></span>{t(label as "panels.tasks")}
+      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"]] : []), ...(hasMail ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
+        <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} aria-label={id === "mail" ? mailLabel : undefined} onclick={() => (solo = id as typeof solo)}>
+          <span><Icon name={icon as "task"} size={22} />{#if id === "mail" && fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</span>{t(label as "panels.tasks")}
         </button>
       {/each}
     </nav>
@@ -2065,7 +2084,7 @@
 
   {#if showReview}
     <ReviewDrawer
-      items={reviewItems}
+      items={android ? invitations : reviewItems}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
         toast(tn("toast.approved", keys.length), "ok");
@@ -2109,6 +2128,7 @@
         <input type="checkbox" class="switch" checked={deviceRings} onchange={(e) => setDeviceRings(e.currentTarget.checked)} aria-label={t("device.ring")} />
       </SettingRow>
     {/if}
+    <UpdateSettings onResult={toast} />
     <SettingRow title={t("settings.blocks")} stacked>
       <div class="legend" aria-label={t("side.legend")}>
         <span><i class="sw block-focus" aria-hidden="true"></i>{t("side.legendFocus")}</span>
@@ -3302,6 +3322,25 @@
     padding: 0;
     font-size: 12px;
     font-weight: 600;
+  }
+  /* At the corner of the icon, wherever one is on the page. */
+  .areas > button,
+  .tabs span {
+    position: relative;
+  }
+  .areas .badge,
+  .tabs .badge {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    min-width: 18px;
+    margin-left: 5px;
+    padding: 0 5px;
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .tabs span {
     width: 64px;

@@ -60,9 +60,9 @@ Website: <https://kaboome-org.github.io/kaboome/>
 
 Anthropic sees nothing, unless you choose Claude for the assistant. Then it sees, in plaintext: what you write in
 the chat, your open tasks, context files and skills with every message, and whatever Claude looks up to answer
-(events of all your calendars, including those from other people, states, worked time, earlier chats). Claude Code itself adds the date, the
-operating system and the path of an empty temporary folder, which on Windows contains your user name. Keys,
-sign-ins to your calendars and mails are never part of that.
+(events of all your calendars, including those from other people, states, worked time, earlier chats). Claude Code
+itself adds the date, the operating system and the path of an empty temporary folder, which on Windows contains your
+user name. Keys, sign-ins to your calendars and mails are never part of that.
 
 Cryptography: AES-256-GCM, HKDF-SHA-512, HMAC-SHA-384, following CNSA 2.0 and BSI TR-02102 algorithm
 choices. Keys exist only on your devices; new devices are paired with a recovery code. Kaboome is an
@@ -82,6 +82,23 @@ Every push to `main` builds Kaboome for macOS, Windows (x64, ARM64), Linux (x64,
 and publishes the files as the [nightly pre-release](../../releases/tag/nightly). The desktop and
 iOS builds are not signed, and nightlies are not necessarily tested; the release notes say how to install each one. The Android and iOS
 builds are meant for sideloading, not for the app stores.
+
+### Android: installing and updating
+
+1. Download `Kaboome-android.apk` from the [latest release](../../releases/latest) on the phone and open it.
+2. Android asks whether your browser (or file manager) may install apps, because the file does not come from a store.
+   Allow it, go back and install. You can turn that permission off again afterwards.
+
+From the version with the updater on, Kaboome looks for a new release once a day and offers it with its release
+notes. Nothing is installed without your confirmation. For its first update, Kaboome itself needs the permission
+to install apps; it shows the way: **Settings → Apps → Kaboome → Install unknown apps → Allow** (the names differ
+a little between devices). Before it installs, it compares the file with the release's `SHA256SUMS` and checks
+that it is signed with the same key as the installed app. Open Kaboome once after an update, so that syncing and
+reminders go on.
+
+**What GitHub sees:** your IP address and the app's version (`User-Agent: Kaboome/<version>`), at most once a day,
+and when you download an update. No calendar or account data. In the settings under **General** you can turn
+the daily check off; then Kaboome only contacts GitHub when you tap **Check now** or install an update.
 
 ## Building
 
@@ -111,7 +128,7 @@ you can also drop these files into your Kaboome folder or next to the program. T
 | Path | What |
 |---|---|
 | `crates/kaboome-core` | model, iCalendar, crypto, scheduler, review, sync |
-| `crates/kaboome-google` | Google Calendar API, OAuth (PKCE, loopback), strict TLS |
+| `crates/kaboome-google` | Google Calendar API, OAuth (PKCE, loopback), strict TLS, release check on GitHub |
 | `crates/kaboome-agent` | assistant: Ollama, optionally Claude through Claude Code |
 | `crates/kaboome-cli` | `kb` command line |
 | `apps/desktop` | desktop app (Tauri 2, Svelte 5) |

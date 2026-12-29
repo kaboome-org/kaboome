@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustls::crypto::SupportedKxGroup;
 use rustls::crypto::aws_lc_rs::{self, cipher_suite, kx_group};
 use ureq::Agent;
 use ureq::tls::{TlsConfig, TlsProvider};
@@ -15,9 +16,25 @@ use ureq::tls::{TlsConfig, TlsProvider};
 /// see ARCHITECTURE.md › Further specifications.
 // TODO: pin to the Google Trust Services roots instead of the full WebPKI set.
 pub fn agent() -> Agent {
+    agent_with(STRICT_GROUPS.to_vec())
+}
+
+const STRICT_GROUPS: [&dyn SupportedKxGroup; 3] = [kx_group::MLKEM1024, kx_group::X25519MLKEM768, kx_group::SECP384R1];
+
+/// The agent for api.github.com and github.com, and for nothing else: [`agent`]
+/// plus X25519. Checked 2026-12: these two hosts refuse every group of the strict
+/// profile and accept only X25519 and P-256. Such a connection is not post-quantum;
+/// it carries only public data (`releases`), never anything about the user.
+pub(crate) fn agent_github() -> Agent {
+    let mut groups = STRICT_GROUPS.to_vec();
+    groups.push(kx_group::X25519);
+    agent_with(groups)
+}
+
+fn agent_with(kx_groups: Vec<&'static dyn SupportedKxGroup>) -> Agent {
     let mut provider = aws_lc_rs::default_provider();
     provider.cipher_suites = vec![cipher_suite::TLS13_AES_256_GCM_SHA384];
-    provider.kx_groups = vec![kx_group::MLKEM1024, kx_group::X25519MLKEM768, kx_group::SECP384R1];
+    provider.kx_groups = kx_groups;
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .unversioned_rustls_crypto_provider(Arc::new(provider))

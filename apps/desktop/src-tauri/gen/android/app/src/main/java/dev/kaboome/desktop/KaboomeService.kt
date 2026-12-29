@@ -189,6 +189,8 @@ class KaboomeService : Service() {
 
   // ---- The widget ----------------------------------------------------------------
 
+  private var mailStamp = 0L
+  private var mailMinute = -1L
   private var widgetStamp = 0L
   private var widgetRows: Int? = null
   private var widgetUpdated = ""
@@ -204,6 +206,13 @@ class KaboomeService : Service() {
    */
   private fun watchWidget() {
     val now = SystemClock.elapsedRealtime()
+    val mail = MailWidget.file(this).lastModified()
+    val minute = System.currentTimeMillis() / 60_000
+    if (mail != 0L && (mailStamp != mail || mailMinute != minute)) {
+      mailStamp = mail
+      mailMinute = minute
+      runCatching { MailWidget.refresh(this) }
+    }
     val f = KaboomeWidget.file(this)
     val stamp = f.lastModified()
     if (stamp != 0L && stamp != widgetStamp) {
