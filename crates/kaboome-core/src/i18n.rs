@@ -91,6 +91,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("vault.accountStillSignedIn", "Sign this calendar out first", "Diesen Kalender zuerst abmelden"),
     (
+        "vault.otherVersion",
+        "This folder belongs to another version of Kaboome. Open Kaboome once, then restart the program that wanted to use it.",
+        "Dieser Ordner gehört zu einer anderen Version von Kaboome. Öffne Kaboome einmal und starte dann das Programm neu, das ihn verwenden wollte.",
+    ),
+    (
         "vault.missing",
         "not a Kaboome folder: {path} is missing (run `kb init` first)",
         "kein Kaboome-Ordner: {path} fehlt (erst `kb init`)",

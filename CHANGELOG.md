@@ -7,6 +7,9 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- `kb mcp`: MCP clients such as Claude Desktop, Claude Code or Cursor can look things up in your calendar, and with
+  `--allow-proposals` suggest changes for the review. Nothing is readable until you allow it with `kb mcp allow`, which
+  says who then sees what. See "Connecting an MCP client" in the README. (#148)
 - "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
   code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
   code as text. (#149)

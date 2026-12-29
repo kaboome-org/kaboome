@@ -502,6 +502,28 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
   token, and never repeats what the CLI prints about a failed sign-in.
 - **Tests**: `tests/claude.rs` against a stand-in for the CLI that misbehaves; `live_claude_turn` against the real one.
 
+### Other MCP clients (`kb mcp`)
+
+The same tools for a client the user connects: Claude Desktop, Claude Code, Cursor … (`kaboome-agent/src/mcp.rs`).
+
+- **Transport**: stdin and stdout of a process the client starts. No listener, no port, no outgoing request.
+- **Consent**: what a tool returns goes to the client and the model behind it, which Kaboome does not know. `kb mcp`
+  therefore refuses to start until the user has read who sees what and agreed, in a terminal (`kb mcp allow`). Kept
+  per device (`mcp.allowed` in `.kaboome`), never synced. It is checked again for every call, so `kb mcp deny` also stops
+  a client that is connected.
+- **Tools**: `tools::READING`; with `--allow-proposals` also `tools::PROPOSING`, whose results wait in the review. Both
+  are explicit lists, and a test fails when a new tool is in neither. Never offered: `search_chats` and `read_chat`
+  (conversations that may have been meant for the local model only) and `remember` (writes without a review into a file
+  the assistant reads in every chat, so a client could leave instructions there). `read_context` leaves
+  that file, `learned.md`, out: it comes from the chats.
+- **One implementation**: the Claude backend above and `kb mcp` answer `tools/list` and `tools/call` with the same code, on
+  the same `Toolbox`. The folder is opened for each call and not held in between.
+- **Updates**: a client may keep an old server running while the app is updated. It therefore never migrates the folder or
+  renews `AGENTS.md`, and refuses a layout it does not know (`Vault::open_as_is`).
+- **Foreign text**: the server's instructions and every result say that it is data. A client may ignore that; what is
+  left then is that it can only propose.
+- **Versions**: 2024-11-05, 2025-06-18 and 2025-11-25 with a handshake, 2026-07-28 without (`server/discover`).
+
 ## Sync and merge
 
 1. **Pull**: `events.list` with `syncToken` and `showDeleted=true`.
