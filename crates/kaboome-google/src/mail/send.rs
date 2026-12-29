@@ -103,7 +103,14 @@ pub fn send(v: &Vault, source: Source, draft: DraftMail) -> Res<()> {
     let mid = reply.map(|l| l.message_id.as_str());
     if source == Source::Imap {
         let config: Smtp = unseal(v, SMTP)?.ok_or_else(|| t!("mail.smtp"))?;
-        transport(&config)?.send(&message(&draft, &config.from, mid)?)?;
+        let message = message(&draft, &config.from, mid)?;
+        transport(&config)?.send(&message).map_err(|e| {
+            if e.is_transient() || e.is_permanent() || e.is_tls() || e.is_client() {
+                t!("mail.rejected")
+            } else {
+                t!("mail.sendFailed")
+            }
+        })?;
         return Ok(());
     }
     let (agent, access) = web::access(v, source, &mut i)?;
@@ -136,8 +143,14 @@ pub fn send(v: &Vault, source: Source, draft: DraftMail) -> Res<()> {
             (format!("{}/sendMail", web::GRAPH), json!({"message":msg,"saveToSentItems":true}))
         }
     };
-    let result =
-        agent.post(&url).header("Authorization", format!("Bearer {}", access.token.as_str())).send_json(body)?;
+    let result = agent
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", access.token.as_str()))
+        .send_json(body)
+        .map_err(|_| t!("mail.sendFailed"))?;
+    if result.status().is_client_error() {
+        return Err(t!("mail.rejected").into());
+    }
     if !result.status().is_success() {
         return Err(t!("mail.sendFailed").into());
     }
@@ -147,6 +160,19 @@ pub fn send(v: &Vault, source: Source, draft: DraftMail) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preflight_errors_do_not_claim_submission() {
+        let (v, _) = crate::device::create(&std::env::temp_dir().join(Vault::new_uid(&AwsLc).unwrap())).unwrap();
+        let s = Source::Imap;
+        save(&v, s, &Inbox { full: true, ..Default::default() }).unwrap();
+        let check = |to: &str| {
+            let draft = DraftMail { to: to.into(), subject: "Hi".into(), text: "Hello".into(), reply: None };
+            let err = send(&v, s, draft).unwrap_err();
+            client::safe_error(s, err.as_ref())
+        };
+        assert_eq!(check("wrong"), t!("mail.address"));
+        assert_eq!(check("hello@example.org"), t!("mail.smtp"));
+    }
     #[test]
     fn only_a_visible_recipient_and_a_safe_reply_header() {
         let mut d =

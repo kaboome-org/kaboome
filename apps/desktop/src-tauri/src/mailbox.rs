@@ -1,7 +1,7 @@
 //! Mail commands use a separate vault connection. Never hold the UI's vault
 //! lock over a network call, or expose provider responses in a toast or log.
 use super::{AppState, Res, State, Vault, autosync, err, with_vault_wait};
-use kaboome_core::t;
+
 use kaboome_google::{
     device, invitations,
     mail::{
@@ -14,16 +14,7 @@ use tauri_plugin_opener::OpenerExt;
 fn run<T>(state: &State<AppState>, source: Source, f: impl FnOnce(&Vault) -> device::Res<T>) -> Res<T> {
     let _sync = autosync::exclusive();
     let v = with_vault_wait(state, |v| v.sibling().map_err(err))?;
-    f(&v).map_err(|_| {
-        t!(
-            "mail.operation",
-            source = match source {
-                Source::Gmail => "Gmail",
-                Source::Outlook => "Outlook",
-                Source::Imap => "IMAP",
-            }
-        )
-    })
+    f(&v).map_err(|e| client::safe_error(source, e.as_ref()))
 }
 
 #[tauri::command(async)]
@@ -47,11 +38,21 @@ pub fn mail_list(
     refresh: bool,
     more: bool,
 ) -> Res<client::Page> {
+    if !refresh {
+        return with_vault_wait(&state, |v| {
+            client::list(v, source, folder, false, false).map_err(|e| client::safe_error(source, e.as_ref()))
+        });
+    }
     run(&state, source, |v| client::list(v, source, folder, refresh, more))
 }
 
 #[tauri::command(async)]
 pub fn mail_read(state: State<AppState>, source: Source, folder: Folder, id: String) -> Res<client::Letter> {
+    if let Some(letter) = with_vault_wait(&state, |v| {
+        client::cached(v, source, folder, &id).map_err(|e| client::safe_error(source, e.as_ref()))
+    })? {
+        return Ok(letter);
+    }
     run(&state, source, |v| client::read(v, source, folder, id))
 }
 
@@ -60,6 +61,7 @@ pub fn mail_propose(state: State<AppState>, source: Source, folder: Folder, id: 
     run(&state, source, |v| client::propose(v, source, folder, &id))
 }
 
+use kaboome_core::t;
 use kaboome_google::mail::send;
 
 #[tauri::command(async)]
@@ -72,7 +74,7 @@ pub fn mail_smtp_ready(state: State<AppState>) -> Res<bool> {
 }
 #[tauri::command(async)]
 pub fn mail_send(state: State<AppState>, source: Source, draft: send::DraftMail) -> Res<()> {
-    run(&state, source, |v| send::send(v, source, draft)).map_err(|_| t!("mail.sendFailed"))
+    run(&state, source, |v| send::send(v, source, draft))
 }
 
 use client::actions::{self, Action, Reminder};

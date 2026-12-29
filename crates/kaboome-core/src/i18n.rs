@@ -644,6 +644,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("mail.address", "Check the email address.", "Prüfe die E-Mail-Adresse."),
     ("mail.draft", "Check the subject and message.", "Prüfe Betreff und Nachricht."),
     ("mail.smtp", "Check SMTP settings and sign-in.", "Prüfe SMTP-Einstellungen und Anmeldung."),
+    ("mail.rejected", "Message not sent. Check the recipient and account settings.", "Nicht gesendet. Prüfe Empfänger und Kontoeinstellungen."),
     ("mail.sendFailed", "Delivery unconfirmed. Check Sent before trying again.", "Versand unbestätigt. Prüfe vor einem erneuten Versuch den Gesendet-Ordner."),
     ("mail.reminder", "Email reminder", "E-Mail-Erinnerung"),
     ("mail.consent", "Enable the mail client for this mailbox first.", "Aktiviere zuerst den Mailclient für dieses Postfach."),
