@@ -5,25 +5,52 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+## [0.2.0-rc.2] - 2026-12-29
+
+The second release candidate, for testing. It adds a mail client, the assistant on Android, and Claude as a choice for the
+assistant on the desktop. All three are off until you turn them on. Kaboome offers this candidate to nobody: install it by
+hand, over 0.2.0-rc.1 or 0.1.0. If you do, the Android app offers you 0.2.0 once it is out.
+
+**Before you try it:**
+- Keep a backup of your Kaboome folder, and update all your devices.
+- On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
+  So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
+  again.
+- Much of what is new has not been tried on a real device or account yet, see the list at the end.
+
 ### Added
 
-- The assistant on Android, with a model that runs on the phone and needs no internet. It is downloaded when you ask
-  for it (2.5 GB). For 64-bit phones with about 6 GB of memory or more.
-  Not yet tested on a real phone. (#97)
+**Mail** (optional, for Gmail, Outlook and IMAP)
+- Read and search the messages it has loaded, archive them, move them to the trash, mark them as read or unread, set a
+  local reminder, or start a task from a message. This needs a permission of its own: mailboxes you connected only for
+  invitations keep the narrow one. Message lists and opened texts stay encrypted on this device. (#94)
+- Write and answer mails. You can insert free times from your calendar, with a preview. Nothing is sent before you press
+  Send. IMAP accounts use an SMTP server that you enter. (#95)
+- The Android mail widget can start archiving a message; Kaboome shows sender and subject and asks first. (#96)
+
+**Assistant**
+- The assistant on Android, with a model that runs on the phone and needs no internet. It is downloaded from Hugging Face
+  when you ask for it (2.5 GB). For 64-bit phones with about 6 GB of memory or more. What it proposes waits for your review
+  on the phone. (#97)
 - Claude for the assistant on the desktop, instead of the local model. It is off by default: a dialog says what then
   goes to Anthropic, and the chat always shows it. It needs Claude Code on the computer; you sign in from Kaboome. As
-  before, the assistant only proposes. Not yet tested: Claude on Windows and macOS, and a complete first sign-in from
-  Kaboome. (#97)
-- **Optional mail client** for Gmail, Outlook and IMAP. Existing invitation-only connections keep their permissions.
-  Enable full access separately to read and search loaded messages, archive, move to trash, change read status,
-  schedule a local reminder or open a task draft. Message lists and opened text stay encrypted on this device.
-- Compose or reply with an explicit Send button. You can insert selected free times from your calendar after a preview.
-  IMAP accounts use a separate TLS SMTP configuration.
-- On Android the mail widget can open an archive confirmation for eligible messages. Check the sender and subject
-  before confirming.
+  before, the assistant only proposes. (#97)
 
-**Testing note:** The mail client and widget have automated coverage. Live Gmail, Microsoft and IMAP/SMTP accounts
-and the widget on a physical Android device still need testing.
+### Changed
+
+- The Android app grows from about 28 to 52 MB, because of the part that runs the assistant's model. (#97)
+- The file for iOS may be added to a release later than the others. (#129)
+
+### Not yet tested on a device
+
+This is where your reports help most. All of it was tested automatically or with simulated data, but nobody has tried it
+on a real device or account:
+
+- **The assistant on a phone**: the download, how fast it answers, how much memory it needs, and whether the phone's GPU
+  works with it. The model is small and makes mistakes, for example with dates; check what it proposes.
+- **Claude**: a complete sign-in from Kaboome, and everything about it on Windows and macOS.
+- **Mail**: real Gmail, Outlook, IMAP and SMTP accounts, and the widget on a real home screen.
+- From 0.2.0-rc.1, still open: updating from within the app on Android, and the new look on different phones.
 
 ## [0.2.0-rc.1] - 2026-12-29
 
@@ -179,6 +206,7 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
-[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.1...HEAD
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.2...HEAD
+[0.2.0-rc.2]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.1...v0.2.0-rc.2
 [0.2.0-rc.1]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0-rc.1
 [0.1.0]: https://github.com/kaboome-org/kaboome/releases/tag/v0.1.0
