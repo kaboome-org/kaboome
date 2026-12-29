@@ -251,6 +251,9 @@ pub fn reconcile(v: &Vault) -> Res<()> {
         let marker = format!("duplicate.{key}");
         if provider.origin == Origin::Google && v.meta(&marker)?.is_none() && v.review()?.is_empty() {
             v.propose_delete(uid)?;
+            if cfg!(any(target_os = "android", test)) {
+                crate::mail::widget::remember(v, uid, "")?;
+            }
             v.set_meta(&marker, b"1")?;
         }
     }

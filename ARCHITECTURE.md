@@ -237,6 +237,10 @@ Taps go through private, atomically renamed files under `mail-actions/`. The app
 checks the keyed digest of the pending change against the sealed import record
 under the vault lock before applying the normal review action. A stale tap cannot
 approve a newer proposal. Link-only drafts need times in the app.
+Authenticated pending mobile invitations leave calendar sync running. Pull and
+push skip those UIDs and retain the pull cursor for deferred remote changes.
+Other unreviewed folder edits still block sync. Personal key changes reseal the
+local inboxes and review records.
 
 ## Local folder (vdir)
 

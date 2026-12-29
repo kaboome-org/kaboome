@@ -245,7 +245,8 @@
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
   /** Proposals from mails among them (kaboome-google `invitations.rs`). */
-  const fromMail = $derived(pending > 0 ? reviewItems.filter((i) => i.key.startsWith("invite-")).length : 0);
+  const invitations = $derived(reviewItems.filter((i) => i.key.startsWith("invite-") && i.item_kind === "event"));
+  const fromMail = $derived(pending > 0 ? invitations.length : 0);
   /** Ticks while the app is open, for the running time in the task list. */
   let clock = $state(Date.now());
 
@@ -292,6 +293,7 @@
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
       if (showReview || status.pending > 0) reviewItems = await api.review();
+      else reviewItems = [];
     } catch (e) {
       // "Sync is running" is expected while syncing.
       if (!syncing && !bgSyncing) toast(String(e), "error");
@@ -338,7 +340,7 @@
     }
     clearTimeout(syncTimer);
     const taken = changes.changed;
-    if (pending > 0) {
+    if (!android && pending > 0) {
       if (!auto) {
         reviewItems = await api.review();
         showReview = true;
@@ -362,7 +364,7 @@
       syncing = false;
       await refresh();
       // Changes made while it ran go out with the next one.
-      if (changes.changed > 0 && pending === 0) syncSoon();
+      if (changes.changed > 0 && (android || pending === 0)) syncSoon();
     }
   }
 
@@ -2069,7 +2071,7 @@
 
   {#if showReview}
     <ReviewDrawer
-      items={android ? reviewItems.filter((i) => i.key.startsWith("invite-") && i.item_kind === "event") : reviewItems}
+      items={android ? invitations : reviewItems}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
         toast(tn("toast.approved", keys.length), "ok");
