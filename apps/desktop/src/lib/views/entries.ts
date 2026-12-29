@@ -4,6 +4,9 @@ import type { CalItem } from "../api";
 /** Reserved focus time, for no task in particular. */
 export const isFocus = (i: CalItem) => i.kind === "block" && !i.task_uid;
 
+/** An own event its provider can read: the exception, so it is marked. */
+export const readable = (i: CalItem) => i.kind === "event" && i.origin === "local" && !i.encrypted;
+
 export interface Actions {
   play: "start" | "pause" | null;
   check: "finish" | "confirm" | "check" | "uncheck" | null;

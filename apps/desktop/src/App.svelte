@@ -22,6 +22,7 @@
   import MiniMonth from "./lib/MiniMonth.svelte";
   import TaskList from "./lib/TaskList.svelte";
   import WeekStrip from "./lib/WeekStrip.svelte";
+  import { canUndoCommit } from "./lib/tasks";
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
   import { THEMES, theme } from "./lib/theme.svelte";
@@ -709,7 +710,7 @@
       // For a routine: only this occurrence moves.
       await api.commitTask(task.work_uid, day ? dayKey(day) : null, block);
       toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok",
-        undoable && !task.repeat ? () => void commit(task, before.day, before.block, false) : undefined);
+        undoable && canUndoCommit(task) ? () => void commit(task, before.day, before.block, false) : undefined);
     } catch (e) {
       toast(String(e), "error");
     } finally {
