@@ -1230,18 +1230,6 @@
     }
   }
   let planner = $state<Planner | null>(null);
-  async function setPlanner(next: Planner) {
-    if (!planner) return;
-    const before = $state.snapshot(planner);
-    planner = next;
-    try {
-      await api.setPlanner(before, next);
-      await refresh();
-    } catch (e) {
-      planner = before;
-      toast(String(e), "error");
-    }
-  }
   const loadPlanner = () => api.planner().then((p) => (planner = p)).catch((e) => toast(String(e), "error"));
   function openSettings(tab: SettingsTab = "general") {
     if (status?.open) void loadPlanner();
@@ -2370,9 +2358,9 @@
       {/if}
     {/if}
   {:else if tab === "planning"}
-    {#if status?.open && planner}<PlannerSettings value={planner} onChange={setPlanner} />{/if}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
   {:else if tab === "assistant"}
-    {#if status?.open && planner}<PlannerSettings value={planner} onChange={setPlanner} />{/if}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
       <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>
     </SettingRow>

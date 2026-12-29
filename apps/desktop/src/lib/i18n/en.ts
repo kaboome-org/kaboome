@@ -610,7 +610,7 @@ export const en = {
   "planner.windowHint": "Kaboome asks you to start a task when a gap at least this long begins.",
   "planner.move": "Focus time moves by itself",
   "planner.moveHint": "When an event gets in the way, Kaboome finds a new place, so that the day still covers your tasks. Move a block by hand and it stays where you put it.",
-  "planner.sync": "This applies to all your devices. Versions up to 0.2.0-rc.1 do not know these settings and plan with the defaults: update them, or the devices will keep moving each other's focus time.",
+  "planner.later": "All your devices plan with these values. They cannot be changed yet: a later version will offer that, once all your devices can read them.",
   "setup.hoursTitle": "When do you work?",
   "setup.hoursText": "Kaboome keeps focus time free for what you plan to do. It can use any gap, or only your working hours.",
   "quick.keep": "Keep as text",

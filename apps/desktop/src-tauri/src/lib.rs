@@ -1811,22 +1811,10 @@ fn store_focus_hours(v: &mut Vault, hours: Option<FocusHoursDto>, now: Timestamp
     Ok(())
 }
 
+/// Shown only: changing them comes in a later version (`Vault::set_planner`).
 #[tauri::command(async)]
 fn planner_settings(state: State<AppState>) -> Res<Planner> {
     with_vault_wait(&state, |v| v.planner().map_err(err))
-}
-
-/// For all devices of the user (synced), so that they all make the same plan.
-/// `shown`: what the page showed before the choice.
-#[tauri::command(async)]
-fn set_planner_settings(state: State<AppState>, shown: Planner, planner: Planner) -> Res<()> {
-    with_vault_wait(&state, |v| store_planner(v, &shown, &planner, Timestamp::now()))
-}
-
-fn store_planner(v: &mut Vault, shown: &Planner, planner: &Planner, now: Timestamp) -> Res<()> {
-    v.set_planner(shown, planner).map_err(err)?;
-    v.replan(now).map_err(err)?;
-    Ok(())
 }
 
 #[tauri::command(async)]
@@ -2665,7 +2653,6 @@ pub fn run() {
             focus_hours,
             set_focus_hours,
             planner_settings,
-            set_planner_settings,
             make_group,
             group_invite,
             group_join,

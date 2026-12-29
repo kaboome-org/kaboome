@@ -598,7 +598,7 @@ export const de: Partial<Record<Key, string>> = {
   "planner.windowHint": "Kaboome fordert dich auf, eine Aufgabe zu beginnen, wenn eine mindestens so lange Lücke beginnt.",
   "planner.move": "Fokuszeit verschiebt sich von selbst",
   "planner.moveHint": "Kommt ein Termin dazwischen, sucht Kaboome einen neuen Platz, damit der Tag deine Aufgaben weiter abdeckt. Verschiebst du einen Block selbst, bleibt er dort.",
-  "planner.sync": "Das gilt für alle deine Geräte. Versionen bis 0.2.0-rc.1 kennen diese Einstellungen nicht und planen mit den Vorgaben: Aktualisiere sie, sonst verschieben sich die Geräte gegenseitig die Fokuszeit.",
+  "planner.later": "Alle deine Geräte planen mit diesen Werten. Ändern lassen sie sich noch nicht: Eine spätere Version bietet das an, sobald alle deine Geräte sie lesen können.",
   "setup.hoursTitle": "Wann arbeitest du?",
   "setup.hoursText": "Kaboome hält Fokuszeit für das frei, was du dir vornimmst. Es kann jede Lücke nutzen oder nur deine Arbeitszeiten.",
   "quick.keep": "Als Text lassen",
