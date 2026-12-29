@@ -2632,6 +2632,7 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         also: vec![],
         invite: crate::model::Invite::Private,
         host: None,
+        fixed: false,
     }
 }
 

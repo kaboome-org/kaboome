@@ -1181,6 +1181,7 @@ mod tests {
             also: vec![],
             invite: kaboome_core::model::Invite::Private,
             host: None,
+            fixed: false,
         }
     }
 

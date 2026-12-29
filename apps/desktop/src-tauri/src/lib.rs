@@ -676,6 +676,8 @@ struct CalItem {
     origin: &'static str,
     encrypted: bool,
     pinned: bool,
+    /// An own event whose time the assistant leaves alone.
+    fixed: bool,
     recurring: bool,
     /// May be moved/resized here (local events, blocks, Google events with edit rights).
     editable: bool,
@@ -728,6 +730,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                         origin: if e.origin == Origin::Google { "google" } else { "local" },
                         encrypted: e.encrypt,
                         pinned: false,
+                        fixed: e.fixed,
                         recurring: e.rrule.is_some(),
                         editable: e.editable && e.rrule.is_none() && !e.hosted_by_other(&me),
                         invited: e.invited,
@@ -764,6 +767,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                     origin: "local",
                     encrypted: true,
                     pinned: b.pinned,
+                    fixed: false,
                     recurring: false,
                     editable: true,
                     invited: false,
@@ -799,6 +803,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                         origin: "local",
                         encrypted: true,
                         pinned: false,
+                        fixed: false,
                         recurring: st.rrule.is_some(),
                         editable: false,
                         invited: false,
@@ -1214,6 +1219,9 @@ struct EventDto {
     /// details (a plaintext copy there).
     #[serde(default)]
     also: Vec<AlsoDto>,
+    /// Kaboome's own events: the assistant does not move it.
+    #[serde(default)]
+    fixed: bool,
     /// How guests are invited: `private` (nobody notified), `open`,
     /// `open-details`, `neutral` (see `Invite`).
     #[serde(default)]
@@ -1349,6 +1357,7 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
             .iter()
             .map(|(a, v)| AlsoDto { account: a.as_str().into(), details: *v == Visibility::Details })
             .collect(),
+        fixed: e.fixed,
         invite: e.invite.as_str().to_ascii_lowercase(),
         host_other,
         hosted: e.host.is_some(),
@@ -1416,6 +1425,7 @@ fn store_event(
             (one.start, one.end, one.all_day) = (start, end, event.all_day);
             one.transp = if event.busy { Transp::Busy } else { Transp::Free };
             one.encrypt = event.encrypt;
+            one.fixed = event.fixed;
             one.account = account_of(v, &event.account)?;
             one.also = also_of(v, &event.also, one.account)?;
             one.attendees = attendees_of(&event.attendees, &one.attendees)?;
@@ -1504,6 +1514,7 @@ fn store_event(
         also: also_of(v, &event.also, account)?,
         invite,
         host,
+        fixed: event.fixed,
     };
     v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
     v.replan(Timestamp::now()).map_err(err)?;
@@ -1975,6 +1986,8 @@ struct ReviewItem {
     fields: Vec<FieldDto>,
     error: Option<String>,
     exposes_plaintext: bool,
+    /// Moves an event whose time the user fixed.
+    moves_fixed: bool,
     /// Deleting a native event: an invitation is declined, an own event deleted
     /// at the provider (for everyone invited).
     native: Option<&'static str>,
@@ -2081,6 +2094,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
         .into_iter()
         .map(|c| {
             let exposes_plaintext = c.exposes_plaintext();
+            let moves_fixed = c.moves_fixed();
             let key = c.key().to_owned();
             match c {
                 Change::Added(i) => ReviewItem {
@@ -2091,6 +2105,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     fields: fields(&i, true),
                     error: None,
                     exposes_plaintext,
+                    moves_fixed,
                     native: None,
                     time_before: None,
                     time_after: span(&i),
@@ -2106,6 +2121,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                         .collect(),
                     error: None,
                     exposes_plaintext,
+                    moves_fixed,
                     native: None,
                     time_before: span(&before),
                     time_after: span(&after),
@@ -2118,6 +2134,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     fields: fields(&i, false),
                     error: None,
                     exposes_plaintext,
+                    moves_fixed,
                     native: match &i {
                         Item::Event(e) if e.origin == Origin::Google && e.invited => Some("decline"),
                         Item::Event(e) if e.origin == Origin::Google => Some("delete"),
@@ -2134,6 +2151,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     fields: vec![],
                     error: Some(error),
                     exposes_plaintext,
+                    moves_fixed,
                     native: None,
                     time_before: None,
                     time_after: None,

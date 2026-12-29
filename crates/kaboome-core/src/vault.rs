@@ -109,6 +109,18 @@ impl Change {
             _ => false,
         }
     }
+
+    /// Another time for an event whose time the user fixed: the assistant must not
+    /// propose that, so whoever wrote it, the review points it out. Decided by the
+    /// approved version; taking the lock off in the same change does not help.
+    pub fn moves_fixed(&self) -> bool {
+        match self {
+            Change::Modified { before: Item::Event(b), after: Item::Event(a) } => {
+                b.fixed && (b.start, b.end, b.all_day, &b.rrule) != (a.start, a.end, a.all_day, &a.rrule)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A member of a group as their member record says (see `sync.rs`).
@@ -1620,6 +1632,7 @@ mod tests {
             also: vec![],
             invite: crate::model::Invite::Private,
             host: None,
+            fixed: false,
         });
         v.propose(&ev).unwrap();
         v.approve(&["e1".into()], false).unwrap();

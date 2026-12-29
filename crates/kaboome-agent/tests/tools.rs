@@ -63,6 +63,7 @@ fn meeting(v: &mut Vault) {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     });
     v.put_synced(&e, "0").unwrap();
 }
@@ -420,6 +421,7 @@ fn invitations_are_declined_in_bulk_only_as_proposals() {
             also: vec![],
             invite: kaboome_core::model::Invite::Private,
             host: None,
+            fixed: false,
         })
     };
     for e in [
@@ -460,4 +462,32 @@ fn earlier_chats_are_kept_and_searchable() {
     let out = execute(&mut v, "read_chat", &json!({ "id": id }), now()).unwrap();
     assert!(out.text.contains("book the hotel"));
     assert!(execute(&mut v, "read_chat", &json!({ "id": "../../etc/passwd" }), now()).is_err());
+}
+
+/// The tools do not move an event whose time is fixed, and say why.
+#[test]
+fn a_fixed_event_is_not_moved() {
+    let (_d, mut v) = vault("fixed");
+    let event = json!({ "title": "Dentist", "start": "2026-11-03T14:00", "end": "2026-11-03T15:00" });
+    execute(&mut v, "propose_new_event", &event, now()).unwrap();
+    approve_all(&mut v);
+    let Some(Item::Event(mut e)) = v.snapshot().unwrap().into_values().find(|i| i.summary() == "Dentist") else {
+        panic!()
+    };
+    let range = json!({ "from": "2026-11-03", "to": "2026-11-04" });
+    let list = |v: &mut Vault| execute(v, "list_calendar", &range, now()).unwrap().text;
+    assert!(!list(&mut v).contains("time fixed"));
+    let to = json!({ "uid": e.uid, "start": "2026-11-03T16:00", "end": "2026-11-03T17:00" });
+    let other = execute(&mut v, "propose_move_block", &to, now()).err().unwrap();
+    assert!(!other.contains("is fixed"), "{other}");
+
+    e.fixed = true;
+    v.save_user_item(&Item::Event(e), false).unwrap();
+    assert!(list(&mut v).contains("Dentist | time fixed, do not move"), "{}", list(&mut v));
+    let refused = execute(&mut v, "propose_move_block", &to, now()).err().unwrap();
+    assert!(
+        refused.contains("The time of “Dentist” is fixed") && refused.contains("does not want it moved"),
+        "{refused}"
+    );
+    assert!(v.review().unwrap().is_empty(), "nothing is proposed");
 }

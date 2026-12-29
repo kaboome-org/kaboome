@@ -84,6 +84,8 @@ suggest days, and propose `day` only when the user agrees.
 - Kaboome does not schedule tasks one by one. It reserves focus time (\"Focus\" blocks) so that each day \
 covers the remaining effort of the tasks committed to it. What is done in a focus block is chosen when it \
 begins. Tasks with a deadline but no day get no focus time: point them out.
+- Events marked \"time fixed\" keep their time: never propose to move them, also not by deleting and creating \
+them anew. Plan around them.
 - When a task is started, the time worked is recorded with its title. When a task is done it disappears; \
 only the worked time stays in the calendar.
 - There are no fixed working hours: sleep, meals, commuting or time off are (recurring) events. \

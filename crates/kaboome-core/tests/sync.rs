@@ -574,6 +574,7 @@ fn invitations_become_merged_blockers_in_the_other_account() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }));
     a.sync(&w, NOW);
 
@@ -668,6 +669,7 @@ fn plaintext_events_get_a_real_copy_and_native_edits_go_back() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }));
     w.invite(Account::WORK, "jfmeeting3", "Team sync", "2026-11-03T09:00:00", "2026-11-03T10:00:00");
     a.sync(&w, NOW);
@@ -904,6 +906,7 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }));
     mac.sync(&w, NOW);
     let before = live(&w, Cal::Primary(Account::WORK));
@@ -993,6 +996,7 @@ fn old_german_layout_is_migrated_without_losing_anything() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     });
     d.add(local);
     d.add(task("t1"));
@@ -1224,6 +1228,7 @@ fn whatever_kaboome_put_into_a_calendar_goes_once_it_is_over() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }));
     w.invite(Account::PRIVATE, "meeting9", "Doctor", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
     a.sync(&w, NOW);
@@ -1300,6 +1305,7 @@ fn event(uid: &str) -> Item {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     })
 }
 
@@ -3100,4 +3106,81 @@ fn focus_time_by_hand_is_blocked_and_nothing_else_for_the_providers() {
     a.sync(&w, NOW);
     assert!(!a.vault.snapshot().unwrap().contains_key(&uid));
     assert!(w.google().events(Cal::Primary(Account::WORK)).iter().all(|e| e.cancelled || e.start != from));
+}
+
+/// "Keep this time" is merged like any field and reaches no provider, not even with
+/// an event that is readable there, copied and sent to guests.
+#[test]
+fn a_fixed_time_is_merged_and_stays_out_of_the_providers_data() {
+    let w = World::new("fixed");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let mut e = open_event("x", Account::WORK);
+    e.also = vec![(Account::PRIVATE, Visibility::Details)];
+    a.add(Item::Event(e));
+    let mut hidden = open_event("y", Account::PRIVATE);
+    (hidden.invite, hidden.attendees) = (Invite::Private, vec![]);
+    a.add(Item::Event(hidden));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let shown = |w: &World| {
+        let mut v = Vec::new();
+        for cal in [Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)] {
+            v.extend(w.google().events(cal).into_iter().map(|e| (e.id.clone(), e.etag.clone())));
+        }
+        v
+    };
+    let (before, told) = (shown(&w), w.google().notices().len());
+    assert!(!before.is_empty());
+
+    // Offline: A fixes the time, B renames the event.
+    let event = |d: &Device, uid: &str| match d.vault.snapshot().unwrap().remove(uid) {
+        Some(Item::Event(e)) => e,
+        other => panic!("{other:?}"),
+    };
+    for uid in ["x", "y"] {
+        a.vault.save_user_item(&Item::Event(Event { fixed: true, ..event(&a, uid) }), true).unwrap();
+    }
+    assert_eq!(shown(&w), before);
+    b.vault.save_user_item(&Item::Event(Event { location: "Elsewhere".into(), ..event(&b, "y") }), true).unwrap();
+    for _ in 0..2 {
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+    }
+    for d in [&a, &b] {
+        assert!(event(d, "x").fixed);
+        assert!(event(d, "y").fixed && event(d, "y").location == "Elsewhere");
+    }
+    assert_eq!(shown(&w), before, "nothing to write anew for the providers");
+    assert_eq!(w.google().notices().len(), told, "no guest hears of it");
+    let seen = w.google_text();
+    for secret in ["PINNED", "pinned", "fixed"] {
+        assert!(!seen.contains(secret), "{secret} in {seen}");
+    }
+}
+
+/// The review points out a change that moves a fixed event, whoever wrote it.
+#[test]
+fn the_review_points_out_a_moved_fixed_event() {
+    let w = World::new("fixed-review");
+    let mut a = w.device("a");
+    let mut e = open_event("x", Account::PRIVATE);
+    (e.invite, e.attendees, e.fixed) = (Invite::Private, vec![], true);
+    a.add(Item::Event(e.clone()));
+    let path = a.file("calendars/private/x.ics");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("X-KABOOME-PINNED:TRUE"));
+    let start = text.lines().find(|l| l.starts_with("DTEND")).unwrap().to_owned();
+    let later = "DTEND:20301102T180000Z";
+    let warns = |a: &Device, text: String| {
+        fs::write(&path, text).unwrap();
+        let c = a.vault.review().unwrap();
+        assert_eq!(c.len(), 1, "{c:?}");
+        c[0].moves_fixed()
+    };
+    assert!(warns(&a, text.replace(&start, later)));
+    assert!(warns(&a, text.replace(&start, later).replace("X-KABOOME-PINNED:TRUE\r\n", "")), "unlocked on the way");
+    assert!(!warns(&a, text.replace("SUMMARY:", "SUMMARY:New ")));
+    assert!(!warns(&a, text.replace("X-KABOOME-PINNED:TRUE\r\n", "")), "shown as a field, but it moves nothing");
+    let fields = kaboome_core::diff::fields(&Item::Event(e), a.vault.tz());
+    assert!(fields.iter().any(|f| f.label == kaboome_core::t!("field.fixed")));
 }

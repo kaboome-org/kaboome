@@ -58,6 +58,7 @@
     {#if event.repeat}<li><Icon name="repeat" size={18} />{describeRule(event.repeat, start)}</li>{/if}
     {#if reminder !== "none"}<li><Icon name="bell" size={18} />{t(reminder === "other" ? "card.ownReminders" : `reminder.${reminder}`)}</li>{/if}
     <li><Icon name="calendar" size={18} />{accountLabel(event.account)} · {t(event.busy ? "common.busy" : "common.free")}</li>
+    {#if own && event.fixed}<li><Icon name="lock" size={18} />{t("card.fixed")}</li>{/if}
     {#if own}<li><Icon name={event.encrypt ? "lock" : "unlock"} size={18} />{t(event.encrypt ? "event.encryptHint" : "card.plain")}</li>{/if}
   </ul>
   <EventDetails {event} {onError} />

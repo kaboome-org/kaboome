@@ -50,7 +50,7 @@
             style={accountStyle(i.account)}
           >
             <button class="entry" onclick={(e) => onSelect(i, rect(e))}>
-              <span class="title">{i.title || t("common.untitled")}</span>
+              <span class="title">{i.title || t("common.untitled")}{#if i.fixed}<span class="lock" role="img" aria-label={t("card.fixed")}><Icon name="lock" size={13} stroke={2.2} /></span>{/if}</span>
               <span class="sub">{when(i, d.day)}{i.location ? ` · ${i.location}` : ""}{isFocus(i) || i.kind === "state" ? "" : ` · ${accountLabel(i.account)}`}</span>
             </button>
             {#if a.play}
@@ -69,6 +69,10 @@
 </div>
 
 <style>
+  .lock {
+    margin-left: 6px;
+    color: var(--text-soft);
+  }
   .agenda {
     height: 100%;
     overflow-y: auto;

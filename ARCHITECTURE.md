@@ -320,7 +320,8 @@ The view is prepared semantically, not as a text diff:
   `X-KABOOME-BY` (group task: the member tag of whoever took it on),
   `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`, `focushours=MO,TU/09:00-17:00`; repeated),
   `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
-  `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
+  `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED` (focus time: stays where it is; own event: "Keep this time",
+  see "Safeguards on approval"),
   `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
   private choice wins if both survive),
   `X-KABOOME-STATUS` (block: `RUNNING` or `WORKED`, absent = planned),
@@ -343,7 +344,14 @@ Whatever was changed in the folder is treated as untrusted input.
 4. **Blocks**: Focus time moved by the agent is pinned after approval (`X-KABOOME-PINNED:TRUE`).
    According to `AGENTS.md`, the harness should change tasks and leave focus time to the scheduler. Committing
    a task to a day is the user's decision; the harness only proposes it.
-5. **Prompt injection**: Other people's events are foreign text. `AGENTS.md` points this out.
+5. **Fixed times**: an own event can keep its time ("Keep this time", `X-KABOOME-PINNED:TRUE`, `Event::fixed`). The
+   assistant sees it in `list_calendar`, its tools refuse to move it and say why, and `AGENTS.md` tells the same to
+   others. A change from the folder that moves such an event is marked in the review (`Change::moves_fixed`), also if it
+   takes the property away at the same time; it is not refused, because the human decides and an organizer's new time for
+   an imported invitation comes the same way. The user can move the event as ever. The field is part of the encrypted
+   record and merged like the others; it is in no blocker, copy or invitation. Native events have no such field. A
+   version up to 0.2.0-rc.1 ignores it, and drops it when it changes the event itself.
+6. **Prompt injection**: Other people's events are foreign text. `AGENTS.md` points this out.
    The harness should run without network access if possible.
 
 ### Android

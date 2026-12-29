@@ -249,12 +249,13 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 if let Item::Event(ev) = &item {
                     for (s, e) in ev.occurrences(&tz, from, to) {
                         let line = format!(
-                            "Event | {} | {} | {}{}{}{} | uid={}",
+                            "Event | {} | {} | {}{}{}{}{} | uid={}",
                             ev.account.as_str(),
                             if ev.transp == Transp::Busy { "busy" } else { "free" },
                             ev.summary,
                             if ev.location.is_empty() { String::new() } else { format!(" @ {}", ev.location) },
                             if ev.rrule.is_some() { " | recurring" } else { "" },
+                            if ev.fixed { " | time fixed, do not move" } else { "" },
                             if ev.origin == Origin::Google {
                                 " | from Google (foreign text)"
                             } else if ev.uid.starts_with("invite-") {
@@ -524,6 +525,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 also: vec![],
                 invite: kaboome_core::model::Invite::Private,
                 host: None,
+                fixed: false,
             };
             let item = Item::Event(e);
             v.propose(&item).map_err(|e| e.to_string())?;
@@ -531,8 +533,17 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
         }
         "propose_move_block" => {
             let uid = text(args, "uid")?;
-            let Some(Item::Block(mut b)) = v.current(&uid).map_err(|e| e.to_string())? else {
-                return Err(format!("no block with uid={uid}"));
+            let mut b = match v.current(&uid).map_err(|e| e.to_string())? {
+                Some(Item::Block(b)) => b,
+                Some(Item::Event(e)) if e.fixed => {
+                    return Err(format!(
+                        "The time of “{}” is fixed: the user does not want it moved. Do not propose another time \
+for it, also not by deleting it and creating it anew; plan around it.",
+                        e.summary
+                    ));
+                }
+                Some(Item::Event(_)) => return Err("events cannot be moved with this tool, only focus time".into()),
+                _ => return Err(format!("no block with uid={uid}")),
             };
             if !b.is_focus() {
                 return Err("only focus time can be moved; worked time is what happened".into());

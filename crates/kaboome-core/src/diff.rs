@@ -33,6 +33,7 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
             push(t!("field.title"), e.summary.clone());
             push(t!("field.account"), e.account.as_str().into());
             push(t!("field.time"), span(e.start, e.end, tz));
+            push(t!("field.fixed"), if e.fixed { t!("value.yes") } else { String::new() });
             push(t!("field.location"), e.location.clone());
             push(t!("field.description"), e.description.clone());
             push(

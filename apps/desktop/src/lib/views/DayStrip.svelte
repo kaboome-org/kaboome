@@ -262,6 +262,7 @@
     if (i.location) parts.push(t("pop.location", { location: i.location }));
     if (i.recurring) parts.push(t("strip.recurring"));
     if (i.pinned) parts.push(t("strip.pinned"));
+    if (i.fixed) parts.push(t("card.fixed"));
     if (i.status === "missed" || i.status === "running" || i.status === "worked") parts.push(t(`strip.${i.status}`));
     if (i.done && i.kind === "event") parts.push(t("strip.checked"));
     if (isFocus(i) && lateDays.has(i.day ?? "")) parts.push(t("strip.late"));
@@ -605,6 +606,7 @@
                     <span class="marks" aria-hidden="true">
                       {#if readable(p.item)}<Icon name="unlock" size={13} stroke={2.2} />{/if}
                       {#if p.item.recurring}<Icon name="repeat" size={13} stroke={2.2} />{/if}
+                      {#if p.item.fixed}<Icon name="lock" size={13} stroke={2.2} />{/if}
                       {#if p.item.pinned && p.item.status === "planned"}<Icon name="pin" size={13} stroke={2.2} />{/if}
                       {#if p.item.done}<Icon name="check" size={14} stroke={2.6} />{/if}
                     </span>
