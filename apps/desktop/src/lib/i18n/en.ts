@@ -152,7 +152,8 @@ export const en = {
   "device.title": "Add device",
   "device.how": "On the new device, open Kaboome, choose “Connect to another device” and scan this QR code (on a phone) or enter the recovery code. Then sign in there with the same accounts (at least the personal calendar).",
   "device.warnStrong": "The code decrypts all your data.",
-  "device.warn": "Only enter it on your own devices.",
+  "device.warn": "Do not photograph or share it, and use it only on your own devices.",
+  "device.qrClient": "If this device has a Google client, the QR code passes it on, so the phone needs no client file of its own. The code below does not contain it.",
 
   // Expert mode
   "clientSetup.titleGoogle": "Connect Google",
