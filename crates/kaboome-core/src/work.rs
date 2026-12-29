@@ -227,8 +227,14 @@ impl Vault {
             return Ok(None);
         }
         let day = SignedDuration::from_hours(24);
-        let busy =
+        let mut busy =
             crate::schedule::BusySources::collect(snap.values(), self.tz(), now - day, now + day).for_scheduler();
+        // Outside the user's working hours nothing calls for work.
+        let states: Vec<_> =
+            snap.values().filter_map(|i| if let Item::State(s) = i { Some(s.clone()) } else { None }).collect();
+        for t in [now - day, now, now + day] {
+            busy.extend(crate::schedule::closed_hours(&states, crate::schedule::day_of(t, self.tz()), self.tz()));
+        }
         let running = snap.values().any(|i| matches!(i, Item::Block(b) if b.status == BlockStatus::Running));
         let min = SignedDuration::from_mins(self.settings().free_window_mins as i64);
         Ok(crate::schedule::free_window(&busy, running, now, min))
