@@ -819,7 +819,20 @@ impl Vault {
                 changes.push(Change::Deleted(item.clone()));
             }
         }
+        // Not to be written yet: shown with the reason, and only to be rejected.
+        for c in &mut changes {
+            if let Change::Modified { before, after } = c
+                && adds_night_hours(after, Some(before))
+            {
+                let (path, before) = (after.rel_path(), Some(before.clone()));
+                *c = Change::Invalid { path, error: t!("vault.nightHours"), before };
+            }
+        }
         for a in added {
+            if adds_night_hours(&a, None) {
+                changes.push(Change::Invalid { path: a.rel_path(), error: t!("vault.nightHours"), before: None });
+                continue;
+            }
             match snapshot.get(a.uid()) {
                 // UID exists in the snapshot under another path that still holds it.
                 Some(_) => changes.push(Change::Invalid {
@@ -894,6 +907,12 @@ impl Vault {
             }
         }
         Ok(keys.to_vec())
+    }
+
+    /// The approved states, whose rules bound the plan.
+    pub fn states(&self) -> Result<Vec<State>> {
+        let snap = self.snapshot_shared()?;
+        Ok(snap.values().filter_map(|i| if let Item::State(s) = i { Some(s.clone()) } else { None }).collect())
     }
 
     /// Plans all tasks from the approved state and writes the resulting blocks.
@@ -991,6 +1010,9 @@ impl Vault {
         }
         if self.item_with_clock(item.uid())?.is_some_and(|(old, _)| old.rel_path() != item.rel_path()) {
             return Err(VaultError::Invalid(t!("vault.moveBetweenFolders")));
+        }
+        if adds_night_hours(item, self.item_with_clock(item.uid())?.map(|(old, _)| old).as_ref()) {
+            return Err(VaultError::Invalid(t!("vault.nightHours")));
         }
         self.write_item(item)?;
         if self.review()?.iter().any(|c| c.key() == item.uid()) {
@@ -1297,6 +1319,12 @@ pub(crate) fn set_meta(db: &Connection, key: &str, value: &[u8]) -> Result<()> {
         params![key, value],
     )?;
     Ok(())
+}
+
+/// See `State::adds_night_hours`.
+fn adds_night_hours(item: &Item, before: Option<&Item>) -> bool {
+    let before = before.and_then(|b| if let Item::State(b) = b { Some(b) } else { None });
+    matches!(item, Item::State(s) if s.adds_night_hours(before))
 }
 
 pub(crate) fn parse_hlc(s: &str) -> (u64, u32) {

@@ -781,6 +781,9 @@ fn state_rule(v: &Vault, r: &str) -> Result<Rule, String> {
         "focusmax" => Rule::FocusMax(friendly_duration(val).ok_or_else(bad)?),
         _ => Rule::decode(r).ok_or_else(bad)?,
     };
+    if matches!(&rule, Rule::FocusHours(h) if h.over_midnight()) {
+        return Err(kaboome_core::t!("vault.nightHours"));
+    }
     if let Rule::Pause(uid) | Rule::Effort(uid, _) = &rule
         && !matches!(v.current(uid), Ok(Some(Item::Task(t))) if t.is_recurring())
     {
@@ -893,7 +896,7 @@ fn review_yesterday(v: &Vault, args: &Value, now: Timestamp) -> Result<String, S
         items.iter().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).collect();
     let me = v.member().ok().flatten();
     let mut out = Vec::new();
-    for n in schedule::notices(&tasks, me.as_deref(), &tz, now) {
+    for n in schedule::notices(&tasks, &v.states().map_err(|e| e.to_string())?, me.as_deref(), &tz, now) {
         if n.kind != NoticeKind::Overdue {
             continue;
         }

@@ -5,6 +5,13 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They
+  cannot be set yet: a later version will offer them, once all your devices can read them. (#113)
+- When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
+  sync stopped. (#113)
+
 ## [0.2.0-rc.2] - 2026-12-29
 
 The second release candidate, for testing. It adds a mail client, the assistant on Android, and Claude as a choice for

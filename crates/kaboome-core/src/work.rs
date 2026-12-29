@@ -97,7 +97,7 @@ impl Vault {
     pub fn commit_task(
         &mut self,
         uid: &str,
-        day: Option<jiff::civil::Date>,
+        mut day: Option<jiff::civil::Date>,
         block: Option<&str>,
         now: Timestamp,
     ) -> Result<()> {
@@ -118,7 +118,14 @@ impl Vault {
         }
         let block = match (day, block) {
             (Some(d), Some(b)) => match self.snapshot_shared()?.get(b) {
-                Some(Item::Block(fb)) if fb.is_focus() && crate::schedule::day_of(fb.start, self.tz()) == d => {
+                // After midnight in hours that began the day before, the block counts
+                // to that day: so does the task meant for it.
+                Some(Item::Block(fb)) if fb.is_focus() => {
+                    let counts_to = crate::schedule::work_day(&self.states()?, fb.start, self.tz());
+                    if d != counts_to && d != crate::schedule::day_of(fb.start, self.tz()) {
+                        return Err(VaultError::Invalid(t!("vault.focusBlockNotOnDay")));
+                    }
+                    day = Some(counts_to);
                     Some(b.to_owned())
                 }
                 _ => return Err(VaultError::Invalid(t!("vault.focusBlockNotOnDay"))),
@@ -230,8 +237,7 @@ impl Vault {
         let mut busy =
             crate::schedule::BusySources::collect(snap.values(), self.tz(), now - day, now + day).for_scheduler();
         // Outside the user's working hours nothing calls for work.
-        let states: Vec<_> =
-            snap.values().filter_map(|i| if let Item::State(s) = i { Some(s.clone()) } else { None }).collect();
+        let states = self.states()?;
         for t in [now - day, now, now + day] {
             busy.extend(crate::schedule::closed_hours(&states, crate::schedule::day_of(t, self.tz()), self.tz()));
         }

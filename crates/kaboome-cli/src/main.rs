@@ -822,7 +822,7 @@ fn run_schedule(v: &mut Vault, now: Timestamp) -> Res<()> {
     let tasks: Vec<Task> =
         v.snapshot()?.into_values().filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None }).collect();
     let me = v.member()?;
-    for n in kaboome_core::schedule::notices(&tasks, me.as_deref(), v.tz(), now) {
+    for n in kaboome_core::schedule::notices(&tasks, &v.states()?, me.as_deref(), v.tz(), now) {
         let Some(t) = tasks.iter().find(|t| t.uid == n.task_uid) else { continue };
         let what = match n.kind {
             kaboome_core::schedule::NoticeKind::NoDay => "has a deadline but no day: no focus time is reserved",

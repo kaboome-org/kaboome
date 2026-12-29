@@ -487,7 +487,8 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that cannot be opened as it stands at the provider (cut off, changed by hand) does not stop the
      sync: it is reported with its calendar, ID and length. A device that has the item sends its version
-     again over it; one that does not skips it and lists it again next time.
+     again over it; one that does not skips it and lists it again next time. A record that opens but says something
+     this version does not know was written by a newer one: it is skipped and named, and never written over.
 4. **Create** with the deterministic ID `kb_id`.
    - `409` (ID exists) means: another device was faster. Fetch and merge.
    - If the event with this ID was deleted, it is set back to `status=confirmed` via patch.
@@ -584,14 +585,27 @@ and **rules** (`X-KABOOME-RULE`):
 | `effort=<task uid>/PT30M` | occurrences of that recurring task take this long |
 | `nofocus` | no focus time is reserved (what is committed is reported as at risk) |
 | `focusmax=PT2H` | at most this much focus time per day and calendar |
-| `focushours=MO,TU,WE,TH,FR/09:00-17:00` | focus time only within these hours (local time); several such rules of one state add up, days none of them names get none; two states with hours both have to hold |
+| `focushours=MO,TU,WE,TH,FR/09:00-17:00` | focus time only within these hours (local time); several such rules of one state add up, days none of them names get none; two states with hours both have to hold. `MO/22:00-06:00` ends on the next morning |
 
 **Working hours** are optional. By default any time without a busy event will do. Whoever prefers fixed hours chooses
 them in the setup or in the settings: they are stored as a state with the fixed UID `focus-hours`, without an end, whose
 only rule is `focushours`. So they sync like any state, every device plans the same, and the assistant can read them.
 The app shows them in the settings, not in the calendar, the list of states or the search. Outside the hours the
-"free time" alarm stays quiet too; focus blocks the user moved there (pinned) stay. A device with version 0.1 does not
-know the rule: it reports the record as unreadable and plans without it until it is updated.
+"free time" alarm stays quiet too; focus blocks the user moved there (pinned) stay.
+
+**Hours that cross midnight**: with `to` before `from` (`MO/22:00-06:00`) the hours end on the next day, and the part
+after midnight counts to the day they began on: its weekday decides, focus time there covers what is committed to that
+day, and at two in the night that day is not over yet (`schedule::work_day`). Every moment counts to one day only; where
+the next day's own hours overlap, it still counts to the night. `22:00-00:00` is stored as `22:00-24:00`.
+
+**Older devices**: the plan has to be the same everywhere, so all devices must know a rule before one writes it. Version
+0.1 knows no `focushours` at all, 0.2.0-rc.1 and rc.2 none that cross midnight. All of them stop their sync at such a record with an error
+that names it: they neither receive nor send anything until they are updated, and lose nothing. Therefore hours over
+midnight are only **read** for now: a device plans with what a later version wrote, but the app, the assistant and the
+review of the folder refuse to set them (`State::adds_night_hours`). A later version will lift that, once a release that
+reads them is out. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
+named, the rest of the sync goes on, the device keeps the version of the item it had, plans with that, and never writes
+over the newer one, also after a new personal key (`Unopened::Newer`; the entry IDs are kept in `meta`). It is read again on every sync, so an update is all it takes.
 
 The rules are learned in conversations with the assistant (`propose_state`) and can be read and corrected
 in the app like any other item. States never go to a group's calendar. In the app they are a calendar of
