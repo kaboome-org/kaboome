@@ -44,6 +44,8 @@ the versions follow [SemVer](https://semver.org).
 - "Later" in the task list shows tasks with a day first, as intended.
 - Buttons of days outside the view no longer cover the time column.
 - The shortcuts "e" and "c" no longer type their letter into the title of the new entry.
+- After you change your personal key, a device that does not have the new key yet no longer stops syncing, and it no
+  longer overwrites which reminders and repeating tasks you already dealt with. (#87)
 
 ## [0.1.0] - 2026-12-27
 
