@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { api, type MailSource, type MailFolder, type MailHeader, type Letter, type MailDraft } from "../api";
   import { t } from "../i18n/index.svelte";
+  import MailComposer from "./MailComposer.svelte";
   import MailList from "./MailList.svelte";
   import MailReader from "./MailReader.svelte";
 
@@ -22,6 +23,14 @@
   let more = $state(false);
   let busy = $state(false);
   let reading = $state(false);
+  let draft = $state<{to: string; subject: string; reply: [MailFolder,string] | null} | null>(null);
+  let sent = $state(false);
+  function compose(reply = false) {
+    sent = false;
+    draft = reply && row && letter
+      ? {to: letter.reply, subject: row.title.replace(/^(re: *)?/i, "Re: "), reply: [folder,row.id]}
+      : {to:"",subject:"",reply:null};
+  }
   let generation = 0;
   let request = 0;
 
@@ -97,6 +106,7 @@
 
 <div class="client" class:opened={!!row}>
   <aside>
+    <button class="btn primary" onclick={() => compose()}>{t("client.write")}</button>
     <select aria-label={t("mail.inboxes")} value={source} onchange={e => { source = e.currentTarget.value as MailSource; void load("inbox"); }}>
       {#each accounts as account}<option value={account}>{names[account]}</option>{/each}
     </select>
@@ -112,6 +122,8 @@
   </section>
   <main>
     {#if error && row}<p role="alert">{error}</p>{/if}
+    {#if sent}<p role="status">{t("client.sentOk")}</p>{/if}
+    {#if letter}<button class="btn tonal" onclick={() => compose(true)}>{t("client.reply")}</button>{/if}
     {#if reading}<p role="status">{t("mail.busy")}</p>{/if}
     {#if row}
       <MailReader {busy} {row} {letter} {back} {propose} {onEvent}/>
@@ -120,6 +132,10 @@
     {/if}
   </main>
 </div>
+
+{#if draft}
+  <MailComposer {source} {draft} close={ok => { draft = null; sent = ok; }}/>
+{/if}
 
 <style>
   .client { flex:1; min-width:0; min-height:0; display:grid; grid-template-columns: minmax(160px, 18%) minmax(280px, 32%) 1fr; gap:12px }
