@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="de"><head>
+<meta charset="utf-8">
+<title>Kaboome Desktop</title>
+<script src="5cdfdc2e-f444-446a-a383-31fe24a43edb"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>/* latin-ext */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("6576548c-b795-4ab2-85c1-67dc26a83122") format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* latin */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("b16c359d-d1bc-4578-b4b9-f3766fe3376e") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* latin-ext */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("6576548c-b795-4ab2-85c1-67dc26a83122") format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* latin */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("b16c359d-d1bc-4578-b4b9-f3766fe3376e") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* latin-ext */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("6576548c-b795-4ab2-85c1-67dc26a83122") format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* latin */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("b16c359d-d1bc-4578-b4b9-f3766fe3376e") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* latin-ext */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("6576548c-b795-4ab2-85c1-67dc26a83122") format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* latin */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("b16c359d-d1bc-4578-b4b9-f3766fe3376e") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+</style>
+<style>
+body{margin:0}a{color:#4A3FD4}a:hover{color:#2F25A8}
+.kb{--bg:#F2F2FA;--sf:#FFFFFF;--s2:#EBEBF6;--tx:#1B1B26;--mt:#5A5A6E;--ln:#E2E2EE;--pr:#4A3FD4;--on:#FFFFFF;--pc:#E3E0FD;--op:#2A1F96;--ac:#C93A14;--c1:#D3E5FF;--t1:#0B3A75;--c2:#FFDCCE;--t2:#7A2A0C;--c3:#EAE4DA;--t3:#4E4538;--sh:0 12px 40px rgba(27,27,60,.20),0 2px 8px rgba(27,27,60,.10)}
+.kb.dark{--bg:#111118;--sf:#1A1A24;--s2:#282836;--tx:#ECECF5;--mt:#ABABC1;--ln:#2E2E3D;--pr:#BBB4FF;--on:#1E1470;--pc:#3A329A;--op:#E9E6FF;--ac:#FF9A7A;--c1:#1F426F;--t1:#DCEAFF;--c2:#6A301B;--t2:#FFE2D6;--c3:#3F392F;--t3:#EFE8DC;--sh:0 16px 48px rgba(0,0,0,.6)}
+.kb,.kb button,.kb input,.kb textarea{font-family:Figtree,'Segoe UI',system-ui,sans-serif;color:var(--tx)}
+.kb button{border:0;background:none;cursor:pointer;font-size:14px;font-weight:500;transition:background .15s,box-shadow .15s}.kb *{box-sizing:border-box}
+.kb button:focus-visible,.kb input:focus-visible,.kb textarea:focus-visible,.kb a:focus-visible{outline:2px solid var(--pr);outline-offset:2px}
+.kb .ib{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;flex:none;color:var(--mt)}.kb .ib:hover,.kb .row:hover{background:var(--s2)}
+.kb .fill{background:var(--pr);color:var(--on);height:44px;padding:0 24px;border-radius:22px;font-weight:600}.kb .fill:hover{box-shadow:0 3px 10px rgba(74,63,212,.35)}
+.kb .ton{background:var(--pc);color:var(--op);height:44px;padding:0 20px;border-radius:22px;font-weight:600}.kb .ton:hover{box-shadow:0 2px 8px rgba(27,27,60,.18)}
+.kb .txt{color:var(--pr);height:44px;padding:0 16px;border-radius:22px;font-weight:600}.kb .txt:hover{background:var(--pc);color:var(--op)}
+.kb .chip{height:36px;padding:0 14px;border-radius:12px;border:1px solid var(--ln);white-space:nowrap}.kb .chip:hover{background:var(--s2)}.kb .fld.open{box-shadow:inset 0 0 0 2px var(--pr)}.kb .chip.on{background:var(--pc);color:var(--op);border-color:transparent;font-weight:600}
+.kb .seg{height:36px;padding:0 16px;border-radius:18px;color:var(--mt);white-space:nowrap}.kb .seg:hover{color:var(--tx)}.kb .seg.on{background:var(--sf);color:var(--tx);font-weight:600;box-shadow:0 1px 3px rgba(27,27,60,.18)}
+.kb .fld{height:44px;border:0;border-radius:12px;background:var(--s2);padding:0 14px;font-size:15px;min-width:0}.kb input::placeholder,.kb textarea::placeholder{color:var(--mt)}.kb.dark input{color-scheme:dark}
+.kb .sw{width:52px;height:32px;border-radius:16px;background:var(--s2);border:2px solid var(--mt);padding:0;display:flex;align-items:center;flex:none}.kb .sw i{width:16px;height:16px;border-radius:8px;background:var(--mt);margin-left:6px;transition:margin .15s}.kb .sw.on{background:var(--pr);border-color:var(--pr)}.kb .sw.on i{background:var(--on);margin-left:26px}
+.kb .row{border-radius:14px;width:100%;text-align:left;display:flex;align-items:center;gap:14px;min-height:48px;padding:8px 14px}.kb .row.on{background:var(--pc);color:var(--op);font-weight:600}
+.kb .slot:hover{background:color-mix(in srgb,var(--pr) 4%,transparent)}.kb .ev:hover{box-shadow:0 4px 14px rgba(27,27,60,.22)}
+.kb svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.kb .pop{background:var(--sf);border-radius:24px;box-shadow:var(--sh);animation:kbin .18s ease-out}@keyframes kbin{from{opacity:0;transform:translateY(8px)}}
+@media(max-width:1000px){.kb .side,.kb .panel,.kb .hide{display:none!important}}@media(prefers-reduced-motion:reduce){.kb *{animation:none!important;transition:none!important}}
+</style>
+</helmet>
+<div class="{{rootCls}}" ref="{{rootRef}}" sc-camel-on-key-down="{{onKey}}" tabindex="-1" style="position: relative; height: 100vh; min-height: 640px; overflow: hidden; background: var(--bg); display: flex; flex-direction: column; font-size: 14px; outline: none">
+
+<header style="display: flex; align-items: center; gap: 8px; padding: 10px 16px; flex: none">
+<div class="hide" style="display: flex; align-items: center; gap: 12px; width: 240px; padding-left: 4px">
+<svg width="36" height="36" sc-camel-view-box="0 0 36 36" aria-hidden="true" style="stroke: none"><rect width="36" height="36" rx="11" fill="#4A3FD4"></rect><rect x="8" y="9" width="20" height="19" rx="5" fill="#fff"></rect><rect x="8" y="9" width="20" height="6" rx="3" fill="#1B1B26"></rect><circle cx="18" cy="20" r="2.2" fill="#1B1B26"></circle><path d="M17 20h2l.8 5h-3.6z" fill="#1B1B26"></path><path d="M28 22l1.3 2.8 3-.6-1.6 2.6 2.3 2-3 .4-.2 3-2.2-2-2.4 1.8.2-3-3-.8 2.5-1.8-1.2-2.8 3 .9z" fill="#FF6B3D"></path></svg>
+<span style="font-size: 21px; font-weight: 600; letter-spacing: -.3px">Kaboome</span><div style="display: flex; background: var(--s2); border-radius: 22px; padding: 3px; margin-left: auto"><span role="img" aria-label="Kalender, geöffnet" style="width: 44px; height: 38px; border-radius: 19px; display: grid; place-items: center; background: var(--sf); color: var(--pr); box-shadow: 0 1px 3px rgba(27,27,60,.18)"><svg width="20" height="20" sc-camel-view-box="0 0 24 24" aria-hidden="true"><path d="M4 8.500a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3V17a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3zM4 10.500h16M8.500 3.500v4M15.500 3.500v4"></path></svg></span><a href="Mail.dc.html" aria-label="Mail öffnen" title="Mail" style="width: 44px; height: 38px; border-radius: 19px; display: grid; place-items: center; color: var(--mt)"><svg width="20" height="20" sc-camel-view-box="0 0 24 24" aria-hidden="true"><path d="M4 8a2.500 2.500 0 0 1 2.500-2.500h11A2.500 2.500 0 0 1 20 8v8a2.500 2.500 0 0 1-2.500 2.500h-11A2.500 2.500 0 0 1 4 16zM4.500 8l7.500 5.500L19.500 8"></path></svg></a></div>
+</div>
+<button class="chip" sc-camel-on-click="{{goToday}}" style="height: 40px; border-radius: 20px; background: var(--sf)">Heute</button>
+<button class="ib" sc-camel-on-click="{{prev}}" aria-label="Zurück"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M15 5l-7 7 7 7"></path></svg></button>
+<button class="ib" sc-camel-on-click="{{next}}" aria-label="Weiter" style="margin-left: -10px"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M9 5l7 7-7 7"></path></svg></button>
+<h1 style="margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.3px; white-space: nowrap">{{monthTitle}}</h1>
+<span class="hide" style="color: var(--mt); white-space: nowrap; padding-top: 3px">{{kw}}</span>
+<span style="flex: 1"></span>
+<button class="ib" sc-camel-on-click="{{openSearch}}" aria-label="Suchen"><svg width="21" height="21" sc-camel-view-box="0 0 24 24"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4.5 4.5"></path></svg></button>
+<div style="display: flex; background: var(--s2); border-radius: 22px; padding: 4px">
+<sc-for list="{{views}}" as="v" hint-placeholder-count="3"><button class="{{v.cls}}" sc-camel-on-click="{{v.pick}}" aria-pressed="{{v.on}}">{{v.l}}</button></sc-for>
+</div>
+<button class="{{panelBtn}}" sc-camel-on-click="{{togglePanel}}" aria-label="Seitenleiste ein- oder ausblenden"><svg width="21" height="21" sc-camel-view-box="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"></rect><path d="M14.5 5v14"></path></svg></button>
+<button class="ib" sc-camel-on-click="{{openAccount}}" aria-label="Konto und Einstellungen"><span style="width: 36px; height: 36px; border-radius: 18px; background: var(--c2); color: var(--t2); display: grid; place-items: center; font-weight: 700">M</span></button>
+</header>
+
+<div style="flex: 1; min-height: 0; display: flex; gap: 12px; padding: 0 12px 12px">
+
+<aside class="side" style="width: 244px; flex: none; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; padding: 4px 8px 0 4px">
+<button sc-camel-on-click="{{openMenu}}" class="ton" aria-haspopup="menu" style="height: 56px; border-radius: 18px; padding: 0 22px 0 18px; display: flex; align-items: center; gap: 12px; align-self: flex-start; font-size: 16px; flex: none"><svg width="24" height="24" sc-camel-view-box="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>Erstellen</button>
+
+<div>
+<div style="display: flex; align-items: center; padding-left: 8px"><span style="font-weight: 600; flex: 1">{{miniTitle}}</span>
+<button class="ib" sc-camel-on-click="{{miniPrev}}" aria-label="Voriger Monat" style="width: 32px; height: 32px"><svg width="16" height="16" sc-camel-view-box="0 0 24 24"><path d="M15 5l-7 7 7 7"></path></svg></button>
+<button class="ib" sc-camel-on-click="{{miniNext}}" aria-label="Nächster Monat" style="width: 32px; height: 32px"><svg width="16" height="16" sc-camel-view-box="0 0 24 24"><path d="M9 5l7 7-7 7"></path></svg></button></div>
+<div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; font-size: 12px">
+<sc-for list="{{wd}}" as="w" hint-placeholder-count="7"><span style="color: var(--mt); padding: 6px 0; font-weight: 500">{{w}}</span></sc-for>
+<sc-for list="{{mini}}" as="m" hint-placeholder-count="42"><button sc-camel-on-click="{{m.pick}}" aria-label="{{m.al}}" style="{{m.st}}">{{m.n}}</button></sc-for>
+</div>
+</div>
+
+<div>
+<div style="display: flex; align-items: center; padding-left: 8px"><span style="font-weight: 600; flex: 1">Kalender</span><button class="ib" sc-camel-on-click="{{openAddCal}}" aria-label="Kalender hinzufügen" style="width: 36px; height: 36px"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></button></div>
+<sc-for list="{{cals}}" as="c" hint-placeholder-count="3">
+<button class="row" sc-camel-on-click="{{c.toggle}}" role="checkbox" aria-checked="{{c.on}}" style="min-height: 40px; padding: 6px 8px; gap: 12px"><span style="{{c.box}}"><svg width="14" height="14" sc-camel-view-box="0 0 24 24" style="stroke-width: 3.4"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg></span>{{c.l}}</button>
+</sc-for>
+</div>
+<span style="flex: 1"></span>
+<button class="row" sc-camel-on-click="{{sync}}" style="font-size: 13px; color: var(--mt); padding: 8px; flex: none"><svg width="17" height="17" sc-camel-view-box="0 0 24 24"><path d="M19.5 9A8 8 0 0 0 5 8M4.5 4v4.5H9M4.5 15A8 8 0 0 0 19 16M19.500 20v-4.500H15"></path></svg>{{syncTxt}}</button>
+</aside>
+
+<main style="flex: 1; min-width: 0; background: var(--sf); border-radius: 24px; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; padding-right: 10px; border-bottom: 1px solid var(--ln); flex: none">
+<span style="width: 56px; flex: none"></span>
+<sc-for list="{{days}}" as="d" hint-placeholder-count="7">
+<div style="flex: 1; min-width: 0; padding: 12px 0 8px; display: flex; flex-direction: column; align-items: center; gap: 2px">
+<span style="{{d.wst}}">{{d.w}}</span>
+<button sc-camel-on-click="{{d.pick}}" aria-label="{{d.al}}" style="{{d.nst}}">{{d.n}}</button>
+<span style="{{d.sst}}">{{d.sl}}</span>
+</div>
+</sc-for>
+</div>
+<div ref="{{gridRef}}" style="flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--ln) transparent">
+<div style="display: flex; position: relative; height: 864px; margin-top: 10px">
+<div style="width: 56px; flex: none; position: relative">
+<sc-for list="{{hours}}" as="h" hint-placeholder-count="18"><span style="{{h.st}}">{{h.l}}</span></sc-for>
+</div>
+<div style="position: absolute; left: 56px; right: 0; top: 0; bottom: 0; pointer-events: none; background: repeating-linear-gradient(to bottom, var(--ln) 0 1px, transparent 1px 48px)"></div>
+<sc-for list="{{days}}" as="d" hint-placeholder-count="7">
+<div sc-camel-on-drag-over="{{d.over}}" sc-camel-on-drop="{{d.drop}}" style="{{d.cst}}">
+<button class="slot" sc-camel-on-click="{{d.create}}" aria-label="{{d.cl}}" style="position: absolute; inset: 0; width: 100%; cursor: pointer"></button>
+<sc-for list="{{d.evs}}" as="e" hint-placeholder-count="2">
+<button class="ev" draggable="true" sc-camel-on-drag-start="{{e.drag}}" sc-camel-on-click="{{e.open}}" style="{{e.st}}"><span style="{{e.tst}}">{{e.title}}</span><span style="{{e.mst}}">{{e.time}}</span>
+<sc-if value="{{e.badge}}" hint-placeholder-val="{{ false }}"><span style="position: absolute; right: 7px; bottom: 7px"><svg width="14" height="14" sc-camel-view-box="0 0 24 24" style="stroke-width: 2.4" aria-hidden="true"><path d="{{e.bp}}"></path></svg></span></sc-if>
+</button>
+</sc-for>
+<sc-if value="{{d.today}}" hint-placeholder-val="{{ false }}"><div style="position: absolute; left: -5px; right: 0; top: 625px; height: 2px; background: var(--ac); pointer-events: none"><span style="position: absolute; left: 0; top: -4px; width: 10px; height: 10px; border-radius: 5px; background: var(--ac)"></span></div></sc-if>
+</div>
+</sc-for>
+</div>
+</div>
+</main>
+
+<sc-if value="{{panel}}" hint-placeholder-val="{{ true }}">
+<aside class="panel" style="width: 320px; flex: none; background: var(--sf); border-radius: 24px; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; background: var(--s2); border-radius: 22px; padding: 4px; margin: 14px 14px 6px">
+<sc-for list="{{ptabs}}" as="p" hint-placeholder-count="2"><button class="{{p.cls}}" sc-camel-on-click="{{p.pick}}" aria-pressed="{{p.on}}" style="flex: 1">{{p.l}}</button></sc-for>
+</div>
+<sc-if value="{{isTasks}}" hint-placeholder-val="{{ true }}">
+<div style="flex: 1; overflow-y: auto; padding: 4px 10px 12px">
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+<h2 style="font-size: 13px; font-weight: 600; color: var(--mt); margin: 14px 8px 4px">{{g.l}}</h2>
+<sc-for list="{{g.items}}" as="t" hint-placeholder-count="2">
+<div class="row" draggable="true" sc-camel-on-drag-start="{{t.drag}}" style="gap: 4px; padding: 6px 6px 6px 0; cursor: grab">
+<button class="ib" sc-camel-on-click="{{t.done}}" aria-label="{{t.dl}}" style="width: 40px"><span style="width: 20px; height: 20px; border-radius: 10px; border: 2px solid var(--mt)"></span></button>
+<span style="flex: 1; min-width: 0"><span style="display: block; font-weight: 500; line-height: 1.3">{{t.title}}</span><span style="font-size: 13px; color: var(--mt)">{{t.dur}}</span></span>
+<button class="ib" sc-camel-on-click="{{t.plan}}" aria-label="{{t.pl}}" title="Nächste freie Zeit einplanen" style="width: 40px; color: var(--pr)"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><rect x="4" y="5.500" width="16" height="14.500" rx="3"></rect><path d="M4 10h16M8.500 3.500v4M15.500 3.500v4M12 12.500v5M9.500 15h5"></path></svg></button>
+</div>
+</sc-for>
+</sc-for>
+<sc-if value="{{noTasks}}" hint-placeholder-val="{{ false }}"><p style="text-align: center; color: var(--mt); padding: 48px 24px; line-height: 1.5; margin: 0">Alles eingeplant. Neue Aufgaben landen hier, bis sie einen Platz im Kalender haben.</p></sc-if>
+<button class="row" sc-camel-on-click="{{newTask}}" style="color: var(--pr); font-weight: 600; margin-top: 6px; padding-left: 10px"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>Aufgabe hinzufügen</button>
+</div>
+<div style="padding: 12px 14px 14px; border-top: 1px solid var(--ln); display: flex; gap: 8px"><button class="fill" sc-camel-on-click="{{openPlan}}" style="flex: 1">Tag planen</button><button class="txt" sc-camel-on-click="{{openReview}}">Rückblick</button></div>
+</sc-if>
+<sc-if value="{{isAsst}}" hint-placeholder-val="{{ false }}">
+<div style="flex: 1; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 10px" aria-live="polite">
+<sc-for list="{{chat}}" as="m" hint-placeholder-count="1"><div style="{{m.st}}">{{m.t}}</div></sc-for>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start; margin-top: 4px">
+<sc-for list="{{asks}}" as="a" hint-placeholder-count="3"><button class="chip" sc-camel-on-click="{{a.go}}">{{a.l}}</button></sc-for>
+</div>
+</div>
+<form sc-camel-on-submit="{{send}}" style="display: flex; gap: 6px; padding: 12px 14px 14px"><input class="fld" aria-label="Nachricht an den Assistenten" placeholder="Zahnarzt morgen 14 Uhr" value="{{msg}}" sc-camel-on-change="{{setMsg}}" style="flex: 1; border-radius: 22px"><button class="ib" type="submit" aria-label="Senden" style="background: var(--pr); color: var(--on)"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"></path></svg></button></form>
+</sc-if>
+</aside>
+</sc-if>
+</div>
+
+<sc-if value="{{clear}}" hint-placeholder-val="{{ false }}"><button sc-camel-on-click="{{close}}" aria-label="Schließen" tabindex="-1" style="position: absolute; inset: 0; width: 100%; cursor: default; z-index: 5"></button></sc-if>
+<sc-if value="{{scrim}}" hint-placeholder-val="{{ false }}"><button sc-camel-on-click="{{close}}" aria-label="Schließen" tabindex="-1" style="position: absolute; inset: 0; width: 100%; cursor: default; background: rgba(17,17,32,.42); z-index: 5"></button></sc-if>
+
+<sc-if value="{{is.menu}}" hint-placeholder-val="{{ false }}">
+<div class="pop" role="menu" style="position: absolute; left: 16px; top: 72px; width: 316px; padding: 8px; z-index: 6">
+<sc-for list="{{menu}}" as="m" hint-placeholder-count="4"><button class="row" role="menuitem" sc-camel-on-click="{{m.go}}" style="min-height: 60px"><span style="{{m.ic}}"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="{{m.p}}"></path></svg></span><span><span style="display: block; font-weight: 600; font-size: 15px">{{m.l}}</span><span style="font-size: 13px; font-weight: 400; color: var(--mt)">{{m.s}}</span></span></button></sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{is.quick}}" hint-placeholder-val="{{ false }}">
+<form class="pop" role="dialog" aria-label="Schnell anlegen" sc-camel-on-submit="{{save}}" style="{{popSt}}">
+<div style="display: flex; gap: 8px; align-items: center"><input ref="{{focusRef}}" aria-label="Titel" placeholder="{{ph}}" value="{{dr.title}}" sc-camel-on-change="{{set.title}}" style="flex: 1; min-width: 0; border: 0; background: none; font-size: 20px; font-weight: 600; padding: 8px 4px; outline: none; border-bottom: 2px solid var(--pr)"><button type="button" class="ib" sc-camel-on-click="{{close}}" aria-label="Schließen"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div>
+<sc-if value="{{hasNl}}" hint-placeholder-val="{{ false }}"><button type="button" class="ton" sc-camel-on-click="{{useNl}}" style="height: 36px; padding: 0 14px; align-self: flex-start; font-size: 13px">Erkannt: {{nl}} – übernehmen</button></sc-if>
+<div style="display: flex; background: var(--s2); border-radius: 22px; padding: 4px"><sc-for list="{{types}}" as="t" hint-placeholder-count="4"><button type="button" class="{{t.cls}}" sc-camel-on-click="{{t.pick}}" aria-pressed="{{t.on}}" style="flex: 1; padding: 0 6px; font-size: 13px">{{t.l}}</button></sc-for></div>
+<sc-if value="{{f.time}}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; gap: 8px; align-items: center"><button type="button" class="{{fc.d}}" sc-camel-on-click="{{pkt.d}}" aria-label="{{al.d}}" style="flex: 1.3; padding: 0 10px; white-space: nowrap; text-align: left; font-weight: 500">{{lb.d}}</button><button type="button" class="{{fc.s}}" sc-camel-on-click="{{pkt.s}}" aria-label="{{al.s}}" style="flex: 1; padding: 0 8px; white-space: nowrap; text-align: left; font-weight: 500">{{lb.s}}</button><span aria-hidden="true">–</span><button type="button" class="{{fc.e}}" sc-camel-on-click="{{pkt.e}}" aria-label="{{al.e}}" style="flex: 1; padding: 0 8px; white-space: nowrap; text-align: left; font-weight: 500">{{lb.e}}</button></div>
+<sc-if value="{{pk.cal}}" hint-placeholder-val="{{ false }}"><div style="border: 1px solid var(--ln); border-radius: 18px; padding: 8px"><div style="display: flex; align-items: center; padding-left: 10px"><span style="flex: 1; font-weight: 600">{{pk.title}}</span><button type="button" class="ib" sc-camel-on-click="{{pk.prev}}" aria-label="Voriger Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M15 5l-7 7 7 7"></path></svg></button><button type="button" class="ib" sc-camel-on-click="{{pk.next}}" aria-label="Nächster Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M9 5l7 7-7 7"></path></svg></button></div><div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); justify-items: center"><sc-for list="{{wd}}" as="w" hint-placeholder-count="7"><span style="font-size: 12px; font-weight: 600; color: var(--mt); padding: 4px 0">{{w}}</span></sc-for><sc-for list="{{pk.cells}}" as="c" hint-placeholder-count="42"><button type="button" sc-camel-on-click="{{c.go}}" aria-label="{{c.al}}" class="{{c.cls}}" style="width: 36px; height: 36px; border-radius: 18px; padding: 0; border: 0">{{c.n}}</button></sc-for></div></div></sc-if>
+<sc-if value="{{pk.time}}" hint-placeholder-val="{{ false }}"><div ref="{{timeRef}}" role="group" aria-label="Uhrzeit wählen" style="border: 1px solid var(--ln); border-radius: 18px; padding: 8px; height: 188px; overflow-y: auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; align-content: start; flex: none"><sc-for list="{{pk.times}}" as="c" hint-placeholder-count="16"><button type="button" sc-camel-on-click="{{c.go}}" class="{{c.cls}}" style="padding: 0; border: 0; height: 44px; font-variant-numeric: tabular-nums">{{c.l}}</button></sc-for></div></sc-if>
+<div style="display: flex; gap: 8px"><sc-for list="{{calPick}}" as="c" hint-placeholder-count="2"><button type="button" class="{{c.cls}}" sc-camel-on-click="{{c.pick}}" aria-pressed="{{c.on}}" style="display: flex; align-items: center; gap: 8px"><span style="{{c.dot}}"></span>{{c.l}}</button></sc-for></div>
+</sc-if>
+<sc-if value="{{f.task}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; gap: 8px"><sc-for list="{{durs}}" as="u" hint-placeholder-count="4"><button type="button" class="{{u.cls}}" sc-camel-on-click="{{u.pick}}" aria-pressed="{{u.on}}" style="flex: 1; padding: 0">{{u.l}}</button></sc-for></div>
+<label style="display: flex; align-items: center; gap: 12px"><span style="color: var(--mt)">Fällig am</span><button type="button" class="{{fc.d}}" sc-camel-on-click="{{pkt.d}}" aria-label="{{al.d}}" style="flex: 1; white-space: nowrap; text-align: left; font-weight: 500">{{lb.d}}</button></label>
+<sc-if value="{{pk.cal}}" hint-placeholder-val="{{ false }}"><div style="border: 1px solid var(--ln); border-radius: 18px; padding: 8px"><div style="display: flex; align-items: center; padding-left: 10px"><span style="flex: 1; font-weight: 600">{{pk.title}}</span><button type="button" class="ib" sc-camel-on-click="{{pk.prev}}" aria-label="Voriger Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M15 5l-7 7 7 7"></path></svg></button><button type="button" class="ib" sc-camel-on-click="{{pk.next}}" aria-label="Nächster Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M9 5l7 7-7 7"></path></svg></button></div><div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); justify-items: center"><sc-for list="{{wd}}" as="w" hint-placeholder-count="7"><span style="font-size: 12px; font-weight: 600; color: var(--mt); padding: 4px 0">{{w}}</span></sc-for><sc-for list="{{pk.cells}}" as="c" hint-placeholder-count="42"><button type="button" sc-camel-on-click="{{c.go}}" aria-label="{{c.al}}" class="{{c.cls}}" style="width: 36px; height: 36px; border-radius: 18px; padding: 0; border: 0">{{c.n}}</button></sc-for></div></div></sc-if>
+<sc-if value="{{pk.time}}" hint-placeholder-val="{{ false }}"><div ref="{{timeRef}}" role="group" aria-label="Uhrzeit wählen" style="border: 1px solid var(--ln); border-radius: 18px; padding: 8px; height: 188px; overflow-y: auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; align-content: start; flex: none"><sc-for list="{{pk.times}}" as="c" hint-placeholder-count="16"><button type="button" sc-camel-on-click="{{c.go}}" class="{{c.cls}}" style="padding: 0; border: 0; height: 44px; font-variant-numeric: tabular-nums">{{c.l}}</button></sc-for></div></sc-if>
+</sc-if>
+<sc-if value="{{f.state}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; gap: 8px; flex-wrap: wrap"><sc-for list="{{kinds}}" as="u" hint-placeholder-count="3"><button type="button" class="{{u.cls}}" sc-camel-on-click="{{u.pick}}" aria-pressed="{{u.on}}">{{u.l}}</button></sc-for></div>
+<div style="display: flex; gap: 8px; align-items: center"><button type="button" class="{{fc.d}}" sc-camel-on-click="{{pkt.d}}" aria-label="{{al.d}}" style="flex: 1; white-space: nowrap; text-align: left; font-weight: 500">{{lb.d}}</button><span>bis</span><button type="button" class="{{fc.d2}}" sc-camel-on-click="{{pkt.d2}}" aria-label="{{al.d2}}" style="flex: 1; white-space: nowrap; text-align: left; font-weight: 500">{{lb.d2}}</button></div>
+<sc-if value="{{pk.cal}}" hint-placeholder-val="{{ false }}"><div style="border: 1px solid var(--ln); border-radius: 18px; padding: 8px"><div style="display: flex; align-items: center; padding-left: 10px"><span style="flex: 1; font-weight: 600">{{pk.title}}</span><button type="button" class="ib" sc-camel-on-click="{{pk.prev}}" aria-label="Voriger Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M15 5l-7 7 7 7"></path></svg></button><button type="button" class="ib" sc-camel-on-click="{{pk.next}}" aria-label="Nächster Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M9 5l7 7-7 7"></path></svg></button></div><div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); justify-items: center"><sc-for list="{{wd}}" as="w" hint-placeholder-count="7"><span style="font-size: 12px; font-weight: 600; color: var(--mt); padding: 4px 0">{{w}}</span></sc-for><sc-for list="{{pk.cells}}" as="c" hint-placeholder-count="42"><button type="button" sc-camel-on-click="{{c.go}}" aria-label="{{c.al}}" class="{{c.cls}}" style="width: 36px; height: 36px; border-radius: 18px; padding: 0; border: 0">{{c.n}}</button></sc-for></div></div></sc-if>
+<sc-if value="{{pk.time}}" hint-placeholder-val="{{ false }}"><div ref="{{timeRef}}" role="group" aria-label="Uhrzeit wählen" style="border: 1px solid var(--ln); border-radius: 18px; padding: 8px; height: 188px; overflow-y: auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; align-content: start; flex: none"><sc-for list="{{pk.times}}" as="c" hint-placeholder-count="16"><button type="button" sc-camel-on-click="{{c.go}}" class="{{c.cls}}" style="padding: 0; border: 0; height: 44px; font-variant-numeric: tabular-nums">{{c.l}}</button></sc-for></div></sc-if>
+</sc-if>
+<div style="display: flex; justify-content: flex-end; gap: 4px; margin-top: 4px"><sc-if value="{{f.time}}" hint-placeholder-val="{{ true }}"><button type="button" class="txt" sc-camel-on-click="{{more}}">Mehr Optionen</button></sc-if><button class="fill" type="submit">Speichern</button></div>
+</form>
+</sc-if>
+
+<sc-if value="{{is.full}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: grid; place-items: center; z-index: 6; pointer-events: none; padding: 16px">
+<form class="pop" role="dialog" aria-modal="true" aria-label="Termin bearbeiten" sc-camel-on-submit="{{save}}" style="pointer-events: auto; width: 640px; max-width: 100%; max-height: 100%; display: flex; flex-direction: column; border-radius: 28px">
+<div style="display: flex; align-items: center; padding: 16px 16px 0 28px"><span style="flex: 1; color: var(--mt); font-weight: 600">{{fullTitle}}</span><button type="button" class="ib" sc-camel-on-click="{{close}}" aria-label="Schließen"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div>
+<div style="padding: 4px 28px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px">
+<input ref="{{focusRef}}" aria-label="Titel" placeholder="{{ph}}" value="{{dr.title}}" sc-camel-on-change="{{set.title}}" style="border: 0; background: none; font-size: 28px; font-weight: 600; letter-spacing: -.4px; padding: 6px 0 10px; outline: none; border-bottom: 2px solid var(--pr); width: 100%">
+<div style="display: flex; gap: 16px"><span style="width: 22px; padding-top: 11px; color: var(--mt)"><svg width="22" height="22" sc-camel-view-box="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500"></circle><path d="M12 7.500V12l3 2"></path></svg></span><div style="flex: 1; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap"><button type="button" class="{{fc.d}}" sc-camel-on-click="{{pkt.d}}" aria-label="{{al.d}}" style="width: 170px; white-space: nowrap; text-align: left; font-weight: 500">{{lb.d}}</button><button type="button" class="{{fc.s}}" sc-camel-on-click="{{pkt.s}}" aria-label="{{al.s}}" style="width: 112px; white-space: nowrap; text-align: left; font-weight: 500">{{lb.s}}</button><span aria-hidden="true">–</span><button type="button" class="{{fc.e}}" sc-camel-on-click="{{pkt.e}}" aria-label="{{al.e}}" style="width: 112px; white-space: nowrap; text-align: left; font-weight: 500">{{lb.e}}</button><span style="color: var(--mt)">{{durTxt}}</span></div>
+<sc-if value="{{pk.cal}}" hint-placeholder-val="{{ false }}"><div style="border: 1px solid var(--ln); border-radius: 18px; padding: 8px"><div style="display: flex; align-items: center; padding-left: 10px"><span style="flex: 1; font-weight: 600">{{pk.title}}</span><button type="button" class="ib" sc-camel-on-click="{{pk.prev}}" aria-label="Voriger Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M15 5l-7 7 7 7"></path></svg></button><button type="button" class="ib" sc-camel-on-click="{{pk.next}}" aria-label="Nächster Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M9 5l7 7-7 7"></path></svg></button></div><div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); justify-items: center"><sc-for list="{{wd}}" as="w" hint-placeholder-count="7"><span style="font-size: 12px; font-weight: 600; color: var(--mt); padding: 4px 0">{{w}}</span></sc-for><sc-for list="{{pk.cells}}" as="c" hint-placeholder-count="42"><button type="button" sc-camel-on-click="{{c.go}}" aria-label="{{c.al}}" class="{{c.cls}}" style="width: 36px; height: 36px; border-radius: 18px; padding: 0; border: 0">{{c.n}}</button></sc-for></div></div></sc-if>
+<sc-if value="{{pk.time}}" hint-placeholder-val="{{ false }}"><div ref="{{timeRef}}" role="group" aria-label="Uhrzeit wählen" style="border: 1px solid var(--ln); border-radius: 18px; padding: 8px; height: 188px; overflow-y: auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; align-content: start; flex: none"><sc-for list="{{pk.times}}" as="c" hint-placeholder-count="16"><button type="button" sc-camel-on-click="{{c.go}}" class="{{c.cls}}" style="padding: 0; border: 0; height: 44px; font-variant-numeric: tabular-nums">{{c.l}}</button></sc-for></div></sc-if>
+<div style="display: flex; gap: 8px; flex-wrap: wrap" role="group" aria-label="Wiederholung"><sc-for list="{{reps}}" as="u" hint-placeholder-count="4"><button type="button" class="{{u.cls}}" sc-camel-on-click="{{u.pick}}" aria-pressed="{{u.on}}">{{u.l}}</button></sc-for></div><sc-if value="{{repLine}}" hint-placeholder-val="{{ false }}"><span style="font-size: 13px; color: var(--mt); line-height: 1.45">{{repLine}}</span></sc-if></div></div>
+<div style="display: flex; gap: 16px"><span style="width: 22px; padding-top: 7px; color: var(--mt)"><svg width="22" height="22" sc-camel-view-box="0 0 24 24" aria-hidden="true"><rect x="4" y="5.500" width="16" height="14.500" rx="3"></rect><path d="M4 10h16M8.500 3.500v4M15.500 3.500v4"></path></svg></span><div style="display: flex; gap: 8px" role="group" aria-label="Kalender"><sc-for list="{{calPick}}" as="c" hint-placeholder-count="2"><button type="button" class="{{c.cls}}" sc-camel-on-click="{{c.pick}}" aria-pressed="{{c.on}}" style="display: flex; align-items: center; gap: 8px"><span style="{{c.dot}}"></span>{{c.l}}</button></sc-for></div></div>
+<div style="display: flex; gap: 16px"><span style="width: 22px; padding-top: 11px; color: var(--mt)"><svg width="22" height="22" sc-camel-view-box="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.500-5.700-6.500-11a6.500 6.500 0 0 1 13 0c0 5.300-6.500 11-6.500 11z"></path><circle cx="12" cy="10" r="2.300"></circle></svg></span><input class="fld" aria-label="Ort oder Videolink" placeholder="Ort oder Videolink" value="{{dr.loc}}" sc-camel-on-change="{{set.loc}}" style="flex: 1"></div>
+<div style="display: flex; gap: 16px"><span style="width: 22px; padding-top: 7px; color: var(--mt)"><svg width="22" height="22" sc-camel-view-box="0 0 24 24" aria-hidden="true"><path d="M6 16.500V11a6 6 0 0 1 12 0v5.500l1.500 1.500h-15zM10 20.500h4"></path></svg></span><div style="display: flex; gap: 8px; flex-wrap: wrap" role="group" aria-label="Erinnerung"><sc-for list="{{rems}}" as="u" hint-placeholder-count="4"><button type="button" class="{{u.cls}}" sc-camel-on-click="{{u.pick}}" aria-pressed="{{u.on}}">{{u.l}}</button></sc-for></div></div>
+<div style="display: flex; gap: 16px"><span style="width: 22px; padding-top: 11px; color: var(--mt)"><svg width="22" height="22" sc-camel-view-box="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h8"></path></svg></span><textarea class="fld" aria-label="Notiz" placeholder="Notiz" value="{{dr.note}}" sc-camel-on-change="{{set.note}}" style="flex: 1; height: 68px; padding: 12px 14px; resize: none"></textarea></div>
+<div style="display: flex; gap: 16px; align-items: center"><span style="width: 22px; color: var(--mt)"><svg width="22" height="22" sc-camel-view-box="0 0 24 24" aria-hidden="true"><rect x="5.500" y="10.500" width="13" height="9.500" rx="2.500"></rect><path d="M8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500"></path></svg></span><span style="flex: 1"><span style="display: block; font-weight: 600">Zeit fixieren</span><span style="font-size: 13px; color: var(--mt)">Der Assistent verschiebt diesen Termin nicht.</span></span><button type="button" role="switch" aria-checked="{{dr.fixed}}" aria-label="Zeit fixieren" class="{{fixCls}}" sc-camel-on-click="{{set.fixed}}"><i></i></button></div>
+</div>
+<div style="display: flex; gap: 4px; padding: 14px 24px 20px; border-top: 1px solid var(--ln)"><sc-if value="{{editing}}" hint-placeholder-val="{{ false }}"><button type="button" class="txt" sc-camel-on-click="{{del}}" style="color: var(--ac)">Löschen</button></sc-if><span style="flex: 1"></span><button type="button" class="txt" sc-camel-on-click="{{close}}">Abbrechen</button><button class="fill" type="submit">Speichern</button></div>
+</form></div>
+</sc-if>
+
+<sc-if value="{{is.repeat}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: grid; place-items: center; z-index: 6; pointer-events: none; padding: 16px">
+<form class="pop" role="dialog" aria-modal="true" aria-label="Benutzerdefinierte Wiederholung" sc-camel-on-submit="{{applyRep}}" style="pointer-events: auto; width: 520px; max-width: 100%; max-height: 100%; display: flex; flex-direction: column; border-radius: 28px">
+<div style="display: flex; align-items: center; gap: 6px; padding: 18px 28px 6px 16px"><button type="button" class="ib" sc-camel-on-click="{{close}}" aria-label="Zurück zum Termin"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"></path></svg></button><h2 style="margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.3px">Benutzerdefinierte Wiederholung</h2></div>
+<div style="padding: 10px 28px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 20px">
+<div><h3 style="font-size: 14px; font-weight: 600; color: var(--mt); margin: 0 0 8px">Wiederholen alle</h3><div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap"><div style="width: 140px; display: flex; align-items: center; background: var(--s2); border-radius: 22px"><button type="button" class="ib" sc-camel-on-click="{{rc.nm}}" aria-label="Abstand verringern"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M5 12h14"></path></svg></button><span aria-live="polite" style="flex: 1; text-align: center; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums">{{rc.n}}</span><button type="button" class="ib" sc-camel-on-click="{{rc.np}}" aria-label="Abstand vergrößern"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></button></div><div role="group" aria-label="Einheit" style="flex: 1 1 280px; display: flex; background: var(--s2); border-radius: 22px; padding: 4px"><sc-for list="{{rc.units}}" as="u" hint-placeholder-count="4"><button type="button" class="{{u.cls}}" sc-camel-on-click="{{u.pick}}" aria-pressed="{{u.on}}" style="flex: 1; padding: 0 8px">{{u.l}}</button></sc-for></div></div></div>
+<sc-if value="{{rc.week}}" hint-placeholder-val="{{ true }}"><div><h3 style="font-size: 14px; font-weight: 600; color: var(--mt); margin: 0 0 8px">An diesen Tagen</h3><div role="group" aria-label="Wochentage" style="display: flex; gap: 6px"><sc-for list="{{rc.wds}}" as="u" hint-placeholder-count="7"><button type="button" class="{{u.cls}}" sc-camel-on-click="{{u.pick}}" aria-pressed="{{u.on}}" aria-label="{{u.al}}" style="flex: 1; padding: 0; height: 44px">{{u.l}}</button></sc-for></div></div></sc-if>
+<sc-if value="{{rc.month}}" hint-placeholder-val="{{ false }}"><div><h3 style="font-size: 14px; font-weight: 600; color: var(--mt); margin: 0 0 8px">Im Monat</h3><div role="group" aria-label="Tag im Monat" style="display: flex; gap: 8px; flex-wrap: wrap"><sc-for list="{{rc.mos}}" as="u" hint-placeholder-count="2"><button type="button" class="{{u.cls}}" sc-camel-on-click="{{u.pick}}" aria-pressed="{{u.on}}" style="height: 44px">{{u.l}}</button></sc-for></div></div></sc-if>
+<div><h3 style="font-size: 14px; font-weight: 600; color: var(--mt); margin: 0 0 8px">Endet</h3><div style="display: flex; flex-direction: column; gap: 10px"><div role="group" aria-label="Ende" style="display: flex; background: var(--s2); border-radius: 22px; padding: 4px"><sc-for list="{{rc.ends}}" as="u" hint-placeholder-count="3"><button type="button" class="{{u.cls}}" sc-camel-on-click="{{u.pick}}" aria-pressed="{{u.on}}" style="flex: 1; padding: 0 8px">{{u.l}}</button></sc-for></div>
+<sc-if value="{{rc.byDate}}" hint-placeholder-val="{{ false }}"><button type="button" class="{{rc.uCls}}" sc-camel-on-click="{{rc.uPk}}" aria-label="{{rc.uAl}}" style="text-align: left; font-weight: 500; flex: none">{{rc.uL}}</button></sc-if>
+<sc-if value="{{rc.cal}}" hint-placeholder-val="{{ false }}"><div style="border: 1px solid var(--ln); border-radius: 18px; padding: 8px"><div style="display: flex; align-items: center; padding-left: 10px"><span style="flex: 1; font-weight: 600">{{pk.title}}</span><button type="button" class="ib" sc-camel-on-click="{{pk.prev}}" aria-label="Voriger Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M15 5l-7 7 7 7"></path></svg></button><button type="button" class="ib" sc-camel-on-click="{{pk.next}}" aria-label="Nächster Monat"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M9 5l7 7-7 7"></path></svg></button></div><div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); justify-items: center"><sc-for list="{{wd}}" as="w" hint-placeholder-count="7"><span style="font-size: 12px; font-weight: 600; color: var(--mt); padding: 4px 0">{{w}}</span></sc-for><sc-for list="{{rc.cells}}" as="c" hint-placeholder-count="42"><button type="button" sc-camel-on-click="{{c.go}}" disabled="{{c.off}}" aria-label="{{c.al}}" class="{{c.cls}}" style="width: 36px; height: 36px; border-radius: 18px; padding: 0; border: 0; opacity: {{c.op}}">{{c.n}}</button></sc-for></div></div></sc-if>
+<sc-if value="{{rc.byCount}}" hint-placeholder-val="{{ false }}"><div style="display: flex; align-items: center; gap: 12px"><div style="width: 140px; display: flex; align-items: center; background: var(--s2); border-radius: 22px"><button type="button" class="ib" sc-camel-on-click="{{rc.cm}}" aria-label="Weniger Termine"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M5 12h14"></path></svg></button><span aria-live="polite" style="flex: 1; text-align: center; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums">{{rc.cnt}}</span><button type="button" class="ib" sc-camel-on-click="{{rc.cp}}" aria-label="Mehr Termine"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></button></div><span style="color: var(--mt)">Termine</span></div></sc-if></div></div>
+<div aria-live="polite" style="background: var(--s2); border-radius: 16px; padding: 14px 18px; line-height: 1.5"><span style="display: block; font-weight: 600; font-size: 15px">{{rc.txt}}</span><span style="font-size: 13px; color: var(--mt)">{{rc.nextTxt}}</span></div>
+</div>
+<div style="display: flex; justify-content: flex-end; gap: 4px; padding: 14px 24px 20px; border-top: 1px solid var(--ln)"><button type="button" class="txt" sc-camel-on-click="{{close}}">Abbrechen</button><button class="fill" type="submit">Übernehmen</button></div>
+</form></div>
+</sc-if>
+
+<sc-if value="{{is.detail}}" hint-placeholder-val="{{ false }}">
+<div class="pop" role="dialog" aria-label="Termindetails" style="{{popSt}}">
+<div style="display: flex; justify-content: flex-end; margin: -8px -8px -8px 0">
+<button class="ib" sc-camel-on-click="{{edit}}" aria-label="Bearbeiten"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M5 19l1-4L16.500 4.500l3 3L9 18z"></path></svg></button>
+<button class="ib" sc-camel-on-click="{{del}}" aria-label="Löschen"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M5 7h14M9.500 7V4.500h5V7M7 7l1 13h8l1-13"></path></svg></button>
+<button class="ib" sc-camel-on-click="{{close}}" aria-label="Schließen"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div>
+<div style="display: flex; gap: 14px"><span style="{{sel.dot}}"></span><div><h2 style="margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.3px; line-height: 1.2">{{sel.title}}</h2><p style="margin: 6px 0 0; font-size: 15px">{{sel.when}}</p></div></div>
+<div style="padding-left: 28px; display: flex; flex-direction: column; gap: 8px; color: var(--mt)"><sc-for list="{{sel.meta}}" as="m" hint-placeholder-count="2"><span>{{m}}</span></sc-for></div>
+<sc-if value="{{sel.can}}" hint-placeholder-val="{{ false }}"><div style="display: flex; gap: 8px; padding-left: 28px"><button class="{{sel.dCls}}" sc-camel-on-click="{{markDone}}">Erledigt</button><button class="{{sel.mCls}}" sc-camel-on-click="{{markMiss}}">Verpasst</button></div></sc-if>
+</div>
+</sc-if>
+
+<sc-if value="{{is.search}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; left: 50%; top: 88px; width: 600px; max-width: calc(100% - 32px); transform: translateX(-50%); z-index: 6"><div class="pop" role="dialog" aria-label="Suche" style="padding: 10px; border-radius: 28px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 12px"><svg width="21" height="21" sc-camel-view-box="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.500"></circle><path d="M16 16l4.500 4.500"></path></svg><input ref="{{focusRef}}" aria-label="Termine suchen" placeholder="Termine suchen" value="{{q}}" sc-camel-on-change="{{setQ}}" style="flex: 1; height: 48px; border: 0; background: none; font-size: 17px; outline: none"></div>
+<sc-for list="{{found}}" as="r" hint-placeholder-count="5"><button class="row" sc-camel-on-click="{{r.go}}"><span style="{{r.dot}}"></span><span style="flex: 1; font-weight: 500; font-size: 15px">{{r.t}}</span><span style="color: var(--mt)">{{r.w}}</span></button></sc-for>
+<sc-if value="{{nofound}}" hint-placeholder-val="{{ false }}"><p style="color: var(--mt); padding: 16px; margin: 0">Nichts gefunden. Versuch es mit einem kürzeren Begriff.</p></sc-if>
+</div></div>
+</sc-if>
+
+<sc-if value="{{is.plan}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: grid; place-items: center; z-index: 6; pointer-events: none; padding: 16px"><div class="pop" role="dialog" aria-modal="true" aria-label="Tag planen" style="pointer-events: auto; width: 520px; max-width: 100%; padding: 28px; border-radius: 28px">
+<h2 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.4px">Morgen, So 27. Dezember</h2>
+<p style="margin: 8px 0 18px; color: var(--mt); line-height: 1.5; font-size: 15px">So passen deine offenen Aufgaben zwischen die Termine. Wähle ab, was warten kann.</p>
+<sc-for list="{{prop}}" as="p" hint-placeholder-count="4"><button class="row" role="checkbox" aria-checked="{{p.on}}" sc-camel-on-click="{{p.tog}}" style="padding: 8px 10px; min-height: 56px"><span style="{{p.box}}"><svg width="14" height="14" sc-camel-view-box="0 0 24 24" style="stroke-width: 3.4"><path d="M5 12.500l4.500 4.500L19 7.500"></path></svg></span><span style="width: 104px; font-weight: 600; font-variant-numeric: tabular-nums">{{p.w}}</span><span style="flex: 1; font-size: 15px">{{p.t}}</span></button></sc-for>
+<sc-if value="{{noTasks}}" hint-placeholder-val="{{ false }}"><p style="background: var(--s2); border-radius: 16px; padding: 20px; margin: 0; line-height: 1.5">Keine offenen Aufgaben. Dein Tag gehört dir.</p></sc-if>
+<div style="display: flex; justify-content: flex-end; gap: 4px; margin-top: 22px"><button class="txt" sc-camel-on-click="{{close}}">Abbrechen</button><button class="fill" sc-camel-on-click="{{applyPlan}}">{{planBtn}}</button></div>
+</div></div>
+</sc-if>
+
+<sc-if value="{{is.review}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: grid; place-items: center; z-index: 6; pointer-events: none; padding: 16px"><div class="pop" role="dialog" aria-modal="true" aria-label="Rückblick" style="pointer-events: auto; width: 560px; max-width: 100%; padding: 28px; border-radius: 28px">
+<h2 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.4px">Deine Woche im Rückblick</h2>
+<p style="margin: 8px 0 16px; color: var(--mt); font-size: 15px">{{revTxt}}</p>
+<div role="img" aria-label="{{revTxt}}" style="height: 12px; border-radius: 6px; background: var(--s2); overflow: hidden; margin-bottom: 16px"><div style="{{revBar}}"></div></div>
+<sc-for list="{{rev}}" as="r" hint-placeholder-count="3"><div style="display: flex; align-items: center; gap: 8px; min-height: 60px; border-bottom: 1px solid var(--ln)"><span style="flex: 1"><span style="display: block; font-weight: 600; font-size: 15px">{{r.t}}</span><span style="color: var(--mt); font-size: 13px">{{r.w}}</span></span><button class="{{r.dc}}" sc-camel-on-click="{{r.d}}">Erledigt</button><button class="{{r.mc}}" sc-camel-on-click="{{r.m}}">Verpasst</button></div></sc-for>
+<div style="display: flex; justify-content: flex-end; margin-top: 22px"><button class="fill" sc-camel-on-click="{{close}}">Fertig</button></div>
+</div></div>
+</sc-if>
+
+<sc-if value="{{is.account}}" hint-placeholder-val="{{ false }}">
+<div class="pop" role="menu" style="position: absolute; right: 16px; top: 66px; width: 288px; padding: 8px; z-index: 6">
+<button class="row" role="menuitem" sc-camel-on-click="{{openSettings}}"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"></path><circle cx="15" cy="7" r="2"></circle><circle cx="9" cy="17" r="2"></circle></svg>Einstellungen</button>
+<button class="row" role="menuitem" sc-camel-on-click="{{toggleDark}}"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M19.500 14A8 8 0 0 1 10 4.500a8 8 0 1 0 9.500 9.500z"></path></svg>{{darkTxt}}</button>
+<button class="row" role="menuitem" sc-camel-on-click="{{openDevices}}"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><rect x="3" y="5" width="13" height="10" rx="2"></rect><rect x="15" y="10" width="6" height="10" rx="1.500"></rect><path d="M6 19h6"></path></svg>Gerät verbinden</button>
+<button class="row" role="menuitem" sc-camel-on-click="{{startTour}}"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><circle cx="12" cy="12" r="8.500"></circle><path d="M9.700 9.500a2.300 2.300 0 1 1 3.300 2.200c-.7.400-1 .8-1 1.600M12 16.300v.1"></path></svg>Einführung ansehen</button>
+</div>
+</sc-if>
+
+<sc-if value="{{is.addcal}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: grid; place-items: center; z-index: 6; pointer-events: none; padding: 16px"><div class="pop" role="dialog" aria-modal="true" aria-label="Kalender hinzufügen" style="pointer-events: auto; width: 480px; max-width: 100%; padding: 28px; border-radius: 28px">
+<h2 style="margin: 0 0 14px; font-size: 26px; font-weight: 600; letter-spacing: -.4px">Kalender hinzufügen</h2>
+<sc-for list="{{adds}}" as="a" hint-placeholder-count="3"><button class="row" sc-camel-on-click="{{a.go}}" style="min-height: 68px; padding: 10px"><span style="{{a.ic}}"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="{{a.p}}"></path></svg></span><span style="flex: 1"><span style="display: block; font-weight: 600; font-size: 15px">{{a.l}}</span><span style="font-size: 13px; font-weight: 400; color: var(--mt); line-height: 1.4; display: block">{{a.s}}</span></span></button></sc-for>
+<div style="display: flex; justify-content: flex-end; margin-top: 14px"><button class="txt" sc-camel-on-click="{{close}}">Abbrechen</button></div>
+</div></div>
+</sc-if>
+
+<sc-if value="{{is.settings}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: grid; place-items: center; z-index: 6; pointer-events: none; padding: 16px"><div class="pop" role="dialog" aria-modal="true" aria-label="Einstellungen" style="pointer-events: auto; width: 820px; max-width: 100%; height: 560px; max-height: 100%; display: flex; overflow: hidden; border-radius: 28px">
+<nav style="width: 236px; flex: none; background: var(--bg); padding: 24px 12px; display: flex; flex-direction: column; gap: 2px"><h2 style="margin: 0 14px 14px; font-size: 22px; font-weight: 600">Einstellungen</h2><sc-for list="{{stabs}}" as="s" hint-placeholder-count="4"><button class="{{s.cls}}" sc-camel-on-click="{{s.pick}}">{{s.l}}</button></sc-for></nav>
+<div style="flex: 1; min-width: 0; padding: 20px 28px 28px; overflow-y: auto">
+<div style="display: flex; align-items: center; margin-right: -12px"><h3 style="margin: 0; flex: 1; font-size: 20px; font-weight: 600">{{stTitle}}</h3><button class="ib" sc-camel-on-click="{{close}}" aria-label="Schließen"><svg width="20" height="20" sc-camel-view-box="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div>
+<sc-for list="{{srows}}" as="r" hint-placeholder-count="4"><div style="display: flex; align-items: center; gap: 16px; min-height: 76px; border-bottom: 1px solid var(--ln); padding: 12px 0"><span style="flex: 1"><span style="display: block; font-weight: 600; font-size: 15px">{{r.l}}</span><span style="font-size: 13px; color: var(--mt); line-height: 1.45; display: block; margin-top: 2px">{{r.s}}</span></span>
+<sc-if value="{{r.sw}}" hint-placeholder-val="{{ false }}"><button role="switch" aria-checked="{{r.on}}" aria-label="{{r.l}}" class="{{r.cls}}" sc-camel-on-click="{{r.go}}"><i></i></button></sc-if>
+<sc-if value="{{r.btn}}" hint-placeholder-val="{{ false }}"><button class="txt" sc-camel-on-click="{{r.go}}" style="white-space: nowrap">{{r.btn}}</button></sc-if>
+<sc-if value="{{r.opts}}" hint-placeholder-val="{{ false }}"><span style="display: flex; background: var(--s2); border-radius: 22px; padding: 4px"><sc-for list="{{r.opts}}" as="o" hint-placeholder-count="2"><button class="{{o.cls}}" sc-camel-on-click="{{o.pick}}" aria-pressed="{{o.on}}">{{o.l}}</button></sc-for></span></sc-if>
+</div></sc-for>
+</div></div></div>
+</sc-if>
+
+<sc-if value="{{is.tour}}" hint-placeholder-val="{{ false }}">
+<div class="pop" role="dialog" aria-label="Einführung" style="{{tour.st}}">
+<span style="font-size: 13px; font-weight: 600; opacity: .85">{{tour.n}}</span><h2 style="margin: 0; font-size: 20px; font-weight: 600; color: inherit">{{tour.h}}</h2><p style="margin: 0; line-height: 1.5; font-size: 15px">{{tour.p}}</p>
+<div style="display: flex; justify-content: flex-end; gap: 4px; margin-top: 6px"><button sc-camel-on-click="{{close}}" style="height: 44px; padding: 0 16px; color: inherit">Überspringen</button><button sc-camel-on-click="{{tourNext}}" style="height: 44px; padding: 0 22px; border-radius: 22px; background: var(--on); color: var(--pr); font-weight: 600">{{tour.b}}</button></div>
+</div>
+</sc-if>
+
+<sc-if value="{{snack}}" hint-placeholder-val="{{ false }}"><div role="status" style="position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); background: var(--tx); color: var(--bg); border-radius: 16px; padding: 4px 8px 4px 20px; display: flex; align-items: center; gap: 12px; min-height: 52px; z-index: 9; box-shadow: var(--sh); white-space: nowrap; font-weight: 500">{{snack}}<sc-if value="{{canUndo}}" hint-placeholder-val="{{ false }}"><button sc-camel-on-click="{{undo}}" style="color: inherit; text-decoration: underline; text-underline-offset: 3px; font-weight: 700; height: 44px; padding: 0 12px">Rückgängig</button></sc-if></div></sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script="" data-props="{&quot;dark&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false},&quot;start&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;&quot;,&quot;menu&quot;,&quot;quick&quot;,&quot;pick&quot;,&quot;task&quot;,&quot;state&quot;,&quot;full&quot;,&quot;repeat&quot;,&quot;detail&quot;,&quot;search&quot;,&quot;plan&quot;,&quot;review&quot;,&quot;account&quot;,&quot;settings&quot;,&quot;devices&quot;,&quot;addcal&quot;,&quot;assistant&quot;,&quot;tour&quot;],&quot;default&quot;:&quot;&quot;},&quot;$preview&quot;:{&quot;width&quot;:1440,&quot;height&quot;:900}}">
+class Component extends DCLogic {
+  T = '2026-12-26';
+  WD = ['Mo','Di','Mi','Do','Fr','Sa','So'];
+  MO = ['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'];
+  state = {
+    ov: null, view: 'week', cur: '2026-12-26', mini: '2026-12-01', panel: true, ptab: 'tasks', dark: null, stab: 'gen', step: 0,
+    q: '', msg: '', snack: '', prev: null, off: {}, vis: { p: true, a: true, z: true }, pos: { x: 640, y: 250 }, sel: 'e4', dr: {}, sync: 'Zuletzt synchronisiert 19:02',
+    set: { lang: 'de', ring: true, pre: true, move: true, buf: true, ctx: true },
+    chat: [{ me: false, t: 'Sag mir einfach, was ansteht. Ich trage es ein oder finde einen freien Platz.' }],
+    states: [{ kind: 'Kinder zu Hause', d: '2026-12-24', d2: '2026-12-27' }],
+    tasks: [
+      { id: 't1', title: 'Präsentation vorbereiten', dur: 1.5, d: '2026-12-26' },
+      { id: 't2', title: 'Reisekosten einreichen', dur: 0.5, d: '2026-12-27' },
+      { id: 't3', title: 'Angebot gegenlesen', dur: 0.75, d: '2026-12-27' },
+      { id: 't4', title: 'Geschenke umtauschen', dur: 1, d: '2026-12-30' }],
+    evs: [
+      { id: 'e1', title: 'Jour fixe', d: '2026-12-21', s: 9, e: 10, cal: 'a', type: 'event', rep: 'Wöchentlich', rem: '10 Min.' },
+      { id: 'e2', title: 'Konzept schreiben', d: '2026-12-21', s: 13.5, e: 15, cal: 'a', type: 'focus', done: 'miss' },
+      { id: 'e3', title: 'Weihnachtsfeier', d: '2026-12-21', s: 17, e: 22, cal: 'p', type: 'event' },
+      { id: 'e4', title: 'Kundentermin', d: '2026-12-22', s: 9.75, e: 10.75, cal: 'a', type: 'event', loc: 'Videokonferenz', rem: '10 Min.', fixed: true },
+      { id: 'e5', title: 'Abstimmung Projekt', d: '2026-12-22', s: 11, e: 12, cal: 'a', type: 'event', loc: 'Videokonferenz' },
+      { id: 'e6', title: 'Schwimmen', d: '2026-12-22', s: 16, e: 17, cal: 'p', type: 'event', rep: 'Wöchentlich', loc: 'Schwimmhalle' },
+      { id: 'e7', title: 'Konzept schreiben', d: '2026-12-23', s: 9, e: 11, cal: 'a', type: 'focus', done: 'done' },
+      { id: 'e8', title: 'Zahnarzt', d: '2026-12-23', s: 14, e: 15, cal: 'p', type: 'event', fixed: true, rem: '30 Min.' },
+      { id: 'e9', title: 'Geburtstag', d: '2026-12-24', s: 10, e: 12, cal: 'p', type: 'event', fixed: true },
+      { id: 'e10', title: 'Familienessen', d: '2026-12-26', s: 12.5, e: 15, cal: 'p', type: 'event' },
+      { id: 'e11', title: 'Spaziergang', d: '2026-12-27', s: 14, e: 15.5, cal: 'p', type: 'event' },
+      { id: 'e12', title: 'Jour fixe', d: '2026-12-28', s: 9, e: 10, cal: 'a', type: 'event', rep: 'Wöchentlich' },
+      { id: 'e13', title: 'Schwimmen', d: '2026-12-29', s: 16, e: 17, cal: 'p', type: 'event', rep: 'Wöchentlich' },
+      { id: 'e14', title: 'Jahresplanung', d: '2026-12-30', s: 9, e: 11, cal: 'a', type: 'focus' }]
+  };
+  dt(s) { const a = s.split('-'); return new Date(+a[0], a[1] - 1, +a[2], 12); }
+  iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  add(s, n) { const d = this.dt(s); d.setDate(d.getDate() + n); return this.iso(d); }
+  wi(s) { return (this.dt(s).getDay() + 6) % 7; }
+  hm(h) { return String(Math.floor(h)).padStart(2, '0') + ':' + String(Math.round((h % 1) * 60)).padStart(2, '0'); }
+  num(t) { const a = t.split(':'); return +a[0] + a[1] / 60; }
+  day(s) { const d = this.dt(s); return this.WD[this.wi(s)] + ' ' + d.getDate() + '. ' + this.MO[d.getMonth()].slice(0, 3); }
+  long(h) { const m = Math.round(h * 60); return m < 60 ? m + ' Min.' : Math.floor(m / 60) + ' Std.' + (m % 60 ? ' ' + (m % 60) + ' Min.' : ''); }
+  rootRef = (el) => { this.root = el; };
+  gridRef = (el) => { if (el && !this.scrolled) { this.scrolled = true; el.scrollTop = 84; } };
+  timeRef = (el) => { if (el) { const d = this.state.dr, a = this.state.pk === 's'; el.scrollTop = Math.max(0, Math.floor((a ? (d.s - 6) * 4 : (d.e - d.s) * 4 - 1) / 4) * 48 - 48); } };
+  focusRef = (el) => { if (el && this.touched) el.focus({ preventScroll: true }); };
+  componentDidMount() {
+    if (typeof window !== 'undefined' && window.innerWidth < 700) this.setState({ view: 'day' });
+    const s = this.props.start; if (!s) return;
+    if (s === 'pick' || s === 'quick' || s === 'task' || s === 'state') { this.fresh({ pick: 'event', quick: 'event', task: 'task', state: 'state' }[s], '2026-12-26', 16, { x: 460, y: 300 }); if (s === 'pick') this.openPk('d', '2026-12-26'); if (s === 'quick') this.setState(p => ({ dr: { ...p.dr, title: 'Kaffee mit Jule morgen 11 Uhr' } })); }
+    else if (s === 'full') { const e = this.state.evs[3]; this.setState({ ov: 'full', dr: { ...this.blank(), ...e } }); }
+    else if (s === 'repeat') { const e = this.state.evs[3]; this.setState({ ov: 'repeat', dr: { ...this.blank(), ...e }, cr: { ...this.crOf(e), n: 2, wd: [1, 3], end: 'count' } }); }
+    else if (s === 'devices') this.setState({ ov: 'settings', stab: 'dev' });
+    else if (s === 'assistant') this.setState({ ptab: 'asst' });
+    else if (s === 'detail') this.setState({ ov: 'detail', sel: 'e4', pos: { x: 560, y: 250 } });
+    else if (s === 'plan') this.openPlan();
+    else this.setState({ ov: s });
+  }
+  WL = ['Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag','Sonntag'];
+  crOf(e) { return e.cr || { n: 1, u: { 'Täglich': 'd', 'Monatlich': 'm' }[e.rep] || 'w', wd: [this.wi(e.d)], mo: 'day', end: 'never', until: this.add(e.d, 90), cnt: 10 }; }
+  nth(d) { return ['ersten','zweiten','dritten','vierten','letzten'][Math.ceil(this.dt(d).getDate() / 7) - 1] + ' ' + this.WL[this.wi(d)]; }
+  repTxt(e) {
+    if (e.rep !== 'Eigene' || !e.cr) return e.rep; const r = e.cr, D = this.dt(e.d), U = this.dt(r.until < e.d ? e.d : r.until), w = r.wd.map(i => this.WD[i]);
+    const a = r.n === 1 ? { d: 'Täglich', w: 'Wöchentlich', m: 'Monatlich', y: 'Jährlich' }[r.u] : 'Alle ' + r.n + ' ' + { d: 'Tage', w: 'Wochen', m: 'Monate', y: 'Jahre' }[r.u];
+    const b = r.u === 'w' ? ' am ' + (w.length > 1 ? w.slice(0, -1).join(', ') + ' und ' + w[w.length - 1] : w[0]) : r.u === 'm' ? ' am ' + (r.mo === 'day' ? D.getDate() + '.' : this.nth(e.d)) : r.u === 'y' ? ' am ' + D.getDate() + '. ' + this.MO[D.getMonth()] : '';
+    return a + b + (r.end === 'date' ? ', bis ' + U.getDate() + '. ' + this.MO[U.getMonth()] + ' ' + U.getFullYear() : r.end === 'count' ? ', insgesamt ' + r.cnt + ' Termine' : '');
+  }
+  occ(r, s, max) {
+    const out = [], a = this.dt(s), w0 = this.wi(s), k = Math.ceil(a.getDate() / 7), lim = r.end === 'count' ? Math.min(max, r.cnt) : max;
+    for (let i = 0; i < 4000 && out.length < lim; i++) {
+      const x = new Date(a); x.setDate(a.getDate() + i); const c = this.iso(x); if (r.end === 'date' && c > (r.until < s ? s : r.until)) break;
+      const mo = (x.getFullYear() - a.getFullYear()) * 12 + x.getMonth() - a.getMonth(), same = x.getDate() === a.getDate();
+      const hit = r.u === 'd' ? i % r.n === 0 : r.u === 'w' ? Math.floor((i + w0) / 7) % r.n === 0 && r.wd.includes((i + w0) % 7) : r.u === 'y' ? same && mo % (12 * r.n) === 0 : mo % r.n === 0 && (r.mo === 'day' ? same : x.getDay() === a.getDay() && (k === 5 ? new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate() - x.getDate() < 7 : Math.ceil(x.getDate() / 7) === k));
+      if (hit) out.push(c);
+    }
+    return out;
+  }
+  componentWillUnmount() { clearTimeout(this.tm); }
+  blank() { return { id: null, type: 'event', title: '', d: this.T, d2: this.T, s: 10, e: 11, cal: 'p', loc: '', rem: '10 Min.', rep: 'Nie', fixed: false, note: '', dur: 0.5, kind: 'Unterwegs' }; }
+  fresh(type, d, s, pos) { this.setState({ ov: 'quick', pk: null, dr: { ...this.blank(), type, d, d2: d, s, e: Math.min(24, s + 1), cal: type === 'focus' ? 'a' : 'p' }, pos: pos || { x: 280, y: 130 } }); }
+  scale() { const r = this.root.getBoundingClientRect(); return { r, k: r.width / this.root.offsetWidth || 1 }; }
+  place(rect, y) { const { r, k } = this.scale(); const W = this.root.offsetWidth, H = this.root.offsetHeight; let x = (rect.right - r.left) / k + 8; if (x + 400 > W) x = Math.max(12, (rect.left - r.left) / k - 408); return { x, y: Math.max(76, Math.min(H - 350, (y - r.top) / k - 60)) }; }
+  say(t, prev) { clearTimeout(this.tm); this.setState({ snack: t, prev: prev || null }); this.tm = setTimeout(() => this.setState({ snack: '', prev: null }), 6000); }
+  snap() { return { evs: this.state.evs, tasks: this.state.tasks, states: this.state.states }; }
+  free(dur, d, from, evs) { for (let i = 0; i < 14; i++) { const x = this.add(d, i); for (let h = i ? 9 : from; h + dur <= 21; h += 0.25) if (!evs.some(e => e.d === x && e.s < h + dur && e.e > h)) return { d: x, s: h }; } return { d, s: 9 }; }
+  nlp(t) {
+    const m = t.match(/(\d{1,2})(?::(\d{2}))?\s*uhr/i) || t.match(/\b(\d{1,2}):(\d{2})\b/); const w = t.match(/\b(heute|übermorgen|morgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)\b/i);
+    if (!m || +m[1] > 23) return null; let d = null;
+    if (w) { const k = w[1].toLowerCase(); d = k === 'heute' ? this.T : k === 'morgen' ? this.add(this.T, 1) : k === 'übermorgen' ? this.add(this.T, 2) : this.add(this.T, ((['montag','dienstag','mittwoch','donnerstag','freitag','samstag','sonntag'].indexOf(k) - this.wi(this.T) + 7) % 7) || 7); }
+    let c = t.replace(m[0], ''); if (w) c = c.replace(w[0], ''); c = c.replace(/\b(um|am)\b/gi, '').replace(/\s+/g, ' ').trim();
+    return { d, s: +m[1] + (m[2] || 0) / 60, title: c };
+  }
+  props4() { let evs = this.state.evs, from = 9; const d = this.add(this.T, 1); return this.state.tasks.map(t => { const f = this.free(t.dur, d, from, evs); evs = [...evs, { d: f.d, s: f.s, e: f.s + t.dur + 0.25 }]; return { t, ...f }; }); }
+  openPk(k, d) { this.setState(p => ({ pk: p.pk === k ? null : k, pm: d.slice(0, 8) + '01' })); }
+  openPlan = () => { this.touched = true; this.setState({ ov: 'plan', off: {} }); };
+  sched(t, d, s) { const prev = this.snap(); this.setState(p => ({ tasks: p.tasks.filter(x => x.id !== t.id), evs: [...p.evs, { id: 'n' + Date.now(), title: t.title, d, s, e: s + t.dur, cal: 'a', type: 'focus' }], cur: d })); this.say('Eingeplant: ' + this.day(d) + ', ' + this.hm(s), prev); }
+  save = (ev) => {
+    if (ev) ev.preventDefault(); const r = this.state.dr, prev = this.snap(); let msg;
+    if (r.type === 'task') { this.setState({ ov: null, panel: true, ptab: 'tasks', tasks: [...prev.tasks, { id: 'n' + Date.now(), title: r.title || 'Neue Aufgabe', dur: r.dur, d: r.d }] }); msg = 'Aufgabe gespeichert'; }
+    else if (r.type === 'state') { this.setState({ ov: null, cur: r.d, states: [...prev.states.flatMap(s => s.d2 < r.d || s.d > r.d2 ? [s] : [...(s.d < r.d ? [{ ...s, d2: this.add(r.d, -1) }] : []), ...(s.d2 > r.d2 ? [{ ...s, d: this.add(r.d2, 1) }] : [])]), { kind: r.kind, d: r.d, d2: r.d2 }] }); msg = r.kind + ' eingetragen'; }
+    else { const n = { ...r, id: r.id || 'n' + Date.now(), title: r.title || (r.type === 'focus' ? 'Fokuszeit' : 'Ohne Titel'), e: r.e <= r.s ? r.s + 0.5 : r.e }; this.setState({ ov: null, cur: r.d, evs: r.id ? prev.evs.map(x => x.id === r.id ? n : x) : [...prev.evs, n] }); msg = r.id ? 'Änderungen gespeichert' : 'Gespeichert: ' + this.day(n.d) + ', ' + this.hm(n.s); }
+    this.say(msg, prev);
+  };
+  mark(id, v) { this.setState(p => ({ evs: p.evs.map(e => e.id === id ? { ...e, done: e.done === v ? null : v } : e) })); }
+  ask(t) {
+    const say = (r) => this.setState(p => ({ msg: '', chat: [...p.chat, { me: true, t }, { me: false, t: r }] }));
+    const n = this.nlp(t);
+    if (/frei/i.test(t)) { const f = this.free(2, this.add(this.T, 1), 9, this.state.evs); say('Zwei Stunden am Stück passen am ' + this.day(f.d) + ' von ' + this.hm(f.s) + ' bis ' + this.hm(f.s + 2) + '.'); }
+    else if (/plan/i.test(t) && !n) { say('Ich habe dir einen Vorschlag zusammengestellt.'); this.openPlan(); }
+    else if (n) { const d = n.d || this.T; const prev = this.snap(); this.setState(p => ({ cur: d, evs: [...p.evs, { ...this.blank(), id: 'n' + Date.now(), title: n.title || 'Neuer Termin', d, s: n.s, e: n.s + 1 }] })); say('Eingetragen: ' + (n.title || 'Neuer Termin') + ', ' + this.day(d) + ' um ' + this.hm(n.s) + '.'); this.say('Termin angelegt', prev); }
+    else say('Dafür fehlt mir noch eine Uhrzeit. Schreib zum Beispiel „Zahnarzt morgen 14 Uhr“.');
+  }
+  col(e) { return e.type === 'focus' ? ['var(--pc)', 'var(--op)'] : e.cal === 'a' ? ['var(--c2)', 'var(--t2)'] : ['var(--c1)', 'var(--t1)']; }
+  layout(list) { const l = [...list].sort((a, b) => a.s - b.s || b.e - a.e), out = []; let grp = [], end = -1; const flush = () => { const n = Math.max(1, ...grp.map(g => g.c + 1)); grp.forEach(g => out.push({ ...g, n })); grp = []; };
+    l.forEach(e => { if (e.s >= end) { flush(); end = -1; } let c = 0; while (grp.some(g => g.c === c && g.e.e > e.s)) c++; grp.push({ e, c }); end = Math.max(end, e.e); }); flush(); return out; }
+  renderVals() {
+    const S = this.state, T = this.T, dr = { ...this.blank(), ...S.dr }, dark = S.dark ?? this.props.dark ?? false;
+    const go = (o) => () => { this.touched = true; this.setState({ pk: null, ...o }); };
+    const n = S.view === 'week' ? 7 : S.view === '3' ? 3 : 1, first = S.view === 'week' ? this.add(S.cur, -this.wi(S.cur)) : S.cur;
+    const vis = S.evs.filter(e => S.vis[e.cal]); const f0 = this.dt(first), l0 = this.dt(this.add(first, n - 1));
+    const box = (on, c) => `width:20px;height:20px;border-radius:6px;flex:none;display:grid;place-items:center;color:${on ? 'var(--sf)' : 'transparent'};background:${on ? c : 'transparent'};border:2px solid ${on ? c : 'var(--mt)'}`;
+    const dot = (c) => `width:12px;height:12px;border-radius:4px;flex:none;background:${c}`;
+    const solid = (e) => e.type === 'focus' ? 'var(--pr)' : e.cal === 'a' ? '#D9592F' : '#2B7DE0';
+    const chips = (list, k) => list.map(x => { const v = Array.isArray(x) ? x[0] : x; return { l: Array.isArray(x) ? x[1] : x, on: dr[k] === v, cls: 'chip' + (dr[k] === v ? ' on' : ''), pick: () => this.setState({ dr: { ...dr, [k]: v } }) }; });
+    const upd = (k, fn) => (e) => { const v = e.target.value; if (fn && !v) return; this.setState({ dr: { ...dr, [k]: fn ? fn(v) : v } }); };
+    const dropTo = (d) => (ev) => { ev.preventDefault(); const r = ev.currentTarget.getBoundingClientRect(), k = this.scale().k, g = this.dragging; if (!g) return; this.dragging = null; let s = 6 + ((ev.clientY - r.top) / k - (g.oy || 0)) / 48; s = Math.max(6, Math.min(23, Math.round(s * 4) / 4)); if (g.t) return this.sched(g.t, d, s); const prev = this.snap(); this.setState(p => ({ evs: p.evs.map(x => x.id === g.e.id ? { ...x, d, s, e: Math.min(24, s + x.e - x.s) } : x) })); this.say('Verschoben auf ' + this.day(d) + ', ' + this.hm(s), prev); };
+    const days = Array.from({ length: n }, (_, i) => {
+      const d = this.add(first, i), D = this.dt(d), td = d === T, z = S.vis.z && S.states.find(s => s.d <= d && s.d2 >= d), zs = z && (z.d === d || i === 0), ze = z && (z.d2 === d || i === n - 1);
+      return { w: this.WD[this.wi(d)], n: D.getDate(), today: td, al: this.day(d) + ' als Tag öffnen', cl: 'Termin am ' + this.day(d) + ' anlegen', pick: () => this.setState({ view: 'day', cur: d }),
+        wst: `font-size:13px;font-weight:600;color:${td ? 'var(--pr)' : 'var(--mt)'}`,
+        nst: `width:44px;height:44px;border-radius:22px;font-size:22px;font-weight:${td ? 600 : 500};${td ? 'background:var(--pr);color:var(--on)' : ''}`,
+        sl: zs ? z.kind : '', sst: `height:22px;line-height:22px;margin-top:4px;font-size:12px;font-weight:600;padding-left:10px;white-space:nowrap;align-self:stretch;margin-left:${zs ? 3 : -1}px;margin-right:${ze ? 3 : 0}px;color:var(--t3);background:${z ? 'var(--c3)' : 'transparent'};border-radius:${zs ? 8 : 0}px ${ze ? 8 : 0}px ${ze ? 8 : 0}px ${zs ? 8 : 0}px`,
+        cst: `flex:1;min-width:0;position:relative;border-left:1px solid var(--ln);${this.wi(d) > 4 ? 'background:color-mix(in srgb,var(--bg) 55%,transparent)' : ''}`,
+        over: (e) => e.preventDefault(), drop: dropTo(d),
+        create: (ev) => { this.touched = true; const r = ev.currentTarget.getBoundingClientRect(), k = this.scale().k; const s = ev.detail === 0 ? 10 : Math.max(6, Math.min(23, 6 + Math.floor((ev.clientY - r.top) / k / 24) / 2)); this.fresh('event', d, s, this.place(r, ev.clientY || r.top + 300)); },
+        evs: this.layout([...vis.filter(e => e.d === d), ...(S.ov === 'quick' && dr.d === d && (dr.type === 'event' || dr.type === 'focus') ? [{ ...dr, id: 'draft', title: dr.title || 'Neuer Termin' }] : [])]).map(({ e, c, n: m }) => {
+          const [bg, fg] = this.col(e), h = (e.e - e.s) * 48, past = e.d < T || (e.d === T && e.e < 19), miss = e.done === 'miss', df = e.id === 'draft';
+          return { title: e.title, time: h < 40 || (h < 60 && n > 3 && (e.done === 'done' || e.fixed)) ? this.hm(e.s) : this.hm(e.s) + ' – ' + this.hm(e.e), badge: h >= 40 && (e.done === 'done' || !!e.fixed), bp: e.done === 'done' ? 'M5 12.5l4.500 4.500L19 7.500' : 'M6.500 10.500h11v9h-11zM8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500',
+            drag: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); this.dragging = { e, oy: (ev.clientY - r.top) / this.scale().k }; ev.dataTransfer.setData('text/plain', e.title); },
+            open: (ev) => { if (df) return; const r = ev.currentTarget.getBoundingClientRect(); this.setState({ ov: 'detail', sel: e.id, pos: this.place(r, r.top + 40) }); },
+            tst: `display:block;font-weight:600;font-size:13px;line-height:1.25;overflow:hidden;hyphens:auto;overflow-wrap:anywhere;flex:none;color:inherit;${h < 60 ? 'white-space:nowrap;text-overflow:ellipsis' : ''};${miss ? 'text-decoration:line-through' : ''}`, mst: `display:${h < 30 ? 'none' : 'block'};font-size:12px;line-height:1.4;color:inherit;white-space:nowrap`,
+            st: `position:absolute;top:${(e.s - 6) * 48 + 1}px;height:${h - 3}px;left:calc(${c / m * 100}% + 3px);width:calc(${100 / m}% - 7px);padding:${h < 30 ? 2 : 5}px 8px;text-align:left;border-radius:10px;overflow:hidden;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;color:${miss ? 'var(--mt)' : fg};background:${miss ? 'var(--sf)' : bg};${miss ? 'border:1.5px dashed var(--mt);' : ''}${df ? 'box-shadow:0 0 0 2px var(--pr);z-index:2;' : ''}${past && !df && !miss ? 'background:color-mix(in srgb,' + bg + ' 72%,var(--sf));' : ''}` };
+        }) };
+    });
+    const mf = this.dt(S.mini), m0 = this.add(S.mini, -this.wi(S.mini)), mini = Array.from({ length: 42 }, (_, i) => { const d = this.add(m0, i), D = this.dt(d), td = d === T, inr = d >= first && d <= this.add(first, n - 1); return { n: D.getDate(), al: this.day(d), pick: () => this.setState({ cur: d }), st: `height:30px;padding:0;font-size:12.5px;border-radius:${td ? 15 : inr && n > 1 ? 0 : 15}px;${td ? 'width:30px;justify-self:center;background:var(--pr);color:var(--on);font-weight:700' : inr ? 'background:var(--pc);color:var(--op)' : D.getMonth() !== mf.getMonth() ? 'color:var(--mt);opacity:.75' : ''}` }; });
+    const shiftM = (k) => () => { const d = this.dt(S.mini); d.setMonth(d.getMonth() + k); this.setState({ mini: this.iso(d) }); };
+    const nav = (k) => () => { const c = this.add(S.cur, k * n); this.setState({ cur: c, mini: c.slice(0, 8) + '01' }); };
+    const thu = this.dt(this.add(first, 3 - this.wi(first))), kw = 1 + Math.floor(Math.round((thu - new Date(thu.getFullYear(), 0, 1, 12)) / 864e5) / 7);
+    const tom = this.add(T, 1), mk = (t) => ({ title: t.title, dur: this.long(t.dur), dl: t.title + ' erledigt', pl: t.title + ' einplanen', drag: (ev) => { this.dragging = { t }; ev.dataTransfer.setData('text/plain', t.title); }, done: () => { const prev = this.snap(); this.setState({ tasks: S.tasks.filter(x => x.id !== t.id) }); this.say('Aufgabe erledigt', prev); }, plan: () => { const f = this.free(t.dur, tom, 9, S.evs); this.sched(t, f.d, f.s); } });
+    const groups = [['Heute', t => t.d <= T], ['Morgen', t => t.d === tom], ['Später', t => t.d > tom]].map(([l, fn]) => ({ l, items: S.tasks.filter(fn).map(mk) })).filter(g => g.items.length);
+    const se = S.evs.find(e => e.id === S.sel) || S.evs[0], nl = dr.type === 'event' || dr.type === 'focus' ? this.nlp(dr.title) : null;
+    const pr = S.ov === 'plan' ? this.props4() : [], cnt = pr.filter(p => !S.off[p.t.id]).length;
+    const wk0 = this.add(T, -this.wi(T)), foc = S.evs.filter(e => e.type === 'focus' && e.d >= wk0 && e.d <= T), tot = foc.reduce((a, e) => a + e.e - e.s, 0), dn = foc.filter(e => e.done === 'done').reduce((a, e) => a + e.e - e.s, 0);
+    const ql = S.q.toLowerCase(), found = S.ov === 'search' ? S.evs.filter(e => ql ? e.title.toLowerCase().includes(ql) : e.d >= T).sort((a, b) => (a.d + this.hm(a.s)).localeCompare(b.d + this.hm(b.s))).slice(0, 6) : [];
+    const ic = (b, c) => `width:40px;height:40px;border-radius:14px;display:grid;place-items:center;flex:none;background:${b};color:${c}`;
+    const sw = (k, l, s) => ({ l, s, sw: true, on: S.set[k], cls: 'sw' + (S.set[k] ? ' on' : ''), go: () => this.setState({ set: { ...S.set, [k]: !S.set[k] } }) });
+    const bt = (l, s, btn, m) => ({ l, s, btn, go: () => this.say(m) });
+    const op = (list, cur, cb) => list.map(([v, l]) => ({ l, on: v === cur, cls: 'seg' + (v === cur ? ' on' : ''), pick: () => cb(v) }));
+    const TABS = { gen: 'Allgemein', cal: 'Kalender', ass: 'Assistent', dev: 'Geräte und Schlüssel' };
+    const srows = { gen: [{ l: 'Sprache', s: 'Gilt für dieses Gerät.', opts: op([['de', 'Deutsch'], ['en', 'English']], S.set.lang, v => this.setState({ set: { ...S.set, lang: v } })) }, { l: 'Darstellung', s: 'Hell oder dunkel, wie es dir angenehm ist.', opts: op([[false, 'Hell'], [true, 'Dunkel']], dark, v => this.setState({ dark: v })) }, sw('ring', 'Erinnerungen auf diesem Gerät', 'Ton und Hinweis, sobald ein Termin ansteht.')],
+      cal: [bt('Persönlich', 'Google-Konto, Hauptkalender', 'Abmelden', 'Abmelden ist im Entwurf nicht aktiv'), bt('Arbeit', 'Google-Konto, Hauptkalender', 'Abmelden', 'Abmelden ist im Entwurf nicht aktiv'), bt('Gruppe', 'Teile einen Kalender als Gruppe oder tritt einer bei.', 'Teilen', 'Einladungslink kopiert'), sw('ctx', 'Kontextkalender', 'Von anderen geteilt. Kaboome plant nicht damit, der Assistent liest nur mit.')],
+      ass: [sw('move', 'Fokuszeit automatisch verschieben', 'Wenn ein Termin dazwischenkommt, sucht Kaboome einen neuen Platz.'), sw('buf', '15 Minuten Pause einplanen', 'Zwischen zwei Blöcken bleibt Luft.'), bt('In VS Code öffnen', 'Kalenderdaten lokal mit deinem Assistenten bearbeiten.', 'Öffnen', 'VS Code wird geöffnet')],
+      dev: [bt('Gerät hinzufügen', 'Scanne einen Code mit dem neuen Gerät.', 'Hinzufügen', 'Code wird angezeigt'), bt('Persönlicher Schlüssel', 'Erstellt einen neuen Schlüssel für deine Daten.', 'Neu erstellen', 'Neuer Schlüssel erstellt'), bt('Wiederherstellungscode', 'Damit kommst du auch ohne dieses Gerät wieder hinein.', 'Eingeben', 'Code-Eingabe wird geöffnet')] }[S.stab];
+    const tours = [['Hier fängt alles an', 'Termin, Aufgabe, Fokuszeit oder Zustand: Über „Erstellen“ legst du alles an.', 'left:200px;top:76px'], ['Oder direkt im Kalender', 'Klicke auf eine freie Stelle. Bestehende Termine kannst du einfach an eine andere Zeit ziehen.', 'left:520px;top:330px'], ['Aufgaben finden ihren Platz', 'Zieh eine Aufgabe in den Kalender. „Tag planen“ verteilt alle offenen Aufgaben auf einmal.', 'right:348px;top:180px']], tr = tours[S.step] || tours[0];
+    const is = {}; ['menu','quick','full','repeat','detail','search','plan','review','account','settings','addcal','tour'].forEach(k => { is[k] = S.ov === k; });
+    const P = { ev: 'M4 8.500a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3V17a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3zM4 10.500h16M8.500 3.500v4M15.500 3.500v4', ta: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM8.500 12.200l2.500 2.500 4.500-5', fo: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7z', st: 'M4 11l8-7 8 7v8.500H4zM10 19.500v-5h4v5' };
+    const pd = this.dt(S.pm || dr.d), p0 = this.add(this.iso(pd), -this.wi(this.iso(pd))), pmv = (k) => () => { const d = this.dt(S.pm); d.setMonth(d.getMonth() + k); this.setState({ pm: this.iso(d) }); };
+    const setD = (v) => this.setState({ pk: null, dr: S.pk === 'd2' ? { ...dr, d2: v < dr.d ? dr.d : v } : { ...dr, d: v, d2: dr.d2 < v ? v : dr.d2 } });
+    const pk = { cal: S.pk === 'd' || S.pk === 'd2', time: S.pk === 's' || S.pk === 'e', title: this.MO[pd.getMonth()] + ' ' + pd.getFullYear(), prev: pmv(-1), next: pmv(1),
+      cells: S.pk === 'd' || S.pk === 'd2' ? Array.from({ length: 42 }, (_, i) => { const d = this.add(p0, i), D = this.dt(d); return { n: D.getDate(), al: this.day(d), cls: d === dr[S.pk] ? 'fill' : 'chip', go: () => setD(d) }; }).filter((c, i) => i < 35 || this.dt(this.add(p0, 35)).getMonth() === pd.getMonth()) : [],
+      times: S.pk === 's' || S.pk === 'e' ? Array.from({ length: S.pk === 's' ? 71 : Math.round((24 - dr.s) * 4) }, (_, i) => { const h = S.pk === 's' ? 6 + i / 4 : dr.s + (i + 1) / 4; return { l: this.hm(h), cls: h === dr[S.pk] ? 'fill' : 'chip', go: () => this.setState({ pk: null, dr: S.pk === 's' ? { ...dr, s: h, e: Math.min(24, h + Math.max(0.25, dr.e - dr.s)) } : { ...dr, e: h } }) }; }) : [] };
+    const cr = S.cr || this.crOf(dr), setR = (o) => this.setState({ pk: null, cr: { ...cr, ...o } }), stp = (k, by, lo, hi) => () => setR({ [k]: Math.max(lo, Math.min(hi, cr[k] + by)) }), until = cr.until < dr.d ? dr.d : cr.until, full = (d) => this.day(d) + ' ' + d.slice(0, 4);
+    const own = dr.rep === 'Eigene', openRep = () => { this.touched = true; this.setState({ ov: 'repeat', pk: null, cr: this.crOf(dr) }); };
+    const rc = S.ov !== 'repeat' ? {} : { n: cr.n, nm: stp('n', -1, 1, 30), np: stp('n', 1, 1, 30), cnt: cr.cnt, cm: stp('cnt', -1, 2, 99), cp: stp('cnt', 1, 2, 99), week: cr.u === 'w', month: cr.u === 'm', byDate: cr.end === 'date', byCount: cr.end === 'count',
+      units: op(cr.n === 1 ? [['d', 'Tag'], ['w', 'Woche'], ['m', 'Monat'], ['y', 'Jahr']] : [['d', 'Tage'], ['w', 'Wochen'], ['m', 'Monate'], ['y', 'Jahre']], cr.u, v => setR({ u: v })), ends: op([['never', 'Nie'], ['date', 'An einem Datum'], ['count', 'Nach Anzahl']], cr.end, v => setR({ end: v })),
+      wds: this.WD.map((l, i) => { const on = cr.wd.includes(i); return { l, al: this.WL[i], on, cls: 'chip' + (on ? ' on' : ''), pick: () => { const w = on ? cr.wd.filter(x => x !== i) : [...cr.wd, i].sort(); if (w.length) setR({ wd: w }); } }; }),
+      mos: [['day', 'Am ' + this.dt(dr.d).getDate() + '.'], ['nth', 'Am ' + this.nth(dr.d)]].map(([v, l]) => ({ l, on: cr.mo === v, cls: 'chip' + (cr.mo === v ? ' on' : ''), pick: () => setR({ mo: v }) })),
+      uL: full(until), uAl: 'Enddatum: ' + full(until), uCls: 'fld' + (S.pk === 'u' ? ' open' : ''), uPk: () => this.openPk('u', until), cal: S.pk === 'u' && cr.end === 'date',
+      cells: S.pk === 'u' ? Array.from({ length: 42 }, (_, i) => { const d = this.add(p0, i), off = d < dr.d; return { n: this.dt(d).getDate(), al: full(d), off, op: off ? 0.4 : 1, cls: d === until ? 'fill' : 'chip', go: () => { if (!off) setR({ until: d }); } }; }) : [],
+      txt: this.repTxt({ d: dr.d, rep: 'Eigene', cr }), nextTxt: 'Erste Termine: ' + this.occ(cr, dr.d, 3).map(full).join(', ') };
+    const each = (fn) => ({ d: fn('d'), d2: fn('d2'), s: fn('s'), e: fn('e') }), lb = { d: this.day(dr.d), d2: this.day(dr.d2), s: this.hm(dr.s), e: this.hm(dr.e) }, nm = { d: 'Datum', d2: 'Bis', s: 'Beginn', e: 'Ende' };
+    return {
+      rc, repLine: own ? this.repTxt(dr) : '', applyRep: (e) => { e.preventDefault(); this.setState({ ov: 'full', pk: null, dr: { ...dr, rep: 'Eigene', cr: { ...cr, until } } }); },
+      pk, lb, timeRef: this.timeRef, al: each(k => nm[k] + ': ' + lb[k]), fc: each(k => 'fld' + (S.pk === k ? ' open' : '')), pkt: each(k => () => this.openPk(k, k === 'd2' ? dr.d2 : dr.d)),
+      rootCls: 'kb' + (dark ? ' dark' : ''), rootRef: this.rootRef, gridRef: this.gridRef, focusRef: this.focusRef,
+      onKey: (e) => { if (e.key === 'Escape') this.setState(S.pk ? { pk: null } : { ov: S.ov === 'repeat' ? 'full' : null }); else if (e.key === 'c' && !S.ov && !e.ctrlKey && !e.metaKey && !/INPUT|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); this.touched = true; this.fresh('event', S.cur < T ? T : S.cur, 10); } },
+      monthTitle: f0.getMonth() === l0.getMonth() ? this.MO[f0.getMonth()] + ' ' + f0.getFullYear() : this.MO[f0.getMonth()].slice(0, 3) + ' – ' + this.MO[l0.getMonth()].slice(0, 3) + ' ' + l0.getFullYear(), kw: 'KW ' + kw,
+      goToday: () => this.setState({ cur: T, mini: '2026-12-01' }), prev: nav(-1), next: nav(1), views: op([['day', 'Tag'], ['3', '3 Tage'], ['week', 'Woche']], S.view, v => this.setState({ view: v })),
+      panel: S.panel, panelBtn: 'ib hide', togglePanel: () => this.setState({ panel: !S.panel }), ptabs: op([['tasks', 'Aufgaben'], ['asst', 'Assistent']], S.ptab, v => this.setState({ ptab: v })), isTasks: S.ptab === 'tasks', isAsst: S.ptab === 'asst',
+      miniTitle: this.MO[mf.getMonth()] + ' ' + mf.getFullYear(), miniPrev: shiftM(-1), miniNext: shiftM(1), wd: this.WD, mini,
+      cals: [['p', 'Persönlich', '#2B7DE0'], ['a', 'Arbeit', '#D9592F'], ['z', 'Zustände', '#857861']].map(([k, l, c]) => ({ l, on: S.vis[k], box: box(S.vis[k], c), toggle: () => this.setState({ vis: { ...S.vis, [k]: !S.vis[k] } }) })),
+      sync: () => { this.setState({ sync: 'Wird synchronisiert …' }); setTimeout(() => this.setState({ sync: 'Gerade synchronisiert' }), 1000); }, syncTxt: S.sync,
+      days, hours: Array.from({ length: 18 }, (_, i) => ({ l: this.hm(i + 6), st: `position:absolute;right:10px;top:${i * 48 - 8}px;font-size:12px;color:var(--mt);font-variant-numeric:tabular-nums` })),
+      groups, noTasks: !S.tasks.length, newTask: () => { this.touched = true; this.fresh('task', T, 10, { x: (this.root ? this.root.offsetWidth : 1440) - 748, y: 240 }); },
+      chat: S.chat.map(m => ({ t: m.t, st: `max-width:88%;padding:12px 16px;line-height:1.45;font-size:14.5px;${m.me ? 'align-self:flex-end;background:var(--pc);color:var(--op);border-radius:20px 20px 6px 20px' : 'align-self:flex-start;background:var(--s2);border-radius:20px 20px 20px 6px'}` })),
+      asks: ['Wann habe ich 2 Stunden frei?', 'Plane meinen Tag', 'Zahnarzt morgen 16 Uhr'].map(l => ({ l, go: () => this.ask(l) })), msg: S.msg, setMsg: (e) => this.setState({ msg: e.target.value }), send: (e) => { e.preventDefault(); if (S.msg.trim()) this.ask(S.msg.trim()); },
+      is, clear: is.menu || is.quick || is.detail || is.account, scrim: is.full || is.repeat || is.search || is.plan || is.review || is.settings || is.addcal, close: () => this.setState({ ov: S.ov === 'repeat' ? 'full' : null, pk: null }),
+      openMenu: go({ ov: 'menu' }), openSearch: go({ ov: 'search', q: '' }), openAccount: go({ ov: 'account' }), openSettings: go({ ov: 'settings', stab: 'gen' }), openDevices: go({ ov: 'settings', stab: 'dev' }), openAddCal: go({ ov: 'addcal' }), openPlan: this.openPlan, openReview: go({ ov: 'review' }), startTour: go({ ov: 'tour', step: 0, panel: true, ptab: 'tasks', view: 'week' }),
+      menu: [['event', 'Termin', 'Feste Zeit im Kalender', P.ev, 'var(--c1)', 'var(--t1)'], ['task', 'Aufgabe', 'Kaboome findet einen Platz', P.ta, 'var(--c2)', 'var(--t2)'], ['focus', 'Fokuszeit', 'Ungestört arbeiten', P.fo, 'var(--pc)', 'var(--op)'], ['state', 'Zustand', 'Krank, unterwegs, Kinder zu Hause', P.st, 'var(--c3)', 'var(--t3)']].map(([k, l, s, p, b, c]) => ({ l, s, p, ic: ic(b, c), go: () => { this.touched = true; this.fresh(k, S.cur < T ? T : S.cur, 10, { x: 276, y: 84 }); } })),
+      popSt: `position:absolute;left:${S.pos.x}px;top:${Math.max(12, S.pk ? Math.min(S.pos.y, (this.root ? this.root.offsetHeight : 900) - 650) : S.pos.y)}px;width:400px;max-width:calc(100% - 24px);padding:20px;display:flex;flex-direction:column;gap:14px;z-index:6`,
+      dr, ph: { event: 'Titel hinzufügen', task: 'Was ist zu tun?', focus: 'Woran arbeitest du?', state: 'Notiz (optional)' }[dr.type], sT: this.hm(dr.s), eT: this.hm(Math.min(dr.e, 23.75)), durTxt: dr.e > dr.s ? this.long(dr.e - dr.s) : '',
+      set: { title: upd('title'), loc: upd('loc'), note: upd('note'), d: (e) => { const v = e.target.value; if (v) this.setState({ dr: { ...dr, d: v, d2: dr.d2 < v ? v : dr.d2 } }); }, d2: upd('d2', v => v), s: (e) => { if (!e.target.value) return; const s = this.num(e.target.value); this.setState({ dr: { ...dr, s, e: Math.min(24, s + Math.max(0.25, dr.e - dr.s)) } }); }, e: upd('e', v => this.num(v)), fixed: () => this.setState({ dr: { ...dr, fixed: !dr.fixed } }) },
+      types: op([['event', 'Termin'], ['task', 'Aufgabe'], ['focus', 'Fokus'], ['state', 'Zustand']], dr.type, v => this.setState({ dr: { ...dr, type: v } })), f: { time: dr.type === 'event' || dr.type === 'focus', task: dr.type === 'task', state: dr.type === 'state' },
+      calPick: chips([['p', 'Persönlich'], ['a', 'Arbeit']], 'cal').map((c, i) => ({ ...c, dot: dot(i ? '#D9592F' : '#2B7DE0') })), durs: chips([[0.25, '15 Min.'], [0.5, '30 Min.'], [1, '1 Std.'], [2, '2 Std.']], 'dur'), kinds: chips(['Krank', 'Unterwegs', 'Kinder zu Hause'], 'kind'), reps: chips([['Nie', 'Einmalig'], 'Täglich', 'Wöchentlich', 'Monatlich'], 'rep').concat({ l: 'Benutzerdefiniert', on: own, cls: 'chip' + (own ? ' on' : ''), pick: openRep }), rems: chips([['Keine', 'Keine Erinnerung'], '10 Min.', '30 Min.', '1 Tag'], 'rem'),
+      hasNl: !!nl, nl: nl ? this.day(nl.d || dr.d) + ', ' + this.hm(nl.s) : '', useNl: () => this.setState({ cur: nl.d || dr.d, dr: { ...dr, title: nl.title, d: nl.d || dr.d, s: nl.s, e: nl.s + (dr.e - dr.s) } }),
+      more: go({ ov: 'full' }), save: this.save, editing: !!dr.id, fullTitle: dr.id ? 'Termin bearbeiten' : dr.type === 'focus' ? 'Neue Fokuszeit' : 'Neuer Termin', fixCls: 'sw' + (dr.fixed ? ' on' : ''),
+      sel: { title: se.title, when: this.day(se.d) + ', ' + this.hm(se.s) + ' – ' + this.hm(se.e), dot: dot(solid(se)) + ';width:14px;height:14px;margin-top:7px', meta: [se.loc, se.rep && se.rep !== 'Nie' ? this.repTxt(se) : '', se.rem && se.rem !== 'Keine' ? 'Erinnerung ' + se.rem + ' vorher' : '', (se.cal === 'a' ? 'Arbeit' : 'Persönlich') + (se.fixed ? ', Zeit fixiert' : ''), se.note].filter(Boolean), can: se.type === 'focus', dCls: 'chip' + (se.done === 'done' ? ' on' : ''), mCls: 'chip' + (se.done === 'miss' ? ' on' : '') },
+      markDone: () => this.mark(se.id, 'done'), markMiss: () => this.mark(se.id, 'miss'), edit: go({ ov: 'full', dr: { ...this.blank(), ...se } }), del: () => { const prev = this.snap(), id = S.ov === 'full' ? dr.id : se.id; this.setState({ ov: null, evs: S.evs.filter(e => e.id !== id) }); this.say('Termin gelöscht', prev); },
+      q: S.q, setQ: (e) => this.setState({ q: e.target.value }), found: found.map(e => ({ t: e.title, w: this.day(e.d) + ', ' + this.hm(e.s), dot: dot(solid(e)), go: () => this.setState({ ov: 'detail', sel: e.id, cur: e.d, pos: { x: 520, y: 220 } }) })), nofound: !!S.q && !found.length,
+      prop: pr.map(p => ({ t: p.t.title, w: this.hm(p.s) + ' – ' + this.hm(p.s + p.t.dur), on: !S.off[p.t.id], box: box(!S.off[p.t.id], 'var(--pr)'), tog: () => this.setState({ off: { ...S.off, [p.t.id]: !S.off[p.t.id] } }) })), planBtn: cnt === 1 ? '1 Aufgabe einplanen' : cnt ? cnt + ' Aufgaben einplanen' : 'Fertig',
+      applyPlan: () => { const prev = this.snap(), u = pr.filter(p => !S.off[p.t.id]); this.setState({ ov: null, cur: u[0] ? u[0].d : S.cur, tasks: S.tasks.filter(t => S.off[t.id]), evs: [...S.evs, ...u.map((p, i) => ({ id: 'p' + Date.now() + i, title: p.t.title, d: p.d, s: p.s, e: p.s + p.t.dur, cal: 'a', type: 'focus' }))] }); if (u.length) this.say(u.length === 1 ? '1 Aufgabe eingeplant' : u.length + ' Aufgaben eingeplant', prev); },
+      rev: foc.map(e => ({ t: e.title, w: this.day(e.d) + ', ' + this.long(e.e - e.s), dc: 'chip' + (e.done === 'done' ? ' on' : ''), mc: 'chip' + (e.done === 'miss' ? ' on' : ''), d: () => this.mark(e.id, 'done'), m: () => this.mark(e.id, 'miss') })), revTxt: this.long(dn) + ' von ' + this.long(tot) + ' Fokuszeit geschafft', revBar: `height:12px;border-radius:6px;background:var(--pr);width:${tot ? dn / tot * 100 : 0}%`,
+      adds: [['Google Kalender', 'Mit deinem Google-Konto anmelden', P.ev, 'var(--c1)', 'var(--t1)', 'Google-Anmeldung wird geöffnet'], ['Einer Gruppe beitreten', 'Mit einem Einladungslink von Familie oder Team', P.st, 'var(--c2)', 'var(--t2)', 'Einladungslink wird abgefragt'], ['Kontextkalender', 'Nur mitlesen: Kaboome plant nicht damit, der Assistent kennt ihn aber.', P.fo, 'var(--c3)', 'var(--t3)', 'Kontextkalender wird hinzugefügt']].map(([l, s, p, b, c, m]) => ({ l, s, p, ic: ic(b, c), go: () => { this.setState({ ov: null }); this.say(m); } })),
+      stabs: Object.keys(TABS).map(k => ({ l: TABS[k], cls: 'row' + (S.stab === k ? ' on' : ''), pick: () => this.setState({ stab: k }) })), stTitle: TABS[S.stab], srows,
+      toggleDark: () => this.setState({ dark: !dark }), darkTxt: dark ? 'Helle Darstellung' : 'Dunkle Darstellung',
+      tour: { h: tr[0], p: tr[1], n: (S.step + 1) + ' von 3', b: S.step === 2 ? 'Los geht’s' : 'Weiter', st: `position:absolute;${tr[2]};width:340px;padding:22px;display:flex;flex-direction:column;gap:8px;z-index:6;background:var(--pr);color:var(--on)` }, tourNext: () => this.setState(S.step === 2 ? { ov: null, step: 0 } : { step: S.step + 1 }),
+      snack: S.snack, canUndo: !!S.prev, undo: () => { clearTimeout(this.tm); this.setState({ ...S.prev, snack: '', prev: null }); }
+    };
+  }
+}
+</script>
+
+
+</body></html>

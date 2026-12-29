@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="de"><head>
+<meta charset="utf-8">
+<title>Onboarding Desktop</title>
+<script src="c09d1e7c-0d41-4d3d-b22a-a6858e46a49e"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>/* latin-ext */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("6c8797f0-8dee-4ae0-a91c-1fc41a2d7ea3") format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* latin */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("1ede5afb-d39a-464f-acb0-e71ffde4d366") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* latin-ext */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("6c8797f0-8dee-4ae0-a91c-1fc41a2d7ea3") format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* latin */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("1ede5afb-d39a-464f-acb0-e71ffde4d366") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* latin-ext */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("6c8797f0-8dee-4ae0-a91c-1fc41a2d7ea3") format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* latin */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("1ede5afb-d39a-464f-acb0-e71ffde4d366") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* latin-ext */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("6c8797f0-8dee-4ae0-a91c-1fc41a2d7ea3") format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* latin */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("1ede5afb-d39a-464f-acb0-e71ffde4d366") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+</style>
+<style>
+body{margin:0}a{color:#4A3FD4}a:hover{color:#2F25A8}
+.kb{--bg:#F2F2FA;--sf:#FFFFFF;--s2:#EBEBF6;--tx:#1B1B26;--mt:#5A5A6E;--ln:#E2E2EE;--pr:#4A3FD4;--on:#FFFFFF;--pc:#E3E0FD;--op:#2A1F96;--ac:#C93A14;--c1:#D3E5FF;--t1:#0B3A75;--c2:#FFDCCE;--t2:#7A2A0C;--c3:#EAE4DA;--t3:#4E4538;--sh:0 12px 40px rgba(27,27,60,.20),0 2px 8px rgba(27,27,60,.10)}
+.kb.dark{--bg:#111118;--sf:#1A1A24;--s2:#282836;--tx:#ECECF5;--mt:#ABABC1;--ln:#2E2E3D;--pr:#BBB4FF;--on:#1E1470;--pc:#3A329A;--op:#E9E6FF;--ac:#FF9A7A;--c1:#1F426F;--t1:#DCEAFF;--c2:#6A301B;--t2:#FFE2D6;--c3:#3F392F;--t3:#EFE8DC;--sh:0 16px 48px rgba(0,0,0,.6)}
+.kb,.kb button,.kb input,.kb textarea{font-family:Figtree,'Segoe UI',system-ui,sans-serif;color:var(--tx)}
+.kb button{border:0;background:none;cursor:pointer;font-size:14px;font-weight:500;transition:background .15s,box-shadow .15s}.kb *{box-sizing:border-box}
+.kb button:focus-visible,.kb input:focus-visible,.kb textarea:focus-visible,.kb a:focus-visible{outline:2px solid var(--pr);outline-offset:2px}
+.kb .ib{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;flex:none;color:var(--mt)}.kb .ib:hover,.kb .row:hover{background:var(--s2)}
+.kb .fill{background:var(--pr);color:var(--on);height:44px;padding:0 24px;border-radius:22px;font-weight:600}.kb .fill:hover{box-shadow:0 3px 10px rgba(74,63,212,.35)}
+.kb .ton{background:var(--pc);color:var(--op);height:44px;padding:0 20px;border-radius:22px;font-weight:600}.kb .ton:hover{box-shadow:0 2px 8px rgba(27,27,60,.18)}
+.kb .txt{color:var(--pr);height:44px;padding:0 16px;border-radius:22px;font-weight:600}.kb .txt:hover{background:var(--pc);color:var(--op)}
+.kb .chip{height:36px;padding:0 14px;border-radius:12px;border:1px solid var(--ln);white-space:nowrap}.kb .chip:hover{background:var(--s2)}.kb .fld.open{box-shadow:inset 0 0 0 2px var(--pr)}.kb .chip.on{background:var(--pc);color:var(--op);border-color:transparent;font-weight:600}
+.kb .seg{height:36px;padding:0 16px;border-radius:18px;color:var(--mt);white-space:nowrap}.kb .seg:hover{color:var(--tx)}.kb .seg.on{background:var(--sf);color:var(--tx);font-weight:600;box-shadow:0 1px 3px rgba(27,27,60,.18)}
+.kb .fld{height:44px;border:0;border-radius:12px;background:var(--s2);padding:0 14px;font-size:15px;min-width:0}.kb input::placeholder,.kb textarea::placeholder{color:var(--mt)}.kb.dark input{color-scheme:dark}
+.kb .sw{width:52px;height:32px;border-radius:16px;background:var(--s2);border:2px solid var(--mt);padding:0;display:flex;align-items:center;flex:none}.kb .sw i{width:16px;height:16px;border-radius:8px;background:var(--mt);margin-left:6px;transition:margin .15s}.kb .sw.on{background:var(--pr);border-color:var(--pr)}.kb .sw.on i{background:var(--on);margin-left:26px}
+.kb .row{border-radius:14px;width:100%;text-align:left;display:flex;align-items:center;gap:14px;min-height:48px;padding:8px 14px}.kb .row.on{background:var(--pc);color:var(--op);font-weight:600}
+.kb .slot:hover{background:color-mix(in srgb,var(--pr) 4%,transparent)}.kb .ev:hover{box-shadow:0 4px 14px rgba(27,27,60,.22)}
+.kb svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.kb .pop{background:var(--sf);border-radius:24px;box-shadow:var(--sh);animation:kbin .18s ease-out}@keyframes kbin{from{opacity:0;transform:translateY(8px)}}
+@media(max-width:1000px){.kb .side,.kb .panel,.kb .hide{display:none!important}}@media(prefers-reduced-motion:reduce){.kb *{animation:none!important;transition:none!important}}
+</style>
+</helmet>
+<div class="{{rootCls}}" style="{{rootSt}}">
+<section style="{{leftSt}}">
+<div style="display: flex; align-items: center; gap: 12px; flex: none"><svg width="36" height="36" sc-camel-view-box="0 0 36 36" aria-hidden="true" style="stroke: none"><rect width="36" height="36" rx="11" fill="#4A3FD4"></rect><rect x="8" y="9" width="20" height="19" rx="5" fill="#fff"></rect><rect x="8" y="9" width="20" height="6" rx="3" fill="#1B1B26"></rect><circle cx="18" cy="20" r="2.200" fill="#1B1B26"></circle><path d="M17 20h2l.8 5h-3.600z" fill="#1B1B26"></path><path d="M28 22l1.300 2.800 3-.6-1.600 2.600 2.300 2-3 .4-.2 3-2.200-2-2.400 1.800.2-3-3-.8 2.500-1.800-1.200-2.800 3 .9z" fill="#FF6B3D"></path></svg><span style="font-size: 21px; font-weight: 600; letter-spacing: -.3px; flex: 1">Kaboome</span>
+<sc-if value="{{dotsOn}}" hint-placeholder-val="{{ false }}"><span style="color: var(--mt); font-weight: 600; font-size: 14px">Schritt {{stepNo}} von 4</span></sc-if></div>
+<sc-if value="{{dotsOn}}" hint-placeholder-val="{{ false }}"><div aria-hidden="true" style="display: flex; gap: 6px; margin-top: 18px; flex: none"><sc-for list="{{dots}}" as="d" hint-placeholder-count="4"><span style="{{d}}"></span></sc-for></div></sc-if>
+<div style="{{bodySt}}">
+<sc-if value="{{s0}}" hint-placeholder-val="{{ true }}"><h1 style="{{h1big}}">Aus Chaos wird Kalender.</h1><p style="{{pSt}}">Kaboome bringt Termine, Aufgaben und Fokuszeit zusammen und findet für alles den passenden Platz.</p></sc-if>
+<sc-if value="{{s1}}" hint-placeholder-val="{{ false }}"><h1 style="{{h1}}">Bring deinen Kalender mit</h1><p style="{{pSt}}">Kaboome liest deine Termine und plant drumherum.</p>
+<sc-if value="{{notConn}}" hint-placeholder-val="{{ true }}"><button class="ton" sc-camel-on-click="{{connect}}" style="height: 56px; border-radius: 18px; font-size: 16px; display: flex; align-items: center; gap: 14px; padding: 0 22px; width: 100%; max-width: 420px"><svg width="22" height="22" sc-camel-view-box="0 0 24 24" aria-hidden="true"><rect x="4" y="5.500" width="16" height="14.500" rx="3"></rect><path d="M4 10h16M8.500 3.500v4M15.500 3.500v4M12 12.500v5M9.500 15h5"></path></svg>Google Kalender verbinden</button></sc-if>
+<sc-if value="{{conn}}" hint-placeholder-val="{{ false }}"><div style="max-width: 460px"><p style="margin: 0 0 6px; font-weight: 600; color: var(--mt)">Verbunden. Welche Kalender sollen zählen?</p><sc-for list="{{cals}}" as="c" hint-placeholder-count="2"><button class="row" role="checkbox" aria-checked="{{c.on}}" sc-camel-on-click="{{c.go}}" style="min-height: 60px; padding: 8px"><span style="{{c.box}}"><svg width="14" height="14" sc-camel-view-box="0 0 24 24" style="stroke-width: 3.400"><path d="M5 12.500l4.500 4.500L19 7.500"></path></svg></span><span style="flex: 1; font-size: 16px; font-weight: 600">{{c.l}}</span></button></sc-for></div></sc-if></sc-if>
+<sc-if value="{{s2}}" hint-placeholder-val="{{ false }}"><h1 style="{{h1}}">Wann arbeitest du?</h1><p style="{{pSt}}">In diesen Zeiten plant Kaboome Aufgaben ein. Der Rest bleibt frei.</p>
+<div style="display: flex; gap: 6px; max-width: 420px" role="group" aria-label="Arbeitstage"><sc-for list="{{wds}}" as="w" hint-placeholder-count="7"><button class="{{w.cls}}" sc-camel-on-click="{{w.go}}" aria-pressed="{{w.on}}" style="flex: 1; padding: 0; height: 48px">{{w.l}}</button></sc-for></div>
+<div style="display: flex; gap: 10px; align-items: center; max-width: 420px"><div style="flex: 1; display: flex; align-items: center; background: var(--s2); border-radius: 16px; height: 52px; padding: 0 4px"><button class="ib" sc-camel-on-click="{{wfm}}" aria-label="Arbeitsbeginn früher"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M5 12h14"></path></svg></button><span style="flex: 1; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums">{{wf}}</span><button class="ib" sc-camel-on-click="{{wfp}}" aria-label="Arbeitsbeginn später"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></button></div><span>bis</span><div style="flex: 1; display: flex; align-items: center; background: var(--s2); border-radius: 16px; height: 52px; padding: 0 4px"><button class="ib" sc-camel-on-click="{{wtm}}" aria-label="Arbeitsende früher"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M5 12h14"></path></svg></button><span style="flex: 1; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums">{{wt}}</span><button class="ib" sc-camel-on-click="{{wtp}}" aria-label="Arbeitsende später"><svg width="18" height="18" sc-camel-view-box="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></button></div></div>
+<div><h2 style="font-size: 16px; font-weight: 600; margin: 6px 0 10px">Wann kannst du dich am besten konzentrieren?</h2><div style="display: flex; gap: 8px"><sc-for list="{{foc}}" as="w" hint-placeholder-count="3"><button class="{{w.cls}}" sc-camel-on-click="{{w.go}}" aria-pressed="{{w.on}}" style="height: 48px">{{w.l}}</button></sc-for></div></div></sc-if>
+<sc-if value="{{s3}}" hint-placeholder-val="{{ false }}"><h1 style="{{h1}}">Sichere deinen Zugang</h1><p style="{{pSt}}">Mit diesem Code kommst du auch ohne dieses Gerät wieder an deine Daten. Bewahre ihn an einem sicheren Ort auf.</p>
+<div style="background: var(--s2); border-radius: 20px; padding: 18px 20px; display: flex; align-items: center; gap: 12px; max-width: 460px"><span style="flex: 1; font-size: 18px; font-weight: 700; letter-spacing: 1px; line-height: 1.5; font-variant-numeric: tabular-nums">7K4M-92QX-HT3W<br>PL8D-5VNA-RC6E</span><button class="ton" sc-camel-on-click="{{copy}}">{{copyTxt}}</button></div>
+<button class="row" role="checkbox" aria-checked="{{safe}}" sc-camel-on-click="{{tSafe}}" style="padding: 8px; max-width: 460px; min-height: 56px; font-size: 16px"><span style="{{safeBox}}"><svg width="14" height="14" sc-camel-view-box="0 0 24 24" style="stroke-width: 3.400"><path d="M5 12.500l4.500 4.500L19 7.500"></path></svg></span>Ich habe den Code gespeichert</button></sc-if>
+<sc-if value="{{s4}}" hint-placeholder-val="{{ false }}"><h1 style="{{h1}}">Was steht als Nächstes an?</h1><p style="{{pSt}}">Nenn eine Aufgabe, und Kaboome zeigt dir, wo sie hinpasst.</p>
+<input class="fld" aria-label="Erste Aufgabe" placeholder="Zum Beispiel: Präsentation vorbereiten" value="{{task}}" sc-camel-on-change="{{setTask}}" style="height: 56px; font-size: 17px; border-radius: 18px; width: 100%; max-width: 460px; flex: none">
+<div style="display: flex; gap: 8px" role="group" aria-label="Dauer"><sc-for list="{{durs}}" as="w" hint-placeholder-count="3"><button class="{{w.cls}}" sc-camel-on-click="{{w.go}}" aria-pressed="{{w.on}}" style="height: 48px">{{w.l}}</button></sc-for></div>
+<div style="display: flex; align-items: center; gap: 16px; max-width: 460px"><span style="flex: 1; font-size: 16px; font-weight: 600">Auf diesem Gerät erinnern</span><button role="switch" aria-checked="{{ring}}" aria-label="Auf diesem Gerät erinnern" class="{{ringCls}}" sc-camel-on-click="{{tRing}}"><i></i></button></div></sc-if>
+<sc-if value="{{s5}}" hint-placeholder-val="{{ false }}"><h1 style="{{h1}}">Schön, dass du wieder da bist</h1><p style="{{pSt}}">Gib deinen Wiederherstellungscode ein. Oder öffne Kaboome auf einem verbundenen Gerät und wähle dort „Gerät verbinden“.</p><input class="fld" aria-label="Wiederherstellungscode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" value="{{code}}" sc-camel-on-change="{{setCode}}" style="height: 56px; font-size: 16px; border-radius: 18px; width: 100%; max-width: 460px; letter-spacing: .5px"></sc-if>
+</div>
+<div style="{{footSt}}">
+<sc-if value="{{s0}}" hint-placeholder-val="{{ true }}"><button class="fill" sc-camel-on-click="{{fwd}}" style="{{cta}}">Los geht’s</button><button class="txt" sc-camel-on-click="{{join}}" style="height: 52px">Ich nutze Kaboome schon</button></sc-if>
+<sc-if value="{{mid}}" hint-placeholder-val="{{ false }}"><button class="txt" sc-camel-on-click="{{back}}" style="height: 52px">Zurück</button><button class="fill" sc-camel-on-click="{{fwd}}" disabled="{{block}}" style="{{cta2}}">{{fwdTxt}}</button></sc-if>
+<sc-if value="{{end}}" hint-placeholder-val="{{ false }}"><button class="txt" sc-camel-on-click="{{back}}" style="height: 52px">Zurück</button><a href="{{next}}" style="height: 52px; border-radius: 26px; padding: 0 28px; background: var(--pr); color: var(--on); display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 16px; text-decoration: none">Kalender öffnen</a></sc-if>
+</div>
+</section>
+<section aria-hidden="true" style="{{rightSt}}"><div style="{{cardSt}}">
+<div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); flex: none; padding-bottom: 10px"><sc-for list="{{heads}}" as="h" hint-placeholder-count="7"><span style="{{h.st}}">{{h.l}}</span></sc-for></div>
+<div style="flex: 1; position: relative; border-top: 1px solid var(--ln)"><sc-for list="{{bands}}" as="b" hint-placeholder-count="7"><span style="{{b}}"></span></sc-for><sc-for list="{{blocks}}" as="b" hint-placeholder-count="8"><span style="{{b.st}}">{{b.l}}</span></sc-for></div>
+</div></section>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script="" data-props="{&quot;dark&quot;: {&quot;editor&quot;: &quot;boolean&quot;, &quot;default&quot;: false}, &quot;compact&quot;: {&quot;editor&quot;: &quot;boolean&quot;, &quot;default&quot;: false}, &quot;step&quot;: {&quot;editor&quot;: &quot;int&quot;, &quot;default&quot;: 0, &quot;min&quot;: 0, &quot;max&quot;: 5}, &quot;$preview&quot;: {&quot;width&quot;: 1440, &quot;height&quot;: 900}}">
+class Component extends DCLogic {
+  state = { step: this.props.step ?? 0, conn: (this.props.step ?? 0) > 1, p: true, a: true, wd: [1, 1, 1, 1, 1, 0, 0], f: '09:00', t: '17:00', foc: 'v', safe: false, copied: false, task: '', dur: 1, ring: true, code: '' };
+  num(t) { const a = t.split(':'); return +a[0] + a[1] / 60; }
+  renderVals() {
+    const S = this.state, m = this.props.compact ?? false, s = S.step, L = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'], set = (o) => () => this.setState(o);
+    const pick = (list, k) => list.map(([v, l]) => ({ l, on: S[k] === v, cls: 'chip' + (S[k] === v ? ' on' : ''), go: set({ [k]: v }) }));
+    const box = (on, c) => `width:22px;height:22px;border-radius:7px;flex:none;display:grid;place-items:center;color:${on ? 'var(--sf)' : 'transparent'};background:${on ? c : 'transparent'};border:2px solid ${on ? c : 'var(--mt)'}`;
+    const wf = this.num(S.f), wt = this.num(S.t), H0 = 7, HN = 15, y = (h) => (h - H0) / HN * 100;
+    const shift = (k, by, lo, hi) => () => { const h = Math.max(lo, Math.min(hi, this.num(S[k]) + by)); this.setState({ [k]: String(Math.floor(h)).padStart(2, '0') + (h % 1 ? ':30' : ':00') }); };
+    const boom = [[-8, 14, -14], [16, -10, 11], [10, 22, -9], [-14, 16, 17], [12, -16, -12], [-10, -14, 8], [-6, 18, 13], [14, 8, -16]];
+    const evs = [[0, 9, 1.5, 'a', 'Jour fixe'], [1, 11, 1.5, 'a', 'Kundentermin'], [1, 17, 2, 'p', 'Schwimmen'], [2, 14, 1.5, 'p', 'Zahnarzt'], [3, 10, 1.5, 'a', 'Abstimmung'], [4, 18, 3, 'p', 'Kino'], [5, 12.5, 2.5, 'p', 'Familienessen'], [6, 15, 2, 'p', 'Spaziergang']];
+    const base = (d, h, l) => `position:absolute;left:calc(${d / 7 * 100}% + 3px);width:calc(${100 / 7}% - 6px);top:${y(h)}%;height:calc(${l / HN * 100}% - 3px);border-radius:${m ? 7 : 10}px;padding:${m ? '4px 0' : '6px 8px'};font-size:12px;font-weight:600;line-height:1.25;overflow:hidden;hyphens:auto;overflow-wrap:anywhere;transition:all .7s cubic-bezier(.2,.9,.25,1.15);`;
+    const blocks = evs.map(([d, h, l, c, t], i) => { const lit = s === 0 || s === 5 || (S.conn && S[c]), b = boom[i]; return { l: m ? '' : t, st: base(d, h, l) + (lit ? `background:var(--c${c === 'p' ? 1 : 2});color:var(--t${c === 'p' ? 1 : 2});` : 'background:transparent;color:transparent;box-shadow:inset 0 0 0 1.5px var(--ln);') + (s === 0 ? `transform:translate(${b[0] * (m ? 1 : 3)}px,${b[1] * (m ? 1 : 3)}px) rotate(${b[2]}deg);box-shadow:0 8px 20px rgba(27,27,60,.16);` : 'transform:none;') }; });
+    const busy = (d, h, l) => evs.some(e => S[e[3]] && e[0] === d && e[1] < h + l && e[1] + e[2] > h);
+    const slot = (d, l, from, used) => { for (let h = from; h + l <= wt; h += 0.5) if (!busy(d, h, l) && !(used || []).some(u => u[0] === d && u[1] < h + l && u[1] + u[2] > h)) return h; return null; };
+    const fb = []; if (s >= 2 && s < 5) S.wd.forEach((on, d) => { if (!on || (d % 2 && S.foc !== 'e')) return; const h = slot(d, 2, S.foc === 'n' ? Math.max(wf, 13) : wf); if (h !== null) fb.push([d, h, 2]); });
+    fb.forEach(([d, h, l]) => blocks.push({ l: m ? '' : 'Fokuszeit', st: base(d, h, l) + 'background:var(--pc);color:var(--op);' }));
+    if (s === 4) for (let d = 0; d < 7; d++) { const h = S.wd[d] ? slot(d, S.dur, wf, fb) : null; if (h !== null) { blocks.push({ l: m ? '' : S.task || 'Deine Aufgabe', st: base(d, h, Math.max(S.dur, 0.9)) + 'background:var(--pr);color:var(--on);z-index:2;' }); break; } }
+    const block = (s === 3 && !S.safe);
+    return {
+      rootCls: 'kb' + (this.props.dark ? ' dark' : ''), next: m ? 'Mobile.dc.html' : 'Main.dc.html',
+      rootSt: m ? 'width:390px;height:844px;overflow:hidden;background:var(--sf);display:flex;flex-direction:column-reverse;font-size:16px' : 'min-height:100vh;background:var(--sf);display:flex;flex-wrap:wrap;font-size:16px',
+      leftSt: m ? 'flex:1;min-height:0;display:flex;flex-direction:column;padding:20px 20px 22px' : 'flex:1 1 480px;min-width:0;display:flex;flex-direction:column;padding:40px clamp(20px,5vw,72px)',
+      rightSt: m ? `height:${s ? 200 : 330}px;flex:none;background:var(--bg);padding:${s ? 16 : 36}px 24px;overflow:hidden;transition:height .4s` : 'flex:1 1 560px;min-width:0;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:clamp(20px,4vw,56px);overflow:hidden',
+      cardSt: `background:var(--sf);border-radius:${m ? 18 : 28}px;padding:${m ? '10px' : '22px 18px 18px'};display:flex;flex-direction:column;width:100%;height:${m ? '100%' : 'min(680px,78vh)'};min-height:${m ? 0 : 420}px`,
+      bodySt: `flex:1;min-height:0;display:flex;flex-direction:column;justify-content:${m ? 'flex-start' : 'center'};gap:18px;padding:${m ? '18px 0 0' : '24px 0'}`,
+      footSt: `display:flex;gap:8px;flex:none;align-items:center;${m && s === 0 ? 'flex-direction:column;align-items:stretch' : s ? 'justify-content:space-between' : ''}`,
+      h1big: `margin:0;font-weight:600;letter-spacing:-.03em;line-height:1.02;font-size:${m ? 42 : 68}px;text-wrap:balance`, h1: `margin:0;font-weight:600;letter-spacing:-.025em;line-height:1.1;font-size:${m ? 28 : 42}px;text-wrap:balance`, pSt: `margin:0;color:var(--mt);line-height:1.5;font-size:${m ? 16 : 18}px;max-width:460px;text-wrap:pretty`,
+      cta: 'height:52px;border-radius:26px;font-size:16px;padding:0 32px', cta2: `height:52px;border-radius:26px;font-size:16px;padding:0 32px;${block ? 'background:var(--s2);color:var(--mt);cursor:not-allowed;box-shadow:none' : ''}`,
+      dotsOn: s > 0 && s < 5, stepNo: s, dots: [1, 2, 3, 4].map(i => `height:4px;flex:1;max-width:80px;border-radius:2px;background:${i <= s ? 'var(--pr)' : 'var(--s2)'}`),
+      s0: s === 0, s1: s === 1, s2: s === 2, s3: s === 3, s4: s === 4, s5: s === 5, mid: s > 0 && s < 4, end: s > 3, block, fwdTxt: s === 1 && !S.conn ? 'Später verbinden' : 'Weiter',
+      fwd: () => this.setState({ step: s + 1 }), back: () => this.setState({ step: s === 5 ? 0 : s - 1 }), join: set({ step: 5 }),
+      conn: S.conn, notConn: !S.conn, connect: set({ conn: true }), cals: [['p', 'Persönlich', '#2B7DE0'], ['a', 'Arbeit', '#D9592F']].map(([k, l, c]) => ({ l, on: S[k], box: box(S[k], c), go: set({ [k]: !S[k] }) })),
+      wds: L.map((l, i) => ({ l, on: !!S.wd[i], cls: 'chip' + (S.wd[i] ? ' on' : ''), go: () => this.setState({ wd: S.wd.map((x, j) => j === i ? 1 - x : x) }) })), wf: S.f, wt: S.t, wfm: shift('f', -0.5, 7, wt - 1), wfp: shift('f', 0.5, 7, wt - 1), wtm: shift('t', -0.5, wf + 1, 21), wtp: shift('t', 0.5, wf + 1, 21), 
+      foc: pick([['v', 'Vormittags'], ['n', 'Nachmittags'], ['e', 'Egal']], 'foc'), durs: pick([[0.5, '30 Min.'], [1, '1 Std.'], [2, '2 Std.']], 'dur'),
+      copy: () => { try { navigator.clipboard.writeText('7K4M-92QX-HT3W-PL8D-5VNA-RC6E').catch(() => {}); } catch (e) {} this.setState({ copied: true }); }, copyTxt: S.copied ? 'Kopiert' : 'Kopieren', safe: S.safe, tSafe: set({ safe: !S.safe }), safeBox: box(S.safe, 'var(--pr)'),
+      task: S.task, setTask: (e) => this.setState({ task: e.target.value }), ring: S.ring, tRing: set({ ring: !S.ring }), ringCls: 'sw' + (S.ring ? ' on' : ''), code: S.code, setCode: (e) => this.setState({ code: e.target.value.toUpperCase() }),
+      heads: L.map((l, i) => ({ l, st: `text-align:center;font-size:${m ? 12 : 14}px;font-weight:600;color:${s >= 2 && s < 5 && S.wd[i] ? 'var(--tx)' : 'var(--mt)'}` })),
+      bands: L.map((_, i) => `position:absolute;left:${i / 7 * 100}%;width:${100 / 7}%;box-sizing:border-box;border-right:${i < 6 ? '1px solid var(--ln)' : '0'};top:0;bottom:0;${s >= 2 && s < 5 && S.wd[i] ? `background:linear-gradient(to bottom,transparent ${y(wf)}%,var(--bg) ${y(wf)}% ${y(wt)}%,transparent ${y(wt)}%)` : ''}`), blocks
+    };
+  }
+}
+
+</script>
+
+
+</body></html>
