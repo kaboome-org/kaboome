@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { CalItem } from "../api";
-import { actions, entriesOn } from "./entries";
+import { actions, entriesOn, readable } from "./entries";
 
 const at = (d: number, h: number) => new Date(2027, 2, d, h).toISOString();
 const item = (x: Partial<CalItem>): CalItem => ({
@@ -32,6 +32,13 @@ describe("actions", () => {
     expect(of({ origin: "google" })).toEqual({ play: null, check: null });
     expect(of({ kind: "state" })).toEqual({ play: null, check: null });
   });
+});
+
+test("readable: own events in plain text, not those that came from the provider", () => {
+  expect(readable(item({ encrypted: false }))).toBe(true);
+  expect(readable(item({}))).toBe(false);
+  expect(readable(item({ encrypted: false, origin: "google" }))).toBe(false);
+  expect(readable(item({ encrypted: false, kind: "block" }))).toBe(false);
 });
 
 describe("entriesOn", () => {
