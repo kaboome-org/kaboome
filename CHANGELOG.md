@@ -5,6 +5,39 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+
+### Fixed
+
+- If Google or Outlook refuses access to one calendar, for example because its owner stopped sharing it, the others still
+  get their "Blocked" entries, copies and invitations. The sync names the calendar and tries it again. What you delete or
+  move there meanwhile waits until the calendar is back. (#157)
+
+## [0.2.0-rc.3] - 2026-12-29
+
+The third release candidate, for testing. It closes two ways in which the assistant's chats could leave your computer, and
+adds focus time by hand, events that keep their time, and suggestions from guests. **If you use the assistant with
+Ollama, please update**, from 0.1.0 as well. Kaboome offers this candidate to nobody: install it by hand, over any earlier
+version. If you do, the Android app offers you 0.2.0 once it is out.
+
+**Before you try it:**
+- Keep a backup of your Kaboome folder, and update all your devices. Later versions will write entries that only this one
+  and newer ones can read.
+- On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
+  So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
+  again.
+- Much of what is new has not been tried on a real device or account yet, see the list at the end.
+
+### Security
+
+- **Cloud models of Ollama are no longer used.** 0.1.0, 0.2.0-rc.1 and 0.2.0-rc.2 listed them among the models on this
+  computer if you had added one to Ollama. With such a model, every message sent your chat, your open tasks, your context
+  files and your skills to ollama.com, and also whatever the assistant looked up: events of all your calendars, including
+  those from other people, states, worked time and earlier chats. Kaboome did not say so. Now these models are not
+  offered, and one chosen earlier is refused before anything is sent. Their names usually end in `cloud`. (#145)
+- 0.1.0, 0.2.0-rc.1 and 0.2.0-rc.2 sent requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY`
+  or `ALL_PROXY`, unless `NO_PROXY` made an exception for this computer. Such a proxy could read the same contents.
+  Kaboome no longer uses one for Ollama. (#145)
+
 ### Added
 
 - Guests of an encrypted group event can suggest another title, time, place or notes. The host finds the suggestion
@@ -20,24 +53,27 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- Claude for the assistant now needs Claude Code 2.1.295 or newer: with older ones it is not certain that Claude gets no
+  tools other than Kaboome's. If yours is too old or does not say its version, the chat names the program, the version
+  found and the one needed. If several are installed, for example an old one from npm, Kaboome uses the newest. (#141)
 - Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They
   cannot be set yet: a later version will offer them, once all your devices can read them. (#113)
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
   sync stopped. (#113)
+- Kaboome can show names of group members instead of only their addresses. Nobody can enter one yet: a later version will
+  offer it, once all devices can read them. (#68)
 
-### Fixed
+### Not yet tested on a device
 
-- If Google or Outlook refuses access to one calendar, for example because its owner stopped sharing it, the others still
-  get their "Blocked" entries, copies and invitations. The sync names the calendar and tries it again. (#157)
+This is where your reports help most. All of it was tested automatically or with simulated data, but nobody has tried it
+on a real device or account:
 
-### Security
-
-- **Cloud models of Ollama are no longer used.** 0.1.0, 0.2.0-rc.1 and 0.2.0-rc.2 listed them among the models on this
-  computer if you had added one to Ollama. With such a model your chat, your open tasks and what the assistant looked up
-  in your calendar went to ollama.com, and Kaboome did not say so. Now they are not offered, and one chosen earlier is
-  refused before anything is sent. The names of these models usually end in `cloud`. (#145)
-- Kaboome no longer sends requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`.
-  Such a proxy could read the chats, unless `NO_PROXY` made an exception for this computer. (#145)
+- **What is new here**: focus time by hand, "Keep this time", and suggestions between two real people in a group.
+- **Ollama's cloud models**: tested with a stand-in for Ollama, not with a real Ollama account.
+- From 0.2.0-rc.2, still open: the assistant on a phone; a complete sign-in to Claude, and Claude on Windows and macOS
+  (the new check of its version included);
+  real Gmail, Outlook, IMAP and SMTP accounts, and the mail widget on a real home screen.
+- From 0.2.0-rc.1, still open: updating from within the app on Android, and the new look on different phones.
 
 ## [0.2.0-rc.2] - 2026-12-29
 
@@ -244,7 +280,8 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
-[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.2...HEAD
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.3...HEAD
+[0.2.0-rc.3]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.2...v0.2.0-rc.3
 [0.2.0-rc.2]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.1...v0.2.0-rc.2
 [0.2.0-rc.1]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0-rc.1
 [0.1.0]: https://github.com/kaboome-org/kaboome/releases/tag/v0.1.0
