@@ -9,6 +9,11 @@ the versions follow [SemVer](https://semver.org).
 
 - Android Mail widget with invitation review, meeting links and an optional list of recent messages. (#73)
 
+### Fixed
+
+- After you change your personal key, a device that does not have the new key yet no longer stops syncing, and it no
+  longer overwrites which reminders and repeating tasks you already dealt with. (#87)
+
 ## [0.1.0] - 2026-12-27
 
 The first public version of the rebuilt, local-first Kaboome: a calendar that reserves focus time for the tasks you

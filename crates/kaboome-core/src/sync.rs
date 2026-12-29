@@ -173,7 +173,16 @@ const RSVP: &str = "rsvp";
 const MARKS: &str = "marks";
 /// Bookkeeping key for the marks both sides had last (the base for merging).
 const MARKS_BASE: &str = "marks-base";
-/// Marks of a series are kept this long.
+/// In place of the marks (key `MARKS`): sealed with a key this device lacks, so
+/// it keeps out until it has the key.
+const LOCKED: &str = "locked";
+/// In place of the marks (key `MARKS`): nobody can read what stands there any
+/// more (damaged, or sealed with a key given up), so it is written over.
+const RESEAL: &str = "reseal";
+/// Own keys given up in a rotation (their IDs, one per line; table `meta`).
+const RETIRED_KEYS: &str = "retired-keys";
+/// Marks of a series are exchanged this long. Checked-off occurrences stay on
+/// the devices that have them, the log of ticks goes.
 const KEEP_MARKS: SignedDuration = SignedDuration::from_hours(24 * 90);
 
 /// What a marks record holds: `t` + tick or `d` + occurrence, see `marks_of`.
@@ -195,6 +204,16 @@ fn set_marks(e: &mut Event, marks: &BTreeSet<String>) {
     normalize(&mut e.ticks);
     e.done = marks.iter().filter_map(|m| m.strip_prefix('d')).filter_map(|d| d.parse().ok()).collect();
     e.done.sort();
+}
+
+/// The occurrence of a checked-off one among the marks (see `marks_of`).
+fn done_mark(m: &str) -> Option<Timestamp> {
+    m.strip_prefix('d').and_then(|d| d.parse().ok())
+}
+
+/// When a mark was made, or the occurrence that is checked off.
+fn mark_time(m: &str) -> Option<Timestamp> {
+    done_mark(m).or_else(|| m.strip_prefix('t').and_then(Tick::decode).map(|t| t.at))
 }
 
 /// Marks as kept in the table `owned` (none contains a line break).
@@ -402,6 +421,30 @@ impl Syncer<'_> {
         Ok(())
     }
 
+    /// After a rotation of the own key, which was `old` before: see `reseal`.
+    /// What is still sealed with `old` need not be spared (see `receive_marks`).
+    pub fn reseal_own(&mut self, old: &WorkingKeys) -> Result<()> {
+        let mut retired = self.retired_keys()?;
+        retired.insert(old.key_id().to_owned());
+        retired.remove(self.keys.key_id());
+        let list: Vec<String> = retired.into_iter().collect();
+        self.vault.set_meta(RETIRED_KEYS, list.join("\n").as_bytes())?;
+        self.reseal(Cal::Data)
+    }
+
+    fn retired_keys(&self) -> Result<BTreeSet<String>> {
+        let list = self.vault.meta(RETIRED_KEYS)?.unwrap_or_default();
+        Ok(String::from_utf8_lossy(&list).lines().map(str::to_owned).collect())
+    }
+
+    /// Whether an entry was sealed with an own key given up since.
+    fn retired_key(&self, ev: &RemoteEvent) -> Result<bool> {
+        Ok(match Sealer::key_id_of(&ev.description) {
+            Some(k) if k != self.keys.key_id() => self.retired_keys()?.contains(k),
+            _ => false,
+        })
+    }
+
     /// After a key rotation: everything Kaboome keeps encrypted in `cal` (the
     /// data calendar, or a group's) is sealed anew with the current key on the
     /// next push. Merges lose their base once; nothing else changes.
@@ -411,7 +454,9 @@ impl Syncer<'_> {
             Cal::Data => {
                 db.execute("UPDATE remote SET path = NULL, ics = NULL WHERE calendar = ?1", params![cal.key()])?;
                 db.execute("DELETE FROM owned WHERE calendar LIKE 'mirror/%'", [])?;
-                db.execute("DELETE FROM owned WHERE calendar IN (?1, ?2)", params![MARKS, MARKS_BASE])?;
+                db.execute("DELETE FROM owned WHERE calendar = ?1 AND fingerprint = ?2", params![MARKS, LOCKED])?;
+                db.execute("UPDATE owned SET fingerprint = ?2 WHERE calendar = ?1", params![MARKS, RESEAL])?;
+                db.execute("UPDATE owned SET fingerprint = '' WHERE calendar = ?1", params![MARKS_BASE])?;
                 // The account list: overwrite what is there, whatever key sealed it.
                 if self.api.connected(Cal::Data.account()) {
                     let id = self.accounts_id();
@@ -507,7 +552,7 @@ impl Syncer<'_> {
             }
             (Cal::Data, Some(MIRROR)) => self.receive_mirror(&ev, report)?,
             (Cal::Data, Some(MARKS)) => {
-                self.receive_marks(&ev)?;
+                self.receive_marks(&ev, report)?;
             }
             (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev, report)?,
             // Anything else in the data calendar is not ours.
@@ -675,6 +720,15 @@ impl Syncer<'_> {
                 .execute("DELETE FROM owned WHERE event_id = ?1 AND calendar LIKE 'mirror/%'", params![ev.id])?;
             if let Some(uid) = self.uid_for(Cal::Data, &ev.id)? {
                 self.apply(&uid, None, Cal::Data, ev, report)?;
+            }
+            return Ok(());
+        }
+        if self.unknown_key(ev, None, report)? {
+            // Written by a device that did not know of the rotation: sent again (`reconcile_mirrors`).
+            if self.retired_key(ev)? {
+                self.vault
+                    .db()
+                    .execute("DELETE FROM owned WHERE event_id = ?1 AND calendar LIKE 'mirror/%'", params![ev.id])?;
             }
             return Ok(());
         }
@@ -1441,16 +1495,30 @@ impl Syncer<'_> {
 
     /// The marks another device of this person wrote: remembered here and merged
     /// by `reconcile_marks`, as the event itself may only arrive later. `false`:
-    /// not readable, so this device's marks may go over it.
-    fn receive_marks(&mut self, ev: &RemoteEvent) -> Result<bool> {
-        let payload = (!ev.cancelled).then(|| {
-            let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
-            let bytes = sealer.open(MARKS, &ev.id, &joined_envelope(ev)).ok()?;
+    /// nobody can read them any more, so this device's marks may go over them.
+    fn receive_marks(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<bool> {
+        if ev.cancelled {
+            self.forget_marks(&ev.id)?;
+            return Ok(false);
+        }
+        // Sealed with a newer key: a device that has it takes care of this entry.
+        // With one given up: written by a device that did not know yet.
+        if !self.retired_key(ev)? && self.unknown_key(ev, None, report)? {
+            self.set_owned_key(MARKS, &ev.id, &ev.etag, LOCKED)?;
+            return Ok(true);
+        }
+        let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
+        let payload = sealer.open(MARKS, &ev.id, &joined_envelope(ev)).ok().and_then(|bytes| {
             let p: MarksPayload = ciborium::from_reader(bytes.as_slice()).ok()?;
             (self.keys.opaque_id(self.provider, MARKS, &[&p.uid]) == ev.id).then_some(p)
         });
-        let Some(p) = payload.flatten() else {
-            self.forget_marks(&ev.id)?;
+        let Some(p) = payload else {
+            self.set_owned_key(MARKS, &ev.id, &ev.etag, RESEAL)?;
+            // Without a base nothing counts as removed there.
+            self.vault.db().execute(
+                "UPDATE owned SET fingerprint = '' WHERE calendar = ?1 AND event_id = ?2",
+                params![MARKS_BASE, ev.id],
+            )?;
             return Ok(false);
         };
         self.set_owned_key(MARKS, &ev.id, &ev.etag, &join_marks(&p.marks))?;
@@ -1484,11 +1552,14 @@ impl Syncer<'_> {
         for uid in hosted {
             let id = self.keys.opaque_id(self.provider, MARKS, &[&uid]);
             ids.insert(id.clone());
-            let known = |key: &str| -> Result<Option<(String, BTreeSet<String>)>> {
-                Ok(self.owned_by(key)?.remove(&id).map(|(etag, m)| (etag, split_marks(&m))))
-            };
-            let (theirs, last) = (known(MARKS)?, known(MARKS_BASE)?.map(|(_, m)| m).unwrap_or_default());
-            let there = theirs.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
+            let theirs = self.owned_by(MARKS)?.remove(&id);
+            let stands = theirs.as_ref().map_or("", |(_, m)| m.as_str());
+            if stands == LOCKED {
+                continue;
+            }
+            let reseal = stands == RESEAL;
+            let last = split_marks(&self.owned_by(MARKS_BASE)?.remove(&id).map(|(_, m)| m).unwrap_or_default());
+            let mut there = if reseal { BTreeSet::new() } else { split_marks(stands) };
             let merged = {
                 let _gate = self.vault.exclusive();
                 let Some((Item::Event(mut e), _)) = self.vault.item_with_clock(&uid)? else { continue };
@@ -1498,20 +1569,25 @@ impl Syncer<'_> {
                     continue;
                 }
                 let (all, hosts) = (marks_of(&e), marks_of(&host));
-                let mine: BTreeSet<String> = all.difference(&hosts).cloned().collect();
+                // Old marks of a series leave the record, so that it does not grow for
+                // ever. Checked-off occurrences stay in the event here: no change.
+                let series = e.rrule.is_some();
+                let old = |m: &str| series && mark_time(m).is_some_and(|t| t < now - KEEP_MARKS);
+                there.retain(|m| !old(m));
+                let mine: BTreeSet<String> =
+                    all.difference(&hosts).filter(|m| done_mark(m).is_none() || !old(m)).cloned().collect();
+                // Missing there because it got old by another device's clock.
+                let aging = |m: &str| {
+                    series && done_mark(m).is_some_and(|t| t < now - KEEP_MARKS + SignedDuration::from_hours(24))
+                };
                 // Three-way: added on one side stays, removed on one side goes.
                 let mut merged: BTreeSet<String> = mine
                     .union(&there)
-                    .filter(|m| !last.contains(*m) || (mine.contains(*m) && there.contains(*m)))
+                    .filter(|m| !last.contains(*m) || (mine.contains(*m) && (there.contains(*m) || aging(m))))
                     .filter(|m| !hosts.contains(*m))
                     .cloned()
                     .collect();
-                if e.rrule.is_some() {
-                    let old = |m: &String| {
-                        m.strip_prefix('t').and_then(Tick::decode).is_some_and(|t| t.at < now - KEEP_MARKS)
-                    };
-                    merged.retain(|m| !old(m));
-                }
+                merged.retain(|m| !old(m));
                 if merged != mine {
                     let kept = all.difference(&mine).chain(&merged).cloned().collect();
                     set_marks(&mut e, &kept);
@@ -1521,7 +1597,7 @@ impl Syncer<'_> {
                 merged
             };
             let mut etag = theirs.map(|(etag, _)| etag);
-            if merged != there {
+            if reseal || merged != there {
                 let mut bytes = Vec::new();
                 ciborium::into_writer(&MarksPayload { uid, marks: merged.clone() }, &mut bytes)
                     .map_err(|e| SyncError(e.to_string()))?;
@@ -1534,8 +1610,9 @@ impl Syncer<'_> {
                     Err(ApiError::NotFound) => self.upsert(Cal::Data, &ev)?,
                     Err(ApiError::PreconditionFailed | ApiError::Conflict) => {
                         let cur = self.api.get(Cal::Data, &id)?;
-                        // Another device was faster: merged with its marks next time.
-                        if self.receive_marks(&cur)? {
+                        // Another device was faster: merged with its marks next time (or
+                        // left alone, if this one lacks the key).
+                        if self.receive_marks(&cur, report)? {
                             continue;
                         }
                         self.api.update(Cal::Data, &ev, &cur.etag)?
@@ -1553,7 +1630,7 @@ impl Syncer<'_> {
         // Events gone from here (or hosted here now). Only those this device had
         // marks for: it may just not have got the others yet.
         for id in self.owned_by(MARKS_BASE)?.into_keys().filter(|id| !ids.contains(id)) {
-            if let Some((etag, _)) = self.owned_by(MARKS)?.remove(&id) {
+            if let Some((etag, _)) = self.owned_by(MARKS)?.remove(&id).filter(|(_, m)| m != LOCKED) {
                 self.delete_remote(Cal::Data, &id, &etag)?;
                 report.owned_deleted += 1;
             }
@@ -1718,6 +1795,14 @@ impl Syncer<'_> {
         if ev.id != self.accounts_id() {
             return Err(SyncError(t!("sync.recordId", id = ev.id)));
         }
+        // Of a device that did not know of the rotation: this one's list goes over it,
+        // and that device adds its changes once it has the key.
+        if self.retired_key(ev)? {
+            return self.set_accounts_base(&ev.etag, &AccountList::default());
+        }
+        if self.unknown_key(ev, None, report)? {
+            return Ok(());
+        }
         let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
         let bytes = match sealer.open(ACCOUNTS, &ev.id, &joined_envelope(ev)) {
             Ok(b) => b,
@@ -1784,7 +1869,12 @@ impl Syncer<'_> {
                     if cur.cancelled {
                         self.set_accounts_base(&cur.etag, &AccountList::default())?;
                     } else {
+                        let unreadable = report.unreadable;
                         self.receive_accounts(&cur, report)?;
+                        // Sealed with a newer key: not over it, sent once the key is here.
+                        if report.unreadable > unreadable {
+                            return Ok(());
+                        }
                     }
                 }
                 Err(e) => return Err(e.into()),

@@ -832,13 +832,14 @@ pub fn rotate_own_key(v: &mut Vault) -> Res<Zeroizing<String>> {
     let new = old.rotated(&AwsLc)?;
     let _gate = v.exclusive();
     crate::mail::reseal(v, &old, &new)?;
+    let old_keys = old.derive(&AwsLc)?;
     reseal_group_keys(v, &old, &new)?;
     keystore(v).replace(&AwsLc, &new)?;
     drop(_gate);
     let keys = new.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let mut api = backend(v)?;
-    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal(Cal::Data)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal_own(&old_keys)?;
     Ok(new.recovery_code(&AwsLc))
 }
 
@@ -856,13 +857,14 @@ pub fn rekey(v: &mut Vault, recovery_code: &str) -> Res<()> {
     }
     let _gate = v.exclusive();
     crate::mail::reseal(v, &old, &new)?;
+    let old_keys = old.derive(&AwsLc)?;
     reseal_group_keys(v, &old, &new)?;
     keystore(v).replace(&AwsLc, &new)?;
     drop(_gate);
     let keys = new.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let mut api = backend(v)?;
-    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal(Cal::Data)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal_own(&old_keys)?;
     Ok(())
 }
 
