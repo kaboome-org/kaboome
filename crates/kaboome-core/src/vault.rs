@@ -989,7 +989,9 @@ impl Vault {
         // Weeks whose goal is reached need no more focus time.
         let tasks: Vec<Task> = snapshot
             .values()
-            .filter_map(|i| if let Item::Task(t) = i { Some(crate::goal::settled(t, &snapshot, &self.tz)) } else { None })
+            .filter_map(
+                |i| if let Item::Task(t) = i { Some(crate::goal::settled(t, &snapshot, &self.tz)) } else { None },
+            )
             .collect();
         let blocks: Vec<Block> =
             snapshot.values().filter_map(|i| if let Item::Block(b) = i { Some(b.clone()) } else { None }).collect();

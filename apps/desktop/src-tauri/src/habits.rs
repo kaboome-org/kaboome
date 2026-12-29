@@ -897,7 +897,11 @@ fn widget_tasks(
     }
     let habits = widget_habits(v, snap, now);
     if !habits.is_empty() {
-        out.push(WidgetRow { kind: "day", text: (if de() { "Gewohnheiten heute" } else { "Habits today" }).into(), ..Default::default() });
+        out.push(WidgetRow {
+            kind: "day",
+            text: (if de() { "Gewohnheiten heute" } else { "Habits today" }).into(),
+            ..Default::default()
+        });
         out.extend(habits);
     }
     let label = |t: &kaboome_core::model::Task| {

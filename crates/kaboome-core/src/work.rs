@@ -613,8 +613,7 @@ fn countable(
     key: &str,
     op: Op,
 ) -> Result<Option<Op>> {
-    let entry =
-        entries.iter().find(|e| e.key == key).ok_or_else(|| VaultError::Invalid(t!("vault.lineNotFound")))?;
+    let entry = entries.iter().find(|e| e.key == key).ok_or_else(|| VaultError::Invalid(t!("vault.lineNotFound")))?;
     let (Op::Add(n), checklist::EntryKind::Count { .. }) = (op, entry.kind) else {
         return match op {
             Op::Add(n) if n.abs() != 1 => Err(VaultError::Invalid(t!("vault.countAmount"))),

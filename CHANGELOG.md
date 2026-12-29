@@ -5,6 +5,22 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- Count what you do in a repeating task, for example 60 push-ups or 5 km each time: set it up under "Count" in the task.
+  Click the number of a counter to add any amount at once, or a negative one to take some back. Whole numbers only. (#144)
+- The Android widget lists today's repeating tasks, to be checked off there. (#144)
+
+### Changed
+
+- Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
+  goal is reached and shows "2 of 3 this week". They cannot be set yet: a later version will offer them, once all your
+  devices can read them. (#144)
+
+### Fixed
+
+- Two clicks on a counter within one second count twice. (#144)
+
 ## [0.2.0-rc.3] - 2026-12-29
 
 The third release candidate, for testing. It closes two ways in which the assistant's chats could leave your computer, and

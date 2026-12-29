@@ -57,12 +57,7 @@ fn done_days(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone) -> BTreeMa
 
 /// How the recurring task `uid` stands in the week of `occurrence`; `None` without a goal.
 /// It is looked up here, so that nobody counts the days `settled` has added.
-pub fn progress(
-    uid: &str,
-    occurrence: Timestamp,
-    items: &BTreeMap<String, Item>,
-    tz: &TimeZone,
-) -> Option<Progress> {
+pub fn progress(uid: &str, occurrence: Timestamp, items: &BTreeMap<String, Item>, tz: &TimeZone) -> Option<Progress> {
     let Some(Item::Task(t)) = items.get(uid) else { return None };
     let target = t.goal?;
     let done = done_days(t, items, tz).get(&week_of(day_of(occurrence, tz))).map_or(0, |d| d.len() as u8);

@@ -504,7 +504,7 @@ pub const OCCURRENCE_SEP: char = '~';
 
 impl Task {
     /// Whether this sets a goal per week that `before` did not have. Not offered yet:
-    /// 0.2.0-rc.2 and older plan without it and drop it when they change the task, so
+    /// 0.2.0-rc.3 and older plan without it and drop it when they change the task, so
     /// every device has to be able to read it first.
     pub fn adds_goal(&self, before: Option<&Task>) -> bool {
         self.goal.is_some() && self.goal != before.and_then(|b| b.goal)
@@ -1266,9 +1266,7 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
             };
             let goal = match c.value("X-KABOOME-GOAL") {
                 Some(_) if rrule.is_none() => return Err(t!("item.goalNeedsRecurring")),
-                Some(g) => {
-                    Some(crate::goal::decode(g).ok_or_else(|| t!("item.goal", value = format!("{g:?}")))?)
-                }
+                Some(g) => Some(crate::goal::decode(g).ok_or_else(|| t!("item.goal", value = format!("{g:?}")))?),
                 None => None,
             };
             let description = c.text("DESCRIPTION").unwrap_or_default();

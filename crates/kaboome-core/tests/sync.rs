@@ -394,14 +394,16 @@ fn a_goal_per_week_is_counted_from_all_devices_and_ends_the_week() {
     a.sync(&w, NOW);
     b.sync(&w, NOW);
     assert_eq!(b.task("sport").goal, Some(3));
-    let days = |d: &Device| -> Vec<i8> {
+    // The days of November with focus time from `now` on.
+    let days = |d: &Device, now: &str| -> Vec<i8> {
         let snap = d.vault.snapshot().unwrap();
         let focus = snap.values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None });
+        let focus = focus.filter(|b| b.start >= ts(now));
         let mut days: Vec<i8> = focus.map(|b| b.start.to_zoned_datetime(d.vault.tz().clone()).day()).collect();
         days.sort();
         days
     };
-    assert_eq!(days(&a)[..8], [2, 3, 4, 5, 6, 7, 8, 9], "time is reserved every day until it is reached");
+    assert_eq!(days(&a, NOW)[..8], [2, 3, 4, 5, 6, 7, 8, 9], "time is reserved every day until it is reached");
 
     // Monday on one device; Tuesday and Wednesday, with an amount, on the other.
     let of = |d: &str| format!("sport~{d}T060000Z");
@@ -415,9 +417,10 @@ fn a_goal_per_week_is_counted_from_all_devices_and_ends_the_week() {
     for d in [&mut a, &mut b] {
         d.vault.replan(ts(thursday)).unwrap();
     }
-    assert!(days(&a).contains(&6) && days(&b).contains(&6), "neither knows of three days yet");
-    for d in [&mut a, &mut b, &mut a, &mut b] {
-        d.sync(&w, thursday);
+    assert!(days(&a, thursday).contains(&6) && days(&b, thursday).contains(&6), "neither knows of three days yet");
+    for _ in 0..2 {
+        a.sync(&w, thursday);
+        b.sync(&w, thursday);
     }
     assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
     assert_eq!(b.sync(&w, thursday).pushed, 0, "nothing to correct");
@@ -426,8 +429,7 @@ fn a_goal_per_week_is_counted_from_all_devices_and_ends_the_week() {
         let p = kaboome_core::goal::progress("sport", ts("2026-11-05T07:00:00"), &snap, d.vault.tz()).unwrap();
         assert_eq!((p.done, p.target), (3, 3), "also after the days have left the series");
         assert!(d.task("sport").done_at.is_empty());
-        let ahead: Vec<i8> = days(d).into_iter().filter(|d| *d >= 5).collect();
-        assert_eq!(ahead[0], 9, "free until Monday: {ahead:?}");
+        assert_eq!(days(d, thursday)[0], 9, "free until Monday");
         // The amount stays with its day.
         let Some(Item::Event(day)) = snap.get("sport-20261103t060000z") else { panic!("{:?}", snap.keys()) };
         assert_eq!(day.ticks.iter().map(|t| t.op).collect::<Vec<_>>(), [kaboome_core::checklist::Op::Add(25)]);
