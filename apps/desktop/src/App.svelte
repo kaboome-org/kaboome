@@ -1547,7 +1547,12 @@
     </aside>
 
     {#if show.mail}
-      <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview} />
+      <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview}
+        onEvent={(title, begin, end, link) => {
+          const event = emptyEvent(begin, false);
+          if (end && end > begin) event.end = end.toISOString();
+          editingEvent = { ...event, title, notes: link };
+        }} />
     {/if}
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>

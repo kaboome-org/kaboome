@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Where meetings come from: the connected mailboxes, and files. Read-only, each
+  // Where meetings come from: the connected mailboxes, and files. Each
   // with a consent of its own (docs/INVITATIONS.md).
   import type { MailSource, MailStatus } from "../api";
   import { onMount } from "svelte";
@@ -10,6 +10,7 @@
   import { NAMES } from "./found";
 
   let {
+    select, enable,
     mobile,
     inboxes,
     busy,
@@ -18,6 +19,8 @@
     onFile,
   }: {
     /** Android: the home screen widget can list the latest mails. */
+    select: (source: MailSource) => void;
+    enable: (source: MailSource) => void;
     mobile: boolean;
     inboxes: MailStatus[];
     busy: boolean;
@@ -57,15 +60,19 @@
   {#each inboxes as inbox (inbox.source)}
     <div class="inbox">
       <span class="ic on"><Icon name="mail" /></span>
-      <span><strong>{NAMES[inbox.source]}</strong><small>{t("mail.connected")}</small></span>
+      <span><strong>{NAMES[inbox.source]}</strong><small>{inbox.full ? t("client.full") : t("mail.connected")}</small></span>
       <button class="btn text" disabled={busy} onclick={() => run(() => api.mailRemove(inbox.source, null))} aria-label={t("mail.disconnect", { name: NAMES[inbox.source] })}>{t("invite.disconnect")}</button>
     </div>
+    <button class="btn tonal" disabled={busy} onclick={() => inbox.full ? select(inbox.source) : enable(inbox.source)}>{inbox.full ? t("client.inbox") : t("client.enable")}</button>
   {/each}
   {#each missing as source (source)}
     <button class="inbox add" disabled={busy} onclick={() => connect(source)}>
       <span class="ic"><Icon name="plus" /></span>
       <span><strong>{NAMES[source]}</strong><small>{t(`mail.connect.${source}`)}</small></span>
     </button>
+    {#if source !== "imap"}
+      <button class="btn tonal" disabled={busy} onclick={() => enable(source)}>{t("client.enable")} · {NAMES[source]}</button>
+    {/if}
   {/each}
   <p>{t("invite.mail")}</p>
   {#if mobile}
