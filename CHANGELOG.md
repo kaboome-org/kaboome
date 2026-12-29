@@ -9,6 +9,8 @@ the versions follow [SemVer](https://semver.org).
 
 - After you change your personal key, a device that does not have the new key yet no longer stops syncing, and it no
   longer overwrites which reminders and repeating tasks you already dealt with. (#87)
+- When someone in a group acknowledges a reminder, for example the host of an event, it no longer falls silent for the
+  others as well. (#85, #88)
 
 ## [0.1.0] - 2026-12-27
 
