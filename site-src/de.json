@@ -33,7 +33,7 @@
   "f4_h": "Ein Ordner, kein Silo",
   "f4_p": "Jede Aufgabe ist eine iCalendar-Datei. Skripte und KI-Agenten dürfen mitarbeiten – jede Änderung landet erst in deinem Review.",
   "f5_h": "Lokaler Assistent",
-  "f5_p": "„Bis Freitag den Bericht, etwa vier Stunden“ – der eingebaute Assistent läuft über Ollama auf deinem Rechner und schlägt nur vor.",
+  "f5_p": "„Bis Freitag den Bericht, etwa vier Stunden“ – der eingebaute Assistent läuft über Ollama auf deinem Rechner und schlägt nur vor. Wenn dir Claude lieber ist, kannst du umstellen; Kaboome fragt vorher, denn dann gehen deine Chats an Anthropic.",
   "f6_h": "Mehrere Geräte, auch offline",
   "f6_p": "Laptop und Handy dürfen gleichzeitig ändern. Kaboome führt Konflikte Feld für Feld zusammen, statt etwas zu überschreiben.",
 

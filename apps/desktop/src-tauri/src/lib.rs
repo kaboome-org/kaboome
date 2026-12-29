@@ -51,6 +51,8 @@ struct AppState {
     pending_ref: Mutex<Option<String>>,
     /// Text shared to the app (Android share sheet) before the UI was listening.
     pending_share: Mutex<Option<Shared>>,
+    /// A sign-in to Claude waiting for the browser or the pasted code.
+    claude_login: Mutex<Option<kaboome_agent::claude::Login>>,
 }
 
 fn lock(state: &AppState) -> Res<MutexGuard<'_, Option<Vault>>> {
@@ -275,6 +277,49 @@ fn meetings() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             Ok(())
         })
         .build()
+}
+
+/// The model on the phone (AssistantPlugin.kt), as the backend sees it.
+#[cfg(target_os = "android")]
+struct AssistantPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+fn assistant() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("assistant")
+        .setup(|app, api| {
+            app.manage(AssistantPlugin(api.register_android_plugin("dev.kaboome.desktop", "AssistantPlugin")?));
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg(target_os = "android")]
+struct PhoneModel(tauri::AppHandle);
+
+/// The plugin names what went wrong in one word; the user gets a sentence.
+#[cfg(target_os = "android")]
+fn device_error(e: tauri::plugin::mobile::PluginInvokeError) -> String {
+    let e = e.to_string();
+    match () {
+        () if e.contains("space") => t!("agent.deviceSpace"),
+        () if e.contains("absent") => t!("agent.deviceAbsent"),
+        () if e.contains("memory") => t!("agent.deviceMemory"),
+        () if e.contains("stopped") => t!("agent.deviceStopped"),
+        () => t!("agent.deviceFailed"),
+    }
+}
+
+#[cfg(target_os = "android")]
+impl kaboome_agent::device::DeviceModel for PhoneModel {
+    fn send(&self, request: &kaboome_agent::device::Send) -> Result<kaboome_agent::device::Reply, String> {
+        #[derive(Serialize)]
+        struct Args {
+            model: kaboome_agent::device::ModelFile,
+            request: String,
+        }
+        let args = Args { model: kaboome_agent::device::MODEL, request: serde_json::to_string(request).map_err(err)? };
+        self.0.state::<AssistantPlugin>().0.run_mobile_plugin("send", args).map_err(device_error)
+    }
 }
 
 #[tauri::command(async)]
@@ -2249,42 +2294,226 @@ fn has_editor() -> bool {
 
 #[derive(Serialize)]
 struct AgentModels {
+    /// Which backend answers; `local` says whether everything stays on this device.
+    backend: kaboome_agent::BackendKind,
+    local: bool,
     models: Vec<String>,
     current: String,
     /// running, stopped or missing: the chat shows the matching help.
-    ollama: kaboome_agent::OllamaState,
+    ollama: Option<kaboome_agent::OllamaState>,
+    /// signed-in, signed-out or missing. Only asked when Claude is the backend.
+    claude: Option<kaboome_agent::claude::Status>,
 }
 
-fn current_model(v: &Vault) -> String {
-    v.meta("agent.model")
-        .ok()
-        .flatten()
-        .map(|m| String::from_utf8_lossy(&m).into_owned())
-        .unwrap_or_else(|| kaboome_agent::DEFAULT_MODEL.into())
+fn meta_text(v: &Vault, key: &str) -> Option<String> {
+    v.meta(key).ok().flatten().map(|m| String::from_utf8_lossy(&m).into_owned()).filter(|s| !s.is_empty())
+}
+
+/// Every backend remembers its own model.
+fn model_key(backend: kaboome_agent::BackendKind) -> &'static str {
+    match backend {
+        kaboome_agent::BackendKind::Ollama | kaboome_agent::BackendKind::Device => "agent.model",
+        kaboome_agent::BackendKind::Claude => "agent.claude.model",
+    }
+}
+
+fn current_model(v: &Vault, backend: kaboome_agent::BackendKind) -> String {
+    let default = match backend {
+        kaboome_agent::BackendKind::Ollama => kaboome_agent::DEFAULT_MODEL,
+        kaboome_agent::BackendKind::Device => kaboome_agent::device::MODEL.name,
+        kaboome_agent::BackendKind::Claude => kaboome_agent::claude::MODELS[0],
+    };
+    meta_text(v, model_key(backend)).unwrap_or_else(|| default.into())
+}
+
+/// Where the user said Claude Code is, if it is not found by itself.
+fn claude_path(v: &Vault) -> Option<PathBuf> {
+    meta_text(v, "agent.claude.path").map(PathBuf::from)
 }
 
 /// The model this device's assistant runs on.
-fn chosen_backend(v: &Vault) -> Box<dyn kaboome_agent::Backend> {
-    match kaboome_agent::BackendKind::load(v) {
-        kaboome_agent::BackendKind::Ollama => {
-            Box::new(kaboome_agent::OllamaBackend { ollama: kaboome_agent::Ollama::local(), model: current_model(v) })
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn chosen_backend(app: &tauri::AppHandle, v: &Vault) -> Res<Box<dyn kaboome_agent::Backend>> {
+    use kaboome_agent::{BackendKind, Ollama, OllamaBackend, claude};
+    let backend = BackendKind::load(v);
+    let model = current_model(v, backend);
+    Ok(match backend {
+        BackendKind::Ollama => Box::new(OllamaBackend { ollama: Ollama::local(), model }),
+        #[cfg(target_os = "android")]
+        BackendKind::Device => Box::new(kaboome_agent::device::DeviceBackend(PhoneModel(app.clone()))),
+        #[cfg(not(target_os = "android"))]
+        BackendKind::Device => return Err(t!("agent.deviceAbsent")),
+        BackendKind::Claude => {
+            let cli = claude::find(claude_path(v).as_deref()).ok_or_else(|| t!("agent.claudeMissing"))?;
+            Box::new(claude::ClaudeBackend { cli, model })
         }
-    }
+    })
 }
 
 #[tauri::command]
 async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
-    let current = with_vault(&state, |v| Ok(current_model(v)))?;
-    let (models, ollama) = tauri::async_runtime::spawn_blocking(|| {
-        let o = kaboome_agent::Ollama::local();
-        match kaboome_agent::launch::state(&o) {
-            kaboome_agent::OllamaState::Running => o.tool_models().map(|m| (m, kaboome_agent::OllamaState::Running)),
-            other => Ok((vec![], other)),
+    use kaboome_agent::{BackendKind, Ollama, OllamaState, claude, launch};
+    let (backend, current, path) = with_vault(&state, |v| {
+        let backend = BackendKind::load(v);
+        Ok((backend, current_model(v, backend), claude_path(v)))
+    })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = AgentModels { backend, local: backend.is_local(), models: vec![], current, ollama: None, claude: None };
+        match backend {
+            BackendKind::Ollama => {
+                let o = Ollama::local();
+                let found = launch::state(&o);
+                if found == OllamaState::Running {
+                    out.models = o.tool_models()?;
+                }
+                out.ollama = Some(found);
+            }
+            // The phone asks for the model's download by itself (`device_model`).
+            BackendKind::Device => out.models = vec![out.current.clone()],
+            BackendKind::Claude => {
+                out.models = claude::MODELS.map(String::from).into();
+                out.claude = Some(claude::status(path.as_deref()));
+            }
         }
+        Ok(out)
     })
     .await
-    .map_err(err)??;
-    Ok(AgentModels { models, current, ollama })
+    .map_err(err)?
+}
+
+#[tauri::command(async)]
+fn agent_backend(state: State<AppState>) -> Res<kaboome_agent::BackendKind> {
+    with_vault_wait(&state, |v| Ok(kaboome_agent::BackendKind::load(v)))
+}
+
+/// Chooses who answers on this device. Claude needs `consent`: the dialog that says
+/// what is sent to Anthropic was just confirmed.
+#[tauri::command(async)]
+fn agent_set_backend(state: State<AppState>, backend: kaboome_agent::BackendKind, consent: bool) -> Res<()> {
+    if cfg!(mobile) != (backend == kaboome_agent::BackendKind::Device) {
+        return Err(t!("app.desktopOnly"));
+    }
+    with_vault_wait(&state, |v| backend.store(v, consent))
+}
+
+/// Where the phone's model is: not there, on its way, being checked, ready.
+#[derive(Serialize, serde::Deserialize)]
+struct DeviceModelStatus {
+    supported: bool,
+    /// absent, downloading, waiting, verifying, ready or failed
+    stage: String,
+    /// Bytes loaded or checked so far.
+    done: u64,
+    #[serde(default)]
+    bytes: u64,
+}
+
+#[tauri::command(async)]
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn device_model(app: tauri::AppHandle) -> Res<DeviceModelStatus> {
+    #[cfg(target_os = "android")]
+    {
+        let model = kaboome_agent::device::MODEL;
+        let mut s: DeviceModelStatus =
+            app.state::<AssistantPlugin>().0.run_mobile_plugin("status", model).map_err(device_error)?;
+        s.bytes = model.bytes;
+        Ok(s)
+    }
+    #[cfg(not(target_os = "android"))]
+    Ok(DeviceModelStatus { supported: false, stage: "absent".into(), done: 0, bytes: 0 })
+}
+
+/// Loads the model onto the phone; `metered`: also over mobile data.
+#[tauri::command(async)]
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn device_model_download(app: tauri::AppHandle, metered: bool) -> Res<()> {
+    #[cfg(target_os = "android")]
+    {
+        #[derive(Serialize)]
+        struct Args {
+            #[serde(flatten)]
+            model: kaboome_agent::device::ModelFile,
+            metered: bool,
+        }
+        let args = Args { model: kaboome_agent::device::MODEL, metered };
+        app.state::<AssistantPlugin>().0.run_mobile_plugin("download", args).map_err(device_error)
+    }
+    #[cfg(not(target_os = "android"))]
+    Err(t!("agent.deviceAbsent"))
+}
+
+/// Ends the answer the phone's model is working on; `agent_chat` then returns.
+#[tauri::command(async)]
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn device_model_stop(app: tauri::AppHandle) -> Res<()> {
+    #[cfg(target_os = "android")]
+    return app.state::<AssistantPlugin>().0.run_mobile_plugin("stop", ()).map_err(device_error);
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
+/// Stops the download or deletes the model.
+#[tauri::command(async)]
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn device_model_remove(app: tauri::AppHandle) -> Res<()> {
+    #[cfg(target_os = "android")]
+    return app.state::<AssistantPlugin>().0.run_mobile_plugin("remove", ()).map_err(device_error);
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
+/// Where Claude Code is on this computer; empty: look for it.
+#[tauri::command(async)]
+fn claude_set_path(state: State<AppState>, path: String) -> Res<()> {
+    let path = path.trim();
+    if !path.is_empty() && kaboome_agent::claude::find(Some(std::path::Path::new(path))).is_none() {
+        return Err(t!("agent.claudeMissing"));
+    }
+    with_vault_wait(&state, |v| v.set_meta("agent.claude.path", path.as_bytes()).map_err(err))
+}
+
+fn claude_login_slot(state: &AppState) -> Res<MutexGuard<'_, Option<kaboome_agent::claude::Login>>> {
+    state.claude_login.lock().map_err(|_| t!("app.internal"))
+}
+
+/// Starts Claude Code's own sign-in, which opens the browser. Returns the address,
+/// for when it did not. A sign-in still waiting is cancelled.
+#[tauri::command(async)]
+fn claude_login(state: State<AppState>) -> Res<String> {
+    let path = with_vault_wait(&state, |v| Ok(claude_path(v)))?;
+    let cli = kaboome_agent::claude::find(path.as_deref()).ok_or_else(|| t!("agent.claudeMissing"))?;
+    *claude_login_slot(&state)? = None;
+    // Up to 30 s: not with the slot locked, so that cancelling never waits.
+    let login = kaboome_agent::claude::Login::start(&cli)?;
+    let url = login.url.clone();
+    *claude_login_slot(&state)? = Some(login);
+    Ok(url)
+}
+
+/// The code the sign-in page showed. It goes to Claude Code and is not kept.
+#[tauri::command(async)]
+fn claude_login_code(state: State<AppState>, code: String) -> Res<()> {
+    claude_login_slot(&state)?.as_mut().ok_or_else(|| t!("agent.claudeLogin"))?.submit(&code)
+}
+
+/// Whether the sign-in is through: `false` while it waits for the browser or the code.
+#[tauri::command(async)]
+fn claude_login_done(state: State<AppState>) -> Res<bool> {
+    let mut slot = claude_login_slot(&state)?;
+    let Some(login) = slot.as_mut() else { return Err(t!("agent.claudeLogin")) };
+    match login.finished() {
+        None => Ok(false),
+        Some(result) => {
+            *slot = None;
+            result.map(|()| true)
+        }
+    }
+}
+
+#[tauri::command(async)]
+fn claude_login_cancel(state: State<AppState>) -> Res<()> {
+    *claude_login_slot(&state)? = None;
+    Ok(())
 }
 
 /// Starts the installed Ollama (the app on Windows and macOS, else `ollama
@@ -2307,7 +2536,9 @@ fn agent_start_ollama() -> Res<kaboome_agent::OllamaState> {
 
 #[tauri::command(async)]
 fn agent_set_model(state: State<AppState>, model: String) -> Res<()> {
-    with_vault_wait(&state, |v| v.set_meta("agent.model", model.as_bytes()).map_err(err))
+    with_vault_wait(&state, |v| {
+        v.set_meta(model_key(kaboome_agent::BackendKind::load(v)), model.as_bytes()).map_err(err)
+    })
 }
 
 #[derive(Serialize)]
@@ -2328,7 +2559,7 @@ async fn agent_chat(
     text: String,
     chat_id: Option<String>,
 ) -> Res<ChatTurn> {
-    let backend = with_vault(&state, |v| Ok(chosen_backend(v)))?;
+    let backend = with_vault(&state, |v| chosen_backend(&app, v))?;
     let shared = Arc::clone(&state.vault);
     let turn = tauri::async_runtime::spawn_blocking(move || {
         kaboome_agent::run_turn(&*backend, &shared, &history, &text, &|step| {
@@ -2535,13 +2766,18 @@ pub fn run() {
     kaboome_google::device::set_builtin_outlook_client(OUTLOOK_CLIENT);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(meetings()).plugin(updates::plugin());
+    let builder = builder.plugin(meetings()).plugin(updates::plugin()).plugin(assistant());
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(scanner())
-        .manage(AppState { vault: Arc::new(Mutex::new(None)), pending_ref: Mutex::new(None), pending_share: Mutex::new(None) })
+        .manage(AppState {
+            vault: Arc::new(Mutex::new(None)),
+            pending_ref: Mutex::new(None),
+            pending_share: Mutex::new(None),
+            claude_login: Mutex::new(None),
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             #[cfg(desktop)]
@@ -2612,6 +2848,17 @@ pub fn run() {
             agent_models,
             agent_start_ollama,
             agent_set_model,
+            agent_backend,
+            agent_set_backend,
+            device_model,
+            device_model_download,
+            device_model_remove,
+            device_model_stop,
+            claude_set_path,
+            claude_login,
+            claude_login_code,
+            claude_login_done,
+            claude_login_cancel,
             agent_chat,
             open_in_editor,
             has_editor,
