@@ -397,7 +397,12 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   that is not local is only accepted together with the user's consent, and choosing it starts a new chat.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
-- **Ollama is local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
+- **Ollama is local only**: The client accepts loopback addresses exclusively, uses no proxy (also not one from
+  `HTTP_PROXY`) and follows no redirect. Calendar contents never leave the computer.
+- **No cloud models**: Ollama passes some models on to ollama.com although it is asked over loopback. Such a model is
+  recognised by `remote_host`/`remote_model` in `/api/tags` and `/api/show`, or by its name (`:cloud`, `:…-cloud`). It
+  is not offered, and before every request to `/api/chat` the client asks `/api/show` and refuses it, also when an old
+  setting names it. Nothing of the conversation is sent before that.
   The address is `OLLAMA_HOST` when it names this computer (as for `ollama serve`), else `127.0.0.1:11434`;
   if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried.
 - **Setup help**: When Ollama is missing, stopped or has no model with tool support, the chat says so and offers

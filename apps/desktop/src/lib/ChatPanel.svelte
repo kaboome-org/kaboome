@@ -102,6 +102,8 @@
   let error = $state("");
   let models = $state<string[]>([]);
   let model = $state("");
+  /** Ollama has models that run in its cloud: left out, and said so. */
+  let cloudHidden = $state(false);
   /** Unknown until the first check; then the help card shows what is missing. */
   let ollama = $state<OllamaState | null>(null);
   let claude = $state<ClaudeStatus | null>(null);
@@ -118,6 +120,7 @@
       const r = await api.agentModels();
       models = r.models;
       model = r.current;
+      cloudHidden = r.cloud_hidden;
       ollama = r.ollama;
       claude = r.claude;
       device = r.backend === "device" ? await api.deviceModel() : null;
@@ -352,6 +355,7 @@
       <ClaudeSetup status={claudeSetup} onReady={check} />
     {/if}
     {#if deviceSetup}<DeviceSetup model={deviceSetup} onChange={check} />{/if}
+    {#if cloudHidden && backend === "ollama"}<p class="note">{t(model ? "chat.ollama.cloudHidden" : "chat.ollama.cloudChosen")}</p>{/if}
     {#if help}
       <div class="setup" role="status">
         {#if help === "missing"}
@@ -472,6 +476,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .note {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-soft);
   }
   .feed.gone {
     display: none;

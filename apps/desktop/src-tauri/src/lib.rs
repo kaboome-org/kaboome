@@ -2335,7 +2335,10 @@ struct AgentModels {
     backend: kaboome_agent::BackendKind,
     local: bool,
     models: Vec<String>,
+    /// Empty if the one stored is a cloud model of Ollama: it is not used.
     current: String,
+    /// Ollama has cloud models, which are left out.
+    cloud_hidden: bool,
     /// running, stopped or missing: the chat shows the matching help.
     ollama: Option<kaboome_agent::OllamaState>,
     /// signed-in, signed-out or missing. Only asked when Claude is the backend.
@@ -2395,13 +2398,30 @@ async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
         Ok((backend, current_model(v, backend), claude_path(v)))
     })?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut out = AgentModels { backend, local: backend.is_local(), models: vec![], current, ollama: None, claude: None };
+        let mut out = AgentModels {
+            backend,
+            local: backend.is_local(),
+            models: vec![],
+            current,
+            cloud_hidden: false,
+            ollama: None,
+            claude: None,
+        };
         match backend {
             BackendKind::Ollama => {
                 let o = Ollama::local();
                 let found = launch::state(&o);
                 if found == OllamaState::Running {
-                    out.models = o.tool_models()?;
+                    let found = o.tool_models()?;
+                    out.models = found.local;
+                    out.cloud_hidden = !found.cloud.is_empty();
+                    if found.cloud.contains(&out.current) {
+                        out.current.clear();
+                    }
+                }
+                if kaboome_agent::is_cloud_name(&out.current) {
+                    out.current.clear();
+                    out.cloud_hidden = true;
                 }
                 out.ollama = Some(found);
             }
@@ -2574,7 +2594,11 @@ fn agent_start_ollama() -> Res<kaboome_agent::OllamaState> {
 #[tauri::command(async)]
 fn agent_set_model(state: State<AppState>, model: String) -> Res<()> {
     with_vault_wait(&state, |v| {
-        v.set_meta(model_key(kaboome_agent::BackendKind::load(v)), model.as_bytes()).map_err(err)
+        let backend = kaboome_agent::BackendKind::load(v);
+        if backend == kaboome_agent::BackendKind::Ollama && kaboome_agent::is_cloud_name(&model) {
+            return Err(t!("agent.cloudModel", model = model));
+        }
+        v.set_meta(model_key(backend), model.as_bytes()).map_err(err)
     })
 }
 

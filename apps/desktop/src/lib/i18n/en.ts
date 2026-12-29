@@ -1034,6 +1034,8 @@ export const en = {
   "chat.ollama.startFailed": "Ollama did not start. Open it yourself from the Start menu or the Applications folder, then try again.",
   "chat.ollama.noModelsTitle": "No model installed yet",
   "chat.ollama.noModelsBody": "Ollama is running, but it has no model that can work with the calendar (tool support). Open the Ollama app, choose a model such as qwen3 and send it a message: Ollama then downloads it (a few GB). Without a strong graphics card, for example on ARM devices, a small model like qwen3:4b answers faster.",
+  "chat.ollama.cloudHidden": "Ollama’s cloud models are not offered here: they would send your chats and calendar to ollama.com.",
+  "chat.ollama.cloudChosen": "The model chosen before runs in Ollama’s cloud and would send your chats and calendar to ollama.com. Kaboome no longer uses it. Choose another model above.",
   "chat.ollama.retry": "Try again",
   "chat.ollama.checking": "Checking …",
   "update.available": "Kaboome {version} is available",
