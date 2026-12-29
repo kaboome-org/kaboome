@@ -214,15 +214,24 @@ pub fn create(dir: &Path) -> Res<(Vault, Zeroizing<String>)> {
 /// A new folder for another device, with the key from an existing one. `code`: the
 /// recovery code, or the content of the QR code (see `pairing`).
 pub fn join(dir: &Path, code: &str) -> Res<Vault> {
+    join_with(dir, code, BUILTIN_CLIENT.get().copied())
+}
+
+/// `builtin`: the Google client built into this app, if any.
+pub(crate) fn join_with(dir: &Path, code: &str, builtin: Option<&str>) -> Res<Vault> {
     // Check the code first, so a typo does not leave a half-initialized folder.
     let pairing = crate::pairing::parse(code)?;
     let keys = MasterKeys::from_recovery_code(&AwsLc, &pairing.code)?;
     let v = Vault::init(dir)?;
     v.set_meta("google", BUILTIN.as_bytes())?;
     keystore(&v).store(&AwsLc, &keys)?;
-    if let Some(json) = &pairing.client {
+    // The client this app has anyway is not stored: the copy would hide the one of
+    // every later update.
+    let id = |json: &str| Client::from_json(json).ok().map(|c| c.client_id);
+    let known = builtin.and_then(id);
+    if let Some(json) = pairing.client.filter(|json| known.is_none() || id(json) != known) {
         // The device is set up already. If this fails, signing in asks for the file.
-        let _ = import_client(&v, Provider::Google, json);
+        let _ = import_client(&v, Provider::Google, &json);
     }
     Ok(v)
 }

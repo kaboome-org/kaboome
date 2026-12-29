@@ -120,6 +120,22 @@ mod tests {
         }
     }
 
+    /// A copy of the built-in client would hide the one of every later update.
+    #[test]
+    fn a_client_the_app_has_anyway_is_not_stored() {
+        let (a, desktop) = desktop("builtin");
+        let text = qr_text(&desktop).unwrap();
+        let (same, other) = (Client::file(ID, "older-secret"), Client::file("another-id", SECRET));
+        for (builtin, stored) in [(Some(&same), false), (Some(&other), true), (None, true)] {
+            let b = temp("builtin-phone");
+            let phone = device::join_with(&b, &text, builtin.map(|s| s.as_str())).unwrap();
+            assert_eq!(key(&phone), key(&desktop));
+            assert_eq!(phone.state_dir().join("client_secret_imported.json").exists(), stored);
+            let _ = std::fs::remove_dir_all(b);
+        }
+        let _ = std::fs::remove_dir_all(a);
+    }
+
     #[test]
     fn the_code_to_copy_has_nothing_of_the_client() {
         let (dir, v) = desktop("text");

@@ -98,6 +98,7 @@ secret of the Google client the device uses, so that a phone needs no client fil
   Without a client on the device the QR code is the bare recovery code.
 - The backend draws the QR code, so the client never reaches the page as text. The new device checks everything before it
   creates its folder and keeps the client like an imported file (`.kaboome/`, permissions 600). Errors repeat nothing of it.
+  A client the new device's build contains anyway is not stored: the copy would hide the one of every later update.
 - Versions that only know the recovery code refuse it (`1` is not in its alphabet). An unknown version number asks for an
   update; unknown fields are ignored.
 - **Whoever photographs it** has the keys, which are worth something together with access to the Google account, and the
