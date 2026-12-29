@@ -2138,6 +2138,15 @@ fn current_model(v: &Vault) -> String {
         .unwrap_or_else(|| kaboome_agent::DEFAULT_MODEL.into())
 }
 
+/// The model this device's assistant runs on.
+fn chosen_backend(v: &Vault) -> Box<dyn kaboome_agent::Backend> {
+    match kaboome_agent::BackendKind::load(v) {
+        kaboome_agent::BackendKind::Ollama => {
+            Box::new(kaboome_agent::OllamaBackend { ollama: kaboome_agent::Ollama::local(), model: current_model(v) })
+        }
+    }
+}
+
 #[tauri::command]
 async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
     let current = with_vault(&state, |v| Ok(current_model(v)))?;
@@ -2194,11 +2203,10 @@ async fn agent_chat(
     text: String,
     chat_id: Option<String>,
 ) -> Res<ChatTurn> {
-    let model = with_vault(&state, |v| Ok(current_model(v)))?;
+    let backend = with_vault(&state, |v| Ok(chosen_backend(v)))?;
     let shared = Arc::clone(&state.vault);
     let turn = tauri::async_runtime::spawn_blocking(move || {
-        let ollama = kaboome_agent::Ollama::local();
-        kaboome_agent::run_turn(&ollama, &model, &shared, &history, &text, &|step| {
+        kaboome_agent::run_turn(&*backend, &shared, &history, &text, &|step| {
             let _ = app.emit("agent-step", step);
         })
         .map(|turn| (turn, history))

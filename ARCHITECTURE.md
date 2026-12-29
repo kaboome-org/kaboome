@@ -337,6 +337,9 @@ The home screen widget shows the coming agenda and, when it is wide enough, the 
 
 A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan; the user decides.
 
+- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`); today that is Ollama only. A
+  backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
+  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
 - **Local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
