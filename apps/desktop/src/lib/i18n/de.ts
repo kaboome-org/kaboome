@@ -1017,6 +1017,8 @@ export const de: Partial<Record<Key, string>> = {
   "chat.ollama.startFailed": "Ollama ist nicht gestartet. Öffne es selbst über das Startmenü bzw. den Programme-Ordner und versuche es dann erneut.",
   "chat.ollama.noModelsTitle": "Noch kein Modell installiert",
   "chat.ollama.noModelsBody": "Ollama läuft, hat aber kein Modell, das mit dem Kalender arbeiten kann (Tool-Unterstützung). Öffne die Ollama-App, wähle ein Modell wie qwen3 und schick ihm eine Nachricht: Ollama lädt es dann herunter (einige GB). Ohne starke Grafikkarte, etwa auf ARM-Geräten, antwortet ein kleines Modell wie qwen3:4b schneller.",
+  "chat.ollama.cloudHidden": "Cloud-Modelle von Ollama werden hier nicht angeboten: Sie würden deine Chats und deinen Kalender an ollama.com senden.",
+  "chat.ollama.cloudChosen": "Das bisher gewählte Modell läuft in der Cloud von Ollama und würde deine Chats und deinen Kalender an ollama.com senden. Kaboome verwendet es nicht mehr. Wähle oben ein anderes Modell.",
   "chat.ollama.retry": "Erneut versuchen",
   "chat.ollama.checking": "Prüfe …",
   "update.available": "Kaboome {version} ist verfügbar",

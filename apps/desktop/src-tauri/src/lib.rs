@@ -2335,6 +2335,7 @@ struct AgentModels {
     /// Which backend answers; `local` says whether everything stays on this device.
     backend: kaboome_agent::BackendKind,
     local: bool,
+    /// Empty if the one stored is a cloud model of Ollama: it is not used.
     current: String,
     /// The local models that are there.
     models: Vec<String>,
@@ -2342,6 +2343,8 @@ struct AgentModels {
     local_model: String,
     /// Claude's models; none where Claude cannot be chosen (phones).
     claude_models: Vec<String>,
+    /// Ollama has cloud models, which are left out.
+    cloud_hidden: bool,
     /// running, stopped or missing: the chat shows the matching help.
     ollama: Option<kaboome_agent::OllamaState>,
     /// signed-in, signed-out or missing. Claude Code is only asked when Claude is chosen.
@@ -2408,6 +2411,7 @@ async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
             models: vec![],
             local_model,
             claude_models: vec![],
+            cloud_hidden: false,
             ollama: None,
             claude: None,
         };
@@ -2421,13 +2425,23 @@ async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
             let status = (backend == BackendKind::Claude).then(|| s.spawn(|| claude::status(path.as_deref())));
             let o = Ollama::local();
             let found = launch::state(&o);
+            let mut cloud = vec![];
             if found == OllamaState::Running {
-                out.models = match o.tool_models() {
-                    Ok(models) => models,
+                (out.models, cloud) = match o.tool_models() {
+                    Ok(models) => (models.local, models.cloud),
                     // Only whoever uses Ollama has to hear about it.
                     Err(e) if backend == BackendKind::Ollama => return Err(e),
-                    Err(_) => vec![],
+                    Err(_) => (vec![], vec![]),
                 };
+            }
+            out.cloud_hidden = !cloud.is_empty();
+            // One chosen earlier is neither shown as the one in use nor offered as the way back.
+            if kaboome_agent::is_cloud_name(&out.local_model) || cloud.contains(&out.local_model) {
+                out.cloud_hidden = true;
+                out.local_model = kaboome_agent::DEFAULT_MODEL.into();
+                if backend == BackendKind::Ollama {
+                    out.current.clear();
+                }
             }
             out.ollama = Some(found);
             out.claude = status.map(|s| s.join().unwrap_or(claude::Status::Missing));
@@ -2458,6 +2472,9 @@ fn choose_model(v: &Vault, backend: kaboome_agent::BackendKind, model: &str, con
     use kaboome_agent::{BackendKind, claude};
     if model.is_empty() || (backend == BackendKind::Claude && !claude::MODELS.contains(&model)) {
         return Err(t!("app.internal"));
+    }
+    if backend == BackendKind::Ollama && kaboome_agent::is_cloud_name(model) {
+        return Err(t!("agent.cloudModel", model = model));
     }
     // Another model of the backend in use sends nothing to anyone new.
     if backend != BackendKind::load(v) {

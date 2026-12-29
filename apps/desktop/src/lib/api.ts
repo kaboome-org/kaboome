@@ -401,6 +401,7 @@ export interface AgentModels {
   backend: AgentBackend;
   /** Nothing the assistant sees leaves this device. */
   local: boolean;
+  /** Empty if the one stored is a cloud model of Ollama. */
   current: string;
   /** The local models that are there. */
   models: string[];
@@ -408,6 +409,8 @@ export interface AgentModels {
   local_model: string;
   /** Empty where Claude cannot be chosen (phones). */
   claude_models: string[];
+  /** Ollama has cloud models; they are not offered. */
+  cloud_hidden: boolean;
   ollama: OllamaState | null;
   /** Only while Claude is chosen. */
   claude: ClaudeStatus | null;

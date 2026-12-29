@@ -113,6 +113,8 @@
     const known = backend === "claude" ? localModel : model;
     return known && !models.includes(known) && (backend !== "claude" || models.length === 0) ? [...models, known] : models;
   });
+  /** Ollama has models that run in its cloud: left out, and said so. */
+  let cloudHidden = $state(false);
   /** Unknown until the first check; then the help card shows what is missing. */
   let ollama = $state<OllamaState | null>(null);
   let claude = $state<ClaudeStatus | null>(null);
@@ -123,23 +125,28 @@
   const help = $derived(backend !== "ollama" || ollama === null ? null : ollama !== "running" ? ollama : models.length === 0 ? "noModels" : null);
 
   /** Asks whether Ollama answers and which models it has. */
+  let checks = 0;
   async function check() {
+    const mine = ++checks;
+    // Asked before another check or another choice: its answer is out of date.
+    const late = () => mine !== checks;
     checking = true;
     try {
       const r = await api.agentModels();
-      if (r.backend !== backend) return; // asked before another one was chosen
+      if (late() || r.backend !== backend) return;
       models = r.models;
       localModel = r.local_model;
       claudeModels = r.claude_models;
       model = r.current;
+      cloudHidden = r.cloud_hidden;
       ollama = r.ollama;
       claude = r.claude;
       device = r.backend === "device" ? await api.deviceModel() : null;
       if (help) error = ""; // the card says it better than the raw error
     } catch (e) {
-      error = String(e);
+      if (!late()) error = String(e);
     } finally {
-      checking = false;
+      if (!late()) checking = false;
     }
   }
 
@@ -257,7 +264,9 @@
     const [b, m] = [list.value.slice(0, at) as AgentBackend, list.value.slice(at + 1)];
     list.value = `${backend}:${model}`;
     await onChoose(b, m);
-    if (b === backend && m === chosen) model = m;
+    if (b !== backend || m !== chosen) return;
+    model = m;
+    void check();
   }
 
   function reset() {
@@ -380,6 +389,7 @@
       <ClaudeSetup status={claudeSetup} onReady={check} />
     {/if}
     {#if deviceSetup}<DeviceSetup model={deviceSetup} onChange={check} />{/if}
+    {#if cloudHidden && backend === "ollama"}<p class="note">{t(model ? "chat.ollama.cloudHidden" : "chat.ollama.cloudChosen")}</p>{/if}
     {#if help}
       <div class="setup" role="status">
         {#if help === "missing"}
@@ -500,6 +510,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .note {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-soft);
   }
   .feed.gone {
     display: none;

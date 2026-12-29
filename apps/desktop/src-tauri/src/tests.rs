@@ -355,6 +355,9 @@ fn choosing_a_model_in_the_chat_needs_consent_only_on_the_way_to_claude() {
     choose_model(&v, Claude, "haiku", false).unwrap();
     assert_eq!(chosen(&v), (Claude, "haiku".into()));
     assert!(choose_model(&v, Claude, "--settings=x", true).is_err());
+    // A cloud model of Ollama is not a local one, whatever was agreed to.
+    assert!(choose_model(&v, Ollama, "gpt-oss:120b-cloud", true).is_err());
+    assert_eq!(chosen(&v), (Claude, "haiku".into()));
 
     // Back and forth: the way back is free, the way to Claude asks again.
     choose_model(&v, Ollama, "qwen3:8b", false).unwrap();
