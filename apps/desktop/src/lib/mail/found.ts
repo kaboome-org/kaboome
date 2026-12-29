@@ -29,7 +29,7 @@ export function foundLinks(fromFile: MailDraft[], inboxes: MailStatus[]): Found[
 }
 
 /** The proposals from mails among everything that waits in the review
- *  (kaboome-google `invitations.rs`). The phone reviews only these. */
+ *  (kaboome-google `invitations.rs`), for the count at the Mail tab. */
 export const mailInvitations = (items: ReviewItem[]): ReviewItem[] => items.filter((i) => i.key.startsWith("invite-") && i.item_kind === "event");
 
 /** Whether the header offers the review: always on the desktop; on a phone when more waits than
