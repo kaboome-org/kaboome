@@ -493,6 +493,7 @@ export const en = {
   "tour.tasks": "You choose the day",
   "tour.tasksText": "Drag a task onto a day, or use “Plan the day”. Kaboome then keeps focus time free for it.",
   "tour.tasksPhone": "Under “Tasks”, choose a day for a task or use “Plan the day”. Kaboome then keeps focus time free for it.",
+  "quick.keep": "Keep as text",
   "rrule.none": "Does not repeat",
   "rrule.daily": "Daily",
   "rrule.weeklyOn": "Weekly on {day}",

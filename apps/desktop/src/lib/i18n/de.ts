@@ -481,6 +481,7 @@ export const de: Partial<Record<Key, string>> = {
   "tour.tasks": "Du wählst den Tag",
   "tour.tasksText": "Zieh eine Aufgabe auf einen Tag, oder nimm „Tag planen“. Kaboome hält dann Fokuszeit dafür frei.",
   "tour.tasksPhone": "Wähle unter „Aufgaben“ einen Tag für eine Aufgabe, oder nimm „Tag planen“. Kaboome hält dann Fokuszeit dafür frei.",
+  "quick.keep": "Als Text lassen",
   "rrule.none": "Wiederholt sich nicht",
   "rrule.daily": "Täglich",
   "rrule.weeklyOn": "Wöchentlich am {day}",
