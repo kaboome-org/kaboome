@@ -347,8 +347,16 @@ export interface MailDraft {
   sender?: string;
 }
 
-/** A connected mailbox (read-only) and what was found in it. */
+/** A folder is always scoped to one mailbox. */
+export type MailFolder = "inbox" | "sent" | "archive" | "trash";
+export type MailHeader = { source: MailSource; id: string; title: string; sender: string; at: number; unread: boolean };
+export type Letter = { id: string; text: string; reply: string; message_id: string; meeting: string | null; calendar: boolean; truncated: boolean };
+export type MailAction = "read" | "unread" | "archive" | "trash";
+export type MailReminder = { key: string; header: MailHeader; folder: MailFolder; at: string };
+export type MailPage = { rows: MailHeader[]; next: string | null };
+
 export interface MailStatus {
+  full?: boolean;
   source: MailSource;
   drafts: MailDraft[];
 }
@@ -387,6 +395,19 @@ export const api = {
   mailArchivePreview: (token: string) => invoke<{title:string; sender:string; source:MailSource}>("mail_archive_preview", {token}),
   mailArchiveConfirm: (token: string) => invoke<void>("mail_archive_confirm", {token}),
   recentMail: (enabled?: boolean) => invoke<boolean>("recent_mail", { enabled }),
+  mailAvailability: () => invoke<import("./mail/free").Availability | null>("focus_hours"),
+  mailSmtpReady: () => invoke<boolean>("mail_smtp_ready"),
+  mailSmtp: (config: {host: string; port: number; user: string; password: string; from: string; starttls: boolean}) => invoke<void>("mail_smtp", {config}),
+  mailSend: (source: MailSource, draft: {to: string; subject: string; text: string; reply: [MailFolder,string] | null}) => invoke<void>("mail_send", {source, draft}),
+  mailAction: (source: MailSource, folder: MailFolder, id: string, action: MailAction) => invoke<void>("mail_action", {source, folder, id, action}),
+  mailLater: (source: MailSource, folder: MailFolder, id: string, at: string) => invoke<void>("mail_later", {source, folder, id, at}),
+  mailReminders: () => invoke<MailReminder[]>("mail_reminders"),
+  mailEnable: (source: MailSource) => invoke<void>("mail_enable", { source }),
+  mailList: (source: MailSource, folder: MailFolder, refresh = false, more = false) =>
+    invoke<MailPage>("mail_list", { source, folder, refresh, more }),
+  mailRead: (source: MailSource, folder: MailFolder, id: string) => invoke<Letter>("mail_read", { source, folder, id }),
+  mailPropose: (source: MailSource, folder: MailFolder, id: string) =>
+    invoke<{ staged: number; links: MailDraft[] }>("mail_propose", { source, folder, id }),
   mailStatus: () => invoke<MailStatus[]>("mail_status"),
   /** Signs in to a mailbox with a grant of its own (reading only). */
   mailAuthorize: (source: MailSource) => invoke<void>("mail_authorize", { source }),

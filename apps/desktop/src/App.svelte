@@ -16,6 +16,7 @@
   import FocusHours from "./lib/FocusHours.svelte";
   import ArchivePreview from "./lib/mail/ArchivePreview.svelte";
   import { mailInvitations } from "./lib/mail/found";
+  import { mailLayers } from "./lib/mail/layers.svelte";
   import MailView from "./lib/MailView.svelte";
   import MomentField from "./lib/MomentField.svelte";
   import PlanDay from "./lib/PlanDay.svelte";
@@ -1280,9 +1281,10 @@
     [
       !!archiveToken, !!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
-    ].filter(Boolean).length,
+    ].filter(Boolean).length + mailLayers.depth,
   );
-  let historyDepth = 0;
+  // A busy dialog can refuse Back, in which case restore its history entry.
+  let historyDepth = $state(0);
   let ignorePops = 0;
   $effect(() => {
     const n = layers;
@@ -1321,6 +1323,7 @@
     else if (adding) adding = false;
     else if (settings) settings = null;
     else if (weekReview) weekReview = false;
+    else if (mailLayers.depth) mailLayers.back();
     else if (showSide) showSide = false;
   }
 
@@ -1567,7 +1570,13 @@
     </aside>
 
     {#if show.mail}
-      <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview} />
+      <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview}
+        onTask={task => editing = { ...emptyTask(), ...task }}
+        onEvent={(title, begin, end, link) => {
+          const event = emptyEvent(begin, false);
+          if (end && end > begin) event.end = end.toISOString();
+          editingEvent = { ...event, title: title.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim(), notes: link };
+        }} />
     {/if}
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>

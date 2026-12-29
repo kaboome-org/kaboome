@@ -227,6 +227,15 @@ Calendar invitations already known by UID stay with their provider. Other invita
 changes and cancellations go through folder review. Approval syncs an encrypted
 personal event by default and sends no RSVP. See [Invitation setup](docs/INVITATIONS.md).
 
+The full client is a second opt-in. OAuth grants use Gmail modify/send or
+Graph Mail.ReadWrite/Mail.Send. IMAP uses the configured TLS connection.
+Reading a folder or opening a message does not advance the invitation cursor.
+The reader prefers plain text and tokenizes HTML into inert text locally.
+Folder headers and the last 20 opened texts per folder are sealed separately in
+device metadata under `mail.*`. They rotate with the personal key, are purged
+on disconnect or login replacement, and never enter the data calendar.
+The app renders untrusted messages as text. No remote resources load.
+
 On Android, placing the Mail widget enables a private `mail-widget.json` snapshot.
 It holds pending invitation summaries, sender, times and join links. With a separate
 opt-in, the app reads recent headers independently of the import cursor and keeps
@@ -715,3 +724,19 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
 - Total size of the description per event at Google: if a record exceeds the limit,
   it is split across `extendedProperties`.
 - Volume handling (creating, mounting and unmounting the APFS volume) comes in milestone 3.
+
+### Outbound mail
+
+Only the visible composer's Send action invokes the submission command. It
+validates a single recipient and rejects header control characters. Gmail and
+SMTP use a MIME builder. Graph submits a plain-text message. SMTP credentials
+are sealed with the IMAP mailbox and require TLS. No outbox, automatic send,
+background retry or assistant tool can submit a draft.
+
+### Mail actions
+
+Mail actions target an ID in the selected folder cache. IMAP checks UIDVALIDITY
+and uses UID MOVE or UID STORE. Gmail changes labels and Graph moves messages or
+updates isRead. There is no permanent deletion. Local reminders are sealed per
+mailbox with a new acknowledgement key each time and feed the existing alarm
+loop. Their acknowledgement bypasses the calendar marks record.
