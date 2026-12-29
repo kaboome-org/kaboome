@@ -701,9 +701,8 @@ mod tests {
         v.commit_task("t", None, None, now).unwrap();
         let empty = v.add_focus(Account::PRIVATE, ts("2026-11-05T10:00:00"), ts("2026-11-05T11:00:00"), now).unwrap();
         v.replan(ts("2026-11-02T15:00:00")).unwrap();
-        for uid in [&uid, &work, &long, &empty] {
-            assert!(blocks(&v).iter().any(|b| b.uid == *uid), "{uid} in {:?}", blocks(&v));
-        }
+        let kept = [&uid, &work, &long, &empty].iter().all(|u| blocks(&v).iter().any(|b| b.uid == **u));
+        assert!(kept, "all four are still there");
     }
 
     #[test]
