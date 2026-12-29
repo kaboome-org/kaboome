@@ -26,8 +26,8 @@
     const d = fromDateInput(dateOf(v));
     return fmtDayMonth(d) + (d.getFullYear() === thisYear ? "" : ` ${d.getFullYear()}`);
   }
-  function pick(next: Span) {
-    open = null;
+  function pick(next: Span, stay = false) {
+    if (!stay) open = null;
     onChange(next);
   }
   function endOn(d: string) {
@@ -59,9 +59,9 @@
   {:else if open === "endDay"}
     <DatePanel value={dateOf(span.end)} min={dateOf(span.start)} onPick={endOn} />
   {:else if open === "from"}
-    <TimePanel value={timeOf(span.start)} onPick={(time) => pick(moveStart(span, `${dateOf(span.start)}T${time}`))} />
+    <TimePanel value={timeOf(span.start)} onPick={(time, stay) => pick(moveStart(span, `${dateOf(span.start)}T${time}`), stay)} />
   {:else if open === "to"}
-    <TimePanel value={timeOf(span.end)} after={long && length > 1440 ? null : timeOf(span.start)} onPick={(time) => pick({ start: span.start, end: long && length > 1440 ? `${dateOf(span.end)}T${time}` : endAt(span.start, time) })} />
+    <TimePanel value={timeOf(span.end)} after={long && length > 1440 ? null : timeOf(span.start)} onPick={(time, stay) => pick({ start: span.start, end: long && length > 1440 ? `${dateOf(span.end)}T${time}` : endAt(span.start, time) }, stay)} />
     {#if !long}
       <button type="button" class="btn text more" onclick={() => { onChange({ start: span.start, end: `${toDateInput(new Date(fromDateInput(dateOf(span.end)).getTime() + 36 * 3_600_000))}T${timeOf(span.end)}` }); open = "endDay"; }}>{t("when.otherDay")}</button>
     {/if}

@@ -1,6 +1,7 @@
 // Day and time in typed text, in both languages.
 import { describe, expect, test } from "vitest";
 import { recognize } from "./recognize";
+import source from "./recognize.ts?raw";
 
 // Wednesday, 10 March 2027, 13:20.
 const now = new Date(2027, 2, 10, 13, 20);
@@ -36,6 +37,17 @@ describe("recognize", () => {
   test("“heute Morgen” is today, a bare “morgen” is tomorrow", () => {
     expect(read("Lauf heute morgen 7 Uhr")).toBe("Lauf | 10.3. | 07:00");
     expect(read("Lauf morgen 7 Uhr")).toBe("Lauf | 11.3. | 07:00");
+  });
+
+  test("leaves no brackets, signs or small words behind", () => {
+    expect(read("Call (tomorrow) mum")).toBe("Call mum | 11.3. | ");
+    expect(read("Call (mum tomorrow)")).toBe("Call (mum) | 11.3. | ");
+    expect(read("Lunch, on Friday at 12:30")).toBe("Lunch | 12.3. | 12:30");
+    expect(read("on Friday")).toBe(" | 12.3. | ");
+  });
+
+  test("uses no lookbehind, which Safari 16.0 does not know", () => {
+    expect(source).not.toMatch(/\(\?<[=!]/);
   });
 
   test("a weekday is always the coming one, also today's", () => {

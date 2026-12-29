@@ -14,8 +14,20 @@
     value: string;
     /** For an end: only what follows this time, with the length. */
     after?: string | null;
-    onPick: (time: string) => void;
+    /** `stay`: typed in the exact field; the panel remains, as more may follow. */
+    onPick: (time: string, stay?: boolean) => void;
   } = $props();
+
+  /** The exact field holds a complete time after every key: it only counts once
+   *  the field is left or Enter is pressed. */
+  let typed = $state("");
+  $effect(() => {
+    typed = value;
+  });
+  function commit(stay: boolean) {
+    if (typed && typed !== value) onPick(typed, stay);
+    else if (!stay) onPick(value);
+  }
 
   const choices = $derived(timeChoices(after));
   let box: HTMLDivElement;
@@ -26,7 +38,17 @@
 </script>
 
 <div class="panel" role="group" aria-label={t("when.pickTime")}>
-  <label>{t("when.exact")} <input type="time" {value} onchange={(e) => e.currentTarget.value && onPick(e.currentTarget.value)} /></label>
+  <label>{t("when.exact")} <input
+      type="time"
+      bind:value={typed}
+      onkeydown={(e) => {
+        if (e.key !== "Enter" || e.metaKey || e.ctrlKey) return;
+        // Not the form around it.
+        e.preventDefault();
+        commit(false);
+      }}
+      onblur={() => commit(true)}
+    /></label>
   <div class="times" bind:this={box}>
     {#each choices as c (c.time)}
       <button type="button" class:on={c.time === value} aria-pressed={c.time === value} data-time={c.time} onclick={() => onPick(c.time)}>
