@@ -143,8 +143,9 @@ class MailWidgetService : RemoteViewsService() {
         val sender = WidgetLogic.senderName(row.optString("sender"))
         val invitation = kind.isNotEmpty()
         setTextViewText(R.id.mail_title, if (invitation || sender.isEmpty()) row.optString("title") else sender)
-        setTextViewText(R.id.mail_sender, if (invitation) sender else row.brief(this@MailWidgetService) + "  ·  " + row.optString("title"))
-        setViewVisibility(R.id.mail_sender, if (invitation && (compact || sender.isEmpty())) View.GONE else View.VISIBLE)
+        setTextViewText(R.id.mail_sender, if (invitation) WidgetLogic.senderFull(row.optString("sender")).ifEmpty { if (de) "Absender unbekannt" else "Unknown sender" } else row.brief(this@MailWidgetService) + "  ·  " + row.optString("title"))
+        setViewVisibility(R.id.mail_sender, if (invitation && compact) View.GONE else View.VISIBLE)
+        setInt(R.id.mail_sender, "setMaxLines", if (invitation) 2 else 1)
         setTextViewText(R.id.mail_when, listOf(change + row.brief(this@MailWidgetService, !compact), provider).filter { it.isNotEmpty() }.joinToString("  ·  "))
         setViewVisibility(R.id.mail_when, if (invitation) View.VISIBLE else View.GONE)
         val slot = WidgetLogic.avatarSlot(sender)
@@ -170,11 +171,11 @@ class MailWidgetService : RemoteViewsService() {
         // Three buttons need the whole width, two line up with the text.
         setViewPadding(R.id.mail_actions, if (join) 0 else (48 * resources.displayMetrics.density).toInt(), 0, 0, 0)
         setViewPadding(R.id.mail_row, 0, 0, 0, if (compact) 0 else (8 * resources.displayMetrics.density).toInt())
-        // A cancellation removes something: that is not left to a small icon.
-        setViewVisibility(R.id.mail_quick, if (compact && invitation && (join || kind != "cancel")) View.VISIBLE else View.GONE)
+        // There is no room for who sent it here, so the icon leads to the review instead of accepting.
+        setViewVisibility(R.id.mail_quick, if (compact && invitation) View.VISIBLE else View.GONE)
         setImageViewResource(R.id.mail_quick, if (join) R.drawable.widget_ic_join else R.drawable.widget_ic_add_event)
-        setContentDescription(R.id.mail_quick, if (join) (if (de) "Teilnehmen" else "Join") else add)
-        setOnClickFillInIntent(R.id.mail_quick, tap(if (join) "join" else "accept"))
+        setContentDescription(R.id.mail_quick, if (join) (if (de) "Teilnehmen" else "Join") else if (de) "Prüfen" else "Review")
+        setOnClickFillInIntent(R.id.mail_quick, tap(if (join) "join" else "review"))
         setViewVisibility(R.id.mail_archive, View.GONE)
         setOnClickFillInIntent(R.id.mail_add, tap("accept"))
         setOnClickFillInIntent(R.id.mail_decline, tap("decline"))
@@ -195,7 +196,7 @@ class MailTapActivity : Activity() {
       val op = intent.getStringExtra("op")
       if (!row.has("kind")) {
         openMail(row)
-      } else if (op == "accept" && row.optString("kind") == "draft") {
+      } else if (op == "review" || op == "accept" && row.optString("kind") == "draft") {
         startActivity(MailWidget.inbox(this))
       } else if (op == "accept" || op == "decline") {
         val dir = File(dataDir, "mail-actions").apply { mkdirs() }
