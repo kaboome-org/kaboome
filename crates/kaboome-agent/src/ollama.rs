@@ -1,5 +1,10 @@
 //! Minimal Ollama client (`/api/chat` with tools). Only loopback addresses are
-//! accepted, so the agent cannot send calendar contents anywhere else.
+//! accepted, without a proxy and without redirects, so the agent cannot send calendar
+//! contents anywhere else.
+//!
+//! A loopback address alone is not enough: Ollama also has **cloud models**, which it
+//! passes on to ollama.com. They are not offered, and [`Ollama::chat`] refuses them
+//! before anything of the conversation is sent.
 //!
 //! The address is `OLLAMA_HOST` when it points to this computer (the same
 //! variable `ollama serve` listens on), else 127.0.0.1:11434. When nothing
@@ -47,6 +52,33 @@ pub struct FunctionCall {
     pub name: String,
     #[serde(default)]
     pub arguments: Value,
+}
+
+/// The models Ollama has that can call tools.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Models {
+    /// Run on this computer.
+    pub local: Vec<String>,
+    /// Run elsewhere (all of them, with tools or without): never offered.
+    pub cloud: Vec<String>,
+}
+
+/// Whether Ollama itself takes the name for a cloud model: tag `cloud` or `…-cloud`
+/// (`internal/modelref` in Ollama).
+pub fn is_cloud_name(model: &str) -> bool {
+    let Some((_, tag)) = model.trim().rsplit_once(':') else { return false };
+    let tag = tag.trim().to_ascii_lowercase();
+    tag == "cloud" || (tag.ends_with("-cloud") && !tag.contains('/'))
+}
+
+/// Whether `/api/tags` or `/api/show` says that a model runs on another host. This also
+/// finds a cloud model under a name of its own.
+fn runs_elsewhere(model: &Value) -> bool {
+    ["remote_host", "remote_model"].iter().any(|k| match &model[*k] {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    })
 }
 
 /// Where Ollama answers: `OLLAMA_HOST` when it names this computer, else the
@@ -142,6 +174,9 @@ impl Ollama {
         }
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // By default `HTTP_PROXY` and the like would count for loopback as well.
+            .proxy(None)
+            .max_redirects(0)
             // Loopback answers at once; a missing server should not keep the UI waiting.
             .timeout_connect(Some(Duration::from_secs(3)))
             // Local models can take a while for long answers.
@@ -161,22 +196,39 @@ impl Ollama {
         self.get("/api/version").is_ok()
     }
 
-    /// Installed models that can call tools.
-    pub fn tool_models(&self) -> Result<Vec<String>, String> {
+    /// Installed models that can call tools, and those that do not run here.
+    pub fn tool_models(&self) -> Result<Models, String> {
         let tags: Value = self.get("/api/tags")?;
-        let mut out = Vec::new();
+        let mut out = Models::default();
         for m in tags["models"].as_array().into_iter().flatten() {
             let Some(name) = m["name"].as_str() else { continue };
-            let show = self.post("/api/show", &serde_json::json!({ "model": name }))?;
-            if show["capabilities"].as_array().is_some_and(|c| c.iter().any(|x| x == "tools")) {
-                out.push(name.to_owned());
+            // Not asked about: Ollama passes even that question on.
+            if runs_elsewhere(m) || is_cloud_name(name) {
+                out.cloud.push(name.to_owned());
+                continue;
+            }
+            let show = self.show(name)?;
+            if runs_elsewhere(&show) {
+                out.cloud.push(name.to_owned());
+            } else if show["capabilities"].as_array().is_some_and(|c| c.iter().any(|x| x == "tools")) {
+                out.local.push(name.to_owned());
             }
         }
-        out.sort();
+        out.local.sort();
+        out.cloud.sort();
         Ok(out)
     }
 
+    fn show(&self, model: &str) -> Result<Value, String> {
+        self.post("/api/show", &serde_json::json!({ "model": model }))
+    }
+
+    /// Asks `model`, if it runs on this computer. Checked every time: the name may come
+    /// from an old setting, and what is behind a name can change.
     pub fn chat(&self, model: &str, messages: &[Message], tools: &Value) -> Result<Message, String> {
+        if is_cloud_name(model) || runs_elsewhere(&self.show(model)?) {
+            return Err(t!("agent.cloudModel", model = model));
+        }
         let body = serde_json::json!({
             "model": model,
             "messages": messages,
@@ -277,6 +329,16 @@ mod tests {
         assert_eq!(url_from_host(Some("127.0.0.1:99999")), DEFAULT_URL);
         for host in ["", "0.0.0.0:1", "[::]:2", "localhost:3"] {
             assert!(Ollama::new(&url_from_host(Some(host))).is_ok(), "{host}");
+        }
+    }
+
+    #[test]
+    fn cloud_models_are_known_by_their_name() {
+        for cloud in ["glm-4.6:cloud", "gpt-oss:120b-cloud", "me/x:Cloud", "host:5000/x:7b-CLOUD", " a:cloud "] {
+            assert!(is_cloud_name(cloud), "{cloud}");
+        }
+        for local in ["qwen3:8b", "my-cloud:latest", "cloud", "cloud:7b", "x:cloudy", "x-cloud", "a:5000/my-cloud"] {
+            assert!(!is_cloud_name(local), "{local}");
         }
     }
 
