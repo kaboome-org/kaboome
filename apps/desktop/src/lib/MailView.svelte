@@ -10,10 +10,13 @@
   import MailSources from "./mail/MailSources.svelte";
 
   let {
+    mobile = false,
     waiting,
     refresh,
     onReview,
   }: {
+    /** Android: the home screen widget can list the latest mails. */
+    mobile?: boolean;
     /** Proposals from mails that wait in the review. */
     waiting: number;
     refresh: () => Promise<void>;
@@ -59,7 +62,7 @@
 </script>
 
 <div class="mail">
-  <MailSources {inboxes} {busy} error={message?.bad ? message.text : ""} {run} onFile={load} />
+  <MailSources {mobile} {inboxes} {busy} error={message?.bad ? message.text : ""} {run} onFile={load} />
   <MailFound {waiting} {inboxes} bind:links bind:message {busy} {run} {refresh} {onReview} />
 </div>
 

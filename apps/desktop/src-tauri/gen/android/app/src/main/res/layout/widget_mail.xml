@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="12dp" android:background="@drawable/widget_background">
+    <TextView android:id="@+id/mail_header" android:layout_width="match_parent"
+        android:layout_height="44dp" android:gravity="center_vertical"
+        android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="18sp" />
+    <ListView android:id="@+id/mail_list" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:divider="#443C526A" android:dividerHeight="1dp" />
+    <TextView android:id="@+id/mail_empty" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:gravity="center"
+        android:textColor="#D9D5F5" android:textSize="15sp" />
+</LinearLayout>

@@ -36,12 +36,20 @@ class EventActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     val uid = intent.getStringExtra(KaboomeWidget.EXTRA_DETAIL) ?: ""
-    val d = try {
+    val token = intent.getStringExtra("mailToken")
+    val d = if (token != null) {
+      MailWidget.rows(this).firstOrNull { it.optString("token") == token } ?: return finish()
+    } else try {
       JSONObject(KaboomeWidget.details(this).readText()).optJSONObject(uid)
     } catch (_: Exception) {
       null
     } ?: JSONObject()
 
+    if (token != null && intent.getBooleanExtra("join", false) &&
+      EventLogic.joinSoon(d.optLong("at"), d.optLong("end"), System.currentTimeMillis())) {
+      openMeeting(d.optString("meet"), d.optString("provider"))
+      return finish()
+    }
     val pad = dp(20)
     val body = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -52,6 +60,7 @@ class EventActivity : Activity() {
     val day = intent.getStringExtra(KaboomeWidget.EXTRA_DAY) ?: ""
     val time = intent.getStringExtra(KaboomeWidget.EXTRA_TIME) ?: ""
     line(body, "🕒", listOf(day, time).filter { it.isNotEmpty() }.joinToString(" · "))
+    line(body, "✉", d.optString("sender"))
     line(body, "📅", d.optString("calendar"))
 
     val location = d.optString("location")
@@ -65,7 +74,7 @@ class EventActivity : Activity() {
 
     val meet = EventLogic.meetingLink(d.optString("meet"))
     if (meet != null) {
-      body.addView(button(if (de) "An Besprechung teilnehmen" else "Join meeting", "#2E9D5B") { openMeeting(meet) })
+      body.addView(button(if (de) "An Besprechung teilnehmen" else "Join meeting", "#2E9D5B") { openMeeting(meet, d.optString("provider")) })
     }
 
     val organizer = d.optString("organizer")
@@ -111,7 +120,10 @@ class EventActivity : Activity() {
       setPadding(pad, dp(4), pad, pad)
     }
     buttons.addView(flat(if (de) "Schließen" else "Close") { finish() })
-    buttons.addView(flat(if (de) "In Kaboome öffnen" else "Open in Kaboome") { openInApp(d.optString("open")) })
+    buttons.addView(flat(if (de) "In Kaboome öffnen" else "Open in Kaboome") {
+      if (token == null) openInApp(d.optString("open"))
+      else { start(MailWidget.inbox(this)); finish() }
+    })
 
     val root = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -201,9 +213,17 @@ class EventActivity : Activity() {
    * The meeting in its app (Zoom, Teams, Meet …) when one is installed for the
    * link, otherwise in the browser (#46). Only https links.
    */
-  private fun openMeeting(url: String) {
+  private fun openMeeting(url: String, provider: String = "") {
     val uri = Uri.parse(EventLogic.meetingLink(url) ?: return)
     val view = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+    val packages = when (provider) {
+      "Zoom" -> listOf("us.zoom.videomeetings")
+      "Webex" -> listOf("com.cisco.webex.meetings", "com.cisco.wx2.android")
+      "Meet" -> listOf("com.google.android.apps.tachyon", "com.google.android.apps.meetings")
+      "Teams" -> listOf("com.microsoft.teams")
+      else -> emptyList()
+    }
+    for (name in packages) if (start(Intent(view).setPackage(name))) return
     if (Build.VERSION.SDK_INT >= 30 && start(Intent(view).addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER))) return
     start(view)
   }

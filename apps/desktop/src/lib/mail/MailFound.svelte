@@ -79,6 +79,7 @@
     <article>
       <h3>{draft.title || t("common.untitled")}</h3>
       <p class="link">{draft.link}</p>
+      {#if draft.sender}<p>{draft.sender}</p>{/if}
       {#if draft.details}<p class="details">{draft.details}</p>{/if}
       <div class="line">
         <MomentField value={when.start} label={t("invite.start")} time="10:00" onChange={(start) => (times[draft.link] = { ...when, start })} />

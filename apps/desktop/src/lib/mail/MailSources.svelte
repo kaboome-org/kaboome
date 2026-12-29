@@ -2,6 +2,7 @@
   // Where meetings come from: the connected mailboxes, and files. Read-only, each
   // with a consent of its own (docs/INVITATIONS.md).
   import type { MailSource, MailStatus } from "../api";
+  import { onMount } from "svelte";
   import { api } from "../api";
   import Dialog from "../Dialog.svelte";
   import { t } from "../i18n/index.svelte";
@@ -9,12 +10,15 @@
   import { NAMES } from "./found";
 
   let {
+    mobile,
     inboxes,
     busy,
     error,
     run,
     onFile,
   }: {
+    /** Android: the home screen widget can list the latest mails. */
+    mobile: boolean;
     inboxes: MailStatus[];
     busy: boolean;
     /** What went wrong last, also shown in the form it belongs to. */
@@ -25,6 +29,13 @@
   } = $props();
 
   let imap = $state<{ host: string; port: number; user: string; password: string } | null>(null);
+  let recent = $state(false);
+  onMount(async () => {
+    if (mobile) recent = await api.recentMail().catch(() => false);
+  });
+  async function showRecent(on: boolean) {
+    await run(async () => (recent = await api.recentMail(on)));
+  }
   const missing = $derived((["gmail", "outlook", "imap"] as const).filter((s) => !inboxes.some((i) => i.source === s)));
 
   function connect(source: MailSource) {
@@ -57,6 +68,9 @@
     </button>
   {/each}
   <p>{t("invite.mail")}</p>
+  {#if mobile}
+    <label class="recent"><span><strong>{t("mail.widget")}</strong><small>{t("invite.recent")}</small></span><input type="checkbox" class="switch" checked={recent} disabled={busy} onchange={async (e) => { const box = e.currentTarget; await showRecent(box.checked); box.checked = recent; }} /></label>
+  {/if}
   <h2>{t("mail.file")}</h2>
   <p>{t("invite.hint")}</p>
   <label class="btn tonal pick" class:off={busy}><Icon name="inbox" size={18} />{t("mail.choose")}<input type="file" accept=".ics,.eml,text/calendar,message/rfc822" disabled={busy} onchange={(e) => { onFile(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} /></label>
@@ -149,6 +163,15 @@
   .ic.on {
     background: var(--accent-soft);
     color: var(--on-accent-soft);
+  }
+  .recent {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 0 4px;
+  }
+  .recent span {
+    flex: 1;
   }
   .pick {
     align-self: flex-start;
