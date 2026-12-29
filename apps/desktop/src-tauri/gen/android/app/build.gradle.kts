@@ -50,6 +50,11 @@ android {
             )
         }
     }
+    // The assistant's runtime needs 64 bit (AssistantLogic.supported); its other parts
+    // would only add 9 MB for 32-bit phones that never load them.
+    packaging {
+        jniLibs.excludes += setOf("lib/armeabi-v7a/libLiteRt*.so", "lib/armeabi-v7a/liblitert_jni.so")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
