@@ -281,6 +281,49 @@ fn meetings() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .build()
 }
 
+/// The model on the phone (AssistantPlugin.kt), as the backend sees it.
+#[cfg(target_os = "android")]
+struct AssistantPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+fn assistant() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("assistant")
+        .setup(|app, api| {
+            app.manage(AssistantPlugin(api.register_android_plugin("dev.kaboome.desktop", "AssistantPlugin")?));
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg(target_os = "android")]
+struct PhoneModel(tauri::AppHandle);
+
+/// The plugin names what went wrong in one word; the user gets a sentence.
+#[cfg(target_os = "android")]
+fn device_error(e: tauri::plugin::mobile::PluginInvokeError) -> String {
+    let e = e.to_string();
+    match () {
+        () if e.contains("space") => t!("agent.deviceSpace"),
+        () if e.contains("absent") => t!("agent.deviceAbsent"),
+        () if e.contains("memory") => t!("agent.deviceMemory"),
+        () if e.contains("stopped") => t!("agent.deviceStopped"),
+        () => t!("agent.deviceFailed"),
+    }
+}
+
+#[cfg(target_os = "android")]
+impl kaboome_agent::device::DeviceModel for PhoneModel {
+    fn send(&self, request: &kaboome_agent::device::Send) -> Result<kaboome_agent::device::Reply, String> {
+        #[derive(Serialize)]
+        struct Args {
+            model: kaboome_agent::device::ModelFile,
+            request: String,
+        }
+        let args = Args { model: kaboome_agent::device::MODEL, request: serde_json::to_string(request).map_err(err)? };
+        self.0.state::<AssistantPlugin>().0.run_mobile_plugin("send", args).map_err(device_error)
+    }
+}
+
 #[tauri::command(async)]
 fn open_url(app: tauri::AppHandle, url: String) -> Res<()> {
     if !link_allowed(&url) {
@@ -2273,7 +2316,7 @@ fn meta_text(v: &Vault, key: &str) -> Option<String> {
 /// Every backend remembers its own model.
 fn model_key(backend: kaboome_agent::BackendKind) -> &'static str {
     match backend {
-        kaboome_agent::BackendKind::Ollama => "agent.model",
+        kaboome_agent::BackendKind::Ollama | kaboome_agent::BackendKind::Device => "agent.model",
         kaboome_agent::BackendKind::Claude => "agent.claude.model",
     }
 }
@@ -2281,6 +2324,7 @@ fn model_key(backend: kaboome_agent::BackendKind) -> &'static str {
 fn current_model(v: &Vault, backend: kaboome_agent::BackendKind) -> String {
     let default = match backend {
         kaboome_agent::BackendKind::Ollama => kaboome_agent::DEFAULT_MODEL,
+        kaboome_agent::BackendKind::Device => kaboome_agent::device::MODEL.name,
         kaboome_agent::BackendKind::Claude => kaboome_agent::claude::MODELS[0],
     };
     meta_text(v, model_key(backend)).unwrap_or_else(|| default.into())
@@ -2292,12 +2336,17 @@ fn claude_path(v: &Vault) -> Option<PathBuf> {
 }
 
 /// The model this device's assistant runs on.
-fn chosen_backend(v: &Vault) -> Res<Box<dyn kaboome_agent::Backend>> {
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn chosen_backend(app: &tauri::AppHandle, v: &Vault) -> Res<Box<dyn kaboome_agent::Backend>> {
     use kaboome_agent::{BackendKind, Ollama, OllamaBackend, claude};
     let backend = BackendKind::load(v);
     let model = current_model(v, backend);
     Ok(match backend {
         BackendKind::Ollama => Box::new(OllamaBackend { ollama: Ollama::local(), model }),
+        #[cfg(target_os = "android")]
+        BackendKind::Device => Box::new(kaboome_agent::device::DeviceBackend(PhoneModel(app.clone()))),
+        #[cfg(not(target_os = "android"))]
+        BackendKind::Device => return Err(t!("agent.deviceAbsent")),
         BackendKind::Claude => {
             let cli = claude::find(claude_path(v).as_deref()).ok_or_else(|| t!("agent.claudeMissing"))?;
             Box::new(claude::ClaudeBackend { cli, model })
@@ -2323,6 +2372,8 @@ async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
                 }
                 out.ollama = Some(found);
             }
+            // The phone asks for the model's download by itself (`device_model`).
+            BackendKind::Device => out.models = vec![out.current.clone()],
             BackendKind::Claude => {
                 out.models = claude::MODELS.map(String::from).into();
                 out.claude = Some(claude::status(path.as_deref()));
@@ -2343,10 +2394,76 @@ fn agent_backend(state: State<AppState>) -> Res<kaboome_agent::BackendKind> {
 /// what is sent to Anthropic was just confirmed.
 #[tauri::command(async)]
 fn agent_set_backend(state: State<AppState>, backend: kaboome_agent::BackendKind, consent: bool) -> Res<()> {
-    if cfg!(mobile) && !backend.is_local() {
+    if cfg!(mobile) != (backend == kaboome_agent::BackendKind::Device) {
         return Err(t!("app.desktopOnly"));
     }
     with_vault_wait(&state, |v| backend.store(v, consent))
+}
+
+/// Where the phone's model is: not there, on its way, being checked, ready.
+#[derive(Serialize, serde::Deserialize)]
+struct DeviceModelStatus {
+    supported: bool,
+    /// absent, downloading, waiting, verifying, ready or failed
+    stage: String,
+    /// Bytes loaded or checked so far.
+    done: u64,
+    #[serde(default)]
+    bytes: u64,
+}
+
+#[tauri::command(async)]
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn device_model(app: tauri::AppHandle) -> Res<DeviceModelStatus> {
+    #[cfg(target_os = "android")]
+    {
+        let model = kaboome_agent::device::MODEL;
+        let mut s: DeviceModelStatus =
+            app.state::<AssistantPlugin>().0.run_mobile_plugin("status", model).map_err(device_error)?;
+        s.bytes = model.bytes;
+        Ok(s)
+    }
+    #[cfg(not(target_os = "android"))]
+    Ok(DeviceModelStatus { supported: false, stage: "absent".into(), done: 0, bytes: 0 })
+}
+
+/// Loads the model onto the phone; `metered`: also over mobile data.
+#[tauri::command(async)]
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn device_model_download(app: tauri::AppHandle, metered: bool) -> Res<()> {
+    #[cfg(target_os = "android")]
+    {
+        #[derive(Serialize)]
+        struct Args {
+            #[serde(flatten)]
+            model: kaboome_agent::device::ModelFile,
+            metered: bool,
+        }
+        let args = Args { model: kaboome_agent::device::MODEL, metered };
+        app.state::<AssistantPlugin>().0.run_mobile_plugin("download", args).map_err(device_error)
+    }
+    #[cfg(not(target_os = "android"))]
+    Err(t!("agent.deviceAbsent"))
+}
+
+/// Ends the answer the phone's model is working on; `agent_chat` then returns.
+#[tauri::command(async)]
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn device_model_stop(app: tauri::AppHandle) -> Res<()> {
+    #[cfg(target_os = "android")]
+    return app.state::<AssistantPlugin>().0.run_mobile_plugin("stop", ()).map_err(device_error);
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
+/// Stops the download or deletes the model.
+#[tauri::command(async)]
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn device_model_remove(app: tauri::AppHandle) -> Res<()> {
+    #[cfg(target_os = "android")]
+    return app.state::<AssistantPlugin>().0.run_mobile_plugin("remove", ()).map_err(device_error);
+    #[cfg(not(target_os = "android"))]
+    Ok(())
 }
 
 /// Where Claude Code is on this computer; empty: look for it.
@@ -2446,7 +2563,7 @@ async fn agent_chat(
     text: String,
     chat_id: Option<String>,
 ) -> Res<ChatTurn> {
-    let backend = with_vault(&state, |v| chosen_backend(v))?;
+    let backend = with_vault(&state, |v| chosen_backend(&app, v))?;
     let shared = Arc::clone(&state.vault);
     let turn = tauri::async_runtime::spawn_blocking(move || {
         kaboome_agent::run_turn(&*backend, &shared, &history, &text, &|step| {
@@ -2653,7 +2770,7 @@ pub fn run() {
     kaboome_google::device::set_builtin_outlook_client(OUTLOOK_CLIENT);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(meetings()).plugin(updates::plugin());
+    let builder = builder.plugin(meetings()).plugin(updates::plugin()).plugin(assistant());
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
@@ -2737,6 +2854,10 @@ pub fn run() {
             agent_set_model,
             agent_backend,
             agent_set_backend,
+            device_model,
+            device_model_download,
+            device_model_remove,
+            device_model_stop,
             claude_set_path,
             claude_login,
             claude_login_code,

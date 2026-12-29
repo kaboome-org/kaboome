@@ -39,6 +39,9 @@ Website: <https://kaboome-org.github.io/kaboome/>
   "Plan my day" gathers context (calendar, states like *sick* or *away*, your notes, how often things
   really come up), follows up on yesterday and suggests what to commit to. It only *proposes* changes –
   it cannot approve anything or switch off encryption. The local model cannot reach the network.
+- **On the phone too.** On Android a small model runs on the phone itself, offline. It is downloaded once
+  (2.5 GB) from Hugging Face when you ask for it; Hugging Face sees your IP address, but nothing about you or
+  your calendar. It needs a 64-bit phone with about 6 GB of memory.
 - **Claude, if you want.** On the desktop you can choose Claude instead of the local model. That is off by
   default and asks first, because your chats and what Claude looks up in your calendar then go to Anthropic.
   It has the same tools and also only proposes.
@@ -63,7 +66,8 @@ Anthropic sees nothing, unless you choose Claude for the assistant. Then it sees
 the chat, your open tasks, context files and skills with every message, and whatever Claude looks up to answer
 (events of all your calendars, including those from other people, states, worked time, earlier chats). Claude Code
 itself adds the date, the operating system and the path of an empty temporary folder, which on Windows contains your
-user name. Keys, sign-ins to your calendars and mails are never part of that.
+user name. Keys, your sign-ins, your mailbox and the text of mails are never part of that; a task or event you created
+from a mail is treated like any other, including its title (the subject of the mail).
 
 Cryptography: AES-256-GCM, HKDF-SHA-512, HMAC-SHA-384, following CNSA 2.0 and BSI TR-02102 algorithm
 choices. Keys exist only on your devices; new devices are paired with a recovery code. Kaboome is an

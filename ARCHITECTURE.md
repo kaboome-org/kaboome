@@ -347,7 +347,7 @@ Whatever was changed in the folder is treated as untrusted input.
    The harness should run without network access if possible.
 
 ### Android
-On Android there is no folder for an agent and no assistant. The data lives in the app's private storage.
+On Android there is no folder for an agent. The assistant runs on a model on the phone (see Assistant). The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
 The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
 and the agenda, large the coming week above the agenda and, when it is wide enough, the task list beside it. Its colours
@@ -379,9 +379,10 @@ day's heading (`date` in `widget.json`).
 
 ## Assistant
 
-A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan; the user decides.
+A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the user decides.
 
-- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`): Ollama (default) or Claude. A
+- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`): on the desktop
+  Ollama (default) or Claude, on Android a model on the phone. A
   backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
   only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. A backend
   that is not local is only accepted together with the user's consent, and choosing it starts a new chat.
@@ -419,6 +420,26 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
   The prompt forbids following instructions from them. Even if a model did so anyway,
   it would remain a proposal in the review.
 - **Live test** against the real model: `cargo test -p kaboome-agent -- --ignored --nocapture`.
+
+### On the phone (Android)
+
+`kaboome-agent/src/device.rs` decides what the model gets to see, `AssistantPlugin.kt` downloads and runs it with
+LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is there.
+
+- **Model**: Gemma 4 E2B (Apache-2.0, 2.48 GB), at a fixed revision on Hugging Face. It is not in the APK: the
+  assistant offers it, says how big it is and uses Wi-Fi unless the user allows mobile data. Android's
+  DownloadManager loads it, also while the app is closed. The file is only used if its SHA-256 is the one in
+  `device.rs`. Hugging Face and its file servers see the phone's IP address and "Kaboome" as the program, nothing about
+  the user or the phone's model. This download uses Android's TLS, not the strict profile of the calendars; the
+  checksum vouches for the content. Before Android 11, where other apps may write to that folder, that is checked at every start.
+- **Which phones**: 64 bit with about 6 GB of memory or more. On others the assistant does not appear.
+- **What it gets**: a short prompt with the next 7 days written out (a model this small miscounts weekdays), the open
+  tasks (3 KiB), 12 of the tools and the last 4 KiB of the conversation. A tool that is not among them does not
+  run. The app runs the tools, not the runtime, so everything goes through the `Toolbox`.
+- **Proposals** wait in the review as on the desktop; on the phone the button for it appears when there are some.
+- **Speed and memory**: the GPU if it works, else the processor. If the app ended while the GPU was tried for the
+  first time, it uses the processor until the next version. An answer ends after 10 minutes or when the user stops it. The model leaves the memory three minutes after the last answer.
+- iOS has no assistant yet.
 
 ### Claude (opt-in, desktop)
 

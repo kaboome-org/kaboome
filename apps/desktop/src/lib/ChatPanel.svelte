@@ -3,9 +3,10 @@
   import { en, type Key } from "./i18n/en";
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeStatus, type OllamaState } from "./api";
+  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeStatus, type DeviceModelStatus, type OllamaState } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
   import ClaudeSetup from "./ClaudeSetup.svelte";
+  import DeviceSetup from "./DeviceSetup.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -104,10 +105,11 @@
   /** Unknown until the first check; then the help card shows what is missing. */
   let ollama = $state<OllamaState | null>(null);
   let claude = $state<ClaudeStatus | null>(null);
+  let device = $state<DeviceModelStatus | null>(null);
   let checking = $state(false);
   let starting = $state(false);
   let startFailed = $state(false);
-  const help = $derived(ollama === null ? null : ollama !== "running" ? ollama : models.length === 0 ? "noModels" : null);
+  const help = $derived(backend !== "ollama" || ollama === null ? null : ollama !== "running" ? ollama : models.length === 0 ? "noModels" : null);
 
   /** Asks whether Ollama answers and which models it has. */
   async function check() {
@@ -118,6 +120,7 @@
       model = r.current;
       ollama = r.ollama;
       claude = r.claude;
+      device = r.backend === "device" ? await api.deviceModel() : null;
       if (help) error = ""; // the card says it better than the raw error
     } catch (e) {
       error = String(e);
@@ -141,6 +144,8 @@
 
   /** What Claude needs before it can answer. */
   const claudeSetup = $derived(backend === "claude" && (claude === "missing" || claude === "signed-out") ? claude : null);
+
+  const deviceSetup = $derived(backend === "device" && device && device.stage !== "ready" ? device : null);
 
   /** Claude's models have names of their own, Ollama's are shown as they are. */
   function modelLabel(m: string): string {
@@ -199,7 +204,7 @@
 
   async function send(text = input) {
     text = text.trim();
-    if (!text || busy) return;
+    if (!text || busy || deviceSetup) return;
     input = "";
     error = "";
     busy = true;
@@ -276,16 +281,18 @@
 <aside class="chat" hidden={!shown} class:fill aria-labelledby="chat-title">
   <header>
     <strong id="chat-title">{t("chat.title")}</strong>
+    {#if backend === "device"}<span class="name">{model}</span>{:else}
     <select bind:value={model} onchange={changeModel} title={t("chat.model")} aria-label={t("chat.model")}>
       {#each models as m (m)}<option value={m}>{modelLabel(m)}</option>{/each}
       {#if !models.includes(model) && model}<option value={model}>{model}</option>{/if}
     </select>
+    {/if}
     <button class="icon-btn" class:on={showHistory} onclick={toggleHistory} aria-pressed={showHistory} title={t("chat.history")} aria-label={t("chat.history")}><Icon name="history" /></button>
     <button class="icon-btn" onclick={reset} title={t("chat.new")} aria-label={t("chat.new")}><Icon name="plus" /></button>
   </header>
   <div class="backend" class:cloud={backend === "claude"}>
-    <span>{t(backend === "claude" ? "chat.backend.claude" : "chat.backend.local")}</span>
-    <button class="btn text" onclick={onBackend} disabled={busy}>{t("chat.backend.change")}</button>
+    <span>{t(backend === "claude" ? "chat.backend.claude" : backend === "device" ? "chat.backend.device" : "chat.backend.local")}</span>
+    {#if backend !== "device"}<button class="btn text" onclick={onBackend} disabled={busy}>{t("chat.backend.change")}</button>{/if}
   </div>
 
   {#if showHistory}
@@ -316,9 +323,9 @@
   <div class="feed" class:gone={showHistory} bind:this={scroller} role="log" aria-live="polite" aria-label={t("chat.log")}>
     {#if feed.length === 0}
       <div class="intro">
-        <p>{t(backend === "claude" ? "chat.introClaude" : "chat.intro1")}</p>
+        <p>{t(backend === "claude" ? "chat.introClaude" : backend === "device" ? "chat.introDevice" : "chat.intro1")}</p>
         <p>{t("chat.intro2")}</p>
-        {#if !claudeSetup}
+        {#if !claudeSetup && !deviceSetup}
           <button class="example" onclick={() => send(t("chat.planPrompt"))}>{t("chat.plan")}</button>
           {#each examples as ex (ex)}
             <button class="example" onclick={() => send(t(ex))}>{t(ex)}</button>
@@ -344,6 +351,7 @@
     {#if claudeSetup}
       <ClaudeSetup status={claudeSetup} onReady={check} />
     {/if}
+    {#if deviceSetup}<DeviceSetup model={deviceSetup} onChange={check} />{/if}
     {#if help}
       <div class="setup" role="status">
         {#if help === "missing"}
@@ -380,15 +388,19 @@
       onkeydown={onKey}
       disabled={busy}
     ></textarea>
+    {#if busy && backend === "device"}
+      <button class="send" onclick={() => api.deviceModelStop()} title={t("chat.stop")} aria-label={t("chat.stop")}><Icon name="close" /></button>
+    {:else}
     <button
       class="send"
       onclick={() => send()}
-      disabled={busy || !input.trim()}
+      disabled={busy || !input.trim() || !!deviceSetup}
       title={t("chat.send")}
       aria-label={t("chat.send")}
     >
       <Icon name="up" />
     </button>
+    {/if}
   </div>
 </aside>
 
@@ -483,7 +495,13 @@
     font-size: 13px;
     padding: 6px 10px;
   }
+  .name {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+  }
   .backend {
+    min-height: 32px;
     display: flex;
     align-items: center;
     gap: 8px;

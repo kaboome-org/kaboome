@@ -27,3 +27,8 @@
 -keep class * implements com.google.firebase.components.ComponentRegistrar {
     public <init>();
 }
+
+# LiteRT-LM's native library looks up its Kotlin classes by name and brings no rules
+# of its own. kotlin-reflect is only used for tools declared by annotation; ours are not.
+-keep class com.google.ai.edge.litertlm.** { *; }
+-dontwarn kotlin.reflect.**
