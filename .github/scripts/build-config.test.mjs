@@ -1,4 +1,4 @@
-// node --test .github/scripts/
+// node --test .github/scripts/build-config.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildConfig, buildNumber } from "./build-config.mjs";
