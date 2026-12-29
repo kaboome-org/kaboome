@@ -223,6 +223,15 @@ Calendar invitations already known by UID stay with their provider. Other invita
 changes and cancellations go through folder review. Approval syncs an encrypted
 personal event by default and sends no RSVP. See [Invitation setup](docs/INVITATIONS.md).
 
+The full client is a second opt-in. OAuth grants use Gmail modify/send or
+Graph Mail.ReadWrite/Mail.Send. IMAP uses the configured TLS connection.
+Reading a folder or opening a message does not advance the invitation cursor.
+The reader prefers plain text and tokenizes HTML into inert text locally.
+Folder headers and the last 20 opened texts per folder are sealed separately in
+device metadata under `mail.*`. They rotate with the personal key, are purged
+on disconnect or login replacement, and never enter the data calendar.
+The app renders untrusted messages as text. No remote resources load.
+
 On Android, placing the Mail widget enables a private `mail-widget.json` snapshot.
 It holds pending invitation summaries, sender, times and join links. With a separate
 opt-in, the app reads recent headers independently of the import cursor and keeps

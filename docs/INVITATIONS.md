@@ -71,3 +71,17 @@ ten senders, subjects, times and unread marks. Anyone who can see your home scre
 can see these details. A tap opens Gmail or Outlook on the web or in its app.
 For IMAP, Android tries the message ID and falls back to the email app if needed.
 The email app or browser must be signed into the corresponding account.
+
+## Optional full mailbox
+
+Invitation-only access stays available. Enabling the full client asks for a
+separate sign-in on Google and Microsoft. Check the account picker carefully.
+A new login replaces the previous local mailbox for that provider, including
+its cache and undated suggestions. For IMAP the explicit switch enables use of
+the existing login beyond INBOX. See [Google setup](GOOGLE_SETUP.md) and
+[Outlook setup](OUTLOOK_SETUP.md).
+
+Folder listings are fetched separately from invitation detection. Opening
+messages fetches MIME up to 2 MiB and caches the readable text locally.
+No remote images are loaded. The latest 20 opened messages per folder are
+cached with up to 65,536 characters each. Disconnecting removes that cache.

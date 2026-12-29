@@ -72,3 +72,12 @@ kb sync
 
 **Not yet tested against a real tenant** (current state of the implementation): If-Match/412 on
 event PATCH, `calendarView/delta` on non-default calendars, large extended properties.
+
+## Optional Outlook mail client
+
+For invitation detection alone use delegated Microsoft Graph `Mail.Read`.
+For a full mailbox add delegated `Mail.ReadWrite` and `Mail.Send`. The mail
+sign-in requests these with `offline_access` only after you enable the full
+client. Calendar scopes and login remain separate. An organization may require
+administrator consent. Disconnect the mailbox locally and revoke the grant
+in the Microsoft account to withdraw access.
