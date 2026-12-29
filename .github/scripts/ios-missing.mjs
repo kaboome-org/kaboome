@@ -2,20 +2,20 @@
 //
 // `needs.ios.result` cannot tell: an iOS job that never got a macOS runner is
 // shown as "cancelled", but counts as failed, like one that broke. The jobs of
-// the run can: without a runner not a single step ran.
+// the run can: without a runner not a single step ran,
+// and none is named (`runner_id` is 0).
 //
 //   gh api …/attempts/<n>/jobs | node ios-missing.mjs
 //
 // Prints "built" or "missing". Exits with 1 if the build itself went wrong.
 
-/** @param {{ name: string, conclusion: string | null, steps?: unknown[] }[]} jobs */
+/** @param {{ name: string, conclusion: string | null, steps?: unknown[], runner_id?: number | null }[]} jobs */
 export function iosState(jobs) {
   const ios = jobs.filter((j) => j.name === "ios");
   if (ios.length !== 1) return "unknown";
-  const [{ conclusion, steps = [] }] = ios;
+  const [{ conclusion, steps = [], runner_id }] = ios;
   if (conclusion === "success") return "built";
-  // Also a run cancelled by hand before iOS began: then the other builds decide.
-  if (steps.length === 0 && (conclusion === "cancelled" || conclusion === "failure")) return "missing";
+  if (steps.length === 0 && !runner_id && (conclusion === "cancelled" || conclusion === "failure")) return "missing";
   return "broken";
 }
 
