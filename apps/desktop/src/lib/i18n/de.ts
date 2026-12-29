@@ -146,7 +146,8 @@ export const de: Partial<Record<Key, string>> = {
   "device.title": "Gerät hinzufügen",
   "device.how": "Auf dem neuen Gerät Kaboome öffnen, „Mit anderem Gerät verbinden“ wählen und diesen QR-Code scannen (am Handy) oder den Recovery-Code eingeben. Danach dort mit denselben Konten anmelden (mindestens dem privaten Kalender).",
   "device.warnStrong": "Der Code entschlüsselt alle deine Daten.",
-  "device.warn": "Nur auf eigenen Geräten eingeben.",
+  "device.warn": "Nicht fotografieren oder weitergeben und nur auf eigenen Geräten verwenden.",
+  "device.qrClient": "Hat dieses Gerät einen Google-Client, gibt der QR-Code ihn weiter. Das Handy braucht dann keine eigene Client-Datei. Im Code darunter steht er nicht.",
 
   "clientSetup.titleGoogle": "Google verbinden",
   "clientSetup.titleOutlook": "Outlook / Microsoft 365 verbinden",

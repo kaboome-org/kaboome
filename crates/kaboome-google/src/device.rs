@@ -211,13 +211,19 @@ pub fn create(dir: &Path) -> Res<(Vault, Zeroizing<String>)> {
     Ok((v, code))
 }
 
-/// A new folder for another device, with the key from an existing one.
-pub fn join(dir: &Path, recovery_code: &str) -> Res<Vault> {
+/// A new folder for another device, with the key from an existing one. `code`: the
+/// recovery code, or the content of the QR code (see `pairing`).
+pub fn join(dir: &Path, code: &str) -> Res<Vault> {
     // Check the code first, so a typo does not leave a half-initialized folder.
-    let keys = MasterKeys::from_recovery_code(&AwsLc, recovery_code)?;
+    let pairing = crate::pairing::parse(code)?;
+    let keys = MasterKeys::from_recovery_code(&AwsLc, &pairing.code)?;
     let v = Vault::init(dir)?;
     v.set_meta("google", BUILTIN.as_bytes())?;
     keystore(&v).store(&AwsLc, &keys)?;
+    if let Some(json) = &pairing.client {
+        // The device is set up already. If this fails, signing in asks for the file.
+        let _ = import_client(&v, Provider::Google, json);
+    }
     Ok(v)
 }
 

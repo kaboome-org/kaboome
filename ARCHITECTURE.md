@@ -91,7 +91,20 @@ Deterministic construction according to SP 800-38D, section 8.2.1:
 - No counter is stored, so a backup restore cannot cause IV reuse.
 
 ### Device pairing
-`K` never appears on a screen.
+**Built today**: "Add device" shows the recovery code, as text and as a QR code. The QR code also carries the ID and
+secret of the Google client the device uses, so that a phone needs no client file (`kaboome-google/src/pairing.rs`):
+`kaboome-pair:1:{"code":…,"id":…,"secret":…}`.
+- Only this QR code has the client. The text to copy and the QR codes of a new or rotated recovery code do not.
+  Without a client on the device the QR code is the bare recovery code.
+- The backend draws the QR code, so the client never reaches the page as text. The new device checks everything before it
+  creates its folder and keeps the client like an imported file (`.kaboome/`, permissions 600). Errors repeat nothing of it.
+- Versions that only know the recovery code refuse it (`1` is not in its alphabet). An unknown version number asks for an
+  update; unknown fields are ignored.
+- **Whoever photographs it** has the keys, which are worth something together with access to the Google account, and the
+  client, which opens no account but can be used in the name of the user's Google Cloud project. Remedy: rotate the
+  personal key and create a new client secret.
+
+**Planned**, so that `K` never appears on a screen:
 1. After biometrics or password, the existing device generates a one-time transfer secret `T` (256 bits).
 2. It stores `AES-256-GCM(HKDF(T, "pair"), K ‖ K_id)` as an event in the Kaboome calendar. The event is valid for 5 minutes.
 3. It shows `T` as a QR code.

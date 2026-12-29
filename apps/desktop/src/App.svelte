@@ -1950,7 +1950,8 @@
       <h2 id="device-title">{t("device.title")}</h2>
       <p>{t("device.how")}</p>
       <p><strong>{t("device.warnStrong")}</strong> {t("device.warn")}</p>
-      <Qr text={deviceCode} />
+      <Qr device />
+      <p class="muted">{t("device.qrClient")}</p>
       <output class="code" aria-label={t("common.recoveryCode")}>{deviceCode}</output>
       <div class="row">
         <button class="btn" onclick={() => navigator.clipboard.writeText(deviceCode ?? "").catch(() => {})}>{t("common.copy")}</button>

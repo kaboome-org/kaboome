@@ -18,6 +18,10 @@ the versions follow [SemVer](https://semver.org).
   which length on free time is announced. All devices plan with these values; a later version will let you change them,
   once all your devices can read them. (#100)
 
+- "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
+  code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
+  code as text. (#149)
+
 ### Changed
 
 - Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They

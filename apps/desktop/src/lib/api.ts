@@ -587,6 +587,8 @@ export const api = {
   qrSvg: (text: string) => invoke<string>("qr_svg", { text }),
   setupCreate: () => invoke<string>("setup_create"),
   setupJoin: (code: string) => invoke<void>("setup_join", { code }),
+  /** The QR code of "Add device": the recovery code and this device's Google client. */
+  deviceQr: () => invoke<string>("device_qr"),
   recoveryCode: () => invoke<string>("recovery_code"),
   login: (account: AccountName) => invoke<string>("login", { account }),
   /** Suggest people from this account's address book: signs in again asking for that

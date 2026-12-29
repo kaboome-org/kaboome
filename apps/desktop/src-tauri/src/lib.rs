@@ -395,7 +395,15 @@ fn recovery_code(state: State<AppState>) -> Res<String> {
     with_vault_wait(&state, |v| kaboome_google::device::recovery_code(v).map(|c| c.to_string()).map_err(err))
 }
 
-/// A QR code for `text` (the recovery code, to set up a phone by scanning it),
+/// The QR code of "Add device" as SVG: the recovery code and the Google client this
+/// device uses. Drawn here, so that the client never reaches the page as text.
+#[tauri::command(async)]
+fn device_qr(state: State<AppState>) -> Res<String> {
+    let text = with_vault_wait(&state, |v| kaboome_google::pairing::qr_text(v).map_err(err))?;
+    qr_svg(text.to_string())
+}
+
+/// A QR code for `text` (e.g. a new recovery code or an invitation to a group),
 /// as SVG. Dark modules on a light background, with the quiet zone around.
 #[tauri::command]
 fn qr_svg(text: String) -> Res<String> {
@@ -2932,6 +2940,7 @@ pub fn run() {
             setup_create,
             setup_join,
             recovery_code,
+            device_qr,
             login,
             enable_contacts,
             disable_contacts,
