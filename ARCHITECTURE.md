@@ -211,9 +211,9 @@ in a single data calendar, at fake dates.
   The data calendar cannot be hidden in Outlook. TLS: Microsoft offers no ML-KEM, the connection
   ends at P-384. Setup: [docs/OUTLOOK_SETUP.md](docs/OUTLOOK_SETUP.md).
 
-### Optional mailboxes (desktop only)
+### Optional mailboxes (desktop and Android)
 
-After calendar sync the desktop reads new Inbox messages over IMAP with implicit TLS
+After calendar sync the app reads new Inbox messages over IMAP with implicit TLS
 or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in grants
 no mailbox access. Kaboome parses MIME locally and discards the raw messages.
 It seals the app password or refresh token, connection time, cursors and undated
@@ -222,6 +222,21 @@ that state syncs. The development keystore still keeps those keys on disk.
 Calendar invitations already known by UID stay with their provider. Other invitations,
 changes and cancellations go through folder review. Approval syncs an encrypted
 personal event by default and sends no RSVP. See [Invitation setup](docs/INVITATIONS.md).
+
+On Android, placing the Mail widget enables a private `mail-widget.json` snapshot.
+It holds pending invitation summaries, sender, times and join links. With a separate
+opt-in, the app reads recent headers independently of the import cursor and keeps
+a sealed cache per inbox. The widget shows the newest ten across accounts.
+No message bodies, calendar notes or credentials enter this snapshot. Removing the
+last widget deletes it. Android backup is disabled.
+Taps go through private, atomically renamed files under `mail-actions/`. The app
+checks the keyed digest of the pending change against the sealed import record
+under the vault lock before applying the normal review action. A stale tap cannot
+approve a newer proposal. Link-only drafts need times in the app.
+Authenticated pending mobile invitations leave calendar sync running. Pull and
+push skip those UIDs and retain the pull cursor for deferred remote changes.
+Other unreviewed folder edits still block sync. Personal key changes reseal the
+local inboxes and review records.
 
 ## Local folder (vdir)
 

@@ -5,6 +5,10 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- Android Mail widget with invitation review, meeting links and an optional list of recent messages. (#73)
+
 ### Fixed
 
 - After you change your personal key, a device that does not have the new key yet no longer stops syncing, and it no

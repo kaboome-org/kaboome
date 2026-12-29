@@ -680,10 +680,15 @@ fn backend_with(v: &Vault, extra: Option<Account>) -> Res<Box<dyn CalendarApi>> 
     Ok(Box::new(router))
 }
 
-/// Pull, plan, push. Refuses while `data/` has unreviewed changes.
+/// Only authenticated mail proposals may wait through a sync. Their UIDs
+/// are excluded from both directions until the user decides.
 pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
-    if !v.review()?.is_empty() {
-        return Err(t!("device.pendingReview").into());
+    let mut report = Report::default();
+    for change in v.review()? {
+        if !crate::mail::widget::is_proposal(v, &change)? {
+            return Err(t!("device.pendingReview").into());
+        }
+        report.protected.insert(change.key().to_owned());
     }
     v.reload_settings()?;
     // Event details (attendees, video link …) came with schema 2, invitations
@@ -695,7 +700,6 @@ pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let mut api = backend(v)?;
-    let mut report = Report::default();
     Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.pull(&mut report)?;
     let (plan, _) = {
         let _gate = v.exclusive();
@@ -826,9 +830,12 @@ pub fn rotate_group_key(v: &mut Vault, account: Account) -> Res<()> {
 pub fn rotate_own_key(v: &mut Vault) -> Res<Zeroizing<String>> {
     let old = keystore(v).load(&AwsLc)?;
     let new = old.rotated(&AwsLc)?;
+    let _gate = v.exclusive();
+    crate::mail::reseal(v, &old, &new)?;
     let old_keys = old.derive(&AwsLc)?;
     reseal_group_keys(v, &old, &new)?;
     keystore(v).replace(&AwsLc, &new)?;
+    drop(_gate);
     let keys = new.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let mut api = backend(v)?;
@@ -848,9 +855,12 @@ pub fn rekey(v: &mut Vault, recovery_code: &str) -> Res<()> {
     {
         return Err(t!("device.otherKey").into());
     }
+    let _gate = v.exclusive();
+    crate::mail::reseal(v, &old, &new)?;
     let old_keys = old.derive(&AwsLc)?;
     reseal_group_keys(v, &old, &new)?;
     keystore(v).replace(&AwsLc, &new)?;
+    drop(_gate);
     let keys = new.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let mut api = backend(v)?;
