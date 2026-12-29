@@ -515,6 +515,7 @@ export const de: Partial<Record<Key, string>> = {
   "hours.fixedHint": "Fokuszeit liegt nur in diesen Zeiten, auf allen deinen Geräten. Außerhalb fordert dich Kaboome nicht auf, eine Aufgabe zu beginnen.",
   "setup.hoursTitle": "Wann arbeitest du?",
   "setup.hoursText": "Kaboome hält Fokuszeit für das frei, was du dir vornimmst. Es kann jede Lücke nutzen oder nur deine Arbeitszeiten.",
+  "quick.keep": "Als Text lassen",
   "rrule.none": "Wiederholt sich nicht",
   "rrule.daily": "Täglich",
   "rrule.weeklyOn": "Wöchentlich am {day}",

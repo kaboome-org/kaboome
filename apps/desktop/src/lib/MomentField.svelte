@@ -34,8 +34,8 @@
     const d = fromDateInput(dateOf(value));
     return fmtDayMonth(d) + (d.getFullYear() === new Date().getFullYear() ? "" : ` ${d.getFullYear()}`);
   });
-  function pick(next: string) {
-    open = null;
+  function pick(next: string, stay = false) {
+    if (!stay) open = null;
     onChange(next);
   }
 </script>
@@ -51,7 +51,7 @@
   {#if open === "day"}
     <DatePanel value={dateOf(value)} {min} onPick={(d) => pick(`${d}T${value ? timeOf(value) : time}`)} />
   {:else if open === "time"}
-    <TimePanel value={timeOf(value)} onPick={(x) => pick(`${dateOf(value)}T${x}`)} />
+    <TimePanel value={timeOf(value)} onPick={(x, stay) => pick(`${dateOf(value)}T${x}`, stay)} />
   {/if}
 </div>
 

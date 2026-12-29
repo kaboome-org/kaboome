@@ -26,19 +26,22 @@ const MONTHS = [
 const monthOf = (name: string) => MONTHS.findIndex((m) => m.includes(name.toLowerCase()));
 
 // \b does not know umlauts: a word starts after a space (or the beginning) and ends before a space or sign.
-const PRE = "(?<=^|[\\s(])";
+// What stands before is captured, not looked behind at: Safari 16.0 cannot do that. `take` leaves it in the text.
+const PRE = "(^|[\\s(])";
 const POST = "(?=$|[\\s,;.!?)])";
 const word = (body: string) => new RegExp(`${PRE}(?:${body})${POST}`, "iu");
 const names = MONTHS.flat().sort((a, b) => b.length - a.length).join("|");
 const weekdays = Object.keys(WEEKDAYS).join("|");
 
 /** Tries the patterns in turn; cuts the first hit out of the text. */
-function take<T>(text: string, rules: [RegExp, (m: RegExpMatchArray) => T | null][]): { value: T; rest: string } | null {
+type Rule<T> = [RegExp, (m: string[]) => T | null];
+function take<T>(text: string, rules: Rule<T>[]): { value: T; rest: string } | null {
   for (const [re, read] of rules) {
     const m = text.match(re);
     if (!m) continue;
-    const value = read(m);
-    if (value !== null) return { value, rest: `${text.slice(0, m.index)} ${text.slice(m.index! + m[0].length)}` };
+    const [all, before, ...groups] = m;
+    const value = read([all, ...groups]);
+    if (value !== null) return { value, rest: `${text.slice(0, m.index! + before.length)} ${text.slice(m.index! + all.length)}` };
   }
   return null;
 }
@@ -118,11 +121,11 @@ export function recognize(text: string, now: Date): Recognized | null {
   const time = takeTime(text);
   const day = takeDay(time?.rest ?? text, now);
   if (!time && !day) return null;
-  const title = (day?.rest ?? time!.rest)
-    .replace(/\s+/g, " ")
-    .replace(/\s+([,.;!?])/g, "$1")
-    // Words that led to the day or time and now lead nowhere.
-    .replace(/(?:[\s,;–-]|(?<=^|\s)(?:at|on|um|am|ab|von|from))+$/iu, "")
-    .replace(/^[\s,;–-]+/, "");
+  let title = (day?.rest ?? time!.rest).replace(/\(\s*\)/g, " ").replace(/\s+/g, " ").replace(/\s+([,.;!?)])/g, "$1").replace(/^[\s,;–-]+/, "");
+  // Words that led to the day or time and now lead nowhere.
+  for (let before = ""; before !== title; ) {
+    before = title;
+    title = title.replace(/[\s,;–-]+$/, "").replace(/(^|\s)(?:at|on|um|am|ab|von|from)$/iu, "$1");
+  }
   return { title, day: day?.value ?? null, start: time?.value.start ?? null, end: time?.value.end ?? null };
 }

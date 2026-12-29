@@ -1,6 +1,7 @@
 package dev.kaboome.desktop
 
 import java.util.Calendar
+import java.util.Locale
 
 /** What the Kaboome widget decides without Android, so it can be tested on the JVM. */
 object WidgetLogic {
@@ -30,7 +31,8 @@ object WidgetLogic {
       timeInMillis = now
       add(Calendar.DAY_OF_MONTH, offset)
     }
-    return "%04d-%02d-%02d".format(c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+    // The key is for comparing, so always with the digits of widget.json.
+    return "%04d-%02d-%02d".format(Locale.ROOT, c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
   }
 
   /** The row to scroll to for a day: its heading, else that of the next day with entries, else the end. */

@@ -11,7 +11,7 @@
   import { STRIP_BUFFER } from "./strip";
   import type { ViewProps } from "./types";
   import Icon from "../Icon.svelte";
-  import { CHECK_LABEL, actions, isFocus } from "./entries";
+  import { CHECK_LABEL, actions, isFocus, readable } from "./entries";
 
   let {
     start,
@@ -258,7 +258,7 @@
       accountLabel(i.account),
       t(i.busy ? "common.busy" : "common.free"),
     ];
-    if (i.kind === "event" && i.origin === "local" && !i.encrypted) parts.push(t("strip.plain"));
+    if (readable(i)) parts.push(t("strip.plain"));
     if (i.location) parts.push(t("pop.location", { location: i.location }));
     if (i.recurring) parts.push(t("strip.recurring"));
     if (i.pinned) parts.push(t("strip.pinned"));
@@ -594,7 +594,7 @@
                   title={p.item.title}
                   aria-label={describe(p.item, p.start, p.end)}
                 >
-                  <span class="t" aria-hidden="true">{p.item.title || t("common.untitled")}{#if p.height < SHORT_PX}<span class="at">, {fmtTime(p.start)}</span>{/if}</span>
+                  <span class="t" aria-hidden="true">{#if p.height < SHORT_PX && readable(p.item)}<span class="open"><Icon name="unlock" size={12} stroke={2.4} /></span>{/if}{p.item.title || t("common.untitled")}{#if p.height < SHORT_PX}<span class="at">, {fmtTime(p.start)}</span>{/if}</span>
                   {#if p.height >= SHORT_PX}
                     <span class="when" aria-hidden="true">{fmtTime(p.start)} – {fmtTime(p.end)}{p.item.location ? ` · ${p.item.location}` : ""}</span>
                   {/if}
@@ -603,7 +603,7 @@
                   {/if}
                   {#if p.height >= SHORT_PX}
                     <span class="marks" aria-hidden="true">
-                      {#if p.item.kind === "event" && p.item.origin === "local" && !p.item.encrypted}<Icon name="unlock" size={13} stroke={2.2} />{/if}
+                      {#if readable(p.item)}<Icon name="unlock" size={13} stroke={2.2} />{/if}
                       {#if p.item.recurring}<Icon name="repeat" size={13} stroke={2.2} />{/if}
                       {#if p.item.pinned && p.item.status === "planned"}<Icon name="pin" size={13} stroke={2.2} />{/if}
                       {#if p.item.done}<Icon name="check" size={14} stroke={2.6} />{/if}
@@ -865,6 +865,11 @@
     text-overflow: ellipsis;
     max-width: 100%;
   }
+  .open {
+    display: inline-block;
+    vertical-align: -1px;
+    margin-right: 4px;
+  }
   .marks {
     position: absolute;
     right: 6px;
@@ -915,6 +920,12 @@
   .ev.block {
     background: var(--task-free-bg);
     color: var(--task-free-text);
+  }
+  /* Focus time under pressure is busy for others too. */
+  .ev.block.focus.busy:not(.missed) {
+    box-shadow:
+      inset 4px 0 0 var(--accent),
+      0 0 0 1px var(--surface);
   }
   .ev.late {
     outline: 2px solid var(--danger);

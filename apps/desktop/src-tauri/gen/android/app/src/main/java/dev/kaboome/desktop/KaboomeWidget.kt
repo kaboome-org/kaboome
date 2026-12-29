@@ -216,7 +216,7 @@ class KaboomeWidget : AppWidgetProvider() {
         views.setViewVisibility(R.id.widget_next, View.VISIBLE)
         views.setInt(R.id.widget_next, "setBackgroundResource", if (focus) R.drawable.widget_row_focus else ROW_BACKGROUNDS[slot])
         for (v in listOf(R.id.widget_next_title, R.id.widget_next_time)) ink(views, v, if (focus) R.color.widget_on_accent_soft else ROW_INKS[slot])
-        views.setTextViewText(R.id.widget_next_title, r.optString("text"))
+        views.setTextViewText(R.id.widget_next_title, r.optString("text").removePrefix("▶ "))
         views.setTextViewText(R.id.widget_next_time, listOf(day, r.optString("time")).filter { it.isNotEmpty() }.joinToString(", "))
         return
       }
