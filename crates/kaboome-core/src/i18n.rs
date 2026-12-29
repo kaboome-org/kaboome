@@ -95,6 +95,36 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "not a Kaboome folder: {path} is missing (run `kb init` first)",
         "kein Kaboome-Ordner: {path} fehlt (erst `kb init`)",
     ),
+    (
+        "vault.badPlanner",
+        "Please choose times in steps of 15 minutes, the longest focus block at least as long as the shortest",
+        "Bitte Zeiten in Schritten von 15 Minuten wählen, den längsten Fokusblock mindestens so lang wie den kürzesten",
+    ),
+    (
+        "vault.nightHours",
+        "Working hours that end on the next morning cannot be set yet. A later version will offer them, once all your devices can read them",
+        "Arbeitszeiten, die erst am nächsten Morgen enden, lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",
+    ),
+    (
+        "vault.focusLength",
+        "Focus time takes at least 15 minutes and at most a day",
+        "Fokuszeit dauert mindestens 15 Minuten und höchstens einen Tag",
+    ),
+    (
+        "vault.focusPast",
+        "This time is over. Log what you worked on instead",
+        "Diese Zeit ist vorbei. Trag stattdessen nach, woran du gearbeitet hast",
+    ),
+    (
+        "vault.focusOverlap",
+        "There is focus time of your own at that time already. Move that one, or choose another time",
+        "Zu dieser Zeit liegt schon eigene Fokuszeit. Verschiebe sie oder wähle eine andere Zeit",
+    ),
+    (
+        "vault.focusNotHeld",
+        "Only focus time you created or moved yourself can be removed. The rest follows your tasks",
+        "Nur Fokuszeit, die du selbst angelegt oder verschoben hast, lässt sich entfernen. Die übrige richtet sich nach deinen Aufgaben",
+    ),
     ("vault.settings", "Settings: {error}", "Einstellungen: {error}"),
     ("vault.snapshotBroken", "Snapshot {path} is damaged: {error}", "Snapshot {path} beschädigt: {error}"),
     ("vault.pendingData", "{what} has unreviewed changes in data/", "{what} hat ungeprüfte Änderungen in data/"),
@@ -417,6 +447,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{uid}: you may not change this Google event (only the organizer can)",
         "{uid}: Diesen Google-Termin darfst du nicht ändern (nur der Organisator)",
     ),
+    ("field.fixed", "Time fixed", "Zeit fixiert"),
     ("field.conference", "Video call", "Videokonferenz"),
     (
         "sync.googleAccount",
@@ -515,6 +546,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "sync.damagedUnknown",
         "{entry} cannot be read ({error}) and is skipped",
         "{entry} ist nicht lesbar ({error}) und wird übersprungen",
+    ),
+    (
+        "sync.newer",
+        "{entry} was written by a newer version of Kaboome and is skipped. Update Kaboome on this device",
+        "{entry} stammt von einer neueren Kaboome-Version und wird übersprungen. Aktualisiere Kaboome auf diesem Gerät",
     ),
     ("keys.notFound", "Key not found ({path}): {error}", "Schlüssel nicht gefunden ({path}): {error}"),
     // Calendar API

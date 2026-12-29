@@ -120,6 +120,10 @@
           <div class="plainwarn">{t("review.plainWarn")}</div>
         {/if}
 
+        {#if item.moves_fixed}
+          <div class="plainwarn" role="note">{t("review.movesFixed")}</div>
+        {/if}
+
         {#if item.native}
           <div class="plainwarn">{t(item.native === "decline" ? "review.willDecline" : "review.willDelete")}</div>
         {/if}

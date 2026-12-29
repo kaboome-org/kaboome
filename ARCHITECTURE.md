@@ -320,7 +320,8 @@ The view is prepared semantically, not as a text diff:
   `X-KABOOME-BY` (group task: the member tag of whoever took it on),
   `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`, `focushours=MO,TU/09:00-17:00`; repeated),
   `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
-  `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
+  `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED` (focus time: stays where it is; own event: "Keep this time",
+  see "Safeguards on approval"),
   `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
   private choice wins if both survive),
   `X-KABOOME-STATUS` (block: `RUNNING` or `WORKED`, absent = planned),
@@ -343,7 +344,15 @@ Whatever was changed in the folder is treated as untrusted input.
 4. **Blocks**: Focus time moved by the agent is pinned after approval (`X-KABOOME-PINNED:TRUE`).
    According to `AGENTS.md`, the harness should change tasks and leave focus time to the scheduler. Committing
    a task to a day is the user's decision; the harness only proposes it.
-5. **Prompt injection**: Other people's events are foreign text. `AGENTS.md` points this out.
+5. **Fixed times**: an own event can keep its time ("Keep this time", `X-KABOOME-PINNED:TRUE`, `Event::fixed`). The
+   assistant sees it in `list_calendar`, its tools refuse to move it and say why, and `AGENTS.md` tells the same to
+   others. A change from the folder that moves such an event, deletes it or leaves out one of its occurrences is marked
+   in the review and in `kb status` (`Change::moves_fixed`), also if it
+   takes the property away at the same time; it is not refused, because the human decides and an organizer's new time for
+   an imported invitation comes the same way. The user can move the event as ever. The field is part of the encrypted
+   record and merged like the others; it is in no blocker, copy or invitation. Native events have no such field. A
+   version up to 0.2.0-rc.2 ignores it, and drops it when it changes the event itself.
+6. **Prompt injection**: Other people's events are foreign text. `AGENTS.md` points this out.
    The harness should run without network access if possible.
 
 ### Android
@@ -487,7 +496,8 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that cannot be opened as it stands at the provider (cut off, changed by hand) does not stop the
      sync: it is reported with its calendar, ID and length. A device that has the item sends its version
-     again over it; one that does not skips it and lists it again next time.
+     again over it; one that does not skips it and lists it again next time. A record that opens but says something
+     this version does not know was written by a newer one: it is skipped and named, and never written over.
 4. **Create** with the deterministic ID `kb_id`.
    - `409` (ID exists) means: another device was faster. Fetch and merge.
    - If the event with this ID was deleted, it is set back to `status=confirmed` via patch.
@@ -518,12 +528,29 @@ reserves **focus time** on each day that adds up to what is committed to it.
 - **Need per day and calendar**: the remaining effort (effort − worked) of the tasks committed to that day,
   rounded up to 15 minutes, minus focus time already under way or pinned there. In a group, a task counts
   only for whoever took it on (`X-KABOOME-BY`).
-- **Placement**: focus blocks of 30 minutes to 2 hours (settings), with a 15-minute break between two of a
-  day, in the free time of that day from now on. A focus block belongs to no task.
+- **Placement**: focus blocks of 30 minutes to 2 hours, with a 15-minute break between two of a day, in the free
+  time of that day from now on. A focus block belongs to no task. The three times are **planner settings**.
+- **Planner settings** (`settings.rs`): break (0 to 60 minutes), shortest and longest block, and the length from which
+  a gap counts as a free window, in steps of 15 minutes. They apply to all devices of the user: what differs
+  from the defaults is one encrypted record `settings` in the data calendar, merged setting by setting (higher HLC wins).
+  If two changes made apart leave the longest block below the shortest, every device uses the shortest for both.
+  **Reader first**: versions up to 0.2.0-rc.2 skip this kind of record and plan with the defaults, and on overfull days
+  old and new devices would rewrite blocks in every sync. So for now every device reads the settings and plans with
+  them, but the app only shows them; changing them comes in a later release (#137). The assistant and the folder cannot
+  change them either.
+- **Moving is not optional**: when an event gets in the way of a focus block, the block moves. If it could stay under
+  the event, a day would look covered although it is not. A block that must stay where it is gets pinned.
 - **Stability**: existing focus blocks that still fit stay (shortened if less is needed); started ones are
   frozen. Focus time under way on a day with nothing left ends now. This minimizes writes to Google and lets
   the plans of several devices converge.
 - **Pinned**: a focus block moved by hand, or one a task was committed to (`X-KABOOME-BLOCK`), stays where it is.
+- **By hand** (`add_focus`, "Focus time" in the create menu): the user reserves focus time; it is a pinned block with a
+  random ID, for one calendar, without task and title. **Relation to effort**: it counts in full towards what is
+  committed to its day in that calendar, and the planner reserves only the rest. Beyond that, or on a day without
+  committed tasks, it stays anyway, because the user asked for it. Blocks the planner placed give way to it (one under way ends where it begins); over other
+  focus time held by hand it is refused, so that no time counts twice. It never belongs to a task's effort: which tasks
+  it is for is chosen in the block. Pinned focus time can be given up again (`remove_focus`); the tasks keep their day,
+  and what they need is reserved anew. For the providers it is a free `Blocked` like all focus time.
 - **Block IDs**: `HMAC(K_id, "focus~<calendar>~<day>" ‖ index)`. Two devices generate the same records for
   the same plan.
 - **Deadline pressure → busy**: if a day's tasks have a deadline and the free time before it, minus the focus
@@ -584,14 +611,27 @@ and **rules** (`X-KABOOME-RULE`):
 | `effort=<task uid>/PT30M` | occurrences of that recurring task take this long |
 | `nofocus` | no focus time is reserved (what is committed is reported as at risk) |
 | `focusmax=PT2H` | at most this much focus time per day and calendar |
-| `focushours=MO,TU,WE,TH,FR/09:00-17:00` | focus time only within these hours (local time); several such rules of one state add up, days none of them names get none; two states with hours both have to hold |
+| `focushours=MO,TU,WE,TH,FR/09:00-17:00` | focus time only within these hours (local time); several such rules of one state add up, days none of them names get none; two states with hours both have to hold. `MO/22:00-06:00` ends on the next morning |
 
 **Working hours** are optional. By default any time without a busy event will do. Whoever prefers fixed hours chooses
 them in the setup or in the settings: they are stored as a state with the fixed UID `focus-hours`, without an end, whose
 only rule is `focushours`. So they sync like any state, every device plans the same, and the assistant can read them.
 The app shows them in the settings, not in the calendar, the list of states or the search. Outside the hours the
-"free time" alarm stays quiet too; focus blocks the user moved there (pinned) stay. A device with version 0.1 does not
-know the rule: it reports the record as unreadable and plans without it until it is updated.
+"free time" alarm stays quiet too; focus blocks the user moved there (pinned) stay.
+
+**Hours that cross midnight**: with `to` before `from` (`MO/22:00-06:00`) the hours end on the next day, and the part
+after midnight counts to the day they began on: its weekday decides, focus time there covers what is committed to that
+day, and at two in the night that day is not over yet (`schedule::work_day`). Every moment counts to one day only; where
+the next day's own hours overlap, it still counts to the night. `22:00-00:00` is stored as `22:00-24:00`.
+
+**Older devices**: the plan has to be the same everywhere, so all devices must know a rule before one writes it. Version
+0.1 knows no `focushours` at all, 0.2.0-rc.1 and rc.2 none that cross midnight. All of them stop their sync at such a
+record with an error that names it: they neither receive nor send anything until they are updated, and lose nothing. Therefore hours over
+midnight are only **read** for now: a device plans with what a later version wrote, but the app, the assistant and the
+review of the folder refuse to set them (`State::adds_night_hours`). A later version will lift that, once a release that
+reads them is out. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
+named, the rest of the sync goes on, the device keeps the version of the item it had, plans with that, and never writes
+over the newer one, also after a new personal key (`Unopened::Newer`; the entry IDs are kept in `meta`). It is read again on every sync, so an update is all it takes.
 
 The rules are learned in conversations with the assistant (`propose_state`) and can be read and corrected
 in the app like any other item. States never go to a group's calendar. In the app they are a calendar of

@@ -272,6 +272,10 @@ pub struct Event {
     /// member tags): the member tag of whoever organizes it (X-KABOOME-HOST).
     /// Only the host's devices change it; guests answer with an RSVP record.
     pub host: Option<String>,
+    /// Kaboome's own events: the user wants to keep this time (iCalendar
+    /// X-KABOOME-PINNED, as for focus time). The assistant does not move the event;
+    /// the user still can. Always false for native events.
+    pub fixed: bool,
 }
 
 /// Someone (or a room) invited to an event, as iCalendar ATTENDEE with parameters.
@@ -736,7 +740,8 @@ pub enum Rule {
     /// `focusmax=<duration>`: at most this much focus time per day.
     FocusMax(SignedDuration),
     /// `focushours=<weekdays>/<from>-<to>`: focus time only within these hours.
-    /// Several of them add up; days none of them names get no focus time.
+    /// Several of them add up; days none of them names get no focus time. If `to`
+    /// is before `from`, they end on the next day (see `FocusHours`).
     FocusHours(FocusHours),
 }
 
@@ -745,12 +750,13 @@ pub enum Rule {
 /// record; the app shows it in the settings instead of the calendar.
 pub const FOCUS_HOURS_UID: &str = "focus-hours";
 
-/// Hours of the day on some weekdays.
+/// Hours of the day on some weekdays. With `to` before `from` they cross midnight:
+/// `MO/22:00-06:00` ends on Tuesday at six, and all of it counts to Monday.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FocusHours {
     /// Bit 0 is Monday, bit 6 Sunday.
     days: u8,
-    /// Minutes after midnight, `from < to <= 1440`.
+    /// Minutes after midnight, `from != to`, `from < 1440`, `0 < to <= 1440`.
     from: u16,
     to: u16,
 }
@@ -758,10 +764,18 @@ pub struct FocusHours {
 const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
 impl FocusHours {
-    /// `days`: 0 is Monday. `None` without a day, or if the end is not after the start.
+    /// `days`: 0 is Monday. `None` without a day, or if start and end are the same.
     pub fn new(days: impl IntoIterator<Item = u8>, from: u16, to: u16) -> Option<FocusHours> {
         let days = days.into_iter().filter(|d| *d < 7).fold(0u8, |m, d| m | 1 << d);
-        (days != 0 && from < to && to <= 1440).then_some(FocusHours { days, from, to })
+        // Until midnight is 24:00, however it was written: versions before the
+        // hours could cross midnight read that too.
+        let to = if to == 0 { 1440 } else { to };
+        (days != 0 && from != to && from < 1440 && to <= 1440).then_some(FocusHours { days, from, to })
+    }
+
+    /// Whether they end on the day after the one they begin on.
+    pub fn over_midnight(&self) -> bool {
+        self.to < self.from
     }
 
     pub fn days(&self) -> impl Iterator<Item = u8> + '_ {
@@ -832,6 +846,14 @@ impl Rule {
 }
 
 impl State {
+    /// Whether this sets hours over midnight that `before` did not have. Not offered
+    /// yet: 0.2.0-rc.2 and older stop syncing at such a record, so every device has to
+    /// be able to read it first. What a later version wrote is planned with and kept.
+    pub fn adds_night_hours(&self, before: Option<&State>) -> bool {
+        let night = |r: &&Rule| matches!(r, Rule::FocusHours(h) if h.over_midnight());
+        self.rules.iter().filter(night).any(|r| before.is_none_or(|b| !b.rules.contains(r)))
+    }
+
     /// Every occurrence overlapping `from`..`to`; `None` as end: until further notice.
     pub fn occurrences(&self, tz: &TimeZone, from: Timestamp, to: Timestamp) -> Vec<(Timestamp, Option<Timestamp>)> {
         match (self.rrule.as_deref().map(crate::recur::parse), self.end) {
@@ -1004,6 +1026,9 @@ impl Item {
                     }
                     if let Some(h) = &e.host {
                         c.push(Prop::new("X-KABOOME-HOST", h));
+                    }
+                    if e.fixed {
+                        c.push(bool_prop("X-KABOOME-PINNED", true));
                     }
                 }
                 c
@@ -1366,6 +1391,7 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 ticks: if origin == Origin::Local { ticks_list(c)? } else { vec![] },
                 also: if origin == Origin::Local { also_list(c, account)? } else { vec![] },
                 invite: if origin == Origin::Local { invite_value(c)? } else { Invite::Private },
+                fixed: origin == Origin::Local && bool_value(c, "X-KABOOME-PINNED", false)?,
                 host: c
                     .value("X-KABOOME-HOST")
                     .map(|h| h.trim().to_owned())
@@ -1779,6 +1805,7 @@ mod tests {
             also: vec![],
             invite: crate::model::Invite::Private,
             host: None,
+            fixed: false,
         });
         let text = e.to_ics(&tz);
         assert_eq!(Item::from_ics(&text, &e.rel_path(), &tz).unwrap(), e, "{text}");
@@ -1825,6 +1852,7 @@ mod tests {
             also: vec![],
             invite: crate::model::Invite::Private,
             host: None,
+            fixed: false,
         }
     }
 
@@ -1971,13 +1999,23 @@ mod tests {
         for bad in [
             "/09:00-17:00",
             "XX/09:00-17:00",
-            "MO/17:00-09:00",
             "MO/09:00-09:00",
+            "MO/24:00-06:00",
             "MO/09:00-24:01",
             "MO/09:60-10:00",
             "MO",
         ] {
             assert_eq!(Rule::decode(&format!("focushours={bad}")), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn focus_hours_may_cross_midnight() {
+        let r = Rule::decode("focushours=MO,SU/22:00-6:00").unwrap();
+        assert_eq!(r.encode(), "focushours=MO,SU/22:00-06:00");
+        assert!(matches!(r, Rule::FocusHours(h) if h.over_midnight()));
+        // Until midnight does not cross it, and stays readable for older versions.
+        let r = Rule::decode("focushours=MO/22:00-00:00").unwrap();
+        assert_eq!(r.encode(), "focushours=MO/22:00-24:00");
     }
 }

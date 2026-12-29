@@ -21,6 +21,7 @@ pub mod people;
 pub mod recur;
 pub mod reminders;
 pub mod schedule;
+pub mod settings;
 pub mod suggest;
 pub mod sync;
 pub mod vault;

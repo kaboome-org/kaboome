@@ -240,7 +240,7 @@
     if (isFocus(i)) c.push("focus");
     if (i.status) c.push(i.status);
     if (i.done) c.push("checked");
-    if (isFocus(i) && lateDays.has(dayKey(new Date(i.start))) && i.status === "planned") c.push("late");
+    if (isFocus(i) && lateDays.has(i.day ?? "") && i.status === "planned") c.push("late");
     if (endOf(i) < now.getTime()) c.push("past");
     if (highlight && (i.uid === highlight || i.task_uid === highlight)) c.push("highlight");
     if (editable(i)) c.push("editable");
@@ -262,9 +262,10 @@
     if (i.location) parts.push(t("pop.location", { location: i.location }));
     if (i.recurring) parts.push(t("strip.recurring"));
     if (i.pinned) parts.push(t("strip.pinned"));
+    if (i.fixed) parts.push(t("card.fixed"));
     if (i.status === "missed" || i.status === "running" || i.status === "worked") parts.push(t(`strip.${i.status}`));
     if (i.done && i.kind === "event") parts.push(t("strip.checked"));
-    if (isFocus(i) && lateDays.has(dayKey(new Date(i.start)))) parts.push(t("strip.late"));
+    if (isFocus(i) && lateDays.has(i.day ?? "")) parts.push(t("strip.late"));
     if (i.lines_total > 0) parts.push(t("checklist.progress", { done: i.lines_done, total: i.lines_total }));
     if (i.next_line && i.status !== "worked") parts.push(t("checklist.next", { line: i.next_line }));
     return parts.join(", ");
@@ -594,7 +595,7 @@
                   title={p.item.title}
                   aria-label={describe(p.item, p.start, p.end)}
                 >
-                  <span class="t" aria-hidden="true">{#if p.height < SHORT_PX && readable(p.item)}<span class="open"><Icon name="unlock" size={12} stroke={2.4} /></span>{/if}{p.item.title || t("common.untitled")}{#if p.height < SHORT_PX}<span class="at">, {fmtTime(p.start)}</span>{/if}</span>
+                  <span class="t" aria-hidden="true">{#if p.height < SHORT_PX && readable(p.item)}<span class="open"><Icon name="eye" size={12} stroke={2.4} /></span>{/if}{#if p.height < SHORT_PX && p.item.fixed}<span class="open"><Icon name="lock" size={12} stroke={2.4} /></span>{/if}{p.item.title || t("common.untitled")}{#if p.height < SHORT_PX}<span class="at">, {fmtTime(p.start)}</span>{/if}</span>
                   {#if p.height >= SHORT_PX}
                     <span class="when" aria-hidden="true">{fmtTime(p.start)} – {fmtTime(p.end)}{p.item.location ? ` · ${p.item.location}` : ""}</span>
                   {/if}
@@ -603,8 +604,9 @@
                   {/if}
                   {#if p.height >= SHORT_PX}
                     <span class="marks" aria-hidden="true">
-                      {#if readable(p.item)}<Icon name="unlock" size={13} stroke={2.2} />{/if}
+                      {#if readable(p.item)}<Icon name="eye" size={13} stroke={2.2} />{/if}
                       {#if p.item.recurring}<Icon name="repeat" size={13} stroke={2.2} />{/if}
+                      {#if p.item.fixed}<Icon name="lock" size={13} stroke={2.2} />{/if}
                       {#if p.item.pinned && p.item.status === "planned"}<Icon name="pin" size={13} stroke={2.2} />{/if}
                       {#if p.item.done}<Icon name="check" size={14} stroke={2.6} />{/if}
                     </span>

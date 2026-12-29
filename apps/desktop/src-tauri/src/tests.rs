@@ -72,6 +72,7 @@ pub(crate) fn event(uid: &str, title: &str, start: &str, end: &str) -> Event {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }
 }
 
@@ -1254,9 +1255,16 @@ fn working_hours_are_one_setting_that_bounds_focus_time() {
     store_focus_hours(&mut v, hours(&[0], "08:00", "09:00"), now).unwrap();
     assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "08:00", "09:00"));
 
+    // Nights cannot be set yet (older versions cannot read them); until midnight can.
+    let night = store_focus_hours(&mut v, hours(&[0], "22:00", "06:00"), now);
+    assert_eq!(night.unwrap_err(), t!("vault.nightHours"));
+    assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "08:00", "09:00"), "unchanged");
+    store_focus_hours(&mut v, hours(&[0], "22:00", "00:00"), now).unwrap();
+    assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "22:00", "24:00"));
+
     for bad in [
         hours(&[], "09:00", "17:00"),
-        hours(&[0], "17:00", "09:00"),
+        hours(&[0], "09:00", "09:00"),
         hours(&[0], "9", "17:00"),
         hours(&[0], "09:00", "24:30"),
     ] {
@@ -1275,4 +1283,68 @@ fn free_time_outside_the_working_hours_does_not_call_for_work() {
     assert!(v.free_window(evening).unwrap().is_none());
     let (_, until) = v.free_window(ts("2031-01-07T10:00:00Z")).unwrap().expect("in the hours it does");
     assert_eq!(until, ts("2031-01-07T16:00:00Z"), "and ends with them");
+
+    // Set by a later version.
+    let Item::State(mut st) = v.snapshot().unwrap().remove(FOCUS_HOURS_UID).unwrap() else { panic!() };
+    st.rules = vec![Rule::decode("focushours=MO/22:00-06:00").unwrap()];
+    v.put_synced(&Item::State(st), "1.0.later").unwrap();
+    let shown = stored_focus_hours(&mut v).unwrap().unwrap();
+    assert_eq!((shown.from.as_str(), shown.to.as_str()), ("22:00", "06:00"));
+    assert!(v.free_window(evening).unwrap().is_none(), "not yet");
+    let (from, until) = v.free_window(ts("2031-01-07T01:00:00Z")).unwrap().expect("the night goes on after midnight");
+    assert_eq!((from, until), (ts("2031-01-06T21:00:00Z"), ts("2031-01-07T05:00:00Z")));
+}
+
+#[test]
+fn planner_settings_change_the_plan_and_are_checked() {
+    let (_dir, mut v) = temp_vault("planner");
+    let now = ts("2031-01-06T05:00:00Z");
+    let mut json = task_json("Report");
+    json["duration_min"] = json!(240);
+    let task = store_task(&mut v, task_from(json).unwrap(), false).unwrap();
+    v.commit_task(&task, Some("2031-01-06".parse().unwrap()), None, now).unwrap();
+    let blocks = |v: &Vault| -> Vec<(Timestamp, Timestamp)> {
+        let snap = v.snapshot_shared().unwrap();
+        let mut b: Vec<_> =
+            snap.values().filter_map(|i| if let Item::Block(b) = i { Some((b.start, b.end)) } else { None }).collect();
+        b.sort();
+        b
+    };
+    let gap = |b: &[(Timestamp, Timestamp)]| b[1].0.duration_since(b[0].1).as_mins();
+    assert_eq!(gap(&blocks(&v)), 15, "the default");
+
+    let p = v.planner().unwrap();
+    v.set_planner(&p, &Planner { focus_break_mins: 30, focus_max_mins: 60, ..p }).unwrap();
+    v.replan(now).unwrap();
+    assert_eq!(blocks(&v).len(), 4, "{:?}", blocks(&v));
+    assert!(blocks(&v).windows(2).all(|w| gap(w) >= 30), "{:?}", blocks(&v));
+
+    let bad = Planner { focus_min_mins: 120, focus_max_mins: 60, ..p };
+    assert_eq!(v.set_planner(&p, &bad).unwrap_err().to_string(), t!("vault.badPlanner"));
+    assert_eq!(v.planner().unwrap().focus_max_mins, 60, "unchanged");
+}
+
+#[test]
+fn a_fixed_time_is_kept_by_the_editor_and_does_not_hold_the_user_back() {
+    let (_dir, mut v) = temp_vault("fixed");
+    let mut json = event_json("Dentist", "2031-01-07T13:00:00Z", "2031-01-07T14:00:00Z");
+    json["repeat"] = json!("FREQ=WEEKLY");
+    json["fixed"] = json!(true);
+    let uid = save_event_in(&mut v, json.clone(), None).unwrap();
+    assert!(event_dto(&v, &uid, None).unwrap().fixed);
+    let day = |d: &str| ts(&format!("{d}T00:00:00Z"));
+    let items = calendar_items(&v, day("2031-01-07"), day("2031-01-08"), day("2031-01-06")).unwrap();
+    assert!(items[0].fixed);
+
+    // The user moves one occurrence: it leaves the series and both keep the lock.
+    let (s, e) = (ts("2031-01-14T15:00:00Z"), ts("2031-01-14T16:00:00Z"));
+    move_entry(&mut v, &uid, s, e, Some(ts("2031-01-14T13:00:00Z"))).unwrap();
+    let items = calendar_items(&v, day("2031-01-07"), day("2031-01-15"), day("2031-01-06")).unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i.fixed));
+
+    json["uid"] = json!(uid);
+    json["fixed"] = json!(false);
+    save_event_in(&mut v, json, None).unwrap();
+    assert!(!stored_event(&v, &uid).fixed);
 }

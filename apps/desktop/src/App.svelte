@@ -15,6 +15,7 @@
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
   import FocusHours from "./lib/FocusHours.svelte";
+  import PlannerSettings from "./lib/PlannerSettings.svelte";
   import ArchivePreview from "./lib/mail/ArchivePreview.svelte";
   import { mailInvitations, reviewButton } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
@@ -42,6 +43,7 @@
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
+  import type { Planner } from "./lib/api";
   import { gigabytes } from "./lib/size";
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
@@ -264,7 +266,7 @@
   const categories = $derived([...new Set(tasks.filter((t) => !t.group && t.category).map((t) => t.category))].sort((a, b) => a.localeCompare(b)));
   let states = $state<StateDto[]>([]);
   const activeStates = $derived(states.filter((s) => s.active).map((s) => s.title));
-  let alarms = $state<Alarms>({ reminders: [], free_window: null, overrun: null });
+  let alarms = $state<Alarms>({ reminders: [], free_window: null, free_day: null, overrun: null });
   let logging = $state<{ task: TaskDto; from: string; to: string; done: boolean } | null>(null);
   let splitting = $state<{ task: TaskDto; steps: { title: string; min: number }[] } | null>(null);
   let stateEdit = $state<StateDto | null>(null);
@@ -335,6 +337,8 @@
       setTasks(nextTasks);
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
+      // The open settings follow what a sync brings.
+      if (settings && planner) planner = await api.planner();
       if (showReview || status.pending > 0) reviewItems = await api.review();
       else reviewItems = [];
     } catch (e) {
@@ -567,6 +571,23 @@
     quick = { type: "event", start: at, end: end ?? null, allDay, at: { x: pointer.x + 24, y: pointer.y - 60 } };
   }
 
+  async function saveFocus(account: string, from: Date, to: Date) {
+    const uid = await api.addFocus(account, from, to);
+    toast(t("toast.focusCreated"), "ok", () => void removeFocus(uid));
+    await refresh();
+  }
+  async function removeFocus(uid: string) {
+    selected = null;
+    try {
+      await api.removeFocus(uid);
+      toast(t("toast.focusRemoved"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
   /** Drag and drop in a view. */
   async function reschedule(item: CalItem, s: Date, e: Date, undoable = true) {
     try {
@@ -792,13 +813,13 @@
   // ---- Committing, following up, states, groups, alarms ----------------------
 
   /** The tasks committed to the day of `d` (for a focus block). */
+  const blockDay = (item: CalItem) => (item.day ? parseDay(item.day) : startOfDay(new Date(item.start)));
   const tasksOn = (d: Date) => openTasks.filter((x) => x.day === dayKey(d));
   /** In the focus block's dialog: also the tasks not meant for its day. */
   let focusAll = $state(false);
   /** Picks a task for a focus block (commits it to the block's day and the block), or takes it out again. */
   async function pickForBlock(item: CalItem, task: TaskDto, on: boolean) {
-    const day = startOfDay(new Date(item.start));
-    await commit(task, day, on ? item.uid : null);
+    await commit(task, blockDay(item), on ? item.uid : null);
   }
 
   async function commit(task: TaskDto, day: Date | null, block: string | null = null, undoable = true) {
@@ -1248,7 +1269,10 @@
       toast(String(e), "error");
     }
   }
+  let planner = $state<Planner | null>(null);
+  const loadPlanner = () => api.planner().then((p) => (planner = p)).catch((e) => toast(String(e), "error"));
   function openSettings(tab: SettingsTab = "general") {
+    if (status?.open) void loadPlanner();
     if (status?.open) api.focusHours().then((h) => (hours = h)).catch((e) => toast(String(e), "error"));
     accountMenu = false;
     showSide = false;
@@ -1529,7 +1553,7 @@
         </div>
       {/if}
       {#if alarms.free_window}
-        {@const today = tasksOn(new Date(clock))}
+        {@const today = tasksOn(alarms.free_day ? parseDay(alarms.free_day) : new Date(clock))}
         <div class="alarm free">
           <strong><Icon name="clock" />{t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
           <span>{t("alarm.freeBody")}</span>
@@ -1748,7 +1772,7 @@
 
   {#if selected && selected.item.kind === "block" && !selected.item.task_uid}
     {@const item = selected.item}
-    {@const day = new Date(item.start)}
+    {@const day = blockDay(item)}
     {@const onDay = tasksOn(day)}
     <div class="pop-backdrop" role="presentation" onclick={() => (selected = null)}></div>
     <div class="popover" role="dialog" aria-label={t("focus.title", { range: fmtRange(new Date(item.start), new Date(item.end)) })} style="left: {selected.x}px; top: {selected.y}px">
@@ -1795,6 +1819,9 @@
           <div class="muted">{t("focus.none")}</div>
         {/each}
         <button class="link small" onclick={() => (focusAll = !focusAll)}>{focusAll ? t("focus.onlyDay") : t("focus.allTasks")}</button>
+        {#if item.pinned}
+          <div class="muted">{t("focus.pinned")} <button class="link small danger" onclick={() => removeFocus(item.uid)}>{t("focus.remove")}</button></div>
+        {/if}
       {/if}
       <button class="btn close" onclick={() => (selected = null)}>{t("common.close")}</button>
     </div>
@@ -1832,7 +1859,7 @@
   {/if}
 
   {#if settings}
-    <Settings tab={settings} tabs={hasAssistant ? ["general", "calendars", "assistant", "devices"] : ["general", "calendars", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
+    <Settings tab={settings} tabs={["general", "calendars", hasAssistant ? "assistant" : "planning", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
   {/if}
 
   {#if adding}
@@ -1866,7 +1893,7 @@
   {#if creating}
     <div class="pop-backdrop dim" role="presentation" onclick={() => (creating = false)}></div>
     <div class="createmenu" role="menu" aria-label={t("create.open")}>
-      {#each [["event", "calendar", "side.newEvent", "create.event"], ["task", "task", "side.newTask", "create.task"], ["state", "home", "strip.state", "create.state"]] as [type, icon, name, hint], i (type)}
+      {#each [["event", "calendar", "side.newEvent", "create.event"], ["task", "task", "side.newTask", "create.task"], ["focus", "focus", "strip.focus", "create.focus"], ["state", "home", "strip.state", "create.state"]] as [type, icon, name, hint], i (type)}
         <!-- svelte-ignore a11y_autofocus -->
         <button role="menuitem" class={type} autofocus={i === 0} onclick={() => add(type as QuickType)}>
           <span class="ic"><Icon name={icon as "task"} /></span>
@@ -1894,6 +1921,7 @@
       {...quick}
       onSaveEvent={(e) => saveEvent(e, false)}
       onSaveTask={(x) => saveTask(x, false)}
+      onSaveFocus={saveFocus}
       onSaveState={saveState}
       onMoreEvent={(e) => { quick = null; editEvent(e); }}
       onMoreTask={(x) => { quick = null; editing = x; }}
@@ -2378,11 +2406,15 @@
         <button class="link small" onclick={() => pickContextAccount(contextAccounts[0].account)}>+ {t("ctx.add")}</button>
       {/if}
     {/if}
+  {:else if tab === "planning"}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
   {:else if tab === "assistant" && !hasEditor}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
     <SettingRow title={t("settings.deviceModel")} hint={deviceModel?.stage === "ready" ? t("settings.deviceModelHint", { size: gigabytes(deviceModel.bytes) }) : t("settings.deviceModelAbsent")}>
       {#if deviceModel?.stage === "ready"}<button class="btn text" onclick={deleteModel}>{t("settings.deviceDelete")}</button>{/if}
     </SettingRow>
   {:else if tab === "assistant"}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
     <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")} stacked>
       <div class="segmented" role="radiogroup" aria-label={t("settings.backend")}>
         <button role="radio" aria-checked={agentBackend === "ollama"} class:on={agentBackend === "ollama"} onclick={() => setBackend("ollama")} disabled={!status?.open}>{t("settings.local")}</button>
@@ -2549,6 +2581,10 @@
   .createmenu .task .ic {
     background: color-mix(in srgb, var(--cal-1) var(--tint), var(--surface));
     color: color-mix(in srgb, var(--cal-1) var(--ink), var(--text));
+  }
+  .createmenu .focus .ic {
+    background: var(--task-free-bg);
+    color: var(--task-free-text);
   }
   .createmenu .state .ic {
     background: var(--state-bg);

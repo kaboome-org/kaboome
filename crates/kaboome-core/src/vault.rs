@@ -21,8 +21,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::accounts::{AccountInfo, AccountList, Provider};
 use crate::crypto::{AwsLc, CryptoProvider};
-use crate::model::{Account, Block, Invite, Item, Kind, Origin, State, Task, Visibility};
+use crate::model::{Account, Block, Event, Invite, Item, Kind, Origin, State, Task, Visibility};
 use crate::schedule::{self, BusySources, Input, Plan, Settings};
+use crate::settings::{Planner, Shared};
 
 const MAX_FILE_BYTES: u64 = 1 << 20;
 const AGENTS_MD: &str = include_str!("../assets/AGENTS.md");
@@ -105,6 +106,21 @@ impl Change {
                 let before = before.plaintext_targets();
                 more || after.plaintext_targets().iter().any(|a| !before.contains(a))
             }
+            _ => false,
+        }
+    }
+
+    /// Takes an event away from the time the user fixed: moves it, leaves out an
+    /// occurrence, or deletes it (perhaps to create it anew elsewhere). The assistant
+    /// must not propose that, so whoever wrote it, the review points it out. Decided by
+    /// the approved version; taking the lock off in the same change does not help.
+    pub fn moves_fixed(&self) -> bool {
+        match self {
+            Change::Modified { before: Item::Event(b), after: Item::Event(a) } => {
+                let time = |e: &Event| (e.start, e.end, e.all_day, e.rrule.clone(), e.exdates.clone());
+                b.fixed && time(b) != time(a)
+            }
+            Change::Deleted(Item::Event(b)) => b.fixed,
             _ => false,
         }
     }
@@ -217,9 +233,7 @@ impl Vault {
             return Err(VaultError::Invalid(t!("vault.missing", path = db_path.display())));
         }
         let mut db = open_db(&db_path)?;
-        let raw: Vec<u8> = db.query_row("SELECT value FROM meta WHERE key = 'settings'", [], |r| r.get(0))?;
-        let settings: Settings =
-            ciborium::from_reader(raw.as_slice()).map_err(|e| VaultError::Invalid(t!("vault.settings", error = e)))?;
+        let settings = load_settings(&db)?;
         let tz = settings.tz().map_err(VaultError::Invalid)?;
         if get_meta(&db, "layout")?.as_deref() != Some(LAYOUT) {
             crate::migrate::english_layout(root, &mut db, &tz)?;
@@ -251,9 +265,7 @@ impl Vault {
     /// whoever reads, changes and writes local state holds `exclusive()` meanwhile.
     pub fn sibling(&self) -> Result<Vault> {
         let db = open_db(&self.root.join(".kaboome/state.db"))?;
-        let raw: Vec<u8> = db.query_row("SELECT value FROM meta WHERE key = 'settings'", [], |r| r.get(0))?;
-        let settings: Settings =
-            ciborium::from_reader(raw.as_slice()).map_err(|e| VaultError::Invalid(t!("vault.settings", error = e)))?;
+        let settings = load_settings(&db)?;
         Ok(Vault {
             root: self.root.clone(),
             data: self.data.clone(),
@@ -722,23 +734,52 @@ impl Vault {
         &self.settings
     }
 
-    /// Re-reads the settings, e.g. after another process (CLI) changed them.
+    /// The planner settings changed on any device (see `settings`).
+    pub fn shared_settings(&self) -> Result<Shared> {
+        load_shared(&self.db)
+    }
+
+    pub fn save_shared_settings(&self, s: &Shared) -> Result<()> {
+        let mut buf = Vec::new();
+        ciborium::into_writer(s, &mut buf).map_err(|e| VaultError::Invalid(e.to_string()))?;
+        self.set_meta(SHARED_SETTINGS, &buf)
+    }
+
+    /// What the planner works with, as stored now (`settings` may be older).
+    pub fn planner(&self) -> Result<Planner> {
+        Ok(Planner::of(&load_settings(&self.db)?))
+    }
+
+    /// The user's choice, for all devices. Not offered by the app yet: versions up to
+    /// 0.2.0-rc.2 ignore it, and the plans of old and new devices would not settle. Only what differs from what
+    /// was `shown` was chosen: the rest may have changed on another device since.
+    pub fn set_planner(&mut self, shown: &Planner, new: &Planner) -> Result<()> {
+        if !new.is_valid() {
+            return Err(VaultError::Invalid(t!("vault.badPlanner")));
+        }
+        let _gate = self.exclusive();
+        let hlc = self.tick()?;
+        let mut shared = self.shared_settings()?;
+        shared.change(shown, new, &hlc);
+        self.save_shared_settings(&shared)?;
+        self.reload_settings()
+    }
+
+    /// Re-reads the settings, e.g. after another process (CLI) or a sync over
+    /// another connection changed them.
     pub fn reload_settings(&mut self) -> Result<()> {
-        let raw: Vec<u8> = self.db.query_row("SELECT value FROM meta WHERE key = 'settings'", [], |r| r.get(0))?;
-        let s: Settings =
-            ciborium::from_reader(raw.as_slice()).map_err(|e| VaultError::Invalid(t!("vault.settings", error = e)))?;
+        let s = load_settings(&self.db)?;
         self.tz = s.tz().map_err(VaultError::Invalid)?;
         self.settings = s;
         Ok(())
     }
 
     pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) -> Result<()> {
-        let mut s = self.settings.clone();
+        let mut s = load_own_settings(&self.db)?;
         f(&mut s);
-        let tz = s.tz().map_err(VaultError::Invalid)?;
+        s.tz().map_err(VaultError::Invalid)?;
         save_settings(&self.db, &s)?;
-        (self.settings, self.tz) = (s, tz);
-        Ok(())
+        self.reload_settings()
     }
 
     pub fn tz(&self) -> &TimeZone {
@@ -842,7 +883,20 @@ impl Vault {
                 changes.push(Change::Deleted(item.clone()));
             }
         }
+        // Not to be written yet: shown with the reason, and only to be rejected.
+        for c in &mut changes {
+            if let Change::Modified { before, after } = c
+                && adds_night_hours(after, Some(before))
+            {
+                let (path, before) = (after.rel_path(), Some(before.clone()));
+                *c = Change::Invalid { path, error: t!("vault.nightHours"), before };
+            }
+        }
         for a in added {
+            if adds_night_hours(&a, None) {
+                changes.push(Change::Invalid { path: a.rel_path(), error: t!("vault.nightHours"), before: None });
+                continue;
+            }
             match snapshot.get(a.uid()) {
                 // UID exists in the snapshot under another path that still holds it.
                 Some(_) => changes.push(Change::Invalid {
@@ -919,9 +973,17 @@ impl Vault {
         Ok(keys.to_vec())
     }
 
+    /// The approved states, whose rules bound the plan.
+    pub fn states(&self) -> Result<Vec<State>> {
+        let snap = self.snapshot_shared()?;
+        Ok(snap.values().filter_map(|i| if let Item::State(s) = i { Some(s.clone()) } else { None }).collect())
+    }
+
     /// Plans all tasks from the approved state and writes the resulting blocks.
     /// Returns the plan and the blocks left alone because of unreviewed edits.
     pub fn replan(&mut self, now: jiff::Timestamp) -> Result<(Plan, Vec<String>)> {
+        // A sync may have brought other settings over its own connection.
+        self.reload_settings()?;
         self.settle_history(now)?;
         let snapshot = self.snapshot()?;
         let tasks: Vec<Task> =
@@ -1018,6 +1080,9 @@ impl Vault {
         }
         if self.item_with_clock(item.uid())?.is_some_and(|(old, _)| old.rel_path() != item.rel_path()) {
             return Err(VaultError::Invalid(t!("vault.moveBetweenFolders")));
+        }
+        if adds_night_hours(item, self.item_with_clock(item.uid())?.map(|(old, _)| old).as_ref()) {
+            return Err(VaultError::Invalid(t!("vault.nightHours")));
         }
         self.write_item(item)?;
         if self.review()?.iter().any(|c| c.key() == item.uid()) {
@@ -1334,11 +1399,41 @@ pub(crate) fn set_meta(db: &Connection, key: &str, value: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// See `State::adds_night_hours`.
+fn adds_night_hours(item: &Item, before: Option<&Item>) -> bool {
+    let before = before.and_then(|b| if let Item::State(b) = b { Some(b) } else { None });
+    matches!(item, Item::State(s) if s.adds_night_hours(before))
+}
+
 pub(crate) fn parse_hlc(s: &str) -> (u64, u32) {
     let mut parts = s.split('.');
     let ms = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
     let ctr = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
     (ms, ctr)
+}
+
+/// Key in `meta`: `settings::Shared`.
+const SHARED_SETTINGS: &str = "settings.shared";
+
+/// The settings in effect: this device's, with those shared by all devices on top.
+fn load_settings(db: &Connection) -> Result<Settings> {
+    let mut s = load_own_settings(db)?;
+    load_shared(db)?.apply(&mut s);
+    Ok(s)
+}
+
+fn load_own_settings(db: &Connection) -> Result<Settings> {
+    let raw: Vec<u8> = db.query_row("SELECT value FROM meta WHERE key = 'settings'", [], |r| r.get(0))?;
+    ciborium::from_reader(raw.as_slice()).map_err(|e| VaultError::Invalid(t!("vault.settings", error = e)))
+}
+
+fn load_shared(db: &Connection) -> Result<Shared> {
+    match get_meta(db, SHARED_SETTINGS)? {
+        Some(raw) => {
+            ciborium::from_reader(raw.as_slice()).map_err(|e| VaultError::Invalid(t!("vault.settings", error = e)))
+        }
+        None => Ok(Shared::default()),
+    }
 }
 
 fn save_settings(db: &Connection, s: &Settings) -> Result<()> {
@@ -1577,6 +1672,7 @@ mod tests {
             also: vec![],
             invite: crate::model::Invite::Private,
             host: None,
+            fixed: false,
         });
         v.propose(&ev).unwrap();
         v.approve(&["e1".into()], false).unwrap();

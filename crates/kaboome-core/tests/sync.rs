@@ -132,6 +132,11 @@ impl Device {
         self.approve_all();
     }
 
+    /// As if a later version had written it: hours over midnight cannot be set yet.
+    fn add_from_later(&mut self, item: Item) {
+        self.vault.put_synced(&item, "1.0.later").unwrap();
+    }
+
     fn task(&self, uid: &str) -> Task {
         match self.vault.snapshot().unwrap().remove(uid) {
             Some(Item::Task(t)) => t,
@@ -287,6 +292,229 @@ fn working_hours_reach_other_devices_as_one_record_nobody_else_can_read() {
     assert_eq!(rules(&a).len(), 1);
 }
 
+/// Hours over midnight reach every device as one rule, give all of them the same
+/// plan, and stay unreadable for the provider.
+#[test]
+fn hours_over_midnight_give_every_device_the_same_plan() {
+    let w = World::new("night-hours");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let night = "focushours=MO/22:00-06:00";
+    a.add_from_later(Item::State(kaboome_core::model::State {
+        uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
+        summary: "Working hours".into(),
+        description: String::new(),
+        start: ts("2026-11-02T00:00:00"),
+        end: None,
+        rrule: None,
+        rules: vec![kaboome_core::model::Rule::decode(night).unwrap()],
+    }));
+    let Item::Task(mut t) = task("t1") else { unreachable!() };
+    t.duration = SignedDuration::from_hours(5);
+    a.add(Item::Task(t));
+    a.sync(&w, NOW);
+    let r = b.sync(&w, NOW);
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+    assert_eq!(b.sync(&w, NOW).pushed, 0, "nothing to correct: {r:?}");
+    let blocks: Vec<_> = b.vault.snapshot().unwrap().into_values().filter(|i| matches!(i, Item::Block(_))).collect();
+    let in_the_night = |i: &Item| matches!(i, Item::Block(b) if b.start >= ts("2026-11-02T22:00:00") && b.end <= ts("2026-11-03T06:00:00"));
+    assert!(blocks.len() > 1 && blocks.iter().all(in_the_night), "{blocks:?}");
+    let seen = w.google_text();
+    for word in ["focushours", "22:00", "Working hours"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
+    }
+}
+
+/// Until every device can read them, nobody sets hours over midnight: not the app,
+/// not the folder. What a later version set may be kept, but not extended.
+#[test]
+fn hours_over_midnight_cannot_be_set_yet() {
+    let w = World::new("night-refused");
+    let mut a = w.device("a");
+    let hours = |rule: &str| {
+        Item::State(kaboome_core::model::State {
+            uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
+            summary: "Working hours".into(),
+            description: String::new(),
+            start: ts("2026-11-02T00:00:00"),
+            end: None,
+            rrule: None,
+            rules: vec![kaboome_core::model::Rule::decode(rule).unwrap()],
+        })
+    };
+    let night = hours("focushours=MO/22:00-06:00");
+    assert!(a.vault.save_user_item(&night, false).is_err());
+    assert!(a.vault.review().unwrap().is_empty(), "nothing is left behind");
+
+    let refused = |a: &mut Device| {
+        let changes = a.vault.review().unwrap();
+        assert!(matches!(&changes[..], [kaboome_core::vault::Change::Invalid { .. }]), "{changes:?}");
+        let keys = vec![changes[0].key().to_owned()];
+        assert!(a.vault.approve(&keys, true).is_err());
+        a.vault.reject(&keys).unwrap();
+        assert!(a.vault.review().unwrap().is_empty());
+    };
+    a.vault.propose(&night).unwrap();
+    refused(&mut a);
+    a.add(hours("focushours=MO/09:00-17:00"));
+    let path = a.file("states/focus-hours.ics");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("09:00-17:00", "22:00-06:00")).unwrap();
+    refused(&mut a);
+
+    a.add_from_later(night);
+    a.edit("states/focus-hours.ics", |t| t.replace("Working hours", "Night shift"));
+    assert_eq!(a.vault.snapshot().unwrap()["focus-hours"].summary(), "Night shift");
+}
+
+/// Writes `d`'s version of an item to Google like a sync does, with `change` made
+/// to its text. Returns the envelope.
+fn write_record(w: &World, d: &Device, uid: &str, change: &dyn Fn(String) -> String) -> String {
+    #[derive(serde::Serialize)]
+    struct Payload {
+        path: String,
+        ics: String,
+        hlc: String,
+    }
+    let id = d.keys.opaque_id(&AwsLc, "record", &[uid]);
+    let (item, hlc) = d.vault.item_with_clock(uid).unwrap().unwrap();
+    let payload = Payload { path: item.rel_path(), ics: change(item.to_ics(d.vault.tz())), hlc };
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&payload, &mut bytes).unwrap();
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+    let mut ev = w.google().get(Cal::Data, &id).unwrap();
+    ev.description = sealer.seal_compressed("record", &id, &bytes).unwrap();
+    let etag = ev.etag.clone();
+    w.google().update(Cal::Data, &ev, &etag).unwrap();
+    ev.description
+}
+
+/// Both devices changed something else; one is too old for the other's record. Once
+/// it can read it, both changes are there, whenever the record arrived.
+#[test]
+fn edits_beside_a_newer_record_are_merged_once_it_can_be_read() {
+    for between_pull_and_push in [false, true] {
+        let w = World::new("newer-race");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        a.edit("tasks/t1.ics", |t| t.replace("Notes nobody should see", "Other notes"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+        let arrives =
+            || write_record(&w, &a, "t1", &|ics| ics.replace("X-KABOOME-DURATION:PT2H", "X-KABOOME-DURATION:a while"));
+        let mut api = w.google();
+        let mut report = Report::default();
+        if !between_pull_and_push {
+            arrives();
+            api = w.google();
+        }
+        let mut sync = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+        sync.pull(&mut report).unwrap();
+        if between_pull_and_push {
+            arrives();
+        }
+        let mut api = w.google();
+        Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs }
+            .push(ts(NOW), &mut report)
+            .unwrap();
+        assert_eq!(report.newer.len(), 1);
+
+        write_record(&w, &a, "t1", &|ics| ics);
+        b.sync(&w, NOW);
+        let t = b.task("t1");
+        assert_eq!((t.description.as_str(), t.priority), ("Other notes", 1), "between: {between_pull_and_push}");
+    }
+}
+
+/// What a newer version wrote: skipped and named, the rest of the sync goes on,
+/// and an own edit does not write over it.
+#[test]
+fn a_record_of_a_newer_version_is_skipped_and_never_written_over() {
+    let w = World::new("newer");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    let id = a.keys.opaque_id(&AwsLc, "record", &["t1"]);
+    // A duration no present version can read.
+    let written =
+        write_record(&w, &a, "t1", &|ics| ics.replace("X-KABOOME-DURATION:PT2H", "X-KABOOME-DURATION:a while"));
+
+    a.add(task("t2"));
+    a.sync(&w, NOW);
+    let r = b.sync(&w, NOW);
+    assert_eq!(b.task("t2").summary, SECRET, "the rest arrives");
+    assert_eq!(r.newer.len(), 1);
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+    assert!(r.skipped[0].contains(&id) && !r.skipped[0].contains("a while"), "names the record, not its content");
+    assert_eq!(b.task("t1").summary, SECRET, "what the device had stays");
+
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    let r = b.sync(&w, NOW);
+    assert_eq!(r.newer.len(), 1, "listed again until the device is updated");
+    assert_eq!(w.google().get(Cal::Data, &id).unwrap().description, written, "not written over");
+    assert_eq!(b.task("t1").priority, 1, "the edit waits here");
+
+    // Also after a new personal key, under which the record looks merely foreign.
+    let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
+    let old = std::mem::replace(&mut b.keys, new.derive(&AwsLc).unwrap());
+    let mut api = w.google();
+    Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs }
+        .reseal_own(&old)
+        .unwrap();
+    let r = b.sync(&w, NOW);
+    assert_eq!(w.google().get(Cal::Data, &id).unwrap().description, written, "nor after a rotation");
+    assert_eq!(r.skipped.len(), 1, "still said: {:?}", r.skipped);
+
+    // Once it is in a form this version knows, it is read and sent as ever.
+    a.keys = new.derive(&AwsLc).unwrap();
+    a.edit("tasks/t1.ics", |t| t.replace("Notes nobody should see", "Other notes"));
+    write_record(&w, &a, "t1", &|ics| ics);
+    let r = b.sync(&w, NOW);
+    assert!(r.newer.is_empty(), "{:?}", r.skipped);
+    assert_eq!(b.task("t1").description, "Other notes", "read again");
+    b.edit("tasks/t1.ics", |t| t.replace("Other notes", "More notes"));
+    assert_eq!(b.sync(&w, NOW).pushed, 1);
+}
+
+/// Taking a task out of a block of last night's hours leaves it on that day.
+#[test]
+fn a_block_after_midnight_belongs_to_the_day_its_hours_began() {
+    let w = World::new("night-block");
+    let mut a = w.device("a");
+    a.add_from_later(Item::State(kaboome_core::model::State {
+        uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
+        summary: "Working hours".into(),
+        description: String::new(),
+        start: ts("2026-11-02T00:00:00"),
+        end: None,
+        rrule: None,
+        rules: vec![kaboome_core::model::Rule::decode("focushours=MO,TU/22:00-06:00").unwrap()],
+    }));
+    let Item::Task(mut t) = task("t1") else { unreachable!() };
+    t.duration = SignedDuration::from_hours(5);
+    a.add(Item::Task(t));
+    let now = ts(NOW);
+    a.vault.replan(now).unwrap();
+    let snap = a.vault.snapshot().unwrap();
+    let block = snap
+        .values()
+        .find_map(|i| match i {
+            Item::Block(b) if b.start >= ts("2026-11-03T00:00:00") => Some(b.clone()),
+            _ => None,
+        })
+        .expect("part of the night is after midnight");
+    let tuesday = Some("2026-11-03".parse().unwrap());
+    a.vault.commit_task("t1", tuesday, Some(&block.uid), now).unwrap();
+    assert_eq!(a.task("t1").day, Some("2026-11-02".parse().unwrap()));
+    assert_eq!(a.task("t1").block.as_deref(), Some(block.uid.as_str()));
+    let day = kaboome_core::schedule::work_day(&a.vault.states().unwrap(), block.start, a.vault.tz());
+    a.vault.commit_task("t1", Some(day), None, now).unwrap();
+    assert_eq!((a.task("t1").day, a.task("t1").block), (Some("2026-11-02".parse().unwrap()), None));
+}
+
 #[test]
 fn edit_wins_over_concurrent_delete() {
     let w = World::new("del");
@@ -346,6 +574,7 @@ fn invitations_become_merged_blockers_in_the_other_account() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }));
     a.sync(&w, NOW);
 
@@ -440,6 +669,7 @@ fn plaintext_events_get_a_real_copy_and_native_edits_go_back() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }));
     w.invite(Account::WORK, "jfmeeting3", "Team sync", "2026-11-03T09:00:00", "2026-11-03T10:00:00");
     a.sync(&w, NOW);
@@ -676,6 +906,7 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }));
     mac.sync(&w, NOW);
     let before = live(&w, Cal::Primary(Account::WORK));
@@ -765,6 +996,7 @@ fn old_german_layout_is_migrated_without_losing_anything() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     });
     d.add(local);
     d.add(task("t1"));
@@ -996,6 +1228,7 @@ fn whatever_kaboome_put_into_a_calendar_goes_once_it_is_over() {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     }));
     w.invite(Account::PRIVATE, "meeting9", "Doctor", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
     a.sync(&w, NOW);
@@ -1072,6 +1305,7 @@ fn event(uid: &str) -> Item {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     })
 }
 
@@ -1764,6 +1998,30 @@ fn a_suggestion_for_an_event_someone_else_hosts_is_not_offered() {
     a.sync(&shared, NOW);
     assert!(a.device.vault.review().unwrap().is_empty());
     assert!(a.device.vault.suggestions().unwrap().is_empty());
+}
+
+#[test]
+fn a_suggested_time_for_an_event_that_keeps_its_time_is_pointed_out() {
+    let dir = World::new("suggest-fixed");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _phone) = cinema_with_sam(&shared, |e| e.fixed = true);
+    let mut e = cinema(&b.device);
+    e.end += jiff::SignedDuration::from_hours(1);
+    b.device.vault.save_user_item(&Item::Event(e.clone()), false).unwrap();
+    b.sync(&shared, NOW);
+    a.sync(&shared, NOW);
+    let review = a.device.vault.review().unwrap();
+    assert!(a.device.vault.suggestion_of(&review[0]).unwrap().is_some() && review[0].moves_fixed());
+    a.device.vault.approve(&["cinema".into()], false).unwrap();
+    assert_eq!((cinema(&a.device).end, cinema(&a.device).fixed), (e.end, true), "the lock stays");
+    // Taking the lock off is not a guest's to suggest.
+    a.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    let mut e = cinema(&b.device);
+    e.fixed = false;
+    b.device.vault.save_user_item(&Item::Event(e), false).unwrap();
+    assert!(!b.sync(&shared, NOW).skipped.is_empty());
+    assert!(suggestions_at(&shared).is_empty());
 }
 
 #[test]
@@ -2934,4 +3192,240 @@ fn a_protected_import_defers_only_its_own_remote_revision() {
     phone.vault.reject(&[uid.into()]).unwrap();
     phone.sync(&world, NOW);
     assert_eq!(phone.vault.snapshot().unwrap()[uid].summary(), "Remote revision");
+}
+
+/// The planner settings are one record for all devices, merged setting by setting:
+/// every device plans the same, and no provider can read them.
+#[test]
+fn planner_settings_reach_every_device_and_nobody_else() {
+    use kaboome_core::settings::Planner;
+    let w = World::new("planner");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(mut t) = task("t1") else { unreachable!() };
+    t.duration = SignedDuration::from_hours(5);
+    a.add(Item::Task(t));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let records = |w: &World| {
+        let events = w.google().events(Cal::Data);
+        events.into_iter().filter(|e| e.marker() == Some("settings")).collect::<Vec<_>>()
+    };
+    assert!(records(&w).is_empty(), "nothing was changed, nothing is written");
+
+    // Different settings on both before they sync: both changes stay.
+    let p = a.vault.planner().unwrap();
+    a.vault.set_planner(&p, &Planner { focus_break_mins: 45, ..p }).unwrap();
+    b.vault.set_planner(&p, &Planner { focus_max_mins: 75, free_window_mins: 60, ..p }).unwrap();
+    for _ in 0..2 {
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+    }
+    let want = Planner { focus_break_mins: 45, focus_max_mins: 75, free_window_mins: 60, ..p };
+    assert_eq!((a.vault.planner().unwrap(), b.vault.planner().unwrap()), (want, want));
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap(), "the same plan");
+    assert_eq!((a.sync(&w, NOW).pushed, b.sync(&w, NOW).pushed), (0, 0), "nobody corrects the other");
+
+    // The same setting on both: the later change, everywhere.
+    a.vault.set_planner(&want, &Planner { focus_break_mins: 0, ..want }).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.vault.set_planner(&want, &Planner { focus_break_mins: 30, ..want }).unwrap();
+    for _ in 0..2 {
+        b.sync(&w, NOW);
+        a.sync(&w, NOW);
+    }
+    assert_eq!(a.vault.planner().unwrap().focus_break_mins, 30);
+    assert_eq!(b.vault.planner().unwrap().focus_break_mins, 30);
+
+    let found = records(&w);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].start, "2000-01-01T00:00:00Z".parse().unwrap(), "at the dummy date like every record");
+    let seen = w.google_text();
+    for word in ["focus_break", "focus_max", "free_window", "mins"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
+    }
+}
+
+#[test]
+fn planner_settings_survive_a_new_key() {
+    use kaboome_core::settings::Planner;
+    let w = World::new("planner-rotated");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let p = a.vault.planner().unwrap();
+    a.vault.set_planner(&p, &Planner { focus_break_mins: 45, ..p }).unwrap();
+    a.sync(&w, NOW);
+    let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
+    let old = std::mem::replace(&mut a.keys, new.derive(&AwsLc).unwrap());
+    let mut api = w.google();
+    Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .reseal_own(&old)
+        .unwrap();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    assert_eq!(b.vault.planner().unwrap(), p, "without the key it stays out");
+    b.keys = new.derive(&AwsLc).unwrap();
+    b.sync(&w, NOW);
+    assert_eq!(b.vault.planner().unwrap().focus_break_mins, 45);
+}
+
+/// A settings record this version cannot read stays as it is, also after a rotation.
+#[test]
+fn settings_of_a_newer_version_are_not_written_over() {
+    use kaboome_core::settings::Planner;
+    let w = World::new("planner-newer");
+    let mut a = w.device("a");
+    let p = a.vault.planner().unwrap();
+    a.vault.set_planner(&p, &Planner { focus_break_mins: 45, ..p }).unwrap();
+    a.sync(&w, NOW);
+    let mut ev = w.google().events(Cal::Data).into_iter().find(|e| e.marker() == Some("settings")).unwrap();
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&"another form", &mut bytes).unwrap();
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+    ev.description = sealer.seal_compressed("settings", &ev.id, &bytes).unwrap();
+    w.google().update(Cal::Data, &ev, &ev.etag).unwrap();
+
+    let there = || w.google().get(Cal::Data, &ev.id).unwrap().description;
+    a.vault.set_planner(&p, &Planner { focus_break_mins: 30, ..p }).unwrap();
+    assert_eq!(a.sync(&w, NOW).newer.len(), 1);
+    assert_eq!(there(), ev.description);
+    let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
+    let old = std::mem::replace(&mut a.keys, new.derive(&AwsLc).unwrap());
+    let mut api = w.google();
+    Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .reseal_own(&old)
+        .unwrap();
+    a.sync(&w, NOW);
+    assert_eq!(there(), ev.description, "nor after a rotation");
+    assert_eq!(a.vault.planner().unwrap().focus_break_mins, 30, "the choice waits here");
+}
+
+/// Focus time created by hand: the same on every device, and for the providers
+/// nothing but an anonymous free "Blocked" in its own calendar.
+#[test]
+fn focus_time_by_hand_is_blocked_and_nothing_else_for_the_providers() {
+    let w = World::new("hand-focus");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let (from, to) = (ts("2026-11-02T19:00:00"), ts("2026-11-02T20:00:00"));
+    let uid = a.vault.add_focus(Account::WORK, from, to, ts(NOW)).unwrap();
+    a.sync(&w, NOW);
+    assert_eq!(b.sync(&w, NOW).pushed, 0, "b has nothing to correct");
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+    assert!(matches!(&b.vault.snapshot().unwrap()[&uid], Item::Block(b) if b.pinned && b.is_focus()));
+
+    let g = w.google();
+    let shown: Vec<_> = g.events(Cal::Primary(Account::WORK)).into_iter().filter(|e| e.start == from).collect();
+    assert_eq!(shown.len(), 1);
+    assert_eq!((shown[0].summary.as_str(), shown[0].busy, shown[0].end), ("Blocked", false, to));
+    assert!(g.events(Cal::Primary(Account::PRIVATE)).is_empty(), "free time blocks no other calendar");
+    let seen = w.google_text();
+    for word in ["Focus", "PINNED", uid.as_str(), "Phoenix"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
+    }
+
+    b.vault.remove_focus(&uid, ts(NOW)).unwrap();
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert!(!a.vault.snapshot().unwrap().contains_key(&uid));
+    assert!(w.google().events(Cal::Primary(Account::WORK)).iter().all(|e| e.cancelled || e.start != from));
+}
+
+/// "Keep this time" is merged like any field and reaches no provider, not even with
+/// an event that is readable there, copied and sent to guests.
+#[test]
+fn a_fixed_time_is_merged_and_stays_out_of_the_providers_data() {
+    let w = World::new("fixed");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let mut e = open_event("x", Account::WORK);
+    e.also = vec![(Account::PRIVATE, Visibility::Details)];
+    a.add(Item::Event(e));
+    let mut hidden = open_event("y", Account::PRIVATE);
+    (hidden.invite, hidden.attendees) = (Invite::Private, vec![]);
+    a.add(Item::Event(hidden));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let shown = |w: &World| {
+        let mut v = Vec::new();
+        for cal in [Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)] {
+            v.extend(w.google().events(cal).into_iter().map(|e| (e.id.clone(), e.etag.clone())));
+        }
+        v
+    };
+    let (before, told) = (shown(&w), w.google().notices().len());
+    assert!(!before.is_empty());
+
+    // Offline: A fixes the time, B renames the event.
+    let event = |d: &Device, uid: &str| match d.vault.snapshot().unwrap().remove(uid) {
+        Some(Item::Event(e)) => e,
+        other => panic!("{other:?}"),
+    };
+    for uid in ["x", "y"] {
+        a.vault.save_user_item(&Item::Event(Event { fixed: true, ..event(&a, uid) }), true).unwrap();
+    }
+    assert_eq!(shown(&w), before);
+    b.vault.save_user_item(&Item::Event(Event { location: "Elsewhere".into(), ..event(&b, "y") }), true).unwrap();
+    for _ in 0..2 {
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+    }
+    for d in [&a, &b] {
+        assert!(event(d, "x").fixed);
+        assert!(event(d, "y").fixed && event(d, "y").location == "Elsewhere");
+    }
+    assert_eq!(shown(&w), before, "nothing to write anew for the providers");
+    assert_eq!(w.google().notices().len(), told, "no guest hears of it");
+    let seen = w.google_text();
+    for word in ["PINNED", "pinned", "fixed"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
+    }
+}
+
+/// The review points out a change that moves a fixed event, whoever wrote it.
+#[test]
+fn the_review_points_out_a_moved_fixed_event() {
+    let w = World::new("fixed-review");
+    let mut a = w.device("a");
+    let mut e = open_event("x", Account::PRIVATE);
+    (e.invite, e.attendees, e.fixed) = (Invite::Private, vec![], true);
+    a.add(Item::Event(e.clone()));
+    let path = a.file("calendars/private/x.ics");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("X-KABOOME-PINNED:TRUE"));
+    let start = text.lines().find(|l| l.starts_with("DTEND")).unwrap().to_owned();
+    let later = "DTEND:20301102T180000Z";
+    let warns = |a: &Device, text: String| {
+        fs::write(&path, text).unwrap();
+        let c = a.vault.review().unwrap();
+        assert_eq!(c.len(), 1, "{c:?}");
+        c[0].moves_fixed()
+    };
+    assert!(warns(&a, text.replace(&start, later)));
+    assert!(warns(&a, text.replace(&start, later).replace("X-KABOOME-PINNED:TRUE\r\n", "")), "unlocked on the way");
+    assert!(!warns(&a, text.replace("SUMMARY:", "SUMMARY:New ")));
+    assert!(!warns(&a, text.replace("X-KABOOME-PINNED:TRUE\r\n", "")), "shown as a field, but it moves nothing");
+    let fields = kaboome_core::diff::fields(&Item::Event(e), a.vault.tz());
+    assert!(fields.iter().any(|f| f.label == kaboome_core::t!("field.fixed")));
+}
+
+/// The settings stay open while a sync brings another device's change: choosing
+/// something else there does not take it back.
+#[test]
+fn an_open_settings_page_does_not_take_back_what_was_synced() {
+    use kaboome_core::settings::Planner;
+    let w = World::new("planner-open");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let shown = b.vault.planner().unwrap();
+    a.vault.set_planner(&shown, &Planner { focus_break_mins: 45, ..shown }).unwrap();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.vault.set_planner(&shown, &Planner { focus_max_mins: 60, ..shown }).unwrap();
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    for d in [&a, &b] {
+        let p = d.vault.planner().unwrap();
+        assert_eq!((p.focus_break_mins, p.focus_max_mins), (45, 60));
+    }
 }

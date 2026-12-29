@@ -57,6 +57,8 @@ export interface CalItem {
   origin: "google" | "local";
   encrypted: boolean;
   pinned: boolean;
+  /** An own event whose time is to stay: the assistant does not move it. */
+  fixed: boolean;
   recurring: boolean;
   editable: boolean;
   /** An invitation from someone else: removing it declines it. */
@@ -71,6 +73,8 @@ export interface CalItem {
   lines_done: number;
   lines_total: number;
   next_line: string | null;
+  /** Focus time: the day it counts to (after midnight possibly the one before). Null otherwise. */
+  day: string | null;
 }
 
 /** One line of a task's checklist (`- [ ]`, `- [0/8]`, `- [0/6h]` in the notes). */
@@ -147,6 +151,8 @@ export interface EventDto {
   repeat: string;
   busy: boolean;
   encrypt: boolean;
+  /** The assistant does not move it (own events). */
+  fixed: boolean;
   /** Whole days: start/end are local midnights, end exclusive. */
   all_day: boolean;
   origin?: string;
@@ -217,6 +223,8 @@ export interface ReviewItem {
   fields: { label: string; before: string; after: string }[];
   error: string | null;
   exposes_plaintext: boolean;
+  /** Moves an event whose time the user fixed. */
+  moves_fixed: boolean;
   /** Removing a native event: what happens at the provider. */
   native: "decline" | "delete" | null;
   /** A guest of a group event suggests this change: address (name). */
@@ -278,6 +286,8 @@ export interface Alert {
 export interface Alarms {
   reminders: Alert[];
   free_window: [string, string] | null;
+  /** The day whose tasks it is for. */
+  free_day: string | null;
   /** The running task, past its estimate and not done yet. */
   overrun: { task_uid: string; task: string; estimate_min: number; since: string } | null;
 }
@@ -337,6 +347,14 @@ export interface FocusHours {
   days: number[];
   from: string;
   to: string;
+}
+
+/** How focus time is planned, in minutes (steps of 15). */
+export interface Planner {
+  focus_break_mins: number;
+  focus_min_mins: number;
+  focus_max_mins: number;
+  free_window_mins: number;
 }
 
 export type MailSource = "imap" | "gmail" | "outlook";
@@ -503,6 +521,10 @@ export const api = {
   /** `occurrence`: of a series, move just the occurrence starting there. */
   reschedule: (uid: string, start: Date, end: Date, occurrence: string | null = null) =>
     change(() => invoke<void>("reschedule", { uid, start: start.toISOString(), end: end.toISOString(), occurrence })),
+  /** Focus time by hand: pinned, for no task in particular. */
+  addFocus: (account: AccountName, start: Date, end: Date) =>
+    change(() => invoke<string>("add_focus", { account, start: start.toISOString(), end: end.toISOString() })),
+  removeFocus: (uid: string) => change(() => invoke<void>("remove_focus", { uid })),
   startTask: (uid: string) => change(() => invoke<void>("start_task", { uid })),
   /** Minutes just worked (0: nothing kept). */
   stopTask: () => change(() => invoke<number>("stop_task")),
@@ -523,6 +545,7 @@ export const api = {
   /** Null: any free time will do (the default). */
   focusHours: () => invoke<FocusHours | null>("focus_hours"),
   setFocusHours: (hours: FocusHours | null) => change(() => invoke<void>("set_focus_hours", { hours })),
+  planner: () => invoke<Planner>("planner_settings"),
   alarms: () => invoke<Alarms>("alarms"),
   ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
   extendOverrun: (uid: string, minutes: number) => change(() => invoke<void>("extend_overrun", { uid, minutes })),
@@ -610,6 +633,7 @@ export function emptyEvent(start: Date, allDay = false): EventDto {
     repeat: "",
     busy: !allDay,
     encrypt: true,
+    fixed: false,
     all_day: allDay,
   };
 }

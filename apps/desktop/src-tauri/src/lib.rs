@@ -14,6 +14,7 @@ use kaboome_core::model::{
     Transp, Visibility, hour_min, parse_hour_min,
 };
 use kaboome_core::schedule::NoticeKind;
+use kaboome_core::settings::Planner;
 use kaboome_core::vault::{Change, Vault};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -720,6 +721,8 @@ struct CalItem {
     origin: &'static str,
     encrypted: bool,
     pinned: bool,
+    /// An own event whose time the assistant leaves alone.
+    fixed: bool,
     recurring: bool,
     /// May be moved/resized here (local events, blocks, Google events with edit rights).
     editable: bool,
@@ -736,6 +739,9 @@ struct CalItem {
     lines_done: usize,
     lines_total: usize,
     next_line: Option<String>,
+    /// Focus time: the day it counts to. After midnight, in hours that began the
+    /// day before, that is not the day it lies on.
+    day: Option<String>,
 }
 
 #[tauri::command]
@@ -750,6 +756,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
     let tz = v.tz().clone();
     let snap = v.snapshot_shared().map_err(err)?;
     let me = v.member().map_err(err)?.unwrap_or_default();
+    let states = v.states().map_err(err)?;
     for item in snap.values() {
         match item {
             // Recurring events appear once per occurrence.
@@ -768,6 +775,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                         origin: if e.origin == Origin::Google { "google" } else { "local" },
                         encrypted: e.encrypt,
                         pinned: false,
+                        fixed: e.fixed,
                         recurring: e.rrule.is_some(),
                         editable: e.editable && e.rrule.is_none() && !e.hosted_by_other(&me),
                         invited: e.invited,
@@ -777,6 +785,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                         lines_done: 0,
                         lines_total: 0,
                         next_line: None,
+                        day: None,
                     });
                 }
             }
@@ -803,6 +812,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                     origin: "local",
                     encrypted: true,
                     pinned: b.pinned,
+                    fixed: false,
                     recurring: false,
                     editable: true,
                     invited: false,
@@ -815,6 +825,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                     lines_done: lines.iter().filter(|l| l.done).count(),
                     lines_total: lines.len(),
                     next_line: lines.iter().find(|l| !l.done).map(|l| l.label.clone()),
+                    day: b.is_focus().then(|| kaboome_core::schedule::work_day(&states, b.start, &tz).to_string()),
                 }
             }),
             // States are a calendar of their own ("states"): long or open ones
@@ -837,6 +848,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                         origin: "local",
                         encrypted: true,
                         pinned: false,
+                        fixed: false,
                         recurring: st.rrule.is_some(),
                         editable: false,
                         invited: false,
@@ -846,6 +858,7 @@ fn calendar_items(v: &Vault, from: Timestamp, to: Timestamp, now: Timestamp) -> 
                         lines_done: 0,
                         lines_total: 0,
                         next_line: None,
+                        day: None,
                     });
                 }
             }
@@ -1068,7 +1081,7 @@ fn task_rows(v: &Vault, now: Timestamp) -> Res<Vec<TaskDto>> {
     let all: Vec<Task> =
         snap.values().filter_map(|i| if let Item::Task(t) = i { Some(t.clone()) } else { None }).collect();
     let me = v.member().map_err(err)?;
-    let notices = kaboome_core::schedule::notices(&all, me.as_deref(), v.tz(), now);
+    let notices = kaboome_core::schedule::notices(&all, &v.states().map_err(err)?, me.as_deref(), v.tz(), now);
     let groups: Vec<Account> =
         v.accounts().map_err(err)?.into_iter().filter(|i| i.group_key.is_some()).map(|i| i.id).collect();
     let tz = v.tz().clone();
@@ -1251,6 +1264,9 @@ struct EventDto {
     /// details (a plaintext copy there).
     #[serde(default)]
     also: Vec<AlsoDto>,
+    /// Kaboome's own events: the assistant does not move it.
+    #[serde(default)]
+    fixed: bool,
     /// How guests are invited: `private` (nobody notified), `open`,
     /// `open-details`, `neutral` (see `Invite`).
     #[serde(default)]
@@ -1386,6 +1402,7 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
             .iter()
             .map(|(a, v)| AlsoDto { account: a.as_str().into(), details: *v == Visibility::Details })
             .collect(),
+        fixed: e.fixed,
         invite: e.invite.as_str().to_ascii_lowercase(),
         host_other,
         hosted: e.host.is_some(),
@@ -1465,6 +1482,7 @@ fn store_event(
             (one.start, one.end, one.all_day) = (start, end, event.all_day);
             one.transp = if event.busy { Transp::Busy } else { Transp::Free };
             one.encrypt = event.encrypt;
+            one.fixed = event.fixed;
             one.account = account_of(v, &event.account)?;
             one.also = also_of(v, &event.also, one.account)?;
             one.attendees = attendees_of(&event.attendees, &one.attendees)?;
@@ -1553,6 +1571,7 @@ fn store_event(
         also: also_of(v, &event.also, account)?,
         invite,
         host,
+        fixed: event.fixed,
     };
     v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
     v.replan(Timestamp::now()).map_err(err)?;
@@ -1594,6 +1613,19 @@ fn remove_event(v: &mut Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<
     v.delete_user_item(uid).map_err(err)?;
     v.replan(Timestamp::now()).map_err(err)?;
     Ok(())
+}
+
+/// Focus time the user reserves by hand (pinned). Returns its UID.
+#[tauri::command(async)]
+fn add_focus(state: State<AppState>, account: String, start: String, end: String) -> Res<String> {
+    let (start, end): (Timestamp, Timestamp) = (start.parse().map_err(err)?, end.parse().map_err(err)?);
+    with_vault_wait(&state, |v| v.add_focus(account_of(v, &account)?, start, end, Timestamp::now()).map_err(err))
+}
+
+/// Gives up focus time created or moved by hand.
+#[tauri::command(async)]
+fn remove_focus(state: State<AppState>, uid: String) -> Res<()> {
+    with_vault_wait(&state, |v| v.remove_focus(&uid, Timestamp::now()).map_err(err))
 }
 
 /// Drag and drop in the calendar: a new time for an event or a task block.
@@ -1847,6 +1879,12 @@ fn store_focus_hours(v: &mut Vault, hours: Option<FocusHoursDto>, now: Timestamp
     Ok(())
 }
 
+/// Shown only: changing them comes in a later version (`Vault::set_planner`).
+#[tauri::command(async)]
+fn planner_settings(state: State<AppState>) -> Res<Planner> {
+    with_vault_wait(&state, |v| v.planner().map_err(err))
+}
+
 #[tauri::command(async)]
 fn save_state(state: State<AppState>, item: StateDto) -> Res<String> {
     let (start, end, repeat, rules) = check_state(&item)?;
@@ -1994,6 +2032,8 @@ struct ReviewItem {
     fields: Vec<FieldDto>,
     error: Option<String>,
     exposes_plaintext: bool,
+    /// Moves an event whose time the user fixed.
+    moves_fixed: bool,
     /// Deleting a native event: an invitation is declined, an own event deleted
     /// at the provider (for everyone invited).
     native: Option<&'static str>,
@@ -2103,6 +2143,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
         .map(|c| {
             let suggested_by = v.suggested_by(&c).map_err(err)?;
             let exposes_plaintext = c.exposes_plaintext();
+            let moves_fixed = c.moves_fixed();
             let key = c.key().to_owned();
             Ok(match c {
                 Change::Added(i) => ReviewItem {
@@ -2113,6 +2154,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     fields: fields(&i, true),
                     error: None,
                     exposes_plaintext,
+                    moves_fixed,
                     native: None,
                     suggested_by: None,
                     time_before: None,
@@ -2129,6 +2171,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                         .collect(),
                     error: None,
                     exposes_plaintext,
+                    moves_fixed,
                     native: None,
                     suggested_by,
                     time_before: span(&before),
@@ -2142,6 +2185,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     fields: fields(&i, false),
                     error: None,
                     exposes_plaintext,
+                    moves_fixed,
                     native: match &i {
                         Item::Event(e) if e.origin == Origin::Google && e.invited => Some("decline"),
                         Item::Event(e) if e.origin == Origin::Google => Some("delete"),
@@ -2159,6 +2203,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     fields: vec![],
                     error: Some(error),
                     exposes_plaintext,
+                    moves_fixed,
                     native: None,
                     suggested_by: None,
                     time_before: None,
@@ -2882,6 +2927,8 @@ pub fn run() {
             finish_task,
             confirm_block,
             commit_task,
+            add_focus,
+            remove_focus,
             split_task,
             log_work,
             states,
@@ -2889,6 +2936,7 @@ pub fn run() {
             delete_state,
             focus_hours,
             set_focus_hours,
+            planner_settings,
             make_group,
             group_invite,
             group_join,
