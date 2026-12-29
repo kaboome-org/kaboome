@@ -34,13 +34,13 @@ Version 0.1.0 has no updater yet: install the next version by hand once, over th
 
 - A new look: new colours for light and dark, clearer buttons and fields, and the typeface Figtree, which is part of
   the app (nothing is loaded from a font service). Calendars get new colours, also in the Android widget. (#102)
-- The calendar is easier to read: soft colours with dark text, states as a bar over their days, and past entries step
-  back. Tasks and assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
 - New editors for events, tasks and states, with their own pickers for day and time. A custom repetition is described in
   words, with its first dates. On the phone, dialogs come from below. (#102)
 - Settings have a place of their own: language, appearance, reminders, calendars, devices and keys. The side bar only
   keeps the month, the calendars to show, and the sync. Search shows what is coming up first. (#102)
 - Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
+- The calendar is easier to read: soft colours with dark text, states as a bar over their days. Tasks and
+  assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
 
 ### Fixed
 
@@ -49,6 +49,8 @@ Version 0.1.0 has no updater yet: install the next version by hand once, over th
 - The shortcuts "e" and "c" no longer type their letter into the title of the new entry.
 - After you change your personal key, a device that does not have the new key yet no longer stops syncing, and it no
   longer overwrites which reminders and repeating tasks you already dealt with. (#87)
+- When someone in a group acknowledges a reminder, for example the host of an event, it no longer falls silent for the
+  others as well. (#85, #88)
 
 ## [0.1.0] - 2026-12-27
 
