@@ -357,12 +357,23 @@ jobs:
     if: >-
       always() && github.event_name == 'push' && github.ref_type == 'tag'
       && needs.version.result == 'success' && needs.desktop.result == 'success' && needs.android.result == 'success'
-      && (needs.ios.result == 'success' || needs.ios.result == 'cancelled')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
+      - name: iOS built, or without a runner?
+        id: ios
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.ios.result }}
+        run: |
+          echo "needs.ios.result: $RESULT"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > jobs.json
+          state=$(node .github/scripts/ios-missing.mjs < jobs.json)
+          echo "iOS: $state"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         with:
           path: assets
@@ -372,7 +383,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          IOS: ${{ needs.ios.result }}
+          IOS: ${{ steps.ios.outputs.state }}
         run: |
           # The app compares an update with these before it installs it.
           (cd assets && sha256sum -- * > ../SHA256SUMS)
@@ -380,7 +391,7 @@ jobs:
           cat assets/SHA256SUMS
           ls -l assets
           .github/scripts/release-notes.sh "$TAG" > notes.md
-          if [ "$IOS" != success ]; then
+          if [ "$IOS" != built ]; then
             printf '\n> The iOS build is missing: no macOS runner was free. It may be added later.\n' >> notes.md
           fi
           # A release candidate is for testers: the app and the website look for
