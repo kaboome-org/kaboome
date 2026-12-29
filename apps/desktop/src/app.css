@@ -67,6 +67,14 @@
   color-scheme: light;
 }
 
+/* Until the script has set data-theme: no flash of light in a dark system. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --bg: #111118;
+    color-scheme: dark;
+  }
+}
+
 :root[data-theme="dark"] {
   --bg: #111118;
   --bg-soft: #15151e;
