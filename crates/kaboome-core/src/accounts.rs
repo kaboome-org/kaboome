@@ -54,6 +54,10 @@ pub struct AccountInfo {
     /// See `group.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_key: Option<String>,
+    /// In a group: the name the other members see (in the encrypted member record).
+    /// Empty: only the address.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub member_name: String,
     /// When this entry last changed (hybrid logical clock, see `Vault::tick`).
     pub hlc: String,
 }
@@ -74,6 +78,7 @@ impl AccountList {
                 provider: Provider::Google,
                 removed: false,
                 group_key: None,
+                member_name: String::new(),
                 hlc: hlc.to_owned(),
             },
         );
@@ -126,6 +131,7 @@ mod tests {
             provider: Provider::Outlook,
             removed,
             group_key: None,
+            member_name: String::new(),
             hlc: hlc.into(),
         }
     }

@@ -1187,6 +1187,29 @@ fn a_guest_cannot_move_a_group_event() {
 }
 
 #[test]
+fn a_guest_suggests_only_title_time_place_and_notes() {
+    let (_dir, mut v) = group_vault("group-suggest");
+    let mut j = group_event_json("Choir");
+    j["repeat"] = json!("FREQ=WEEKLY");
+    let uid = save_event_in(&mut v, j.clone(), None).unwrap();
+    let before = stored_event(&v, &uid);
+    // The same event as Sam's device has it, opened at its second occurrence.
+    v.set_meta("member", b"sam-tag").unwrap();
+    (j["uid"], j["title"], j["location"]) = (json!(uid), json!("Choir, new room"), json!("Town hall"));
+    (j["start"], j["end"]) = (json!("2031-01-14T19:00:00Z"), json!("2031-01-14T20:30:00Z"));
+    j["occurrence"] = json!("2031-01-14T18:00:00Z");
+    // None of these are a guest's to change.
+    (j["account"], j["encrypt"], j["repeat"]) = (json!("private"), json!(false), json!(""));
+    j["attendees"] = json!([]);
+    save_event_in(&mut v, j, None).unwrap();
+    let e = stored_event(&v, &uid);
+    assert_eq!((e.summary.as_str(), e.location.as_str()), ("Choir, new room", "Town hall"));
+    assert_eq!((e.start, e.end), (ts("2031-01-07T19:00:00Z"), ts("2031-01-07T20:30:00Z")));
+    let same = |e: &Event| (e.account, e.encrypt, e.rrule.clone(), e.attendees.clone(), e.host.clone());
+    assert_eq!(same(&e), same(&before));
+}
+
+#[test]
 fn working_hours_are_one_setting_that_bounds_focus_time() {
     let (_dir, mut v) = temp_vault("focus-hours");
     // Monday morning, before work.

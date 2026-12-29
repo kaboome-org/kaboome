@@ -10,6 +10,9 @@ the versions follow [SemVer](https://semver.org).
 - **Optional mail client** for Gmail, Outlook and IMAP. Existing invitation-only connections keep their permissions.
   Enable full access separately to read and search loaded messages, archive, move to trash, change read status,
   schedule a local reminder or open a task draft. Message lists and opened text stay encrypted on this device.
+- Guests of an encrypted group event can suggest another title, time, place or notes. The host finds the suggestion
+  in the review and accepts or rejects it, on the phone too. (#68)
+- In a group you can choose the name the others see next to your address. It is stored encrypted. (#68)
 - Compose or reply with an explicit Send button. You can insert selected free times from your calendar after a preview.
   IMAP accounts use a separate TLS SMTP configuration.
 - On Android the mail widget can open an archive confirmation for eligible messages. Check the sender and subject

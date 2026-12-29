@@ -326,9 +326,6 @@ impl Vault {
         Ok(())
     }
 
-    /// Forgets everything known about the Google side (e.g. when switching from the
-    /// mock to real Google). The next sync starts from scratch; local items stay.
-    /// The next sync lists every calendar in full (merging as usual); nothing else is forgotten.
     /// Replaces the cached address book of `account` (see `people`).
     pub fn save_contacts(&mut self, account: Account, contacts: &[crate::people::Contact]) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -388,11 +385,14 @@ impl Vault {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// The next sync lists every calendar in full (merging as usual); nothing else is forgotten.
     pub fn reset_sync_tokens(&self) -> Result<()> {
         self.db.execute("DELETE FROM sync_tokens", [])?;
         Ok(())
     }
 
+    /// Forgets everything known about the Google side (e.g. when switching from the
+    /// mock to real Google). The next sync starts from scratch; local items stay.
     pub fn reset_sync_state(&self) -> Result<()> {
         self.db.execute_batch("DELETE FROM remote; DELETE FROM owned; DELETE FROM sync_tokens;")?;
         Ok(())
@@ -511,6 +511,7 @@ impl Vault {
                     provider: Provider::Google,
                     removed: false,
                     group_key: None,
+                    member_name: String::new(),
                     hlc: String::new(),
                 });
             }
@@ -537,7 +538,18 @@ impl Vault {
         taken.extend(self.calendar_dirs()?);
         let id = Account::slug(name, &taken);
         let hlc = self.tick()?;
-        list.0.insert(id, AccountInfo { id, name: name.to_owned(), provider, removed: false, group_key: None, hlc });
+        list.0.insert(
+            id,
+            AccountInfo {
+                id,
+                name: name.to_owned(),
+                provider,
+                removed: false,
+                group_key: None,
+                member_name: String::new(),
+                hlc,
+            },
+        );
         self.save_account_list(&list)?;
         create_private_dir(&self.data.join(format!("calendars/{id}")))?;
         Ok(id)
@@ -553,6 +565,7 @@ impl Vault {
             provider: Provider::Google,
             removed: false,
             group_key: None,
+            member_name: String::new(),
             hlc: String::new(),
         });
         if let Some(n) = name {
@@ -601,6 +614,7 @@ impl Vault {
                 self.db.execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
             }
             self.db.execute("DELETE FROM members WHERE account = ?1", params![id.as_str()])?;
+            self.db.execute("DELETE FROM suggestions WHERE account = ?1", params![id.as_str()])?;
             self.tombstone_account(id)?;
             return Ok(0);
         }
@@ -659,6 +673,7 @@ impl Vault {
                 provider: Provider::Google,
                 removed: true,
                 group_key: None,
+                member_name: String::new(),
                 hlc: String::new(),
             });
             (entry.removed, entry.group_key, entry.hlc) = (true, None, hlc);
@@ -681,6 +696,25 @@ impl Vault {
             .filter(|e| !e.removed)
             .ok_or_else(|| VaultError::Invalid(t!("vault.unknownAccount", id = id.as_str())))?;
         (entry.group_key, entry.hlc) = (sealed, hlc);
+        self.save_account_list(&list)
+    }
+
+    /// The name the other members of group `id` see (empty: only the address).
+    /// Synced to the user's other devices with the account list, or they would
+    /// keep rewriting each other's member record.
+    pub fn set_member_name(&self, id: Account, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.chars().count() > 80 || name.chars().any(char::is_control) {
+            return Err(VaultError::Invalid(t!("vault.memberName")));
+        }
+        let mut list = self.account_list()?;
+        let hlc = self.tick()?;
+        let entry = list
+            .0
+            .get_mut(&id)
+            .filter(|e| !e.removed && e.group_key.is_some())
+            .ok_or_else(|| VaultError::Invalid(t!("device.notGroup")))?;
+        (entry.member_name, entry.hlc) = (name.to_owned(), hlc);
         self.save_account_list(&list)
     }
 
@@ -1280,7 +1314,11 @@ fn open_db(path: &Path) -> Result<Connection> {
              account TEXT NOT NULL, tag TEXT NOT NULL, event_id TEXT NOT NULL,
              email TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (account, tag));
          -- This person's answers to group events others host.
-         CREATE TABLE IF NOT EXISTS rsvp (uid TEXT PRIMARY KEY, status TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS rsvp (uid TEXT PRIMARY KEY, status TEXT NOT NULL);
+         -- What guests of group events this person hosts would change (see suggest.rs).
+         CREATE TABLE IF NOT EXISTS suggestions (
+             account TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, uid TEXT NOT NULL,
+             tag TEXT NOT NULL, edit BLOB NOT NULL, offered TEXT, PRIMARY KEY (account, event_id));",
     )?;
     restrict_permissions(path)?;
     Ok(db)

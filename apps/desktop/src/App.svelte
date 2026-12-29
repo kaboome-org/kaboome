@@ -248,6 +248,9 @@
   const fmtDay = (d: Date) => (sameDay(d, new Date(clock)) ? t("alarm.today") : fmtDayMonth(d));
   const pending = $derived(status?.pending ?? 0);
   const invitations = $derived(mailInvitations(reviewItems));
+  /** What guests of a group event suggest: decided on the phone too, or nobody there could answer it. */
+  const suggested = $derived(pending > 0 ? reviewItems.filter((i) => i.suggested_by) : []);
+  const toReview = $derived(hasEditor ? pending : suggested.length);
   const fromMail = $derived(pending > 0 ? invitations.length : 0);
   const mailLabel = $derived(fromMail ? `${t("mail.nav")}, ${tn("mail.waiting", fromMail)}` : t("mail.nav"));
   /** Ticks while the app is open, for the running time in the task list. */
@@ -544,7 +547,7 @@
 
   async function saveEvent(e: EventDto, allowPlaintext: boolean, onlyThis = false) {
     await api.saveEvent(e, allowPlaintext, onlyThis);
-    toast(t(e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok");
+    toast(t(e.host_other ? "toast.suggested" : e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok");
     await refresh();
   }
 
@@ -898,6 +901,17 @@
     } catch (e) {
       toast(String(e), "error");
     }
+  }
+
+  /** The name the group's other members see, sent encrypted with the next sync. */
+  async function nameInGroup(account: AccountName, name: string) {
+    try {
+      await api.setMemberName(account, name);
+      toast(t("group.nameSaved"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    await refresh();
   }
 
   async function rotateGroup(account: AccountName) {
@@ -1448,16 +1462,16 @@
     <span class="spacer"></span>
 
     <button class="icon-btn" class:on={!!searching} onclick={() => (searching ? (searching = null) : void openSearch())} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
-    {#if hasEditor}
-      <!-- Review is for changes in the data folder (agents, VS Code): desktop only. -->
+    {#if hasEditor || suggested.length}
+      <!-- Changes in the data folder (agents, VS Code) are reviewed on the desktop only, guests' suggestions everywhere. -->
       <button
         class="btn review"
-        class:attention={pending > 0}
+        class:attention={toReview > 0}
         onclick={openReview}
-        aria-label={pending > 0 ? tn("header.review", pending) : t("header.review")}
+        aria-label={toReview > 0 ? tn("header.review", toReview) : t("header.review")}
       >
         {t("header.review")}
-        {#if pending > 0}<span class="badge" aria-hidden="true">{pending}</span>{/if}
+        {#if toReview > 0}<span class="badge" aria-hidden="true">{toReview}</span>{/if}
       </button>
     {/if}
     {#if !narrow && !mail}
@@ -2094,7 +2108,7 @@
 
   {#if showReview}
     <ReviewDrawer
-      items={android ? invitations : reviewItems}
+      items={android ? [...invitations, ...suggested] : reviewItems}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
         toast(tn("toast.approved", keys.length), "ok");
@@ -2224,6 +2238,10 @@
               {#if a.group}
                 <button class="link small" onclick={() => invite(a.account)}>{t("side.invite")}</button>
                 <button class="link small" onclick={() => rotateGroup(a.account)}>{t("side.rotateGroup")}</button>
+                <label class="contacts" title={t("group.nameHint")}>
+                  {t("group.name")}
+                  <input type="text" maxlength="80" value={a.member_name} placeholder={a.email ?? ""} onchange={(ev) => nameInGroup(a.account, (ev.target as HTMLInputElement).value)} />
+                </label>
               {:else}
                 <button class="link small" onclick={() => makeGroup(a.account)}>{t("side.makeGroup")}</button>
                 <button class="link small" onclick={() => { settings = null; groupDialog = { kind: "join", account: a.account, code: "", check: "" }; }}>{t("side.join")}</button>

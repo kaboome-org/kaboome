@@ -378,8 +378,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     // Sync
     (
         "sync.notHost",
-        "only the host changes this group event; answer it instead",
-        "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte stattdessen antworten",
+        "only the host changes this group event; answer it, or suggest another title, time, location or notes",
+        "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte antworten oder Titel, Zeit, Ort oder Notizen vorschlagen",
     ),
     (
         "sync.inviteCancelled",
@@ -452,6 +452,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "device.contactsFailed",
         "Could not fetch the address book of {account}: {error}",
         "Adressbuch von {account} nicht abrufbar: {error}",
+    ),
+    (
+        "vault.memberName",
+        "a name of at most 80 characters, on one line",
+        "ein Name mit höchstens 80 Zeichen in einer Zeile",
     ),
     ("device.alreadyGroup", "this calendar is a group already", "Dieser Kalender ist schon eine Gruppe"),
     (

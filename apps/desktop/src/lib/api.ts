@@ -19,6 +19,8 @@ export interface AccountInfo {
   expired: boolean;
   /** A group: a calendar shared with others; its tasks are synced through it. */
   group: boolean;
+  /** In a group: the name the other members see. */
+  member_name: string;
   /** People from this account's address book are suggested when inviting (opt-in). */
   contacts: boolean;
 }
@@ -219,6 +221,8 @@ export interface ReviewItem {
   exposes_plaintext: boolean;
   /** Removing a native event: what happens at the provider. */
   native: "decline" | "delete" | null;
+  /** A guest of a group event suggests this change: address (name). */
+  suggested_by: string | null;
   time_before: [string, string] | null;
   time_after: [string, string] | null;
 }
@@ -486,6 +490,7 @@ export const api = {
   makeGroup: (account: AccountName) => invoke<void>("make_group", { account }),
   groupInvite: (account: AccountName) => invoke<{ code: string; check: string }>("group_invite", { account }),
   groupJoin: (account: AccountName, code: string) => invoke<string>("group_join", { account, code }),
+  setMemberName: (account: AccountName, name: string) => invoke<void>("set_member_name", { account, name }),
   rotateGroupKey: (account: AccountName) => invoke<void>("rotate_group_key", { account }),
   rotateOwnKey: () => invoke<string>("rotate_own_key"),
   rekey: (code: string) => invoke<void>("rekey", { code }),

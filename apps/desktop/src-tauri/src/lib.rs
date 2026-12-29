@@ -181,6 +181,8 @@ struct AccountStatus {
     expired: bool,
     /// A group: a calendar shared with others, its tasks synced through it.
     group: bool,
+    /// In a group: the name the other members see.
+    member_name: String,
     /// People from this account's address book are suggested when inviting (opt-in).
     contacts: bool,
 }
@@ -232,6 +234,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                 needs_calendar: email.is_some() && chosen.as_deref() == Some(""),
                 expired: email.is_some() && kaboome_google::device::login_expired(v, a),
                 group: info.group_key.is_some(),
+                member_name: info.member_name,
                 contacts: kaboome_google::device::contacts_enabled(v, a).unwrap_or(false),
                 calendar: chosen
                     .filter(|c| !c.is_empty())
@@ -1379,10 +1382,22 @@ fn store_event(
     only_this: Option<bool>,
 ) -> Res<String> {
     let existing = if event.uid.is_empty() { None } else { v.snapshot().map_err(err)?.remove(&event.uid) };
-    // A group event someone else hosts is answered, not changed.
+    // A group event someone else hosts is answered, not changed: what a guest saves
+    // here goes to the host as a suggestion with the next sync (see `Syncer`).
     let me = v.member().map_err(err)?.unwrap_or_default();
-    if matches!(&existing, Some(Item::Event(old)) if old.hosted_by_other(&me)) {
-        return Err(t!("sync.notHost"));
+    if let Some(Item::Event(old)) = &existing
+        && old.hosted_by_other(&me)
+    {
+        let mut wanted = old.clone();
+        let from = occurrence.filter(|_| old.rrule.is_some()).unwrap_or(old.start);
+        wanted.shift(start.duration_since(from));
+        wanted.end = wanted.start + end.duration_since(start);
+        wanted.all_day = event.all_day;
+        wanted.summary = event.title.trim().to_owned();
+        (wanted.location, wanted.description) = (event.location, event.notes);
+        v.save_user_item(&Item::Event(wanted), false).map_err(err)?;
+        v.replan(Timestamp::now()).map_err(err)?;
+        return Ok(event.uid);
     }
     let (uid, old) = match existing {
         // Google events: what the editor shows; the next sync sends it to Google.
@@ -1890,6 +1905,15 @@ async fn group_invite(state: State<'_, AppState>, account: String) -> Res<Invita
     .await
 }
 
+/// The name the group's other members see (in the encrypted member record).
+#[tauri::command(async)]
+fn set_member_name(state: State<AppState>, account: String, name: String) -> Res<()> {
+    with_vault_wait(&state, |v| {
+        let a = account_of(v, &account)?;
+        v.set_member_name(a, &name).map_err(err)
+    })
+}
+
 /// Joins a group with the code of an invitation; returns the check code.
 #[tauri::command]
 async fn group_join(state: State<'_, AppState>, account: String, code: String) -> Res<String> {
@@ -1940,6 +1964,8 @@ struct ReviewItem {
     /// Deleting a native event: an invitation is declined, an own event deleted
     /// at the provider (for everyone invited).
     native: Option<&'static str>,
+    /// A guest of a group event suggests this change (address, name).
+    suggested_by: Option<String>,
     time_before: Option<(String, String)>,
     time_after: Option<(String, String)>,
 }
@@ -2038,13 +2064,14 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
             })
             .collect()
     };
-    Ok(v.review()
+    v.review()
         .map_err(err)?
         .into_iter()
         .map(|c| {
+            let suggested_by = v.suggested_by(&c).map_err(err)?;
             let exposes_plaintext = c.exposes_plaintext();
             let key = c.key().to_owned();
-            match c {
+            Ok(match c {
                 Change::Added(i) => ReviewItem {
                     key,
                     change: "added",
@@ -2054,6 +2081,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     error: None,
                     exposes_plaintext,
                     native: None,
+                    suggested_by: None,
                     time_before: None,
                     time_after: span(&i),
                 },
@@ -2069,6 +2097,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     error: None,
                     exposes_plaintext,
                     native: None,
+                    suggested_by,
                     time_before: span(&before),
                     time_after: span(&after),
                 },
@@ -2085,6 +2114,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                         Item::Event(e) if e.origin == Origin::Google => Some("delete"),
                         _ => None,
                     },
+                    suggested_by: None,
                     time_before: span(&i),
                     time_after: None,
                 },
@@ -2097,12 +2127,13 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     error: Some(error),
                     exposes_plaintext,
                     native: None,
+                    suggested_by: None,
                     time_before: None,
                     time_after: None,
                 },
-            }
+            })
         })
-        .collect())
+        .collect()
 }
 
 #[tauri::command(async)]
@@ -2627,6 +2658,7 @@ pub fn run() {
             group_invite,
             group_join,
             rotate_group_key,
+            set_member_name,
             rotate_own_key,
             search_events,
             chats,
