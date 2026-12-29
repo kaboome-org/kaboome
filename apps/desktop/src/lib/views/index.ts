@@ -1,6 +1,7 @@
 // All calendar views. The app knows them only through this list.
 import type { Component } from "svelte";
 import { startOfDay, startOfWeek } from "../dates";
+import Agenda from "./Agenda.svelte";
 import DayStrip from "./DayStrip.svelte";
 import { stripRange } from "./strip";
 import type { ViewProps } from "./types";
@@ -22,14 +23,18 @@ export interface CalendarView {
   component: Component<ViewProps>;
 }
 
+/** Days the agenda looks ahead. */
+const AGENDA_DAYS = 14;
+
+/** In the order of the switch in the header. */
 export const VIEWS: CalendarView[] = [
   {
-    id: "week",
-    label: "view.week",
-    days: 7,
-    startFor: startOfWeek,
-    step: 7,
-    range: (s) => stripRange(s, 7),
+    id: "day",
+    label: "view.day",
+    days: 1,
+    startFor: startOfDay,
+    step: 1,
+    range: (s) => stripRange(s, 1),
     component: DayStrip,
   },
   {
@@ -42,13 +47,23 @@ export const VIEWS: CalendarView[] = [
     component: DayStrip,
   },
   {
-    id: "day",
-    label: "view.day",
-    days: 1,
-    startFor: startOfDay,
-    step: 1,
-    range: (s) => stripRange(s, 1),
+    id: "week",
+    label: "view.week",
+    days: 7,
+    startFor: startOfWeek,
+    step: 7,
+    range: (s) => stripRange(s, 7),
     component: DayStrip,
+  },
+  {
+    id: "agenda",
+    label: "view.agenda",
+    days: AGENDA_DAYS,
+    startFor: startOfDay,
+    step: AGENDA_DAYS,
+    // The days before are for the dots in the week strip on phones.
+    range: (s) => stripRange(s, AGENDA_DAYS),
+    component: Agenda,
   },
 ];
 

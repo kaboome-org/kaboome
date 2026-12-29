@@ -31,6 +31,25 @@ export const en = {
   "common.recoveryCode": "Recovery code",
   "common.yesPlaintext": "Yes, plain text",
 
+  // Calendar views, task list, header
+  "view.agenda": "Agenda",
+  "view.label": "View",
+  "month.prev": "Previous month",
+  "month.next": "Next month",
+  "month.open": "{month}: choose a day, calendars and settings",
+  "agenda.label": "Agenda {from} to {to}",
+  "agenda.allDay": "All day",
+  "agenda.nothing": "Nothing planned.",
+  "tasks.empty": "No open tasks. New tasks wait here until you choose a day for them.",
+  "tasks.add": "Add task",
+  "panels.toggle": "Show or hide tasks and assistant",
+  "panels.expand": "Only this panel",
+  "panels.shrink": "Show the calendar again",
+  "nav.label": "Main areas",
+  "common.undo": "Undo",
+  "strip.plain": "readable for the provider",
+  "side.lastSyncAt": "Last synced {time}",
+
   // Light or dark
   "theme.title": "Appearance",
   "theme.system": "System",
@@ -38,7 +57,6 @@ export const en = {
   "theme.dark": "Dark",
 
   // Header
-  "header.sidebar": "Sidebar",
   "header.today": "Today",
   "header.todayLabel": "Go to today",
   "header.todayKey": "Key t",
@@ -67,12 +85,10 @@ export const en = {
   "side.newTaskKey": "Key c",
   "side.newEvent": "Event",
   "side.newEventKey": "Key e or click in the calendar",
-  "side.view": "View",
   "side.week": "Week {n}",
   "side.weeks": "Weeks {from}–{to}",
   "side.language": "Language",
   "side.tasks": "Tasks",
-  "side.noTasks": "No tasks yet. Add one with “＋ Task” or key",
   "side.taskDone": "“{title}” done",
   "side.editTask": "Edit task “{title}”",
   "side.editTaskLate": "Edit task “{title}”, does not fit before the deadline",
@@ -118,7 +134,7 @@ export const en = {
   "side.notConnected": "not connected",
 
   // Views
-  "view.week": "Week (7 days)",
+  "view.week": "Week",
   "view.3days": "3 days",
   "view.day": "Day",
 
@@ -554,7 +570,6 @@ export const en = {
   "device.ringOn": "This device rings for reminders again",
   "device.ringOff": "This device stays quiet (banner only)",
   "side.uncategorized": "Other",
-  "side.dragHint": "Drag a task onto a day to commit to it.",
   "side.onDay": "{day}",
   "side.commit": "Choose a day for “{title}”",
   "side.commitTo": "Do on {day}",
@@ -695,9 +710,7 @@ export const en = {
   "search.results": "Found events",
   "search.none": "Nothing found.",
   "search.past": "past",
-  "panels.label": "Show",
   "panels.tasks": "Tasks",
-  "panels.calendar": "Calendar",
 };
 
 export type Key = keyof typeof en;

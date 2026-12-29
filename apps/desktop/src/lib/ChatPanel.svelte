@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t, tn } from "./i18n/index.svelte";
   import { en, type Key } from "./i18n/en";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { api, type AgentMessage, type AgentStep, type ChatSummary, type OllamaState } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
@@ -9,13 +9,16 @@
   let {
     onProposals,
     onClose,
-    plan = false,
+    plan = 0,
+    shown = true,
     fill = false,
   }: {
     onProposals: (n: number) => void;
     onClose: () => void;
-    /** Opened with "Plan my day": the planning routine starts right away. */
-    plan?: boolean;
+    /** Counts up with every "Plan my day": the planning routine starts right away. */
+    plan?: number;
+    /** The panel stays loaded behind the task list, so a chat goes on. */
+    shown?: boolean;
     /** Takes the free width (the calendar is hidden) instead of a fixed column. */
     fill?: boolean;
   } = $props();
@@ -139,9 +142,7 @@
   const examples: Key[] = ["chat.ex1", "chat.ex2", "chat.ex3"];
 
   onMount(() => {
-    field.focus();
     void check();
-    if (plan) void send(t("chat.planPrompt"));
     const un = listen<AgentStep>("agent-step", (e) => {
       feed = [...feed, { kind: "step", step: e.payload }];
       scrollDown();
@@ -149,6 +150,16 @@
     return () => {
       un.then((f) => f());
     };
+  });
+
+  let planned = 0;
+  $effect(() => {
+    if (plan <= planned) return;
+    planned = plan;
+    untrack(() => void send(t("chat.planPrompt")));
+  });
+  $effect(() => {
+    if (shown) field.focus();
   });
 
   async function scrollDown() {
@@ -224,7 +235,7 @@
   }
 </script>
 
-<aside class="chat" class:fill aria-labelledby="chat-title">
+<aside class="chat" hidden={!shown} class:fill aria-labelledby="chat-title">
   <header>
     <strong id="chat-title">{t("chat.title")}</strong>
     <select bind:value={model} onchange={changeModel} title={t("chat.model")} aria-label={t("chat.model")}>
@@ -339,17 +350,10 @@
 
 <style>
   .chat {
-    width: 380px;
-    flex: none;
-    border-left: 1px solid var(--line);
+    flex: 1;
     display: flex;
     flex-direction: column;
-    background: var(--bg-soft);
     min-height: 0;
-  }
-  .chat.fill {
-    width: auto;
-    flex: 1;
   }
   .chat.fill .feed,
   .chat.fill .compose,

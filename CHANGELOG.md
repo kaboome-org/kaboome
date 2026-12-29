@@ -8,14 +8,22 @@ the versions follow [SemVer](https://semver.org).
 ### Added
 
 - Light, dark, or as the system says: a choice per device. (#102)
+- An agenda: the next two weeks as a list. (#102)
+- A small month to jump to any day; on the phone also the week above the calendar, which can be swiped. (#102)
+- "Undo" after moving an event or choosing a day for a task. (#102)
 
 ### Changed
 
 - A new look: new colours for light and dark, clearer buttons and fields, and the typeface Figtree, which is part of
   the app (nothing is loaded from a font service). Calendars get new colours, also in the Android widget. (#102)
+- The calendar is easier to read: soft colours with dark text, states as a bar over their days, and past entries step
+  back. Tasks and assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
+- Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
 
 ### Fixed
 
+- "Later" in the task list shows tasks with a day first, as intended.
+- Buttons of days outside the view no longer cover the time column.
 - The shortcuts "e" and "c" no longer type their letter into the title of the new entry.
 
 ## [0.1.0] - 2026-12-27
