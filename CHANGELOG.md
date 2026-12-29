@@ -5,6 +5,19 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- Light, dark, or as the system says: a choice per device. (#102)
+
+### Changed
+
+- A new look: new colours for light and dark, clearer buttons and fields, and the typeface Figtree, which is part of
+  the app (nothing is loaded from a font service). Calendars get new colours, also in the Android widget. (#102)
+
+### Fixed
+
+- The shortcuts "e" and "c" no longer type their letter into the title of the new entry.
+
 ## [0.1.0] - 2026-12-27
 
 The first public version of the rebuilt, local-first Kaboome: a calendar that reserves focus time for the tasks you

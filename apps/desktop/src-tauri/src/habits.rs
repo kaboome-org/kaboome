@@ -659,7 +659,7 @@ struct WidgetAction {
 /// The calendar colours of the UI (app.css `--cal-*`), by the same rule as
 /// `accountSlot` in accounts.svelte.ts.
 fn account_color(id: &str) -> &'static str {
-    const COLORS: [&str; 8] = ["#039be5", "#0b8043", "#f4511e", "#7986cb", "#e67c73", "#616161", "#c0ca33", "#3f51b5"];
+    const COLORS: [&str; 8] = ["#2b7de0", "#d9592f", "#2b8f63", "#8659d0", "#cc4585", "#6b7285", "#a57a10", "#178a99"];
     let slot = match id {
         "private" => 0,
         "work" => 1,
@@ -1178,11 +1178,11 @@ mod tests {
 
     #[test]
     fn account_colours_follow_the_rule_of_the_ui() {
-        assert_eq!(account_color("private"), "#039be5");
-        assert_eq!(account_color("work"), "#0b8043");
+        assert_eq!(account_color("private"), "#2b7de0");
+        assert_eq!(account_color("work"), "#d9592f");
         // h = h * 31 + c over the characters (wrapping), slot 2 + h % 6.
         let slot = |id: &str| 2 + (id.chars().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32)) % 6) as usize;
-        let colors = ["#039be5", "#0b8043", "#f4511e", "#7986cb", "#e67c73", "#616161", "#c0ca33", "#3f51b5"];
+        let colors = ["#2b7de0", "#d9592f", "#2b8f63", "#8659d0", "#cc4585", "#6b7285", "#a57a10", "#178a99"];
         for id in ["club", "family-calendar-with-a-long-name", "äöü", ""] {
             assert_eq!(account_color(id), colors[slot(id)], "{id}");
         }

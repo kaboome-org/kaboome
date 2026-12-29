@@ -117,3 +117,6 @@ Issues and pull requests are welcome – see [CONTRIBUTING.md](CONTRIBUTING.md) 
 ## License
 
 [GPL-3.0-or-later](LICENSE).
+
+The app bundles the typeface [Figtree](https://github.com/erikdkennedy/figtree) under the
+[SIL Open Font License 1.1](apps/desktop/public/licenses/Figtree-OFL.txt).

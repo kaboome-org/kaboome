@@ -31,6 +31,12 @@ export const de: Partial<Record<Key, string>> = {
   "common.recoveryCode": "Recovery-Code",
   "common.yesPlaintext": "Ja, Klartext",
 
+  // Hell oder dunkel
+  "theme.title": "Darstellung",
+  "theme.system": "System",
+  "theme.light": "Hell",
+  "theme.dark": "Dunkel",
+
   "header.sidebar": "Seitenleiste",
   "header.today": "Heute",
   "header.todayLabel": "Heute anzeigen",
