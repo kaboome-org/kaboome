@@ -46,10 +46,9 @@ pub(super) fn imap_headers(session: &mut Session, count: u32) -> Res<Vec<Header>
         .iter()
         .filter_map(|m| {
             let (headers, _) = mailparse::parse_headers(m.header()?).ok()?;
-            let header = |name| headers.get_first_value(name).unwrap_or_default();
-            let get = |name| header(name).chars().take(200).collect();
+            let get = |name| headers.get_first_value(name).unwrap_or_default().chars().take(200).collect();
             Some(Header {
-                sender: invitations::short_sender(&header("From")),
+                sender: invitations::header_sender(&headers),
                 title: get("Subject"),
                 at: m.internal_date()?.timestamp_millis(),
                 unread: !m.flags().contains(&imap::types::Flag::Seen),
@@ -105,7 +104,7 @@ fn pending(v: &Vault, c: &Change) -> Res<Option<Value>> {
     let link = e.conference.as_deref().unwrap_or_default();
     let provider = meeting::provider(link);
     Ok(Some(json!({"token":token, "kind":kind, "title":e.summary.chars().take(200).collect::<String>(),
-        "sender":invitations::short_sender(&sender), "at":e.start.as_millisecond(), "end":e.end.as_millisecond(),
+        "sender":sender.chars().take(200).collect::<String>(), "at":e.start.as_millisecond(), "end":e.end.as_millisecond(),
         "provider":provider.map(|p|format!("{p:?}")).unwrap_or_default(),
         "meet":if provider.is_some() && kind != "cancel" && link.len() <= 8192 {link} else {""}})))
 }

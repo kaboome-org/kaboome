@@ -200,18 +200,17 @@ fn headers(agent: &ureq::Agent, access: &oauth::AccessToken, source: Source) -> 
                 );
                 let Some(bytes) = get(agent, access, &url, 65536)? else { continue };
                 let msg: Value = serde_json::from_slice(&bytes)?;
-                let header = |name: &str| {
+                let values = |name: &'static str| {
                     msg["payload"]["headers"]
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-                        .and_then(|h| h["value"].as_str())
-                        .unwrap_or_default()
+                        .filter(move |h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                        .filter_map(|h| h["value"].as_str())
                 };
                 (
-                    crate::invitations::short_sender(header("From")),
-                    header("Subject").chars().take(200).collect(),
+                    crate::invitations::sender(values("From").map(mailparse::addrparse)),
+                    values("Subject").next().unwrap_or_default().chars().take(200).collect(),
                     msg["internalDate"].as_str().unwrap_or_default().parse()?,
                     msg["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "UNREAD")),
                 )
