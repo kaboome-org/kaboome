@@ -7,6 +7,9 @@ import java.net.URI
  * kept apart so it can be tested on the JVM (`src/test`).
  */
 object EventLogic {
+  fun joinSoon(start: Long, end: Long, now: Long) =
+    start > 0 && start <= now + 15 * 60_000 && now < end
+
   /** A meeting link that may be opened: https with a host, nothing else. */
   fun meetingLink(url: String): String? {
     val u = try { URI(url.trim()) } catch (_: Exception) { return null }
