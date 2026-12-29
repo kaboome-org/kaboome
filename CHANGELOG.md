@@ -16,6 +16,100 @@ the versions follow [SemVer](https://semver.org).
   code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
   code as text. (#149)
 
+## [0.2.0] - DATE
+
+Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for
+the assistant. It also closes privacy leaks in the assistant of 0.1.0: **if you use the assistant with Ollama, please
+update.** This section sums up everything since 0.1.0; the details are in the sections of the release candidates.
+
+**Before you update:**
+- Keep a backup of your Kaboome folder, and update **all** your devices. A device that stays on 0.1.0 stops syncing as
+  soon as you set working hours on another one, because it does not know them.
+- **From 0.1.0 you install this version by hand once**, over the existing app: 0.1.0 cannot look for updates. From
+  0.2.0-rc.1 on, the Android app offers it to you. Desktop apps are always updated by hand.
+- On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
+  So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
+  again.
+
+### Security
+
+- **Cloud models of Ollama are no longer used.** 0.1.0 and the release candidates up to 0.2.0-rc.2 listed them among the
+  models on this computer if you had added one to Ollama. With such a model, every message sent your chat, your open tasks,
+  your context files and your skills to ollama.com, and also whatever the assistant looked up: events of all your
+  calendars, including those from other people, states, worked time and earlier chats. Kaboome did not say so. Now these
+  models are not offered, and one chosen earlier is refused before anything is sent. (#145)
+- The same versions sent requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`,
+  unless `NO_PROXY` made an exception for this computer. Such a proxy could read the same contents. (#145)
+- PENDING #156: plaintext of "Also in calendar" with details; which versions, what was sent, to whom.
+
+### Added
+
+**A new look and quicker ways** (#102)
+- New colours, light or dark, a small month to jump to any day, an agenda, and a week above the calendar on the phone.
+- Quick entry: type "Dentist Friday 14:00" and Kaboome offers day and time, with fixed rules on your device.
+- "Plan the day", "Look back" at a week, and "Undo" after moving an event or choosing a day for a task.
+- A new setup, a short tour, and settings in a place of their own.
+
+**Planning**
+- Working hours, if you want them. By default any free time will do, as before. (#93)
+- Focus time by hand: it counts towards what you committed to that day and stays where you put it. (#98)
+- "Keep this time" for your own events: the assistant does not move them, and the review warns if a change from the folder
+  does. (#99)
+- The settings show how focus time is planned. Changing it comes later. (#100)
+- IF MERGED #165: counters in repeating tasks, amounts at once, today's habits in the Android widget. (#144)
+
+**Assistant**
+- On Android, with a model that runs on the phone and needs no internet (2.5 GB, for 64-bit phones with about 6 GB of
+  memory or more). (#97)
+- On the desktop, Claude instead of the local model if you choose it in the list of models. A dialog says what then goes
+  to Anthropic, and the chat always shows it. It needs Claude Code 2.1.295 or newer. As before, the assistant only
+  proposes. (#97, #140, #141)
+- `kb mcp`: programs such as Claude Desktop, Claude Code or Cursor can look things up in your calendar and suggest changes
+  for the review. Nothing is readable until you allow it; Kaboome says who then sees what. (#148, #153)
+- PENDING: tables in the chat.
+
+**Mail** (optional, for Gmail, Outlook and IMAP)
+- Read, search, archive and answer mails, insert free times from your calendar, start a task from a message. It needs a
+  permission of its own, and nothing is sent before you press Send. (#94, #95)
+- A view for meetings found in your mails, and a mail widget for Android. (#73, #96, #102)
+
+**Groups and devices**
+- Guests of an encrypted group event can suggest another title, time, place or notes; the host decides. (#68)
+- "Add device" passes the Google client on in the QR code. Both devices need this version. (#149)
+
+**Updates on Android**
+- Kaboome looks for a new version once a day and offers to install it, after checking the file and its signature. You can
+  turn this off; GitHub only sees your IP address and the app's version. (#91)
+
+### Changed
+
+- Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
+- When a device meets an entry written by a newer version, it skips it, says so and syncs the rest. (#113)
+- The Android app grows from about 28 to 54 MB, mostly because of the part that runs the assistant's model. (#97)
+
+### Fixed
+
+- After you change your personal key, a device that does not have the new key yet no longer stops syncing. (#87)
+- When someone in a group acknowledges a reminder, it no longer falls silent for the others as well. (#85, #88)
+- Devices that use different calendars of the same account no longer send an open invitation twice. (#83, #90)
+- PENDING #157: one calendar that refuses access no longer stops the others.
+
+### Known limitations
+
+- **Not tried on real devices or accounts yet**, only automatically or with simulated data. CHECK BEFORE RELEASE what the
+  owner has tried: the assistant on a phone; a complete sign-in to Claude, and Claude on macOS; real Gmail, Outlook, IMAP
+  and SMTP accounts; the mail widget; updating from within the app on Android.
+- **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
+  shows a warning.
+- **iOS:** the file is unsigned and has to be signed again with your own Apple ID. It has no mail client and no assistant,
+  and it may be added to a release later than the others.
+- **Sign-in:** if a build comes without its own Google and Outlook clients, the app asks for your client file on the first
+  sign-in (see the README).
+- Keys are kept in a file on the device, not yet in the keychain of the operating system, and the folder has no encrypted
+  volume of its own. Protect your device with disk encryption.
+- Recurring events cannot be sent as Google or Outlook invitations yet.
+- Kaboome is an experimental project and is not certified.
+
 ## [0.2.0-rc.3] - 2026-12-29
 
 The third release candidate, for testing. It closes two ways in which the assistant's chats could leave your computer, and
