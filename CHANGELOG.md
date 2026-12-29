@@ -17,7 +17,6 @@ the versions follow [SemVer](https://semver.org).
 - The settings show how focus time is planned: the break between two blocks, the shortest and longest block, and from
   which length on free time is announced. All devices plan with these values; a later version will let you change them,
   once all your devices can read them. (#100)
-
 - "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
   code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
   code as text. (#149)
