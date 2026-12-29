@@ -71,6 +71,9 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
 
     /** Set by `stop` until the answer it was meant for has ended. */
     @Volatile private var stopping = false
+
+    /** The user ended it, not the time limit: that says nothing about the GPU. */
+    @Volatile private var byUser = false
     @Volatile private var removed = false
 
     private fun folder() = File(activity.getExternalFilesDir(null) ?: activity.filesDir, "models")
@@ -185,6 +188,7 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun remove(invoke: Invoke) {
         removed = true
+        byUser = true
         cancel()
         forget(false)
         worker.execute {
@@ -197,6 +201,7 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
     /** Ends the answer under way. The model may still finish loading first. */
     @Command
     fun stop(invoke: Invoke) {
+        byUser = true
         cancel()
         invoke.resolve()
     }
@@ -219,6 +224,7 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
         val limit = Runnable { cancel() }
         worker.execute {
             stopping = false
+            byUser = false
             main.postDelayed(limit, LIMIT_MS)
             try {
                 val request = JSONObject(args.request)
@@ -232,12 +238,12 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
                     val c = conversation ?: return@execute invoke.reject("ended")
                     c.sendMessage(toolResults(messages))
                 }
-                // It ran, so the GPU works here.
-                prefs.edit().remove("trying-gpu").apply()
                 if (stopping) {
                     unload()
                     return@execute invoke.reject("stopped")
                 }
+                // It answered, so the GPU works here.
+                prefs.edit().remove("trying-gpu").apply()
                 invoke.resolve(replyOf(reply))
             } catch (_: OutOfMemoryError) {
                 unload()
@@ -250,8 +256,8 @@ class AssistantPlugin(private val activity: Activity) : Plugin(activity) {
                 unload()
                 invoke.reject("run")
             } finally {
-                // Stopped by the user or the time limit, not ended by a driver.
-                if (stopping) prefs.edit().remove("trying-gpu").apply()
+                // At the time limit the note stays: a GPU that hangs is not tried again.
+                if (byUser) prefs.edit().remove("trying-gpu").apply()
                 main.removeCallbacks(limit)
                 // Two gigabytes are not kept longer than the conversation needs them.
                 main.postDelayed(idle, IDLE_MS)
