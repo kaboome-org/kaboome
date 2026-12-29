@@ -2299,7 +2299,8 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    width: 240px;
+    flex: none;
+    min-width: 240px;
     padding-left: 4px;
     font-size: 21px;
     font-weight: 600;
@@ -3296,7 +3297,7 @@
   }
   @media (max-width: 1240px) {
     .brand {
-      width: auto;
+      min-width: 0;
     }
     .brand > span,
     .weeks {
