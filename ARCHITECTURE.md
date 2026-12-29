@@ -519,8 +519,18 @@ reserves **focus time** on each day that adds up to what is committed to it.
 - **Need per day and calendar**: the remaining effort (effort − worked) of the tasks committed to that day,
   rounded up to 15 minutes, minus focus time already under way or pinned there. In a group, a task counts
   only for whoever took it on (`X-KABOOME-BY`).
-- **Placement**: focus blocks of 30 minutes to 2 hours (settings), with a 15-minute break between two of a
-  day, in the free time of that day from now on. A focus block belongs to no task.
+- **Placement**: focus blocks of 30 minutes to 2 hours, with a 15-minute break between two of a day, in the free
+  time of that day from now on. A focus block belongs to no task. The three times are **planner settings**.
+- **Planner settings** (`settings.rs`): break (0 to 60 minutes), shortest and longest block, and the length from which
+  a gap counts as a free window, in steps of 15 minutes. They apply to all devices of the user: what differs
+  from the defaults is one encrypted record `settings` in the data calendar, merged setting by setting (higher HLC wins).
+  If two changes made apart leave the longest block below the shortest, every device uses the shortest for both.
+  **Reader first**: versions up to 0.2.0-rc.2 skip this kind of record and plan with the defaults, and on overfull days
+  old and new devices would rewrite blocks in every sync. So for now every device reads the settings and plans with
+  them, but the app only shows them; changing them comes in a later release (#137). The assistant and the folder cannot
+  change them either.
+- **Moving is not optional**: when an event gets in the way of a focus block, the block moves. If it could stay under
+  the event, a day would look covered although it is not. A block that must stay where it is gets pinned.
 - **Stability**: existing focus blocks that still fit stay (shortened if less is needed); started ones are
   frozen. Focus time under way on a day with nothing left ends now. This minimizes writes to Google and lets
   the plans of several devices converge.

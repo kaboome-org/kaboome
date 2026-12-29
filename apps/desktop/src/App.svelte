@@ -15,6 +15,7 @@
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
   import FocusHours from "./lib/FocusHours.svelte";
+  import PlannerSettings from "./lib/PlannerSettings.svelte";
   import ArchivePreview from "./lib/mail/ArchivePreview.svelte";
   import { mailInvitations, reviewButton } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
@@ -42,6 +43,7 @@
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
+  import type { Planner } from "./lib/api";
   import { gigabytes } from "./lib/size";
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
@@ -335,6 +337,8 @@
       setTasks(nextTasks);
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
+      // The open settings follow what a sync brings.
+      if (settings && planner) planner = await api.planner();
       if (showReview || status.pending > 0) reviewItems = await api.review();
       else reviewItems = [];
     } catch (e) {
@@ -1248,7 +1252,10 @@
       toast(String(e), "error");
     }
   }
+  let planner = $state<Planner | null>(null);
+  const loadPlanner = () => api.planner().then((p) => (planner = p)).catch((e) => toast(String(e), "error"));
   function openSettings(tab: SettingsTab = "general") {
+    if (status?.open) void loadPlanner();
     if (status?.open) api.focusHours().then((h) => (hours = h)).catch((e) => toast(String(e), "error"));
     accountMenu = false;
     showSide = false;
@@ -1832,7 +1839,7 @@
   {/if}
 
   {#if settings}
-    <Settings tab={settings} tabs={hasAssistant ? ["general", "calendars", "assistant", "devices"] : ["general", "calendars", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
+    <Settings tab={settings} tabs={["general", "calendars", hasAssistant ? "assistant" : "planning", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
   {/if}
 
   {#if adding}
@@ -2378,11 +2385,15 @@
         <button class="link small" onclick={() => pickContextAccount(contextAccounts[0].account)}>+ {t("ctx.add")}</button>
       {/if}
     {/if}
+  {:else if tab === "planning"}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
   {:else if tab === "assistant" && !hasEditor}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
     <SettingRow title={t("settings.deviceModel")} hint={deviceModel?.stage === "ready" ? t("settings.deviceModelHint", { size: gigabytes(deviceModel.bytes) }) : t("settings.deviceModelAbsent")}>
       {#if deviceModel?.stage === "ready"}<button class="btn text" onclick={deleteModel}>{t("settings.deviceDelete")}</button>{/if}
     </SettingRow>
   {:else if tab === "assistant"}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
     <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")} stacked>
       <div class="segmented" role="radiogroup" aria-label={t("settings.backend")}>
         <button role="radio" aria-checked={agentBackend === "ollama"} class:on={agentBackend === "ollama"} onclick={() => setBackend("ollama")} disabled={!status?.open}>{t("settings.local")}</button>

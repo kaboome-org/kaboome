@@ -5,6 +5,12 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- The settings show how focus time is planned: the break between two blocks, the shortest and longest block, and from
+  which length on free time is announced. All devices plan with these values; a later version will let you change them,
+  once all your devices can read them. (#100)
+
 ### Changed
 
 - Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They

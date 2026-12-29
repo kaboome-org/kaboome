@@ -96,6 +96,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "kein Kaboome-Ordner: {path} fehlt (erst `kb init`)",
     ),
     (
+        "vault.badPlanner",
+        "Please choose times in steps of 15 minutes, the longest focus block at least as long as the shortest",
+        "Bitte Zeiten in Schritten von 15 Minuten wählen, den längsten Fokusblock mindestens so lang wie den kürzesten",
+    ),
+    (
         "vault.nightHours",
         "Working hours that end on the next morning cannot be set yet. A later version will offer them, once all your devices can read them",
         "Arbeitszeiten, die erst am nächsten Morgen enden, lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",

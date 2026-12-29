@@ -14,6 +14,7 @@ use kaboome_core::model::{
     Transp, Visibility, hour_min, parse_hour_min,
 };
 use kaboome_core::schedule::NoticeKind;
+use kaboome_core::settings::Planner;
 use kaboome_core::vault::{Change, Vault};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -1842,6 +1843,12 @@ fn store_focus_hours(v: &mut Vault, hours: Option<FocusHoursDto>, now: Timestamp
     Ok(())
 }
 
+/// Shown only: changing them comes in a later version (`Vault::set_planner`).
+#[tauri::command(async)]
+fn planner_settings(state: State<AppState>) -> Res<Planner> {
+    with_vault_wait(&state, |v| v.planner().map_err(err))
+}
+
 #[tauri::command(async)]
 fn save_state(state: State<AppState>, item: StateDto) -> Res<String> {
     let (start, end, repeat, rules) = check_state(&item)?;
@@ -2877,6 +2884,7 @@ pub fn run() {
             delete_state,
             focus_hours,
             set_focus_hours,
+            planner_settings,
             make_group,
             group_invite,
             group_join,

@@ -341,6 +341,14 @@ export interface FocusHours {
   to: string;
 }
 
+/** How focus time is planned, in minutes (steps of 15). */
+export interface Planner {
+  focus_break_mins: number;
+  focus_min_mins: number;
+  focus_max_mins: number;
+  free_window_mins: number;
+}
+
 export type MailSource = "imap" | "gmail" | "outlook";
 
 /** A meeting link from a mail that names no time. */
@@ -525,6 +533,7 @@ export const api = {
   /** Null: any free time will do (the default). */
   focusHours: () => invoke<FocusHours | null>("focus_hours"),
   setFocusHours: (hours: FocusHours | null) => change(() => invoke<void>("set_focus_hours", { hours })),
+  planner: () => invoke<Planner>("planner_settings"),
   alarms: () => invoke<Alarms>("alarms"),
   ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
   extendOverrun: (uid: string, minutes: number) => change(() => invoke<void>("extend_overrun", { uid, minutes })),
