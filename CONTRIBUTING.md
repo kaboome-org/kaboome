@@ -34,6 +34,11 @@ releases with fixes only raise the patch version. The rolling `nightly` pre-rele
    build never got a runner, use "Re-run failed jobs". Then check that the release has all files, including
    `SHA256SUMS`: without it the Android app does not offer the update.
 
+**Release candidates** go the same way with a version like `0.2.0-rc.1` everywhere (manifests, lock files, a section
+`[0.2.0-rc.1]` in the changelog) and the tag `v0.2.0-rc.1`. They are published as a pre-release and never as the latest
+release, so the app offers them to nobody. Their build numbers rise up to the release (`.github/scripts/build-config.mjs`),
+so each installs over the one before. For the release itself, move the notes of its candidates into one section.
+
 A tag that does not match the versions fails before anything is built. Never move a tag that has been released.
 
 ## Issues
