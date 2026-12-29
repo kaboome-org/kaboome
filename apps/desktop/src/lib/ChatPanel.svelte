@@ -3,7 +3,7 @@
   import { en, type Key } from "./i18n/en";
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeStatus, type DeviceModelStatus, type OllamaState } from "./api";
+  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeCli, type ClaudeStatus, type DeviceModelStatus, type OllamaState } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
   import ClaudeSetup from "./ClaudeSetup.svelte";
   import DeviceSetup from "./DeviceSetup.svelte";
@@ -105,6 +105,7 @@
   /** Unknown until the first check; then the help card shows what is missing. */
   let ollama = $state<OllamaState | null>(null);
   let claude = $state<ClaudeStatus | null>(null);
+  let claudeCli = $state<ClaudeCli | null>(null);
   let device = $state<DeviceModelStatus | null>(null);
   let checking = $state(false);
   let starting = $state(false);
@@ -120,6 +121,7 @@
       model = r.current;
       ollama = r.ollama;
       claude = r.claude;
+      claudeCli = r.claude_cli;
       device = r.backend === "device" ? await api.deviceModel() : null;
       if (help) error = ""; // the card says it better than the raw error
     } catch (e) {
@@ -143,7 +145,7 @@
   });
 
   /** What Claude needs before it can answer. */
-  const claudeSetup = $derived(backend === "claude" && (claude === "missing" || claude === "signed-out") ? claude : null);
+  const claudeSetup = $derived(backend === "claude" && (claude === "missing" || claude === "outdated" || claude === "signed-out") ? claude : null);
 
   const deviceSetup = $derived(backend === "device" && device && device.stage !== "ready" ? device : null);
 
@@ -349,7 +351,7 @@
     {/each}
     {#if busy}<div class="thinking" role="status" aria-label={t("chat.thinking")}><span></span><span></span><span></span></div>{/if}
     {#if claudeSetup}
-      <ClaudeSetup status={claudeSetup} onReady={check} />
+      <ClaudeSetup status={claudeSetup} cli={claudeCli} onReady={check} />
     {/if}
     {#if deviceSetup}<DeviceSetup model={deviceSetup} onChange={check} />{/if}
     {#if help}

@@ -20,6 +20,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- If Claude Code is too old for the assistant, Kaboome now says which program it means, which version that is and which
+  one it needs. If several are installed, for example an old one from npm, it uses the newest. (#141)
 - Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They
   cannot be set yet: a later version will offer them, once all your devices can read them. (#113)
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole

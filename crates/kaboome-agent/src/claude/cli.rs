@@ -1,11 +1,47 @@
-//! Finding the CLI and asking who is signed in.
+//! Finding the CLI, asking which version it is and who is signed in.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc::channel;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use serde_json::Value;
+
+/// `2.1.295`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32, pub u32);
+
+/// The oldest Claude Code a turn is started with. 2.1.259 is the first to know every option
+/// (`arguments` in `turn`), but only since this one do `--tools` and `--restricted` also
+/// cover built-in tools that register after the start, when [`super::turn`] has already
+/// looked at the list.
+pub const REQUIRED: Version = Version(2, 1, 295);
+
+/// How long `claude --version` may take: the first start after an update is slow.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
+impl Version {
+    /// From what `claude --version` prints: `2.1.358 (Claude Code)`.
+    fn parse(output: &str) -> Option<Self> {
+        output.lines().find_map(|line| {
+            let mut parts = line.split_whitespace().next()?.splitn(3, '.');
+            let (major, minor, rest) = (parts.next()?, parts.next()?, parts.next()?);
+            let patch = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+            Some(Version(major.parse().ok()?, minor.parse().ok()?, patch.parse().ok()?))
+        })
+    }
+}
 
 /// What the assistant needs next, for the chat to show the matching help.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -13,24 +49,116 @@ use serde_json::Value;
 pub enum Status {
     SignedIn,
     SignedOut,
+    /// Older than [`REQUIRED`].
+    Outdated,
     /// No Claude Code on this computer, or not where the user said.
     Missing,
 }
 
-/// The CLI: where the user said, else on `PATH` and where its installers put it.
+/// Which program is used, for the help to name it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Info {
+    pub path: String,
+    /// `None`: it did not say.
+    pub version: Option<String>,
+    pub required: String,
+    /// The user entered the path.
+    pub chosen: bool,
+}
+
+/// The CLI: where the user said, else the newest on `PATH` and where its installers put
+/// it. The first one is not enough: an old `claude.cmd` of npm may hide a newer install.
 pub fn find(chosen: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = chosen {
         return p.is_file().then(|| p.to_owned());
     }
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    candidates(
+    newest_of(candidates(
         cfg!(windows),
         env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
         env("APPDATA"),
         std::env::var_os("PATH"),
-    )
-    .into_iter()
-    .find(|p| p.is_file())
+    ))
+}
+
+/// The newest program of these that exists; the first of several equal ones, and one that
+/// does not tell its version only if none does.
+fn newest_of(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    let mut seen = Vec::new();
+    let mut found: Vec<PathBuf> = Vec::new();
+    for p in candidates.into_iter().filter(|p| p.is_file()) {
+        // The same one again, by another way.
+        let real = p.canonicalize().unwrap_or_else(|_| p.clone());
+        if !seen.contains(&real) {
+            seen.push(real);
+            found.push(p);
+        }
+    }
+    if found.len() < 2 {
+        return found.pop();
+    }
+    let versions: Vec<Option<Version>> = std::thread::scope(|s| {
+        let asked: Vec<_> = found.iter().map(|p| s.spawn(|| version(p))).collect();
+        asked.into_iter().map(|a| a.join().unwrap_or(None)).collect()
+    });
+    // `max_by_key` takes the last of equal ones.
+    found.into_iter().zip(versions).rev().max_by_key(|(_, v)| *v).map(|(p, _)| p)
+}
+
+/// What `claude --version` says; `None` if nothing usable, or not in time. A version that is
+/// new enough is remembered until the file changes. One that is not is asked again: npm
+/// updates the program behind `claude.cmd` without touching that file.
+pub fn version(cli: &Path) -> Option<Version> {
+    type Key = (PathBuf, u64, Option<SystemTime>);
+    static KNOWN: Mutex<Option<HashMap<Key, Version>>> = Mutex::new(None);
+    let meta = std::fs::metadata(cli).ok()?;
+    let key = (cli.to_owned(), meta.len(), meta.modified().ok());
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = known().as_ref().and_then(|k| k.get(&key)) {
+        return Some(*v);
+    }
+    let v = ask_version(cli, VERSION_TIMEOUT)?;
+    if v >= REQUIRED {
+        known().get_or_insert_default().insert(key, v);
+    }
+    Some(v)
+}
+
+fn ask_version(cli: &Path, timeout: Duration) -> Option<Version> {
+    let mut child =
+        command(cli).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let out = child.stdout.take()?;
+    let _child = Kill(child);
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = out.take(4096).read_to_end(&mut text);
+        let _ = tx.send(text);
+    });
+    Version::parse(&String::from_utf8_lossy(&rx.recv_timeout(timeout).ok()?))
+}
+
+/// Ends the CLI with whatever waits for it, however that ends.
+pub(super) struct Kill(pub(super) Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        // `claude.cmd` is only a wrapper: end what it started as well.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &self.0.id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 fn candidates(windows: bool, home: Option<PathBuf>, app_data: Option<PathBuf>, path: Option<OsString>) -> Vec<PathBuf> {
@@ -49,11 +177,25 @@ fn candidates(windows: bool, home: Option<PathBuf>, app_data: Option<PathBuf>, p
     dirs.iter().filter(|d| d.is_absolute()).flat_map(|d| names.iter().map(move |n| d.join(n))).collect()
 }
 
+/// Whether Claude can answer, and with which program. The version comes first: an old CLI
+/// may not even know how to say who is signed in.
+pub fn status(chosen: Option<&Path>) -> (Status, Option<Info>) {
+    let Some(cli) = find(chosen) else { return (Status::Missing, None) };
+    let version = version(&cli);
+    let info = Info {
+        path: cli.display().to_string(),
+        version: version.map(|v| v.to_string()),
+        required: REQUIRED.to_string(),
+        chosen: chosen.is_some(),
+    };
+    let status = if version.is_some_and(|v| v < REQUIRED) { Status::Outdated } else { signed_in(&cli) };
+    (status, Some(info))
+}
+
 /// Runs `claude auth status`. It reads what the CLI has stored and prints whether
 /// somebody is signed in; whether the sign-in still works shows at the next turn.
-pub fn status(chosen: Option<&Path>) -> Status {
-    let Some(cli) = find(chosen) else { return Status::Missing };
-    let Ok(out) = command(&cli).args(["auth", "status"]).stdin(Stdio::null()).output() else { return Status::Missing };
+fn signed_in(cli: &Path) -> Status {
+    let Ok(out) = command(cli).args(["auth", "status"]).stdin(Stdio::null()).output() else { return Status::Missing };
     // Exit code 1 when signed out, with the same JSON.
     match serde_json::from_slice::<Value>(&out.stdout) {
         Ok(v) if v["loggedIn"] == true => Status::SignedIn,
@@ -124,6 +266,97 @@ mod tests {
     #[test]
     fn a_chosen_path_that_is_gone_is_missing() {
         assert_eq!(find(Some(Path::new("/nonexistent/claude"))), None);
-        assert_eq!(status(Some(Path::new("/nonexistent/claude"))), Status::Missing);
+        assert_eq!(status(Some(Path::new("/nonexistent/claude"))), (Status::Missing, None));
+    }
+
+    #[test]
+    fn versions_are_read_and_compared_as_numbers() {
+        assert_eq!(Version::parse("2.1.358 (Claude Code)\n"), Some(Version(2, 1, 358)));
+        assert_eq!(Version::parse("note: something\r\n1.0.44-beta.2 (Claude Code)\r\n"), Some(Version(1, 0, 44)));
+        for none in ["", "claude", "2.1", "v2.1.3", "2.x.1", "2.1.99999999999"] {
+            assert_eq!(Version::parse(none), None, "{none:?}");
+        }
+        assert!(Version(2, 1, 1000) > REQUIRED && Version(2, 1, 99) < REQUIRED && Version(10, 0, 0) > REQUIRED);
+        assert_eq!(REQUIRED.to_string(), "2.1.295");
+    }
+
+    #[test]
+    fn windows_knows_both_installers() {
+        let c = candidates(true, Some("/u".into()), Some("/u/roaming".into()), None);
+        assert!(c.contains(&PathBuf::from("/u/.local/bin/claude.exe")), "the installer's");
+        assert!(c.contains(&PathBuf::from("/u/roaming/npm/claude.cmd")), "npm's");
+    }
+
+    #[cfg(unix)]
+    mod programs {
+        use super::*;
+        use kaboome_core::crypto::{AwsLc, CryptoProvider};
+
+        /// A folder with programs that answer `--version` with a script of their own.
+        struct Bin(PathBuf);
+
+        impl Bin {
+            fn new() -> Self {
+                let mut b = [0u8; 8];
+                AwsLc.random(&mut b).unwrap();
+                let d = std::env::temp_dir().join(format!("kaboome-cli-test-{:x}", u64::from_ne_bytes(b)));
+                std::fs::create_dir_all(&d).unwrap();
+                Bin(d)
+            }
+
+            /// Written by another process, see `fake` in `tests/claude.rs`.
+            fn add(&self, name: &str, body: &str) -> PathBuf {
+                let p = self.0.join(name);
+                let script = format!("#!/bin/sh\n{body}\n");
+                let done = Command::new("sh")
+                    .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+                    .arg(&p)
+                    .arg(script)
+                    .status();
+                assert!(done.unwrap().success());
+                p
+            }
+        }
+
+        impl Drop for Bin {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[test]
+        fn the_newest_program_is_used_not_the_first() {
+            let d = Bin::new();
+            let old = d.add("npm", "echo '1.0.44 (Claude Code)'");
+            let silent = d.add("silent", "exit 1");
+            let new = d.add("native", "echo '2.1.358 (Claude Code)'");
+            let same = d.add("same", "echo '2.1.358 (Claude Code)'");
+            let gone = d.0.join("gone");
+            let newest = |list: &[&PathBuf]| newest_of(list.iter().map(|p| (*p).clone()).collect());
+            assert_eq!(newest(&[&gone, &old, &silent, &new, &same]), Some(new.clone()));
+            assert_eq!(newest(&[&silent, &old]), Some(old.clone()), "one that says its version comes first");
+            assert_eq!(newest(&[&gone]), None);
+            // The only one is taken without asking it.
+            assert_eq!(newest(&[&silent]), Some(silent.clone()));
+        }
+
+        #[test]
+        fn a_program_that_hangs_is_given_up_on() {
+            let d = Bin::new();
+            let start = std::time::Instant::now();
+            assert_eq!(ask_version(&d.add("claude", "exec sleep 30"), Duration::from_millis(200)), None);
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
+
+        #[test]
+        fn an_update_behind_the_same_file_is_noticed() {
+            let d = Bin::new();
+            // Like npm's `claude.cmd`: the file stays, what it starts changes.
+            let cli = d.add("claude", "cat \"$(dirname \"$0\")/version\"");
+            std::fs::write(d.0.join("version"), "2.1.258 (Claude Code)").unwrap();
+            assert_eq!(version(&cli), Some(Version(2, 1, 258)));
+            std::fs::write(d.0.join("version"), "2.1.358 (Claude Code)").unwrap();
+            assert_eq!(version(&cli), Some(Version(2, 1, 358)));
+        }
     }
 }
