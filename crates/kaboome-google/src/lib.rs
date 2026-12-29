@@ -11,6 +11,7 @@ pub mod msoauth;
 pub mod oauth;
 mod oauth_page;
 pub mod outlook;
+pub mod releases;
 
 pub use api::{GoogleCalendar, Session};
 pub use oauth::Client;
