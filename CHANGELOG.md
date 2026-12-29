@@ -23,11 +23,13 @@ version. If you do, the Android app offers you 0.2.0 once it is out.
 ### Security
 
 - **Cloud models of Ollama are no longer used.** 0.1.0, 0.2.0-rc.1 and 0.2.0-rc.2 listed them among the models on this
-  computer if you had added one to Ollama. With such a model your chat, your open tasks and what the assistant looked up
-  in your calendar went to ollama.com, and Kaboome did not say so. Now they are not offered, and one chosen earlier is
-  refused before anything is sent. The names of these models usually end in `cloud`. (#145)
-- Kaboome no longer sends requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`.
-  Such a proxy could read the chats, unless `NO_PROXY` made an exception for this computer. (#145)
+  computer if you had added one to Ollama. With such a model, every message sent your chat, your open tasks, your context
+  files and your skills to ollama.com, and also whatever the assistant looked up: events of all your calendars, including
+  those from other people, states, worked time and earlier chats. Kaboome did not say so. Now these models are not
+  offered, and one chosen earlier is refused before anything is sent. Their names usually end in `cloud`. (#145)
+- 0.1.0, 0.2.0-rc.1 and 0.2.0-rc.2 sent requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY`
+  or `ALL_PROXY`, unless `NO_PROXY` made an exception for this computer. Such a proxy could read the same contents.
+  Kaboome no longer uses one for Ollama. (#145)
 
 ### Added
 
