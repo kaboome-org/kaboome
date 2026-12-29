@@ -25,6 +25,7 @@ mod autosync;
 mod habits;
 #[cfg(test)]
 mod tests;
+mod updates;
 
 /// The Google client of the app (a "Desktop app" client; its secret is not
 /// confidential, see Google's docs on installed apps). Empty if the build had none.
@@ -2425,7 +2426,7 @@ pub fn run() {
     kaboome_google::device::set_builtin_outlook_client(OUTLOOK_CLIENT);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(meetings());
+    let builder = builder.plugin(meetings()).plugin(updates::plugin());
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
@@ -2451,6 +2452,7 @@ pub fn run() {
             }
             habits::start_reminders(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
             autosync::start(handle.clone(), Arc::clone(&app.state::<AppState>().vault));
+            updates::start(&handle);
             Ok(())
         })
         // On macOS, closing the window keeps Kaboome running (for reminders), like
@@ -2544,6 +2546,14 @@ pub fn run() {
             set_event_done,
             set_locale,
             open_url,
+            updates::update_status,
+            updates::update_enable,
+            updates::update_check,
+            updates::update_dismiss,
+            updates::update_install,
+            updates::update_allowed,
+            updates::update_settings,
+            updates::update_cancel,
             qr_svg,
             habits::check_line,
             habits::set_task_done,

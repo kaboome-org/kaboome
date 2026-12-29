@@ -15,6 +15,9 @@
   import TaskEditor from "./lib/TaskEditor.svelte";
   import Checklist from "./lib/Checklist.svelte";
   import Qr from "./lib/Qr.svelte";
+  import UpdateBanner from "./lib/UpdateBanner.svelte";
+  import UpdateSettings from "./lib/UpdateSettings.svelte";
+  import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
@@ -1191,6 +1194,7 @@
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape" && asking) return answer(false);
+    if (e.key === "Escape" && updates.asking) return void cancelPermission();
     if (e.key === "Escape" && searching) {
       searching = null;
       return;
@@ -1226,7 +1230,7 @@
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
   const layers = $derived(
-    [!!asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
+    [!!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewingEvent, !!editing, !!editingEvent].filter(Boolean)
       .length,
   );
   let historyDepth = 0;
@@ -1245,6 +1249,7 @@
 
   function closeTopLayer() {
     if (asking) answer(false);
+    else if (updates.asking) void cancelPermission();
     else if (searching) searching = null;
     else if (editingEvent) editingEvent = null;
     else if (editing) editing = null;
@@ -1294,7 +1299,10 @@
     const unlistenSynced = listen<{ result: SyncResult | null; error: string | null }>("synced", (e) => onAutoSynced(e.payload));
     const unlistenRunning = listen<boolean>("sync-running", (e) => (bgSyncing = e.payload));
     // Back in front (a phone waking up): sync right away if one is due.
+    const unwatchUpdates = watchUpdates();
+    void resumeUpdate();
     const focus = () => {
+      void resumeUpdate();
       void api.syncIfDue();
       void refresh();
     };
@@ -1308,6 +1316,7 @@
       clearInterval(tick);
       window.removeEventListener("focus", focus);
       document.removeEventListener("visibilitychange", visible);
+      unwatchUpdates();
       unlistenSynced.then((f) => f());
       unlistenRunning.then((f) => f());
       mq.removeEventListener("change", onNarrow);
@@ -1441,6 +1450,8 @@
       {/if}
     </div>
   {/if}
+
+  <UpdateBanner />
 
   <div class="main">
     {#if showSide}
@@ -1684,6 +1695,8 @@
           <span><i class="sw block-missed" aria-hidden="true"></i>{t("side.taskMissed")}</span>
         </div>
       </section>
+
+      <UpdateSettings onResult={toast} />
 
       <footer class="muted">
         {#if status?.open}

@@ -31,7 +31,8 @@ releases with fixes only raise the patch version. The rolling `nightly` pre-rele
 2. Once it is merged and the Build workflow on `main` is green, tag that merge commit and push the tag:
    `git tag -a v0.2.0 -m "Kaboome v0.2.0" <commit> && git push origin v0.2.0`.
 3. The Build workflow builds all platforms and publishes the release with the notes from the changelog. If a
-   build never got a runner, use "Re-run failed jobs". Then check that the release has all files.
+   build never got a runner, use "Re-run failed jobs". Then check that the release has all files, including
+   `SHA256SUMS`: without it the Android app does not offer the update.
 
 A tag that does not match the versions fails before anything is built. Never move a tag that has been released.
 

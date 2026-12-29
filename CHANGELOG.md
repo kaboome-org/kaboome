@@ -7,7 +7,15 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- Android: Kaboome looks for a new version once a day and offers to install it, with the release notes. It checks the
+  file and its signature first. You can turn this off in the side menu under *Updates*; GitHub only sees your IP address
+  and the app's version. (#91)
 - Android Mail widget with invitation review, meeting links and an optional list of recent messages. (#73)
+
+**Installing on Android:** the APK does not come from a store, so Android asks for permission once per app that
+installs it. For the first installation that is your browser or file manager. For updates it is Kaboome itself:
+*Settings → Apps → Kaboome → Install unknown apps → Allow*. The app shows the way when you install the first update.
+Version 0.1.0 has no updater yet: install the next version by hand once, over the existing app.
 
 ### Fixed
 
