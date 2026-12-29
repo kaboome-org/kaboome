@@ -892,6 +892,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Das Modell konnte nicht antworten. Bitte versuche es erneut oder beginne eine neue Unterhaltung.",
     ),
     (
+        "app.mcpConsent",
+        "Allowing other AI programs needs your confirmation",
+        "Andere KI-Programme zuzulassen braucht deine Bestätigung",
+    ),
+    (
         "agent.claudeConsent",
         "Claude is only used after you have agreed to what is sent to Anthropic.",
         "Claude wird erst verwendet, wenn du zugestimmt hast, was an Anthropic gesendet wird.",
