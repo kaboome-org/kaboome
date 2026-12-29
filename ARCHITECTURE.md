@@ -124,6 +124,10 @@ In the Google description: `kaboome:<v1|v2>:<key-id>:<base64url(iv12 ‖ ciphert
   - Hybrid post-quantum key exchange `X25519MLKEM768`.
   - Pinning to the Google Trust Services root certificates.
   - This is not fully CNSA 2.0 compliant, because Google offers neither ML-KEM-1024 nor P-384. Like the metadata, this cannot be avoided.
+- **TLS to GitHub** (updates on Android, see [Android](#android)): as above, plus `X25519`, because
+  `api.github.com` and `github.com` refuse ML-KEM and P-384 (checked 2026-12). Only for these two hosts; the
+  downloads come from a host that accepts the strict profile. Such a connection is not post-quantum. That is
+  acceptable only because it carries public data, never anything about the user.
 - **Runtime**:
   - Keys are held in memory only while the app is unlocked, and are zeroed after use (`zeroize`).
   - `mlock`, no core dumps, auto-lock after inactivity.
@@ -336,10 +340,26 @@ day's heading (`date` in `widget.json`).
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
+**Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
+- **Check**: `releases/latest` of the GitHub repository, at the start and after a background sync, at most once a
+  day (after a failure at most once an hour), with `If-None-Match`, and not before GitHub's rate limit allows it. It
+  can be turned off. GitHub sees the IP address and `User-Agent: Kaboome/<version>`. Only a higher SemVer
+  version with an APK and `SHA256SUMS` is offered; pre-releases (the nightly) never are.
+- **Download** into the private cache, only over https from the hosts named in `releases::agent_for`; redirects
+  are followed by hand and checked against the same list. Size and SHA-256 must match the release.
+- **Installation**: the package name, the offered version and the same signing certificate as the installed app
+  are checked before Android is asked to install (`PackageInstaller`). The checksums come from the same place
+  as the APK, so they only catch damage; the certificate is what proves the origin.
+- **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in
+  `update.json` for at most half an hour, because Android may restart the app when it is granted.
+
 ## Assistant (local model)
 
 A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan; the user decides.
 
+- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`); today that is Ollama only. A
+  backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
+  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
 - **Local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
@@ -535,7 +555,9 @@ A group is a calendar shared with others (a partner, a household) plus its task 
 - **A guest's own marks**: reminders a guest acknowledged and lines or occurrences they checked off in an event
   someone else hosts stay theirs. They are no change to the event: the guest's devices exchange them as a `marks`
   record in their own data calendar (sealed with their own key, ID `HMAC(K_id, "marks" ‖ uid)`, merged as a
-  set), so acknowledging on one device silences the others, and a cancellation by the host still removes the event. Host and group learn nothing of it. Finished days of
+  set), so acknowledging on one device silences the others, and a cancellation by the host still removes the event. Host and group learn nothing of it. A
+  series' marks are exchanged for 90 days, so the record stays small; occurrences checked off longer ago stay on
+  the devices that have them. A device that lacks the key after a rotation leaves the record alone. Finished days of
   a group series are taken out of it by the host's devices only.
 - **Taking a task on**: committing a group task to a day records who did (`X-KABOOME-BY`); only that member
   reserves focus time for it, the others see it as taken.
@@ -543,7 +565,8 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   Optionally **rotate** a group key (everything is sealed anew with a new key, same `K_id`; the others need a
   new invitation) or the **personal key** (after an explicit confirmation, all private records are sealed anew
   right away, in a sync started at once; the user's other devices enter the new recovery code, `rekey`). Records with an unknown key are skipped and the sync token is not saved, so they
-  are read again once the key is known.
+  are read again once the key is known. A device remembers the IDs of its own keys given up: marks and the
+  account list that a device without the new key still sealed with one of them are written over.
 
 ## Checklists and habits
 
