@@ -1688,6 +1688,135 @@ fn a_guests_acknowledged_reminder_reaches_only_their_own_devices() {
     assert!(b.world.google().events(Cal::Data).iter().all(|e| e.marker() != Some("marks") || e.cancelled));
 }
 
+/// The one live marks record in `m`'s own data calendar.
+fn marks_record(m: &Member) -> RemoteEvent {
+    let mut all: Vec<RemoteEvent> = m.world.google().events(Cal::Data);
+    all.retain(|e| e.marker() == Some("marks") && !e.cancelled);
+    assert_eq!(all.len(), 1);
+    all.remove(0)
+}
+
+/// `d` gets `keys` for its own, like `rotate_own_key` and `rekey` do.
+fn change_own_key(m: &Member, d: &mut Device, shared: &std::path::Path, keys: &MasterKeys, group: &MasterKeys) {
+    let old = std::mem::replace(&mut d.keys, keys.derive(&AwsLc).unwrap());
+    let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, m.local, group).unwrap();
+    d.vault.set_group_key(m.local, Some(sealed)).unwrap();
+    let mut api = m.api(shared);
+    Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs }
+        .reseal_own(&old)
+        .unwrap();
+}
+
+#[test]
+fn a_device_without_the_new_key_keeps_out_of_the_marks() {
+    let dir = World::new("ack-rotated");
+    let shared = dir.root.join("shared.cbor");
+    let (_a, mut b, mut phone) = cinema_with_sam(&shared, |_| {});
+    let old = MasterKeys::from_recovery_code(&AwsLc, &b.world.recovery).unwrap();
+    let group = kaboome_core::group::open_key(
+        &AwsLc,
+        &b.device.keys,
+        &b.device.ivs,
+        b.local,
+        &b.device
+            .vault
+            .account_list()
+            .unwrap()
+            .live()
+            .iter()
+            .find(|i| i.id == b.local)
+            .unwrap()
+            .group_key
+            .clone()
+            .unwrap(),
+    )
+    .unwrap();
+    b.device.vault.ack_reminder("cinema", "start", ts(NOW)).unwrap();
+    for _ in 0..2 {
+        b.sync(&shared, NOW);
+        sync_other(&mut b, &mut phone, &shared, NOW);
+    }
+    assert_eq!(cinema(&phone).ticks.len(), 1);
+
+    // The laptop rotates; meanwhile the phone, not knowing yet, writes with the old key.
+    let new = old.rotated(&AwsLc).unwrap();
+    let mut laptop = std::mem::replace(&mut b.device, b.world.device("spare"));
+    change_own_key(&b, &mut laptop, &shared, &new, &group);
+    std::mem::swap(&mut b.device, &mut laptop);
+    phone.vault.ack_reminder("cinema", "note-0", ts("2026-11-02T08:01:00")).unwrap();
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    // It also changes its account list, and its sync does not stop at what it cannot read.
+    phone.vault.update_account(b.local, Some("Renamed"), None).unwrap();
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    b.sync(&shared, NOW);
+    let sealed = marks_record(&b);
+    assert!(sealed.description.contains(b.device.keys.key_id()), "sealed anew, over the old key's");
+
+    // From here on the phone leaves the record alone, whatever it acknowledges.
+    phone.vault.ack_reminder("cinema", "note-1", ts("2026-11-02T08:02:00")).unwrap();
+    for _ in 0..3 {
+        let r = sync_other(&mut b, &mut phone, &shared, NOW);
+        assert!(r.unreadable > 0, "{r:?}");
+        assert_eq!(marks_record(&b).etag, sealed.etag, "the phone wrote with the old key");
+        b.sync(&shared, NOW);
+        assert_eq!(marks_record(&b).etag, sealed.etag);
+    }
+
+    // Nor does it write its account list over the newer one.
+    phone.vault.update_account(b.local, Some("Renamed again"), None).unwrap();
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    assert!(b.sync(&shared, NOW).unreadable == 0);
+
+    // With the new key everything comes together.
+    change_own_key(&b, &mut phone, &shared, &new, &group);
+    for _ in 0..2 {
+        sync_other(&mut b, &mut phone, &shared, NOW);
+        b.sync(&shared, NOW);
+    }
+    assert_eq!(cinema(&b.device).ticks.len(), 3);
+    assert_eq!(cinema(&phone), cinema(&b.device));
+    let names = |d: &Device| d.vault.account_list().unwrap().live().iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+    assert!(names(&b.device).contains(&"Renamed again".to_owned()), "{:?}", names(&b.device));
+    assert_eq!(names(&phone), names(&b.device));
+}
+
+#[test]
+fn old_marks_leave_the_record_but_not_the_guests_devices() {
+    let dir = World::new("ack-limit");
+    let shared = dir.root.join("shared.cbor");
+    let (_a, mut b, mut phone) = cinema_with_sam(&shared, |e| e.rrule = Some("FREQ=DAILY".into()));
+    let first = cinema(&b.device).start;
+    let day = |n: i64| first + jiff::SignedDuration::from_hours(24 * n);
+    b.device.vault.set_event_done("cinema", first, true).unwrap();
+    b.sync(&shared, NOW);
+    sync_other(&mut b, &mut phone, &shared, NOW);
+    assert!(cinema(&phone).is_done_at(first));
+
+    // More than 90 days later another one is checked off: only that one is exchanged.
+    let later = "2027-03-01T08:00:00";
+    b.device.vault.set_event_done("cinema", day(100), true).unwrap();
+    b.sync(&shared, later);
+    sync_other(&mut b, &mut phone, &shared, later);
+    b.sync(&shared, later);
+    for d in [&b.device, &phone] {
+        assert_eq!(cinema(d).done, vec![first, day(100)], "the past stays as it was");
+    }
+    let mut tablet = b.world.device("tablet");
+    sync_other(&mut b, &mut tablet, &shared, later);
+    sync_other(&mut b, &mut tablet, &shared, later);
+    assert_eq!(cinema(&tablet).done, vec![day(100)], "the record holds the recent ones only");
+
+    // Unchecking a recent one still reaches the others, and then it is quiet.
+    phone.vault.set_event_done("cinema", day(100), false).unwrap();
+    sync_other(&mut b, &mut phone, &shared, later);
+    b.sync(&shared, later);
+    assert_eq!(cinema(&b.device).done, vec![first]);
+    let etag = marks_record(&b).etag;
+    b.sync(&shared, later);
+    sync_other(&mut b, &mut phone, &shared, later);
+    assert_eq!(marks_record(&b).etag, etag);
+}
+
 #[test]
 fn a_guest_leaves_finished_days_of_a_group_series_to_the_host() {
     let dir = World::new("ack-series");

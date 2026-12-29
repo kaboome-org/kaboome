@@ -19,7 +19,6 @@ use crate::ollama::{FunctionCall, ToolCall};
 /// Name of the MCP server; the CLI calls its tools `mcp__kaboome__<tool>`.
 const SERVER: &str = "kaboome";
 const PREFIX: &str = "mcp__kaboome__";
-const MAX_TOOL_CALLS: usize = 60;
 const TIMEOUT: Duration = Duration::from_secs(600);
 /// How much of the conversation so far goes along, newest first.
 const MAX_HISTORY_BYTES: usize = 48 * 1024;
@@ -187,7 +186,7 @@ impl Session {
         self.send(&json!({ "type": "user", "message": { "role": "user", "content": prompt(request) } }))?;
 
         let mut messages = Vec::new();
-        let (mut checked, mut calls, mut auth) = (false, 0, false);
+        let (mut checked, mut auth) = (false, false);
         loop {
             let line = match self.lines.recv_timeout(self.until.saturating_duration_since(Instant::now())) {
                 Ok(l) => l,
@@ -201,11 +200,9 @@ impl Session {
                     let request = &v["request"];
                     let answer = if request["subtype"] == "mcp_message" && request["server_name"] == SERVER {
                         let message = &request["message"];
-                        if message["method"] == "tools/call" {
-                            calls += 1;
-                            if !checked || calls > MAX_TOOL_CALLS {
-                                return Err("The agent needed too many steps and was stopped.".to_owned().into());
-                            }
+                        // The CLI says first which tools it has; see `only_our_tools`.
+                        if message["method"] == "tools/call" && !checked {
+                            return Err(t!("agent.claudeTools").into());
                         }
                         let reply = mcp(message, tools, names, &mut messages)?;
                         json!({ "subtype": "success", "request_id": id, "response": { "mcp_response": reply } })
