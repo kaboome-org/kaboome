@@ -484,7 +484,7 @@ reserves **focus time** on each day that adds up to what is committed to it.
 - **By hand** (`add_focus`, "Focus time" in the create menu): the user reserves focus time; it is a pinned block with a
   random ID, for one calendar, without task and title. **Relation to effort**: it counts in full towards what is
   committed to its day in that calendar, and the planner reserves only the rest. Beyond that, or on a day without
-  committed tasks, it stays anyway, because the user asked for it. Blocks the planner placed give way to it; over other
+  committed tasks, it stays anyway, because the user asked for it. Blocks the planner placed give way to it (one under way ends where it begins); over other
   focus time held by hand it is refused, so that no time counts twice. It never belongs to a task's effort: which tasks
   it is for is chosen in the block. Pinned focus time can be given up again (`remove_focus`); the tasks keep their day,
   and what they need is reserved anew. For the providers it is a free `Blocked` like all focus time.
