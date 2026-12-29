@@ -1728,6 +1728,102 @@ fn a_guests_acknowledged_reminder_reaches_only_their_own_devices() {
     assert!(b.world.google().events(Cal::Data).iter().all(|e| e.marker() != Some("marks") || e.cancelled));
 }
 
+/// Whether the reminder that `uid` starts still alerts on `d` at `now`.
+fn alerts(d: &Device, uid: &str, now: Timestamp) -> bool {
+    let items = d.vault.snapshot().unwrap();
+    let after = now - jiff::SignedDuration::from_mins(1);
+    kaboome_core::reminders::pending(items.values(), d.vault.tz(), &[], after, now)
+        .iter()
+        .any(|a| a.task_uid.split('~').next() == Some(uid))
+}
+
+/// Alex acknowledges the reminder of "cinema": Alex's phone falls silent, Sam's
+/// devices do not, and the group's calendar does not change.
+fn an_acknowledgement_is_alexs_own(name: &str, edit: impl Fn(&mut Event)) {
+    let dir = World::new(name);
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _) = cinema_with_sam(&shared, edit);
+    let mut phone = a.world.device("phone");
+    sync_other(&mut a, &mut phone, &shared, NOW);
+    let now = cinema(&a.device).start;
+    assert!(alerts(&a.device, "cinema", now) && alerts(&phone, "cinema", now) && alerts(&b.device, "cinema", now));
+    let group = |a: &Member| {
+        let all = a.api(&shared).shared.events(Cal::Primary(shared_id()));
+        all.into_iter().map(|e| (e.id, e.etag)).collect::<Vec<_>>()
+    };
+    let before = group(&a);
+
+    let uid = format!("cinema~{}", kaboome_core::model::fmt_utc(now));
+    a.device.vault.ack_reminder(&uid, "start", now).unwrap();
+    // As `ts` reads it.
+    let local = |t: Timestamp| (t + jiff::SignedDuration::from_hours(1)).strftime("%Y-%m-%dT%H:%M:%S").to_string();
+    let at = local(now);
+    for _ in 0..2 {
+        a.sync(&shared, &at);
+        sync_other(&mut a, &mut phone, &shared, &at);
+        b.sync(&shared, &at);
+    }
+    assert!(!alerts(&a.device, "cinema", now));
+    assert!(!alerts(&phone, "cinema", now), "Alex's phone falls silent too");
+    assert!(alerts(&b.device, "cinema", now), "Sam has not acknowledged anything");
+    assert_eq!(kaboome_core::reminders::last_ack(b.items().iter()), None);
+    assert_eq!(group(&a), before, "nothing about it in the group's calendar");
+
+    // A change by Alex does not take it along either.
+    a.device.edit("calendars/family/cinema.ics", |t| t.replace("Cinema night", "Late show"));
+    a.sync(&shared, &at);
+    b.sync(&shared, &at);
+    assert_eq!(cinema(&b.device).summary, "Late show");
+    assert!(alerts(&b.device, "cinema", now) && !alerts(&a.device, "cinema", now));
+
+    // Sam's own acknowledgement silences Sam.
+    b.device.vault.ack_reminder(&uid, "start", now).unwrap();
+    b.sync(&shared, &at);
+    assert!(!alerts(&b.device, "cinema", now));
+
+    // Of no use after a while: the record goes, and stays gone.
+    let later = local(now + jiff::SignedDuration::from_hours(24 * 8));
+    for _ in 0..2 {
+        a.sync(&shared, &later);
+        sync_other(&mut a, &mut phone, &shared, &later);
+    }
+    let left = a.world.google().events(Cal::Data).into_iter().filter(|e| e.marker() == Some("marks") && !e.cancelled);
+    assert_eq!(left.count(), 0);
+}
+
+#[test]
+fn a_reminder_the_host_acknowledges_still_alerts_the_guests() {
+    an_acknowledgement_is_alexs_own("ack-host", |_| {});
+}
+
+#[test]
+fn a_reminder_of_the_whole_groups_event_is_acknowledged_by_each_member() {
+    an_acknowledgement_is_alexs_own("ack-whole", |e| (e.host, e.attendees) = (None, vec![]));
+}
+
+#[test]
+fn check_marks_in_a_groups_task_are_shared_but_acknowledgements_are_not() {
+    let dir = World::new("ack-task");
+    let shared = dir.root.join("shared.cbor");
+    let (mut a, mut b, _) = cinema_with_sam(&shared, |_| {});
+    let Item::Task(mut t) = task("dishes") else { unreachable!() };
+    (t.account, t.description) = (a.local, "- [ ] Plates\n- [ ] Pans".into());
+    let key = kaboome_core::checklist::parse(&t.description).unwrap()[0].key.clone();
+    a.device.add(Item::Task(t));
+    a.sync(&shared, NOW);
+    b.sync(&shared, NOW);
+    a.device.vault.ack_reminder("dishes", &key, ts(NOW)).unwrap();
+    a.device.vault.check_line("dishes", &key, kaboome_core::checklist::Op::Add(1), ts("2026-11-02T08:01:00")).unwrap();
+    for _ in 0..2 {
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+    }
+    let ops = |d: &Device| d.task("dishes").ticks.iter().map(|t| t.op).collect::<Vec<_>>();
+    use kaboome_core::checklist::Op;
+    assert_eq!(ops(&b.device), vec![Op::Add(1)]);
+    assert_eq!(ops(&a.device).len(), 2, "Alex keeps the acknowledgement");
+}
+
 /// The one live marks record in `m`'s own data calendar.
 fn marks_record(m: &Member) -> RemoteEvent {
     let mut all: Vec<RemoteEvent> = m.world.google().events(Cal::Data);
