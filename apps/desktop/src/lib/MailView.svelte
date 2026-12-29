@@ -75,7 +75,7 @@
   }
   @media (max-width: 1000px) {
     .mail {
-      flex-direction: column-reverse;
+      flex-direction: column;
       overflow-y: auto;
     }
   }
