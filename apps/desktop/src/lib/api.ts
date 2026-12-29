@@ -492,7 +492,8 @@ export const api = {
   focusHours: () => invoke<FocusHours | null>("focus_hours"),
   setFocusHours: (hours: FocusHours | null) => change(() => invoke<void>("set_focus_hours", { hours })),
   planner: () => invoke<Planner>("planner_settings"),
-  setPlanner: (planner: Planner) => change(() => invoke<void>("set_planner_settings", { planner })),
+  /** `shown`: what was on the page; only what differs is changed. */
+  setPlanner: (shown: Planner, planner: Planner) => change(() => invoke<void>("set_planner_settings", { shown, planner })),
   alarms: () => invoke<Alarms>("alarms"),
   ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
   extendOverrun: (uid: string, minutes: number) => change(() => invoke<void>("extend_overrun", { uid, minutes })),

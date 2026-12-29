@@ -2985,8 +2985,8 @@ fn planner_settings_reach_every_device_and_nobody_else() {
 
     // Different settings on both before they sync: both changes stay.
     let p = a.vault.planner().unwrap();
-    a.vault.set_planner(&Planner { focus_break_mins: 45, ..p }).unwrap();
-    b.vault.set_planner(&Planner { focus_max_mins: 75, free_window_mins: 60, ..p }).unwrap();
+    a.vault.set_planner(&p, &Planner { focus_break_mins: 45, ..p }).unwrap();
+    b.vault.set_planner(&p, &Planner { focus_max_mins: 75, free_window_mins: 60, ..p }).unwrap();
     for _ in 0..2 {
         a.sync(&w, NOW);
         b.sync(&w, NOW);
@@ -2997,9 +2997,9 @@ fn planner_settings_reach_every_device_and_nobody_else() {
     assert_eq!((a.sync(&w, NOW).pushed, b.sync(&w, NOW).pushed), (0, 0), "nobody corrects the other");
 
     // The same setting on both: the later change, everywhere.
-    a.vault.set_planner(&Planner { focus_break_mins: 0, ..want }).unwrap();
+    a.vault.set_planner(&want, &Planner { focus_break_mins: 0, ..want }).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(5));
-    b.vault.set_planner(&Planner { focus_break_mins: 30, ..want }).unwrap();
+    b.vault.set_planner(&want, &Planner { focus_break_mins: 30, ..want }).unwrap();
     for _ in 0..2 {
         b.sync(&w, NOW);
         a.sync(&w, NOW);
@@ -3022,7 +3022,7 @@ fn planner_settings_survive_a_new_key() {
     let w = World::new("planner-rotated");
     let (mut a, mut b) = (w.device("a"), w.device("b"));
     let p = a.vault.planner().unwrap();
-    a.vault.set_planner(&Planner { focus_break_mins: 45, ..p }).unwrap();
+    a.vault.set_planner(&p, &Planner { focus_break_mins: 45, ..p }).unwrap();
     a.sync(&w, NOW);
     let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
     let old = std::mem::replace(&mut a.keys, new.derive(&AwsLc).unwrap());
@@ -3045,7 +3045,7 @@ fn settings_of_a_newer_version_are_not_written_over() {
     let w = World::new("planner-newer");
     let mut a = w.device("a");
     let p = a.vault.planner().unwrap();
-    a.vault.set_planner(&Planner { focus_break_mins: 45, ..p }).unwrap();
+    a.vault.set_planner(&p, &Planner { focus_break_mins: 45, ..p }).unwrap();
     a.sync(&w, NOW);
     let mut ev = w.google().events(Cal::Data).into_iter().find(|e| e.marker() == Some("settings")).unwrap();
     let mut bytes = Vec::new();
@@ -3055,7 +3055,7 @@ fn settings_of_a_newer_version_are_not_written_over() {
     w.google().update(Cal::Data, &ev, &ev.etag).unwrap();
 
     let there = || w.google().get(Cal::Data, &ev.id).unwrap().description;
-    a.vault.set_planner(&Planner { focus_break_mins: 30, ..p }).unwrap();
+    a.vault.set_planner(&p, &Planner { focus_break_mins: 30, ..p }).unwrap();
     assert_eq!(a.sync(&w, NOW).newer.len(), 1);
     assert_eq!(there(), ev.description);
     let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
@@ -3067,4 +3067,26 @@ fn settings_of_a_newer_version_are_not_written_over() {
     a.sync(&w, NOW);
     assert_eq!(there(), ev.description, "nor after a rotation");
     assert_eq!(a.vault.planner().unwrap().focus_break_mins, 30, "the choice waits here");
+}
+
+/// The settings stay open while a sync brings another device's change: choosing
+/// something else there does not take it back.
+#[test]
+fn an_open_settings_page_does_not_take_back_what_was_synced() {
+    use kaboome_core::settings::Planner;
+    let w = World::new("planner-open");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let shown = b.vault.planner().unwrap();
+    a.vault.set_planner(&shown, &Planner { focus_break_mins: 45, ..shown }).unwrap();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.vault.set_planner(&shown, &Planner { focus_max_mins: 60, ..shown }).unwrap();
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    for d in [&a, &b] {
+        let p = d.vault.planner().unwrap();
+        assert_eq!((p.focus_break_mins, p.focus_max_mins), (45, 60));
+    }
 }

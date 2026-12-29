@@ -1804,13 +1804,14 @@ fn planner_settings(state: State<AppState>) -> Res<Planner> {
 }
 
 /// For all devices of the user (synced), so that they all make the same plan.
+/// `shown`: what the page showed before the choice.
 #[tauri::command(async)]
-fn set_planner_settings(state: State<AppState>, planner: Planner) -> Res<()> {
-    with_vault_wait(&state, |v| store_planner(v, &planner, Timestamp::now()))
+fn set_planner_settings(state: State<AppState>, shown: Planner, planner: Planner) -> Res<()> {
+    with_vault_wait(&state, |v| store_planner(v, &shown, &planner, Timestamp::now()))
 }
 
-fn store_planner(v: &mut Vault, planner: &Planner, now: Timestamp) -> Res<()> {
-    v.set_planner(planner).map_err(err)?;
+fn store_planner(v: &mut Vault, shown: &Planner, planner: &Planner, now: Timestamp) -> Res<()> {
+    v.set_planner(shown, planner).map_err(err)?;
     v.replan(now).map_err(err)?;
     Ok(())
 }
