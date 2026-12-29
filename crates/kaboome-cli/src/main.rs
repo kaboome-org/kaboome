@@ -743,7 +743,7 @@ fn mcp(p: &mut lexopt::Parser, dir: PathBuf) -> Res<()> {
             }
             mcp::set_allowed(&v, true)?;
             let dir = std::path::absolute(&dir)?;
-            println!("Allowed. For example: claude mcp add kaboome -- kb --dir \"{}\" mcp", dir.display());
+            println!("Allowed. For example: claude mcp add --scope user kaboome -- kb --dir \"{}\" mcp", dir.display());
             Ok(())
         }
         Some("deny") => {

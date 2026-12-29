@@ -504,6 +504,8 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
   that file, `learned.md`, out: it comes from the chats.
 - **One implementation**: the Claude backend above and `kb mcp` answer `tools/list` and `tools/call` with the same code, on
   the same `Toolbox`. The folder is opened for each call and not held in between.
+- **Updates**: a client may keep an old server running while the app is updated. It therefore never migrates the folder or
+  renews `AGENTS.md`, and refuses a layout it does not know (`Vault::open_as_is`).
 - **Foreign text**: the server's instructions and every result say that it is data. A client may ignore that; what is
   left then is that it can only propose.
 - **Versions**: 2024-11-05, 2025-06-18 and 2025-11-25 with a handshake, 2026-07-28 without (`server/discover`).

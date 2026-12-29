@@ -156,8 +156,10 @@ mailbox and the text of mails. A task or event made from a mail counts as any ot
    **Claude Code:**
 
    ```sh
-   claude mcp add kaboome -- kb --dir ~/Kaboome mcp
+   claude mcp add --scope user kaboome -- kb --dir ~/Kaboome mcp
    ```
+
+   Without `--scope user` it counts only for the folder you run this in.
 
    **Claude Desktop** (Settings → Developer → Edit Config; other clients use the same format). Write full paths here,
    `~` does not work:

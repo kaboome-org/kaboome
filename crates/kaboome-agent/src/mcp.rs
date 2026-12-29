@@ -146,9 +146,10 @@ impl Server {
     }
 
     /// Opened for every request: the state is always the current one, nothing is held
-    /// while the app works, and a consent taken back counts at once.
+    /// while the app works, and a consent taken back counts at once. The
+    /// client may keep us running across an update of the app, hence `open_as_is`.
     fn open(&self) -> Result<Vault, String> {
-        let v = Vault::open(&self.dir).map_err(|e| e.to_string())?;
+        let v = Vault::open_as_is(&self.dir).map_err(|e| e.to_string())?;
         if allowed(&v) { Ok(v) } else { Err(NO_CONSENT.into()) }
     }
 
