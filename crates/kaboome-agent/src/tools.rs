@@ -137,7 +137,7 @@ With done the task is finished afterwards and disappears from the list.",
             "Proposes a new state, or a change to one (with uid). Rules say what changes while it lasts: \
 'pause=<task uid or title>' leaves out a recurring task, 'effort=<task uid or title>/30m' gives it another effort, \
 'nofocus' reserves no focus time, 'focusmax=2h' at most this much focus time per day, \
-'focushours=MO,TU,WE,TH,FR/09:00-17:00' keeps focus time to these hours. Learn the rules from \
+'focushours=MO,TU,WE,TH,FR/09:00-17:00' keeps focus time to these hours ('MO/22:00-06:00' ends on the next morning and counts to Monday). Learn the rules from \
 what the user tells you (\"when I am sick I skip the workout\"). A state can repeat like an event \
 (e.g. kids at home every Wednesday afternoon): then start and end give the first occurrence.",
             json!({ "uid": { "type": "string", "description": "Only to change an existing state" },
@@ -893,7 +893,7 @@ fn review_yesterday(v: &Vault, args: &Value, now: Timestamp) -> Result<String, S
         items.iter().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).collect();
     let me = v.member().ok().flatten();
     let mut out = Vec::new();
-    for n in schedule::notices(&tasks, me.as_deref(), &tz, now) {
+    for n in schedule::notices(&tasks, &v.states().map_err(|e| e.to_string())?, me.as_deref(), &tz, now) {
         if n.kind != NoticeKind::Overdue {
             continue;
         }

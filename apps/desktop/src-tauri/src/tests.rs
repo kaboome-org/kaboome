@@ -1222,9 +1222,17 @@ fn working_hours_are_one_setting_that_bounds_focus_time() {
     store_focus_hours(&mut v, hours(&[0], "08:00", "09:00"), now).unwrap();
     assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "08:00", "09:00"));
 
+    // A night shift; until midnight is written as before.
+    store_focus_hours(&mut v, hours(&[0], "22:00", "06:00"), now).unwrap();
+    assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "22:00", "06:00"));
+    assert!(!blocks(&v).is_empty());
+    assert!(blocks(&v).iter().all(|(s, e)| *s >= ts("2031-01-06T21:00:00Z") && *e <= ts("2031-01-07T05:00:00Z")));
+    store_focus_hours(&mut v, hours(&[0], "22:00", "00:00"), now).unwrap();
+    assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "22:00", "24:00"));
+
     for bad in [
         hours(&[], "09:00", "17:00"),
-        hours(&[0], "17:00", "09:00"),
+        hours(&[0], "09:00", "09:00"),
         hours(&[0], "9", "17:00"),
         hours(&[0], "09:00", "24:30"),
     ] {
@@ -1243,4 +1251,10 @@ fn free_time_outside_the_working_hours_does_not_call_for_work() {
     assert!(v.free_window(evening).unwrap().is_none());
     let (_, until) = v.free_window(ts("2031-01-07T10:00:00Z")).unwrap().expect("in the hours it does");
     assert_eq!(until, ts("2031-01-07T16:00:00Z"), "and ends with them");
+
+    let nights = FocusHoursDto { days: vec![0], from: "22:00".into(), to: "06:00".into() };
+    store_focus_hours(&mut v, Some(nights), evening).unwrap();
+    assert!(v.free_window(evening).unwrap().is_none(), "not yet");
+    let (from, until) = v.free_window(ts("2031-01-07T01:00:00Z")).unwrap().expect("the night goes on after midnight");
+    assert_eq!((from, until), (ts("2031-01-06T21:00:00Z"), ts("2031-01-07T05:00:00Z")));
 }

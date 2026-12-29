@@ -19,6 +19,8 @@
     if (value) last = value;
   });
 
+  const overnight = $derived(!!value && value.to < value.from);
+
   function toggle(day: number) {
     if (!value) return;
     const days = value.days.includes(day) ? value.days.filter((d) => d !== day) : [...value.days, day].sort();
@@ -30,14 +32,8 @@
     if (!value || !open) return;
     const next = { ...value, [open]: open === "to" && time === "00:00" ? "24:00" : time };
     if (!stay) open = null;
-    // The other end moves along rather than leaving an impossible span.
-    if (next.from >= next.to) {
-      const hour = (h: number) => `${String(Math.max(0, Math.min(24, h))).padStart(2, "0")}:00`;
-      if (next.from === value.from) next.from = hour(Number(next.to.slice(0, 2)) - 1);
-      else next.to = hour(Number(next.from.slice(0, 2)) + 2);
-      if (next.from >= next.to) return;
-    }
-    onChange(next);
+    // An end before the start is on the next day; only the same time is no span.
+    if (next.from !== next.to) onChange(next);
   }
 </script>
 
@@ -55,11 +51,12 @@
     <div class="times">
       <button type="button" class="field" class:open={open === "from"} aria-expanded={open === "from"} onclick={() => (open = open === "from" ? null : "from")} aria-label={t("when.from", { time: value.from })}>{value.from}</button>
       <span>{t("task.to")}</span>
-      <button type="button" class="field" class:open={open === "to"} aria-expanded={open === "to"} onclick={() => (open = open === "to" ? null : "to")} aria-label={t("when.to", { time: value.to })}>{value.to}</button>
+      <button type="button" class="field" class:open={open === "to"} aria-expanded={open === "to"} onclick={() => (open = open === "to" ? null : "to")} aria-label={t("when.to", { time: value.to }) + (overnight ? `, ${t("hours.nextDay")}` : "")}>{value.to}{#if overnight}<small>{t("hours.nextDay")}</small>{/if}</button>
     </div>
     {#if open}{#key open}<!-- A time field knows no 24:00. --><TimePanel value={value[open] === "24:00" ? "00:00" : value[open]} onPick={pick} />{/key}{/if}
   {/if}
   <p>{t(value ? "hours.fixedHint" : "hours.anyHint")}</p>
+  {#if overnight}<p>{t("hours.overnightHint")}</p>{/if}
 </div>
 
 <style>
@@ -87,6 +84,12 @@
     min-height: 52px;
     text-align: center;
     font-weight: 600;
+  }
+  .times small {
+    display: block;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-soft);
   }
   p {
     margin: 0;

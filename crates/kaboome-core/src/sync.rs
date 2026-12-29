@@ -53,7 +53,16 @@ from_err!(VaultError, ApiError, CryptoError, rusqlite::Error);
 
 type Result<T> = std::result::Result<T, SyncError>;
 /// An opened entry, or why a damaged one could not be opened.
-type Opened = std::result::Result<(Item, String), CryptoError>;
+type Opened = std::result::Result<(Item, String), Unopened>;
+
+/// Why a sealed entry was not opened, without stopping the sync.
+enum Unopened {
+    /// Damaged at the provider (see `is_damaged`).
+    Damaged(CryptoError),
+    /// Intact, but this version does not understand what it says: a newer one
+    /// wrote it. Never written over; read again until this device is updated.
+    Newer,
+}
 
 /// What Google keeps of a description: it cuts longer ones without a word.
 const DESCRIPTION_MAX: usize = 8000;
@@ -134,9 +143,11 @@ pub struct Report {
     pub owned_deleted: usize,
     /// Changes that cannot be sent, with the reason.
     pub skipped: Vec<String>,
-    /// Records sealed with a key this device does not have (rotated elsewhere):
-    /// the calendar is listed again in full next time.
+    /// Records sealed with a key this device does not have (rotated elsewhere) or
+    /// written by a newer version: the calendar is listed again next time.
     pub unreadable: usize,
+    /// Entry IDs of the records a newer version wrote (see `Unopened::Newer`).
+    pub newer: BTreeSet<String>,
 }
 
 /// What a record's ciphertext contains.
@@ -673,7 +684,7 @@ impl Syncer<'_> {
                 }
                 let (item, hlc) = match self.try_open_with(self.keys, RECORD, &ev)? {
                     Ok(x) => x,
-                    Err(e) => return self.damaged_record(cal, &ev, &e, report),
+                    Err(e) => return self.unopened_record(cal, &ev, &e, report),
                 };
                 let uid = item.uid().to_owned();
                 self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
@@ -701,7 +712,7 @@ impl Syncer<'_> {
                 }
                 let (item, hlc) = match self.open_group_record(g, &ev)? {
                     Ok(x) => x,
-                    Err(e) => return self.damaged_record(cal, &ev, &e, report),
+                    Err(e) => return self.unopened_record(cal, &ev, &e, report),
                 };
                 let uid = item.uid().to_owned();
                 // An event some members are invited to: the others only see the
@@ -754,8 +765,20 @@ impl Syncer<'_> {
     /// A record that cannot be opened as it stands at the provider. If this device
     /// has the item, its version is sent again over it (the next push); otherwise
     /// the entry is skipped and listed again next time.
-    fn damaged_record(&mut self, cal: Cal, ev: &RemoteEvent, e: &CryptoError, report: &mut Report) -> Result<()> {
+    ///
+    /// One written by a newer version is left alone: this device keeps what it has.
+    fn unopened_record(&mut self, cal: Cal, ev: &RemoteEvent, why: &Unopened, report: &mut Report) -> Result<()> {
         let entry = entry_context(cal, ev);
+        let e = match why {
+            Unopened::Damaged(e) => e,
+            Unopened::Newer => {
+                if report.newer.insert(ev.id.clone()) {
+                    report.unreadable += 1;
+                    report.skipped.push(t!("sync.newer", entry = entry));
+                }
+                return Ok(());
+            }
+        };
         match self.uid_for(cal, &ev.id)? {
             Some(uid) if self.vault.item_with_clock(&uid)?.is_some() => {
                 self.set_row(&uid, cal, &ev.id, &ev.etag, None, "")?;
@@ -863,7 +886,8 @@ impl Syncer<'_> {
         }
         let (item, hlc) = match self.try_open_with(self.keys, MIRROR, ev)? {
             Ok(x) => x,
-            Err(e) => {
+            Err(Unopened::Newer) => return self.unopened_record(Cal::Data, ev, &Unopened::Newer, report),
+            Err(Unopened::Damaged(e)) => {
                 // Whoever reaches that calendar writes the copy again (see `reconcile_mirrors`).
                 self.vault
                     .db()
@@ -991,6 +1015,10 @@ impl Syncer<'_> {
                     } else {
                         let (etag, record) = (current.etag.clone(), current.marker() == Some(RECORD));
                         self.receive(cal, current, report)?;
+                        // What this version cannot read it must not write over.
+                        if report.newer.contains(&id) {
+                            return Ok(());
+                        }
                         // A damaged record where this device's item belongs (one it
                         // made itself, like a block with a derived UID): this device's
                         // version goes over it instead of trying again and again.
@@ -1337,13 +1365,15 @@ impl Syncer<'_> {
         let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
         let bytes = match sealer.open(marker, &ev.id, &joined_envelope(ev)) {
             Ok(b) => b,
-            Err(e) if is_damaged(&e) => return Ok(Err(e)),
+            Err(e) if is_damaged(&e) => return Ok(Err(Unopened::Damaged(e))),
             Err(e) => return Err(e.into()),
         };
         let p: Payload =
             ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
-        let item = Item::from_ics(&p.ics, &p.path, self.vault.tz())
-            .map_err(|e| SyncError(t!("sync.record", id = ev.id, error = e)))?;
+        // Authentic, so a Kaboome wrote it: one that knows more than this one.
+        let Ok(item) = Item::from_ics(&p.ics, &p.path, self.vault.tz()) else {
+            return Ok(Err(Unopened::Newer));
+        };
         // The ID is bound to the UID; an entry moved under another ID is rejected.
         if keys.opaque_id(self.provider, marker, &[item.uid()]) != ev.id {
             return Err(SyncError(t!("sync.recordId", id = ev.id)));

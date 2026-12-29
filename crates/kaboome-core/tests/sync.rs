@@ -287,6 +287,86 @@ fn working_hours_reach_other_devices_as_one_record_nobody_else_can_read() {
     assert_eq!(rules(&a).len(), 1);
 }
 
+/// Hours over midnight reach every device as one rule, give all of them the same
+/// plan, and stay unreadable for the provider.
+#[test]
+fn hours_over_midnight_give_every_device_the_same_plan() {
+    let w = World::new("night-hours");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let night = "focushours=MO/22:00-06:00";
+    a.add(Item::State(kaboome_core::model::State {
+        uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
+        summary: "Working hours".into(),
+        description: String::new(),
+        start: ts("2026-11-02T00:00:00"),
+        end: None,
+        rrule: None,
+        rules: vec![kaboome_core::model::Rule::decode(night).unwrap()],
+    }));
+    let Item::Task(mut t) = task("t1") else { unreachable!() };
+    t.duration = SignedDuration::from_hours(5);
+    a.add(Item::Task(t));
+    a.sync(&w, NOW);
+    let r = b.sync(&w, NOW);
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+    assert_eq!(b.sync(&w, NOW).pushed, 0, "nothing to correct: {r:?}");
+    let blocks: Vec<_> = b.vault.snapshot().unwrap().into_values().filter(|i| matches!(i, Item::Block(_))).collect();
+    let in_the_night = |i: &Item| matches!(i, Item::Block(b) if b.start >= ts("2026-11-02T22:00:00") && b.end <= ts("2026-11-03T06:00:00"));
+    assert!(blocks.len() > 1 && blocks.iter().all(in_the_night), "{blocks:?}");
+    let seen = w.google_text();
+    for secret in ["focushours", "22:00", "Working hours"] {
+        assert!(!seen.contains(secret), "{secret} in {seen}");
+    }
+}
+
+/// What a newer version wrote: skipped and named, the rest of the sync goes on,
+/// and an own edit does not write over it.
+#[test]
+fn a_record_of_a_newer_version_is_skipped_and_never_written_over() {
+    let w = World::new("newer");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    // The same record with a duration no present version can read, sealed properly.
+    let id = a.keys.opaque_id(&AwsLc, "record", &["t1"]);
+    let Item::Task(t) = a.vault.snapshot().unwrap().remove("t1").unwrap() else { unreachable!() };
+    let item = Item::Task(t);
+    let tz = a.vault.tz().clone();
+    let ics = item.to_ics(&tz).replace("X-KABOOME-DURATION:PT2H", "X-KABOOME-DURATION:a while");
+    #[derive(serde::Serialize)]
+    struct Payload {
+        path: String,
+        ics: String,
+        hlc: String,
+    }
+    let mut bytes = Vec::new();
+    let payload = Payload { path: item.rel_path(), ics, hlc: a.vault.item_with_clock("t1").unwrap().unwrap().1 };
+    ciborium::into_writer(&payload, &mut bytes).unwrap();
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+    let mut ev = w.google().get(Cal::Data, &id).unwrap();
+    ev.description = sealer.seal_compressed("record", &id, &bytes).unwrap();
+    let etag = ev.etag.clone();
+    w.google().update(Cal::Data, &ev, &etag).unwrap();
+    let written = w.google().get(Cal::Data, &id).unwrap().description;
+
+    a.add(task("t2"));
+    a.sync(&w, NOW);
+    let r = b.sync(&w, NOW);
+    assert_eq!(b.task("t2").summary, SECRET, "the rest arrives");
+    assert_eq!(r.newer.len(), 1);
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+    assert!(r.skipped[0].contains(&id) && !r.skipped[0].contains("a while"), "names the record, not its content");
+    assert_eq!(b.task("t1").summary, SECRET, "what the device had stays");
+
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    let r = b.sync(&w, NOW);
+    assert_eq!(r.newer.len(), 1, "listed again until the device is updated");
+    assert_eq!(w.google().get(Cal::Data, &id).unwrap().description, written, "not written over");
+    assert_eq!(b.task("t1").priority, 1, "the edit waits here");
+}
+
 #[test]
 fn edit_wins_over_concurrent_delete() {
     let w = World::new("del");

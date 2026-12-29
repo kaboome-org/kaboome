@@ -1023,7 +1023,7 @@ fn task_rows(v: &Vault, now: Timestamp) -> Res<Vec<TaskDto>> {
     let all: Vec<Task> =
         snap.values().filter_map(|i| if let Item::Task(t) = i { Some(t.clone()) } else { None }).collect();
     let me = v.member().map_err(err)?;
-    let notices = kaboome_core::schedule::notices(&all, me.as_deref(), v.tz(), now);
+    let notices = kaboome_core::schedule::notices(&all, &v.states().map_err(err)?, me.as_deref(), v.tz(), now);
     let groups: Vec<Account> =
         v.accounts().map_err(err)?.into_iter().filter(|i| i.group_key.is_some()).map(|i| i.id).collect();
     let tz = v.tz().clone();

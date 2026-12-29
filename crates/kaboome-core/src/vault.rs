@@ -896,6 +896,12 @@ impl Vault {
         Ok(keys.to_vec())
     }
 
+    /// The approved states, whose rules bound the plan.
+    pub fn states(&self) -> Result<Vec<State>> {
+        let snap = self.snapshot_shared()?;
+        Ok(snap.values().filter_map(|i| if let Item::State(s) = i { Some(s.clone()) } else { None }).collect())
+    }
+
     /// Plans all tasks from the approved state and writes the resulting blocks.
     /// Returns the plan and the blocks left alone because of unreviewed edits.
     pub fn replan(&mut self, now: jiff::Timestamp) -> Result<(Plan, Vec<String>)> {

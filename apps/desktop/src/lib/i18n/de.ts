@@ -571,6 +571,8 @@ export const de: Partial<Record<Key, string>> = {
   "hours.days": "Arbeitstage",
   "hours.anyHint": "Überall, wo zwischen deinen Terminen Platz ist. Willst du Ruhe, trag sie als Termin ein, zum Beispiel Schlaf.",
   "hours.fixedHint": "Fokuszeit liegt nur in diesen Zeiten, auf allen deinen Geräten. Außerhalb fordert dich Kaboome nicht auf, eine Aufgabe zu beginnen.",
+  "hours.nextDay": "am Folgetag",
+  "hours.overnightHint": "Die Zeit nach Mitternacht zählt zu dem Tag, an dem die Arbeitszeit begonnen hat. Aktualisiere Kaboome zuerst auf allen deinen Geräten: 0.2.0-rc.1 und ältere gleichen nicht mehr ab, sobald sie auf solche Zeiten stoßen, bis sie aktualisiert sind.",
   "setup.hoursTitle": "Wann arbeitest du?",
   "setup.hoursText": "Kaboome hält Fokuszeit für das frei, was du dir vornimmst. Es kann jede Lücke nutzen oder nur deine Arbeitszeiten.",
   "quick.keep": "Als Text lassen",

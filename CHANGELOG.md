@@ -15,6 +15,15 @@ the versions follow [SemVer](https://semver.org).
 - On Android the mail widget can open an archive confirmation for eligible messages. Check the sender and subject
   before confirming.
 
+- Working hours can cross midnight, for example 22:00 to 06:00. The time after midnight counts to the day the hours began
+  on. **Update all your devices first:** 0.2.0-rc.1 and older stop syncing when they meet such hours, until they are
+  updated. (#113)
+
+### Changed
+
+- When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
+  sync stopped. (#113)
+
 **Testing note:** The mail client and widget have automated coverage. Live Gmail, Microsoft and IMAP/SMTP accounts
 and the widget on a physical Android device still need testing.
 

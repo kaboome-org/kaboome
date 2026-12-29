@@ -516,6 +516,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{entry} cannot be read ({error}) and is skipped",
         "{entry} ist nicht lesbar ({error}) und wird übersprungen",
     ),
+    (
+        "sync.newer",
+        "{entry} was written by a newer version of Kaboome and is skipped. Update Kaboome on this device",
+        "{entry} stammt von einer neueren Kaboome-Version und wird übersprungen. Aktualisiere Kaboome auf diesem Gerät",
+    ),
     ("keys.notFound", "Key not found ({path}): {error}", "Schlüssel nicht gefunden ({path}): {error}"),
     // Calendar API
     ("api.notFound", "404 not found", "404 nicht gefunden"),
