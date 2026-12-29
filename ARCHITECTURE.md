@@ -381,6 +381,11 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
   that does not know the flag is refused with a hint to update.
 - **Nothing on the command line**: system prompt and conversation go through stdin. The CLI saves no transcript,
   loads no `CLAUDE.md`, hooks or settings, and runs without telemetry.
+- **Only to Anthropic**: inherited variables that name another server, provider or account (`ANTHROPIC_*`,
+  `CLAUDE*` except `CLAUDE_CONFIG_DIR`) are removed for every call of the CLI. The usual proxy variables stay. A
+  company's managed settings for Claude Code still apply; Kaboome cannot override those.
+- **Earlier messages** go along as JSON, one object per line with `<` escaped, so that an event title in an old
+  tool result can neither pose as the user nor end the block.
 - **Sign-in**: `claude auth status` says whether somebody is signed in. If not, `claude auth login --claudeai` opens the
   browser and prints the address; it ends by itself when the browser comes back, or takes the code the user pastes
   in Kaboome on its stdin. (`/login` only exists in the terminal interface, and `claude setup-token` prints a

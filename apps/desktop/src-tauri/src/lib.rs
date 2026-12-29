@@ -2240,11 +2240,11 @@ fn claude_login_slot(state: &AppState) -> Res<MutexGuard<'_, Option<kaboome_agen
 fn claude_login(state: State<AppState>) -> Res<String> {
     let path = with_vault_wait(&state, |v| Ok(claude_path(v)))?;
     let cli = kaboome_agent::claude::find(path.as_deref()).ok_or_else(|| t!("agent.claudeMissing"))?;
-    let mut slot = claude_login_slot(&state)?;
-    *slot = None;
+    *claude_login_slot(&state)? = None;
+    // Up to 30 s: not with the slot locked, so that cancelling never waits.
     let login = kaboome_agent::claude::Login::start(&cli)?;
     let url = login.url.clone();
-    *slot = Some(login);
+    *claude_login_slot(&state)? = Some(login);
     Ok(url)
 }
 

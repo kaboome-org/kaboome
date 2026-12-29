@@ -60,7 +60,8 @@ Website: <https://kaboome-org.github.io/kaboome/>
 
 Anthropic sees nothing, unless you choose Claude for the assistant. Then it sees, in plaintext: what you write in
 the chat, your open tasks, context files and skills with every message, and whatever Claude looks up to answer
-(events of all your calendars, including those from other people, states, worked time, earlier chats). Keys,
+(events of all your calendars, including those from other people, states, worked time, earlier chats). Claude Code itself adds the date, the
+operating system and the path of an empty temporary folder, which on Windows contains your user name. Keys,
 sign-ins to your calendars and mails are never part of that.
 
 Cryptography: AES-256-GCM, HKDF-SHA-512, HMAC-SHA-384, following CNSA 2.0 and BSI TR-02102 algorithm
