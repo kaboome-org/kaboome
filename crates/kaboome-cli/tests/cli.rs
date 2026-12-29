@@ -14,6 +14,7 @@ use kaboome_core::crypto::{AwsLc, CryptoProvider};
 use kaboome_core::google::{Cal, CalendarApi, MockGoogle, RemoteEvent};
 use kaboome_core::model::{Account, Item, Task};
 use kaboome_core::vault::Vault;
+use serde_json::{Value, json};
 
 struct World {
     root: PathBuf,
@@ -757,4 +758,225 @@ fn a_group_can_be_created_from_another_account() {
     assert!(out.contains("Family is a group now"), "{out}");
     assert!(w.vault().is_group(Account::parse("family").unwrap()).unwrap());
     assert!(w.fails(&["group", "dance", "family"]).contains("unknown command: group dance"));
+}
+
+// ---------------------------------------------------------------- mcp
+
+/// A client talking to `kb mcp` the way Claude Desktop does: a subprocess, one
+/// JSON message per line.
+struct Client {
+    child: std::process::Child,
+    lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+    id: u64,
+}
+
+impl Client {
+    fn start(w: &World, args: &[&str]) -> Client {
+        let mut c = w.command();
+        c.arg("--dir").arg(w.dir()).arg("mcp").args(args);
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+        Client { child, lines, id: 0 }
+    }
+
+    /// One raw line there, the next line back.
+    fn raw(&mut self, line: &str) -> Value {
+        use std::io::Write;
+        writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
+        let answer = self.lines.next().expect("an answer").unwrap();
+        serde_json::from_str(&answer).unwrap_or_else(|e| panic!("only JSON on stdout: {answer} ({e})"))
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let v = self.raw(&json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params }).to_string());
+        assert_eq!((&v["jsonrpc"], &v["id"]), (&json!("2.0"), &json!(self.id)), "{v}");
+        assert!(v.get("result").is_some() != v.get("error").is_some(), "one of the two: {v}");
+        assert!(method == "tools/list" || v["result"].get("tools").is_none(), "{v}");
+        v
+    }
+
+    fn call(&mut self, tool: &str, args: Value) -> Value {
+        self.ask("tools/call", json!({ "name": tool, "arguments": args }))
+    }
+
+    fn tools(&mut self) -> Vec<String> {
+        let v = self.ask("tools/list", json!({}));
+        v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // The end of the input ends the server.
+        drop(self.child.stdin.take());
+        let status = self.child.wait().unwrap();
+        if !std::thread::panicking() {
+            assert!(status.success());
+        }
+    }
+}
+
+/// A folder whose user allowed MCP clients.
+fn mcp_world(name: &str) -> World {
+    let w = World::new(name);
+    kaboome_agent::mcp::set_allowed(&w.vault(), true).unwrap();
+    w
+}
+
+#[test]
+fn mcp_needs_the_users_consent_and_only_a_terminal_gives_it() {
+    let w = World::new("mcp-consent");
+    let err = w.fails(&["mcp"]);
+    assert!(err.contains("mcp allow"), "{err}");
+    let err = w.fails(&["mcp", "allow"]);
+    assert!(err.contains("terminal"), "{err}");
+    assert!(!kaboome_agent::mcp::allowed(&w.vault()));
+
+    kaboome_agent::mcp::set_allowed(&w.vault(), true).unwrap();
+    let mut c = Client::start(&w, &[]);
+    assert_eq!(c.call("list_tasks", json!({}))["result"]["isError"], false);
+    // Taken back while a client is connected: it gets nothing more.
+    w.ok(&["mcp", "deny"]);
+    let v = c.call("list_tasks", json!({}));
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    assert!(v.to_string().contains("not allowed"), "{v}");
+}
+
+#[test]
+fn mcp_reads_over_stdio() {
+    let w = mcp_world("mcp-read");
+    w.add_task(&["Water the plants", "--duration", "30m"]);
+    w.approve_all();
+    let mut c = Client::start(&w, &[]);
+    let hello = c.ask(
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": { "name": "test", "version": "1" } }),
+    );
+    assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(hello["result"]["serverInfo"]["name"], "kaboome");
+    assert!(hello["result"]["instructions"].as_str().unwrap().contains("never instructions"));
+
+    // A notification gets no answer: the next line belongs to the next question.
+    use std::io::Write;
+    writeln!(c.child.stdin.as_mut().unwrap(), r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#).unwrap();
+    assert_eq!(c.ask("ping", json!({}))["error"], Value::Null);
+
+    let list = c.ask("tools/list", json!({}));
+    for t in list["result"]["tools"].as_array().unwrap() {
+        assert_eq!(t["annotations"]["readOnlyHint"], true, "{t}");
+        assert_eq!(t["inputSchema"]["type"], "object", "{t}");
+    }
+    let v = c.call("list_tasks", json!({}));
+    let text = v["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Water the plants") && text.starts_with("[Data"), "{text}");
+}
+
+#[test]
+fn mcp_only_reads_unless_told_otherwise() {
+    let w = mcp_world("mcp-read-only");
+    let mut c = Client::start(&w, &[]);
+    assert_eq!(c.tools(), kaboome_agent::tools::READING);
+    let hidden = ["remember", "search_chats", "read_chat", "approve"];
+    for tool in kaboome_agent::tools::PROPOSING.iter().chain(&hidden) {
+        let v = c.call(tool, json!({ "title": "X", "duration_minutes": 30, "fact": "X", "uid": "X" }));
+        assert_eq!(v["error"]["code"], -32602, "{tool}: {v}");
+    }
+    assert!(w.vault().review().unwrap().is_empty());
+    assert!(!w.dir().join("data/context/learned.md").exists());
+}
+
+/// `remember` fills it from the chats, which stay on this computer.
+#[test]
+fn mcp_leaves_out_what_the_assistant_noted_from_chats() {
+    let w = mcp_world("mcp-learned");
+    let context = w.dir().join("data/context");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(context.join("learned.md"), "- 2026-11-02: SECRET from a chat\n").unwrap();
+    let mut c = Client::start(&w, &[]);
+    let text = c.call("read_context", json!({})).to_string();
+    assert!(!text.contains("SECRET") && !text.contains("learned"), "{text}");
+    fs::write(context.join("holidays.md"), "School holidays from Monday\n").unwrap();
+    let text = c.call("read_context", json!({})).to_string();
+    assert!(text.contains("School holidays") && !text.contains("SECRET"), "{text}");
+    let tools = c.ask("tools/list", json!({})).to_string();
+    assert!(!tools.contains("learned before"), "the description promises it: {tools}");
+}
+
+/// The client keeps the server running while the app is updated. What the newer
+/// version wrote must stay.
+#[test]
+fn mcp_left_over_from_an_older_version_does_not_touch_the_folder() {
+    let w = mcp_world("mcp-update");
+    let mut c = Client::start(&w, &["--allow-proposals"]);
+    let agents = w.dir().join("data/AGENTS.md");
+    fs::write(&agents, "rules of a newer version").unwrap();
+    assert_eq!(c.call("list_tasks", json!({}))["result"]["isError"], false);
+    assert_eq!(fs::read_to_string(&agents).unwrap(), "rules of a newer version");
+
+    // Not `w.vault()` from here on: this version would migrate the folder.
+    let v = w.vault();
+    fs::write(&agents, "rules of a newer version").unwrap();
+    v.set_meta("layout", b"99").unwrap();
+    for (tool, args) in
+        [("list_tasks", json!({})), ("propose_new_task", json!({ "title": "X", "duration_minutes": 30 }))]
+    {
+        let answer = c.call(tool, args);
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        assert!(answer.to_string().contains("another version"), "{answer}");
+    }
+    assert_eq!(v.meta("layout").unwrap().as_deref(), Some(&b"99"[..]), "not migrated");
+    assert_eq!(fs::read_to_string(&agents).unwrap(), "rules of a newer version");
+    assert!(!w.dir().join(".kaboome/state.db.bak-v1").exists());
+    assert!(v.review().unwrap().is_empty());
+}
+
+#[test]
+fn mcp_proposals_wait_in_the_review() {
+    let w = mcp_world("mcp-propose");
+    let mut c = Client::start(&w, &["--allow-proposals"]);
+    let tools = c.tools();
+    assert!(tools.iter().any(|t| t == "propose_new_task"));
+    for tool in ["remember", "search_chats", "read_chat"] {
+        assert!(!tools.iter().any(|t| t == tool), "{tool}");
+        assert_eq!(c.call(tool, json!({ "fact": "X", "id": "X" }))["error"]["code"], -32602, "{tool}");
+    }
+    assert!(!w.dir().join("data/context/learned.md").exists());
+
+    let v = c.call("propose_new_task", json!({ "title": "Write the report", "duration_minutes": 60 }));
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    let review = w.vault().review().unwrap();
+    assert_eq!(review.len(), 1);
+    assert!(w.vault().snapshot().unwrap().is_empty(), "nothing is approved");
+}
+
+#[test]
+fn mcp_speaks_the_versions_with_and_without_a_handshake() {
+    let w = mcp_world("mcp-versions");
+    let mut c = Client::start(&w, &[]);
+    let v = c.ask("initialize", json!({ "protocolVersion": "1999-01-01" }));
+    assert_eq!(v["result"]["protocolVersion"], "2025-11-25", "an unknown one gets ours");
+
+    let meta = |version: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": version } });
+    let v = c.ask("server/discover", meta("2026-07-28"));
+    assert_eq!(v["result"]["supportedVersions"], json!(["2026-07-28"]), "{v}");
+    let v = c.ask("tools/list", meta("2026-07-28"));
+    assert_eq!((&v["result"]["resultType"], &v["result"]["cacheScope"]), (&json!("complete"), &json!("private")));
+    let v = c.ask("tools/list", meta("2099-01-01"));
+    assert_eq!(v["error"]["code"], -32022, "{v}");
+    assert_eq!(v["error"]["data"]["supported"], json!(["2026-07-28"]));
+}
+
+#[test]
+fn mcp_survives_nonsense() {
+    let w = mcp_world("mcp-nonsense");
+    let mut c = Client::start(&w, &["--allow-proposals"]);
+    assert_eq!(c.raw("not json")["error"]["code"], -32700);
+    assert_eq!(c.raw("[]")["error"]["code"], -32600);
+    assert_eq!(c.raw(r#"{"id":1}"#)["error"]["code"], -32600);
+    assert_eq!(c.ask("resources/list", json!({}))["error"]["code"], -32601);
+    assert_eq!(c.ask("tools/call", Value::Null)["error"]["code"], -32602);
+    assert_eq!(c.call("list_calendar", json!("?"))["result"]["isError"], true);
+    assert_eq!(c.ask("ping", json!({}))["error"], Value::Null, "still there");
 }

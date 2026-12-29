@@ -12,7 +12,11 @@ path = "src/main.rs"
 [dependencies]
 data-encoding = "2.11.1"
 jiff = "1.0.3"
+kaboome-agent = { version = "0.2.0-rc.3", path = "../kaboome-agent" }
 kaboome-core = { version = "0.2.0-rc.3", path = "../kaboome-core" }
 kaboome-google = { version = "0.2.0-rc.3", path = "../kaboome-google" }
 lexopt = "0.3.2"
 zeroize = "1.9.1"
+
+[dev-dependencies]
+serde_json = "1.0.154"
