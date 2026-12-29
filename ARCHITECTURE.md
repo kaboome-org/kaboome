@@ -176,8 +176,9 @@ in a single data calendar, at fake dates.
     reach the guests through a device that uses that one. A device that cannot read the claim does nothing. The
     invitation carries the tag of its claim (`extendedProperties.private.kbc`): the same tag means the same
     calendar under another name (a renamed login); only one with another tag is cancelled as a duplicate, and
-    one without (sent by an older version) is left alone. The record goes when the event is
-    deleted, private or in another account.
+    one without (sent by an older version) is left alone. A claim that is gone while its invitation stands is
+    made anew with the invitation's tag. The record goes when the event is deleted, private or in another
+    account.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
     choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar

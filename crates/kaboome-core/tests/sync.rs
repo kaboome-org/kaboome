@@ -2426,6 +2426,36 @@ fn a_key_rotation_keeps_who_sends_an_invitation() {
 /// changed, or a shared calendar is used through another login.
 struct Renamed(MockGoogle);
 
+/// `Renamed`, with the connection lost before an invitation is changed.
+struct Dropped(Renamed);
+
+impl CalendarApi for Dropped {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<kaboome_core::google::Page> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        if ev.marker() == Some("invite") {
+            return Err(kaboome_core::google::ApiError::Other("connection lost".into()));
+        }
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+    fn cancel(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.cancel(cal, id, etag)
+    }
+}
+
 impl CalendarApi for Renamed {
     fn binding(&self, a: Account) -> Option<String> {
         self.0.binding(a).map(|b| format!("new-address/{b}"))
@@ -2496,6 +2526,33 @@ fn the_same_calendar_under_another_name_does_not_cancel_the_invitation() {
         sync_api(&mut b, &mut Renamed(w.google()));
     }
     assert_eq!(mails(&w), before);
+    assert!(invitation(&w, Account::WORK).is_some());
+}
+
+#[test]
+fn a_claim_made_anew_under_another_name_keeps_the_tag_of_the_invitation() {
+    let w = World::new("claim-anew");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(Item::Event(open_event("x", Account::WORK)));
+    a.sync(&w, NOW);
+    for _ in 0..2 {
+        sync_api(&mut b, &mut Renamed(w.google()));
+    }
+    // The claim goes while the invitation stands.
+    let claim = live(&w, Cal::Data).into_iter().find(|e| e.marker() == Some("claim")).unwrap();
+    w.google().delete(Cal::Data, &claim.id, &claim.etag).unwrap();
+    let mut api = Dropped(Renamed(w.google()));
+    let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+    let mut r = Report::default();
+    s.pull(&mut r).unwrap();
+    // Whether it had to change the invitation, and so failed, is not the point.
+    let _ = s.push(ts(NOW), &mut r);
+    assert!(live(&w, Cal::Data).iter().any(|e| e.marker() == Some("claim")), "claimed anew");
+    for _ in 0..2 {
+        a.sync(&w, NOW);
+        sync_api(&mut b, &mut Renamed(w.google()));
+    }
+    assert_eq!(mails(&w), ["invite"], "the guests must not get a cancellation");
     assert!(invitation(&w, Account::WORK).is_some());
 }
 

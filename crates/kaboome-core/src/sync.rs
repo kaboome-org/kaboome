@@ -1474,7 +1474,7 @@ impl Syncer<'_> {
                     continue;
                 }
                 let under = sent_under.get(id).map(|(_, tag)| tag);
-                let tag = match self.claim(account, &e.uid, report)? {
+                let tag = match self.claim(account, &e.uid, under, report)? {
                     Sender::Here(tag) => tag,
                     Sender::Unknown => continue,
                     // The same calendar under another name (a renamed login, one shared
@@ -1606,8 +1606,10 @@ impl Syncer<'_> {
 
     /// Who sends the invitation of event `uid`: another device may
     /// use another calendar for the same account, and the guests are invited from
-    /// one only. Nobody has claimed it yet: this device does.
-    fn claim(&mut self, account: Account, uid: &str, report: &mut Report) -> Result<Sender> {
+    /// one only. Nobody has claimed it yet: this device does. `under`: the tag this
+    /// device knows the invitation to carry. If the claim is gone, the new one takes
+    /// that tag, or the invitation would look like a duplicate until it is marked anew.
+    fn claim(&mut self, account: Account, uid: &str, under: Option<&String>, report: &mut Report) -> Result<Sender> {
         if !self.api.connected(Cal::Data.account()) {
             return Ok(Sender::Here(String::new()));
         }
@@ -1617,7 +1619,7 @@ impl Syncer<'_> {
         if let Some((_, from)) = self.owned_by(CLAIM)?.remove(&id) {
             return Ok(Sender::of(Some(&from), &own));
         }
-        let claim = format!("{} {own}", self.vault.tick()?);
+        let claim = format!("{} {}", self.vault.tick()?, under.unwrap_or(&own));
         let ev = self.seal_claim(&id, &claim)?;
         let saved = match self.api.insert(Cal::Data, &ev) {
             Err(ApiError::Conflict) => {
@@ -1637,7 +1639,7 @@ impl Syncer<'_> {
         };
         self.set_owned_key(CLAIM, &id, &saved.etag, &claim)?;
         report.owned_written += 1;
-        Ok(Sender::Here(own))
+        Ok(Sender::of(Some(&claim), &own))
     }
 
     fn receive_claim(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
