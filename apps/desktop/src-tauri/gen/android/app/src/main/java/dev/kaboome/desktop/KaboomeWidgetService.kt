@@ -2,7 +2,7 @@ package dev.kaboome.desktop
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.graphics.Paint
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
@@ -51,26 +51,32 @@ class KaboomeWidgetService : RemoteViewsService() {
       }
       val done = r.optBoolean("done")
       val target = r.optInt("target", 1)
+      val running = kind == "running"
+      val focus = running || kind == "line" || r.optBoolean("task")
       return RemoteViews(context.packageName, R.layout.widget_item).apply {
-        setTextViewText(R.id.item_title, r.optString("text"))
+        // The app marks the running task with a sign; here the colour says it.
+        setTextViewText(R.id.item_title, r.optString("text").removePrefix("▶ "))
         setTextViewText(R.id.item_time, r.optString("time"))
         setViewVisibility(R.id.item_time, if (r.optString("time").isEmpty()) View.GONE else View.VISIBLE)
-        val color = try { Color.parseColor(r.optString("color")) } catch (_: Exception) { Color.parseColor("#4F3BE8") }
-        setInt(R.id.item_bar, "setBackgroundColor", color)
-        // Lines of the running task sit indented under it; task blocks are lighter.
-        setViewPadding(R.id.item_row, if (kind == "line") 28 else 0, 4, 0, 4)
-        val light = r.optBoolean("task") || done
-        setTextColor(R.id.item_title, if (light) Color.parseColor("#C9C5E6") else Color.WHITE)
+        // Every row sets everything: the list reuses its views.
+        val slot = WidgetLogic.slot(r.optString("color"))
+        setInt(R.id.item_row, "setBackgroundResource", if (focus) R.drawable.widget_row_focus else KaboomeWidget.ROW_BACKGROUNDS[slot])
+        for (v in listOf(R.id.item_title, R.id.item_time)) KaboomeWidget.ink(this, v, if (focus) R.color.widget_on_accent_soft else KaboomeWidget.ROW_INKS[slot])
+        setInt(R.id.item_title, "setPaintFlags", Paint.ANTI_ALIAS_FLAG or (if (done) Paint.STRIKE_THRU_TEXT_FLAG else 0))
+        // Lines of the running task sit indented under it.
+        val dp = context.resources.displayMetrics.density
         val check = r.optJSONObject("check")
+        setViewPadding(R.id.item_row, ((if (kind == "line") 20 else if (check == null) 12 else 4) * dp).toInt(), 0, (12 * dp).toInt(), 0)
         if (check == null) {
           setViewVisibility(R.id.item_check, View.GONE)
         } else {
           setViewVisibility(R.id.item_check, View.VISIBLE)
-          setTextViewText(R.id.item_check, when {
-            kind == "line" && target > 1 && !done -> "＋"
-            done -> "☑"
-            else -> "☐"
+          setImageViewResource(R.id.item_check, when {
+            done -> R.drawable.widget_ic_done
+            kind == "line" && target > 1 -> R.drawable.widget_ic_count
+            else -> R.drawable.widget_ic_open
           })
+          setContentDescription(R.id.item_check, context.getString(R.string.widget_check, r.optString("text")))
           setOnClickFillInIntent(
             R.id.item_check,
             Intent()
@@ -79,7 +85,6 @@ class KaboomeWidgetService : RemoteViewsService() {
               .putExtra(KaboomeWidget.EXTRA_LIST, list),
           )
         }
-        if (kind == "running") setTextViewText(R.id.item_title, r.optString("text"))
         // The rest of the row shows the event's details. Every row sets it: the
         // list reuses its views, and an old fill-in would otherwise stay.
         val tap = Intent()

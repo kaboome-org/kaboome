@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_add">New event</string>
+    <string name="widget_sync">Synchronize</string>
+    <string name="widget_nothing">Nothing planned.</string>
+    <string name="widget_no_tasks">No open tasks.</string>
+    <string name="widget_check">Check off %1$s</string>
+    <string name="widget_description">Your agenda and tasks</string>
+</resources>

@@ -329,7 +329,10 @@ Whatever was changed in the folder is treated as untrusted input.
 ### Android
 On Android there is no folder for an agent and no assistant. The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
-The home screen widget shows the coming agenda and, when it is wide enough, the task list beside it.
+The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
+and the agenda, large the coming week above the agenda and, when it is wide enough, the task list beside it. Its colours
+are resources made from `src/app.css`, so it follows light and dark by itself. A tapped day scrolls the agenda to that
+day's heading (`date` in `widget.json`).
 - **Agenda**: from today through the planning horizon (`horizon_days`, kept between 7 and 31 days, at most 200
   rows), so it can be scrolled through; ended events drop out. The app writes it to `widget.json` in its private
   data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the lists

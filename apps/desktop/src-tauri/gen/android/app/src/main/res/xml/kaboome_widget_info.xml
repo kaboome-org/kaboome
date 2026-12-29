@@ -2,12 +2,13 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="250dp"
     android:minHeight="180dp"
-    android:targetCellWidth="5"
+    android:targetCellWidth="4"
     android:targetCellHeight="3"
-    android:minResizeWidth="180dp"
-    android:minResizeHeight="80dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="110dp"
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_kaboome"
+    android:previewLayout="@layout/widget_kaboome"
     android:widgetCategory="home_screen"
-    android:description="@string/app_name" />
+    android:description="@string/widget_description" />

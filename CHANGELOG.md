@@ -42,6 +42,8 @@ Version 0.1.0 has no updater yet: install the next version by hand once, over th
   words, with its first dates. On the phone, dialogs come from below. (#102)
 - Settings have a place of their own: language, appearance, reminders, calendars, devices and keys. The side bar only
   keeps the month, the calendars to show, and the sync. Search shows what is coming up first. (#102)
+- The Android calendar widget in the new look, light and dark, in three sizes: the date with what comes next, the date
+  with the agenda, or the coming week above it. A day of the week scrolls the agenda there, "+" adds an event. (#102)
 - Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
 - The calendar is easier to read: soft colours with dark text, states as a bar over their days. Tasks and
   assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
