@@ -1,72 +1,120 @@
+/* Figtree (SIL Open Font License 1.1, public/licenses/Figtree-OFL.txt), bundled:
+   the app never asks a font service. Other scripts fall back to the system font. */
+@font-face {
+  font-family: "Figtree";
+  font-style: normal;
+  font-weight: 300 900;
+  font-display: swap;
+  src: url("./assets/fonts/figtree-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Figtree";
+  font-style: normal;
+  font-weight: 300 900;
+  font-display: swap;
+  src: url("./assets/fonts/figtree-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Design tokens. lib/theme.svelte.ts sets data-theme on the root element. */
 :root {
-  --bg: #ffffff;
-  --bg-soft: #f8fafd;
-  --bg-hover: #f1f3f4;
+  /* The page behind the cards, the cards on it, and filled fields. */
+  --bg: #f2f2fa;
+  --bg-soft: #f8f8fc;
+  --bg-hover: #ebebf6;
   --surface: #ffffff;
-  --line: #dadce0;
-  --line-soft: #eceff1;
-  --text: #1f1f1f;
-  --text-soft: #5f6368;
-  --accent: #0b57d0;
-  --accent-soft: #d3e3fd;
-  --danger: #b3261e;
-  --danger-soft: #fce8e6;
+  --line: #e2e2ee;
+  --line-soft: #e9e9f3;
+  --text: #1b1b26;
+  --text-soft: #5a5a6e;
+  --accent: #4a3fd4;
+  --on-accent: #ffffff;
+  --accent-soft: #e3e0fd;
+  --on-accent-soft: #2a1f96;
+  --danger: #b8330f;
+  --danger-soft: #ffe6dc;
   --ok: #146c2e;
-  --ok-soft: #e6f4ea;
-  --warn: #8a5300;
-  --warn-soft: #fef7e0;
-  /* Calendar colours (lib/accounts.svelte.ts): 0 = private, 1 = work, then hashed. */
-  --cal-0: #039be5;
-  --cal-1: #0b8043;
-  --cal-2: #f4511e;
-  --cal-3: #7986cb;
-  --cal-4: #e67c73;
-  --cal-5: #616161;
-  --cal-6: #c0ca33;
-  --cal-7: #3f51b5;
-  --cal-state: #795548;
-  --task: #8e24aa;
-  --task-free-bg: #f6ecf8;
-  --task-free-text: #5c1a70;
-  --now: #ea4335;
-  --shadow: 0 1px 2px rgb(60 64 67 / 30%), 0 2px 6px 2px rgb(60 64 67 / 15%);
-  --radius: 8px;
+  --ok-soft: #e0f3e6;
+  --warn: #7a4b00;
+  --warn-soft: #fdf0d2;
+  /* Calendar colours (lib/accounts.svelte.ts): 0 = private, 1 = work, then hashed.
+     The same list is in src-tauri/src/habits.rs (`account_color`). */
+  --cal-0: #2b7de0;
+  --cal-1: #d9592f;
+  --cal-2: #2b8f63;
+  --cal-3: #8659d0;
+  --cal-4: #cc4585;
+  --cal-5: #6b7285;
+  --cal-6: #a57a10;
+  --cal-7: #178a99;
+  --cal-state: #857861;
+  /* An entry: a tint of its calendar's colour under dark text of the same colour. */
+  --tint: 20%;
+  --ink: 42%;
+  --state-bg: #eae4da;
+  --state-text: #4e4538;
+  --task: #4a3fd4;
+  --task-free-bg: #e3e0fd;
+  --task-free-text: #2a1f96;
+  --now: #c93a14;
+  --shadow: 0 12px 40px rgb(27 27 60 / 20%), 0 2px 8px rgb(27 27 60 / 10%);
+  --shadow-small: 0 1px 3px rgb(27 27 60 / 18%);
+  --scrim: rgb(17 17 32 / 42%);
+  --radius: 14px;
+  --radius-card: 24px;
+  --font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   color-scheme: light;
 }
 
+/* Until the script has set data-theme: no flash of light in a dark system. */
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #131314;
-    --bg-soft: #1b1b1c;
-    --bg-hover: #28292a;
-    --surface: #1e1f20;
-    --line: #3c4043;
-    --line-soft: #2a2b2d;
-    --text: #e3e3e3;
-    --text-soft: #a8abaf;
-    --accent: #a8c7fa;
-    --accent-soft: #0842a0;
-    --danger: #f2b8b5;
-    --danger-soft: #601410;
-    --ok: #6dd58c;
-    --ok-soft: #0f5223;
-    --warn: #fdd663;
-    --warn-soft: #4a3800;
-    --cal-0: #4fc3f7;
-    --cal-1: #33b679;
-    --cal-2: #ff8a65;
-    --cal-3: #9fa8da;
-    --cal-4: #f28b82;
-    --cal-5: #9e9e9e;
-    --cal-6: #d4e157;
-    --cal-7: #7986cb;
-    --cal-state: #bcaaa4;
-    --task: #ce93d8;
-    --task-free-bg: #3a2140;
-    --task-free-text: #f3d9f8;
-    --shadow: 0 1px 3px rgb(0 0 0 / 50%), 0 4px 8px 3px rgb(0 0 0 / 30%);
+  :root:not([data-theme]) {
+    --bg: #111118;
     color-scheme: dark;
   }
+}
+
+:root[data-theme="dark"] {
+  --bg: #111118;
+  --bg-soft: #15151e;
+  --bg-hover: #282836;
+  --surface: #1a1a24;
+  --line: #2e2e3d;
+  --line-soft: #262633;
+  --text: #ececf5;
+  --text-soft: #ababc1;
+  --accent: #bbb4ff;
+  --on-accent: #1e1470;
+  --accent-soft: #3a329a;
+  --on-accent-soft: #e9e6ff;
+  --danger: #ff9a7a;
+  --danger-soft: #4d2316;
+  --ok: #6dd58c;
+  --ok-soft: #163d25;
+  --warn: #fdd663;
+  --warn-soft: #443510;
+  --cal-0: #5b9ff0;
+  --cal-1: #f0805a;
+  --cal-2: #4dbb8a;
+  --cal-3: #ab88ea;
+  --cal-4: #e87aae;
+  --cal-5: #9aa1b5;
+  --cal-6: #d3a63c;
+  --cal-7: #45b5c4;
+  --cal-state: #a99a80;
+  --tint: 32%;
+  --ink: 18%;
+  --state-bg: #3f392f;
+  --state-text: #efe8dc;
+  --task: #bbb4ff;
+  --task-free-bg: #3a329a;
+  --task-free-text: #e9e6ff;
+  --now: #ff9a7a;
+  --shadow: 0 16px 48px rgb(0 0 0 / 60%);
+  --shadow-small: 0 1px 3px rgb(0 0 0 / 40%);
+  --scrim: rgb(0 0 0 / 56%);
+  color-scheme: dark;
 }
 
 * {
@@ -83,7 +131,7 @@ body,
 body {
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  font: 14px/1.4 var(--font);
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
@@ -100,11 +148,22 @@ select,
 textarea {
   font: inherit;
   color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 7px 9px;
+  background: var(--bg-hover);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: 8px 12px;
   user-select: text;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-soft);
+  opacity: 1;
 }
 
 input:focus,
@@ -112,15 +171,18 @@ select:focus,
 textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
-  border-color: transparent;
 }
 
+/* Buttons: quiet by default, `primary` filled, `tonal` tinted, `text` without a box. */
 .btn {
   border: 1px solid var(--line);
   background: var(--surface);
   border-radius: 999px;
-  padding: 7px 16px;
-  font-weight: 500;
+  padding: 8px 18px;
+  font-weight: 600;
+  transition:
+    background 0.15s,
+    box-shadow 0.15s;
 }
 
 .btn:hover {
@@ -129,50 +191,175 @@ textarea:focus {
 
 .btn.primary {
   background: var(--accent);
-  border-color: var(--accent);
-  color: var(--bg);
+  border-color: transparent;
+  color: var(--on-accent);
 }
 
 .btn.primary:hover {
-  filter: brightness(1.08);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.btn.tonal {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--on-accent-soft);
+}
+
+.btn.tonal:hover {
+  box-shadow: var(--shadow-small);
+}
+
+.btn.text {
+  background: none;
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.btn.text:hover {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
 }
 
 .btn.danger {
   color: var(--danger);
 }
 
+.btn.primary.danger {
+  background: var(--danger);
+  color: var(--on-accent);
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: default;
+  box-shadow: none;
 }
 
 .icon-btn {
   border: 0;
   background: transparent;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  padding: 0;
   border-radius: 50%;
   display: inline-grid;
   place-items: center;
   font-size: 18px;
   color: var(--text-soft);
+  transition: background 0.15s;
 }
 
 .icon-btn:hover {
   background: var(--bg-hover);
 }
 
+/* A small label. For choices see `.option`. */
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 1px 7px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--bg-hover);
   color: var(--text-soft);
   white-space: nowrap;
+}
+
+/* One of several choices that stand side by side. */
+.option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: none;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.option:hover {
+  background: var(--bg-hover);
+}
+
+.option.on {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+/* A switch between few options in one track. */
+.segmented {
+  display: flex;
+  background: var(--bg-hover);
+  border-radius: 22px;
+  padding: 4px;
+}
+
+.segmented > button {
+  flex: 1;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 18px;
+  background: none;
+  color: var(--text-soft);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.segmented > button:hover {
+  color: var(--text);
+}
+
+.segmented > button.on {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-small);
+}
+
+/* On/off: a real checkbox drawn as a switch (<input type="checkbox" class="switch">). */
+input.switch {
+  appearance: none;
+  flex: none;
+  width: 52px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 2px solid var(--text-soft);
+  border-radius: 16px;
+  background: var(--bg-hover);
+  position: relative;
+  cursor: pointer;
+}
+
+input.switch::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-soft);
+  transition: transform 0.15s;
+}
+
+input.switch:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input.switch:checked::before {
+  background: var(--on-accent);
+  transform: translateX(20px);
 }
 
 button:focus-visible,

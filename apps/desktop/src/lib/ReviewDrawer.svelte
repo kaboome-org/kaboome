@@ -181,7 +181,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgb(0 0 0 / 24%);
+    background: var(--scrim);
     z-index: 20;
   }
   .drawer {

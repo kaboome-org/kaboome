@@ -32,6 +32,12 @@ export const en = {
   "common.recoveryCode": "Recovery code",
   "common.yesPlaintext": "Yes, plain text",
 
+  // Light or dark
+  "theme.title": "Appearance",
+  "theme.system": "System",
+  "theme.light": "Light",
+  "theme.dark": "Dark",
+
   // Header
   "header.sidebar": "Sidebar",
   "header.today": "Today",

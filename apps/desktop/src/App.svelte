@@ -15,6 +15,7 @@
   import TaskEditor from "./lib/TaskEditor.svelte";
   import Checklist from "./lib/Checklist.svelte";
   import Qr from "./lib/Qr.svelte";
+  import { THEMES, theme } from "./lib/theme.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import UpdateSettings from "./lib/UpdateSettings.svelte";
   import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
@@ -1209,8 +1210,13 @@
     if (e.key === "t") goToday();
     if (e.key === "ArrowLeft" || e.key === "j") move(-1);
     if (e.key === "ArrowRight" || e.key === "k") move(1);
-    if (e.key === "c") editing = emptyTask();
-    if (e.key === "e") newEvent();
+    if (e.key === "c" || e.key === "e") {
+      // The editor takes the focus at once: the key must not land in its title.
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      if (e.key === "c") editing = emptyTask();
+      else newEvent();
+    }
     if (e.key === "a") {
       e.preventDefault();
       togglePanel("chat");
@@ -1481,6 +1487,15 @@
         <div class="views" role="radiogroup" aria-labelledby="lang-title">
           {#each LOCALES as l (l.id)}
             <button role="radio" aria-checked={i18n.locale === l.id} class:on={i18n.locale === l.id} onclick={() => i18n.set(l.id)} lang={l.id}>{l.label}</button>
+          {/each}
+        </div>
+      </section>
+
+      <section aria-labelledby="theme-title">
+        <h3 id="theme-title">{t("theme.title")}</h3>
+        <div class="views" role="radiogroup" aria-labelledby="theme-title">
+          {#each THEMES as x (x)}
+            <button role="radio" aria-checked={theme.choice === x} class:on={theme.choice === x} onclick={() => theme.set(x)}>{t(`theme.${x}`)}</button>
           {/each}
         </div>
       </section>
@@ -2306,7 +2321,8 @@
   h1 {
     margin: 0 0 0 8px;
     font-size: 22px;
-    font-weight: 400;
+    font-weight: 600;
+    letter-spacing: -0.3px;
     white-space: nowrap;
   }
   .top .btn {
@@ -2549,7 +2565,7 @@
   .play.pause {
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--bg);
+    color: var(--on-accent);
   }
   .play:active {
     transform: scale(0.9);
@@ -2841,7 +2857,7 @@
   .hint-backdrop {
     position: fixed;
     inset: 0;
-    background: rgb(0 0 0 / 32%);
+    background: var(--scrim);
     z-index: 20;
   }
   .hint {
@@ -2854,14 +2870,15 @@
     max-height: calc(100vh - 48px);
     overflow-y: auto;
     background: var(--surface);
-    border-radius: 16px;
+    border-radius: 28px;
     box-shadow: var(--shadow);
-    padding: 20px 24px;
+    padding: 24px 28px;
   }
   .hint h2 {
     margin: 0 0 8px;
-    font-size: 20px;
-    font-weight: 500;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
   }
   .hint p {
     color: var(--text-soft);
@@ -2917,18 +2934,20 @@
     gap: 8px;
   }
   .toast {
-    background: #323232;
-    color: #fff;
-    border-radius: 6px;
+    background: var(--text);
+    color: var(--bg);
+    font-weight: 500;
+    border-radius: 16px;
     padding: 12px 16px;
     max-width: 480px;
     box-shadow: var(--shadow);
   }
   .toast.error {
-    background: #8c1d18;
+    background: var(--danger);
+    color: var(--on-accent);
   }
   .toast.ok {
-    background: #1e5631;
+    background: var(--ok);
   }
   .code {
     display: block;
@@ -3020,7 +3039,7 @@
     border-radius: 6px;
   }
   .catgroup.drop {
-    outline: 2px dashed var(--accent, #4f7cff);
+    outline: 2px dashed var(--accent);
     outline-offset: 2px;
   }
   /* By day: today, tomorrow and later one below the other, split by a rule. */
@@ -3162,7 +3181,7 @@
       position: fixed;
       inset: 0;
       z-index: 14;
-      background: rgb(0 0 0 / 32%);
+      background: var(--scrim);
     }
     .cal {
       border-left: 0;

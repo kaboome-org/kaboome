@@ -472,7 +472,7 @@
   .bubble.user {
     align-self: flex-end;
     background: var(--accent);
-    color: var(--bg);
+    color: var(--on-accent);
     border-bottom-right-radius: 4px;
   }
   .bubble.assistant {
@@ -584,7 +584,7 @@
     display: grid;
     place-items: center;
     background: var(--accent);
-    color: var(--bg);
+    color: var(--on-accent);
   }
   .send:hover:not(:disabled) {
     filter: brightness(1.08);
