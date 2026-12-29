@@ -44,8 +44,9 @@ version. If you do, the Android app offers you 0.2.0 once it is out.
 
 ### Changed
 
-- If Claude Code is too old for the assistant, Kaboome now says which program it means, which version that is and which
-  one it needs. If several are installed, for example an old one from npm, it uses the newest. (#141)
+- Claude for the assistant now needs Claude Code 2.1.295 or newer: with older ones it is not certain that Claude gets no
+  tools other than Kaboome's. If yours is too old or does not say its version, the chat names the program, the version
+  found and the one needed. If several are installed, for example an old one from npm, Kaboome uses the newest. (#141)
 - Kaboome understands working hours that end on the next morning, for example 22:00 to 06:00, and plans with them. They
   cannot be set yet: a later version will offer them, once all your devices can read them. (#113)
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
@@ -58,7 +59,8 @@ on a real device or account:
 
 - **What is new here**: focus time by hand, "Keep this time", and suggestions between two real people in a group.
 - **Ollama's cloud models**: tested with a stand-in for Ollama, not with a real Ollama account.
-- From 0.2.0-rc.2, still open: the assistant on a phone; a complete sign-in to Claude, and Claude on Windows and macOS;
+- From 0.2.0-rc.2, still open: the assistant on a phone; a complete sign-in to Claude, and Claude on Windows and macOS
+  (the new check of its version included);
   real Gmail, Outlook, IMAP and SMTP accounts, and the mail widget on a real home screen.
 - From 0.2.0-rc.1, still open: updating from within the app on Android, and the new look on different phones.
 
