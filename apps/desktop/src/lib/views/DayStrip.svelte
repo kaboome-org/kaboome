@@ -1025,11 +1025,20 @@
     }
   }
   /* What is over steps back, whatever its kind. */
-  .ev.past:not(.missed, .state) {
-    background: color-mix(in srgb, var(--fill) 60%, var(--surface));
+  /* Everything that is over, whatever its kind or state. */
+  .ev.past {
+    filter: var(--past);
   }
-  .ev.past.block:not(.missed) {
-    background: color-mix(in srgb, var(--task-free-bg) 60%, var(--surface));
+  /* On the darker ground only the plain text colour is easy to read. */
+  .ev.past:is(.event, .block, .state) {
+    color: var(--text);
+  }
+  .ev.past .when,
+  .ev.past .at {
+    opacity: 1;
+  }
+  .ev.past:hover {
+    filter: var(--past-hover);
   }
   .ev.highlight {
     z-index: 4;

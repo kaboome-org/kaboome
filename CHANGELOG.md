@@ -24,8 +24,8 @@ Version 0.1.0 has no updater yet: install the next version by hand once, over th
 
 - A new look: new colours for light and dark, clearer buttons and fields, and the typeface Figtree, which is part of
   the app (nothing is loaded from a font service). Calendars get new colours, also in the Android widget. (#102)
-- The calendar is easier to read: soft colours with dark text, states as a bar over their days, and past entries step
-  back. Tasks and assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
+- The calendar is easier to read: soft colours with dark text, states as a bar over their days. Tasks and
+  assistant share one panel beside it. On the phone, calendar and tasks are in a bar at the bottom. (#102)
 - Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
 
 ### Fixed

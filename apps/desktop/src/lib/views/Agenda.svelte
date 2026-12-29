@@ -182,8 +182,9 @@
     border: 1.5px dashed var(--text-soft);
     color: var(--text-soft);
   }
-  li.past {
-    opacity: 0.72;
+  li.past.past {
+    filter: var(--past);
+    color: var(--text);
   }
   li.none {
     background: none;
