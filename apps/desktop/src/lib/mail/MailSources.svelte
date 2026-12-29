@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { mailLayer } from "./layers.svelte";
   // Where meetings come from: the connected mailboxes, and files. Each
   // with a consent of its own (docs/INVITATIONS.md).
   import type { MailSource, MailStatus } from "../api";
@@ -53,6 +54,7 @@
     imap.password = "";
     if (await run(() => api.imapConnect(host.trim(), port, user.trim(), password))) imap = null;
   }
+  mailLayer(() => !!imap, () => imap = null);
 </script>
 
 <aside class="card" aria-label={t("mail.sources")}>

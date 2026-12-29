@@ -4,7 +4,7 @@
   import { t } from "../i18n/index.svelte";
   import { recognize } from "../recognize";
   import Icon from "../Icon.svelte";
-  let { row, letter, back, propose, onEvent }: { row: MailHeader; letter: Letter | null;
+  let { busy, row, letter, back, propose, onEvent }: { busy: boolean; row: MailHeader; letter: Letter | null;
     back: () => void; propose: () => void; onEvent: (title: string, start: Date, end: Date | null, link: string) => void } = $props();
   const detected = $derived(letter && !letter.calendar ? recognize(row.title + " " + letter.text.slice(0, 1200), new Date()) : null);
   const time = (day: Date, minutes: number) => { const d = new Date(day); d.setMinutes(minutes); return d; };
@@ -21,7 +21,7 @@
       <section>
         <strong><Icon name="calendarAdd"/>{letter.calendar ? t("client.ics") : detected?.day ? t("client.found") : t("client.meeting")}</strong>
         {#if letter.calendar}
-          <button class="btn primary" onclick={propose}>{t("client.propose")}</button>
+          <button class="btn primary" disabled={busy} onclick={propose}>{t("client.propose")}</button>
         {:else if detected?.day && detected.start != null}
           {@const begin = time(detected.day, detected.start)}
           {@const end = detected.end == null ? null : time(detected.day, detected.end)}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { mailLayer } from "./mail/layers.svelte";
   // The Mail view: where mails come from, and the meetings found in them. This is
   // the frame for invitation-only access and the separately enabled client.
   import { onMount } from "svelte";
@@ -17,8 +18,8 @@
   }: {
     /** Android: the home screen widget can list the latest mails. */
     mobile?: boolean;
-    /** Proposals from mails that wait in the review. */
     onEvent: (title: string, start: Date, end: Date | null, link: string) => void;
+    /** Proposals from mails that wait in the review. */
     waiting: number;
     refresh: () => Promise<void>;
     onReview: () => void;
@@ -77,6 +78,7 @@
     }
     await refresh();
   }
+  mailLayer(() => !!consent, () => consent = null);
 </script>
 
 {#if consent}
