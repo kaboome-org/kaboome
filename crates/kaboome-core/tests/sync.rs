@@ -2604,6 +2604,20 @@ fn inviting_someone_whose_calendar_is_connected_writes_only_to_the_home_calendar
     for other in [Account::WORK, kim] {
         assert!(live(&w, Cal::Primary(other)).iter().all(|e| e.marker() == Some("blocker")), "only Blocked");
     }
+
+    // The provider delivers it to Kim's calendar: one entry in each calendar, as at the
+    // provider, but the time is taken once.
+    w.invite_as_guest(kim, "delivered", "Surprise dinner", "2026-11-02T15:00:00", "2026-11-02T16:00:00");
+    for _ in 0..2 {
+        a.sync_reaching(&w, NOW, &all);
+    }
+    let shown = a.vault.snapshot().unwrap();
+    assert_eq!(shown.values().filter(|i| i.summary() == "Surprise dinner").count(), 2);
+    for c in all {
+        let blocked = live(&w, Cal::Primary(c)).iter().filter(|e| e.marker() == Some("blocker")).count();
+        assert!(blocked <= 1, "{c:?} is blocked {blocked} times");
+    }
+    assert_eq!(w.google().notices().len(), 1, "nobody is invited again");
 }
 
 #[test]
