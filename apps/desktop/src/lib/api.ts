@@ -402,7 +402,10 @@ export interface AgentModels {
   /** Nothing the assistant sees leaves this device. */
   local: boolean;
   models: string[];
+  /** Empty if the one stored is a cloud model of Ollama. */
   current: string;
+  /** Ollama has cloud models; they are not offered. */
+  cloud_hidden: boolean;
   /** Only for the backend in use. */
   ollama: OllamaState | null;
   claude: ClaudeStatus | null;

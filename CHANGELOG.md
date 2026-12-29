@@ -25,6 +25,15 @@ the versions follow [SemVer](https://semver.org).
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
   sync stopped. (#113)
 
+### Security
+
+- **Cloud models of Ollama are no longer used.** 0.1.0, 0.2.0-rc.1 and 0.2.0-rc.2 listed them among the models on this
+  computer if you had added one to Ollama. With such a model your chat, your open tasks and what the assistant looked up
+  in your calendar went to ollama.com, and Kaboome did not say so. Now they are not offered, and one chosen earlier is
+  refused before anything is sent. The names of these models usually end in `cloud`. (#145)
+- Kaboome no longer sends requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`.
+  Such a proxy could read the chats, unless `NO_PROXY` made an exception for this computer. (#145)
+
 ## [0.2.0-rc.2] - 2026-12-29
 
 The second release candidate, for testing. It adds a mail client, the assistant on Android, and Claude as a choice for

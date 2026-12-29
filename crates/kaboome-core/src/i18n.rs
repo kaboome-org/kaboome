@@ -851,6 +851,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Das gewählte Modell ist in Ollama nicht installiert ({error}). Wähle oben ein anderes Modell oder lade es in der Ollama-App herunter.",
     ),
     (
+        "agent.cloudModel",
+        "“{model}” does not run on this computer but in Ollama's cloud. Your chat and what is in your calendar would go to ollama.com, so Kaboome does not use such models. Nothing was sent. Choose another model above.",
+        "„{model}“ läuft nicht auf diesem Computer, sondern in der Cloud von Ollama. Dein Chat und Inhalte deines Kalenders gingen an ollama.com, deshalb verwendet Kaboome solche Modelle nicht. Es wurde nichts gesendet. Wähle oben ein anderes Modell.",
+    ),
+    (
         "agent.deviceSpace",
         "There is not enough free space for the model (3 GB).",
         "Für das Modell ist nicht genug Speicher frei (3 GB).",

@@ -35,7 +35,8 @@ Website: <https://kaboome-org.github.io/kaboome/>
   without saying why, and vice versa.
 - **A folder, not a silo.** Every event and task is an iCalendar file (vdir layout). Scripts and AI agents
   may edit the folder; nothing is taken over until you approve it in a field-by-field review.
-- **Local assistant.** A built-in chat assistant runs on [Ollama](https://ollama.com) on your machine.
+- **Local assistant.** A built-in chat assistant runs on [Ollama](https://ollama.com) on your machine. Ollama's own
+  cloud models are not offered.
   "Plan my day" gathers context (calendar, states like *sick* or *away*, your notes, how often things
   really come up), follows up on yesterday and suggests what to commit to. It only *proposes* changes –
   it cannot approve anything or switch off encryption. The local model cannot reach the network.
