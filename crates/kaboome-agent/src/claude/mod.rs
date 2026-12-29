@@ -9,7 +9,7 @@
 //!   server (also the user's claude.ai connectors), `--allowedTools` lists ours by name.
 //! - `--restricted` ignores the user's settings (hooks, permissions) and keeps file
 //!   mentions (`@path` in a calendar entry!) inside the working directory, which is
-//!   a new, empty one for every turn. A CLI that does not know the flag is refused.
+//!   a new, empty one for every turn. A CLI older than [`REQUIRED`] is refused.
 //! - Before the model gets to see anything of a turn's tools, the CLI reports the
 //!   tools it has. One that is not ours ends the turn ([`only_our_tools`]).
 //! - The system prompt goes through stdin, not the command line, where every program
@@ -22,7 +22,7 @@ mod cli;
 mod login;
 mod turn;
 
-pub use cli::{Status, find, status};
+pub use cli::{Info, REQUIRED, Status, Version, find, status, version};
 pub use login::Login;
 pub use turn::ClaudeBackend;
 
