@@ -68,7 +68,7 @@ fn mcp_call(id: u32, tool: &str, args: &str) -> String {
 
 fn turn(d: &Dir, cli: &Path, history: &[Message], user: &str) -> (Result<Turn, String>, Mutex<Option<Vault>>) {
     let vault = Mutex::new(Some(Vault::init(&d.0.join("vault")).unwrap()));
-    let backend = ClaudeBackend { cli: cli.to_owned(), model: "haiku".into() };
+    let backend = ClaudeBackend { chosen: Some(cli.to_owned()), model: "haiku".into() };
     let r = run_turn(&backend, &vault, history, user, &|_| {});
     (r, vault)
 }
@@ -213,10 +213,21 @@ fn an_option_the_cli_does_not_know_is_not_called_too_old() {
     let d = dir("option");
     let e = turn(&d, &fake(&d, refuse), &[], "Hi").0.unwrap_err();
     assert!(e.contains("--restricted") && e.contains("2.1.358") && !e.contains("too old"), "{e}");
-    // It does not tell its version.
-    let d = dir("option-silent");
-    let e = turn(&d, &fake_version(&d, "exit 3", refuse), &[], "Hi").0.unwrap_err();
-    assert!(e.contains("--restricted") && e.contains(&claude::REQUIRED.to_string()), "{e}");
+}
+
+#[test]
+fn a_cli_that_does_not_say_its_version_is_not_started() {
+    for silent in ["exit 3", "echo SECRET-TOKEN"] {
+        let d = dir("silent");
+        // It would take all options, like 2.1.259 to 2.1.294 do.
+        let cli = fake_version(&d, silent, &format!("echo x >> \"$HERE/runs\"; echo '{INIT}'; echo '{DONE}'"));
+        let e = turn(&d, &cli, &[], "Hi").0.unwrap_err();
+        assert!(e.contains(&*cli.display().to_string()) && e.contains(&claude::REQUIRED.to_string()), "{e}");
+        assert!(!e.contains("SECRET-TOKEN"), "{e}");
+        let (status, info) = claude::status(Some(&cli));
+        assert_eq!((status, info.unwrap().version), (Status::Unknown, None));
+        assert!(!d.0.join("runs").exists(), "only its version was asked");
+    }
 }
 
 #[test]

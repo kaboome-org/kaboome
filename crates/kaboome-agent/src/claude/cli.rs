@@ -51,6 +51,8 @@ pub enum Status {
     SignedOut,
     /// Older than [`REQUIRED`].
     Outdated,
+    /// It does not say which version it is, so it is not used either.
+    Unknown,
     /// No Claude Code on this computer, or not where the user said.
     Missing,
 }
@@ -68,17 +70,35 @@ pub struct Info {
 
 /// The CLI: where the user said, else the newest on `PATH` and where its installers put
 /// it. The first one is not enough: an old `claude.cmd` of npm may hide a newer install.
+///
+/// This may start every `claude` there is and wait for it: never call it with the vault
+/// locked. The one found is kept while it stays as it is, if it is new enough, so that
+/// others that are slow or broken do not hold up every message.
 pub fn find(chosen: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = chosen {
         return p.is_file().then(|| p.to_owned());
     }
+    static PICKED: Mutex<Option<PathBuf>> = Mutex::new(None);
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    newest_of(candidates(
-        cfg!(windows),
-        env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
-        env("APPDATA"),
-        std::env::var_os("PATH"),
-    ))
+    pick(&PICKED, || {
+        candidates(
+            cfg!(windows),
+            env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
+            env("APPDATA"),
+            std::env::var_os("PATH"),
+        )
+    })
+}
+
+fn pick(picked: &Mutex<Option<PathBuf>>, candidates: impl FnOnce() -> Vec<PathBuf>) -> Option<PathBuf> {
+    let last = || picked.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = last().clone();
+    if let Some(p) = kept.filter(|p| known(p).is_some()) {
+        return Some(p);
+    }
+    let found = newest_of(candidates());
+    *last() = found.clone().filter(|p| known(p).is_some());
+    found
 }
 
 /// The newest program of these that exists; the first of several equal ones, and one that
@@ -105,21 +125,32 @@ fn newest_of(candidates: Vec<PathBuf>) -> Option<PathBuf> {
     found.into_iter().zip(versions).rev().max_by_key(|(_, v)| *v).map(|(p, _)| p)
 }
 
+/// Versions that are new enough, by path, size and time of the file.
+type Known = HashMap<(PathBuf, u64, Option<SystemTime>), Version>;
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+
+fn known_key(cli: &Path) -> Option<(PathBuf, u64, Option<SystemTime>)> {
+    let meta = std::fs::metadata(cli).ok()?;
+    Some((cli.to_owned(), meta.len(), meta.modified().ok()))
+}
+
+/// The version `cli` said before, without asking.
+fn known(cli: &Path) -> Option<Version> {
+    let key = known_key(cli)?;
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&key).copied()
+}
+
 /// What `claude --version` says; `None` if nothing usable, or not in time. A version that is
 /// new enough is remembered until the file changes. One that is not is asked again: npm
 /// updates the program behind `claude.cmd` without touching that file.
 pub fn version(cli: &Path) -> Option<Version> {
-    type Key = (PathBuf, u64, Option<SystemTime>);
-    static KNOWN: Mutex<Option<HashMap<Key, Version>>> = Mutex::new(None);
-    let meta = std::fs::metadata(cli).ok()?;
-    let key = (cli.to_owned(), meta.len(), meta.modified().ok());
-    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(v) = known().as_ref().and_then(|k| k.get(&key)) {
-        return Some(*v);
+    if let Some(v) = known(cli) {
+        return Some(v);
     }
+    let key = known_key(cli)?;
     let v = ask_version(cli, VERSION_TIMEOUT)?;
     if v >= REQUIRED {
-        known().get_or_insert_default().insert(key, v);
+        KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, v);
     }
     Some(v)
 }
@@ -188,7 +219,11 @@ pub fn status(chosen: Option<&Path>) -> (Status, Option<Info>) {
         required: REQUIRED.to_string(),
         chosen: chosen.is_some(),
     };
-    let status = if version.is_some_and(|v| v < REQUIRED) { Status::Outdated } else { signed_in(&cli) };
+    let status = match version {
+        None => Status::Unknown,
+        Some(v) if v < REQUIRED => Status::Outdated,
+        Some(_) => signed_in(&cli),
+    };
     (status, Some(info))
 }
 
@@ -338,6 +373,25 @@ mod tests {
             assert_eq!(newest(&[&gone]), None);
             // The only one is taken without asking it.
             assert_eq!(newest(&[&silent]), Some(silent.clone()));
+        }
+
+        #[test]
+        fn the_program_found_is_kept_while_it_is_good() {
+            let d = Bin::new();
+            // Each notes how often it was asked.
+            let count = |name: &str| std::fs::read_to_string(d.0.join(name)).unwrap_or_default().lines().count();
+            let body =
+                |n: &str, version: &str| format!("echo x >> \"$(dirname \"$0\")/{n}\"; echo '{version} (Claude Code)'");
+            let old = d.add("old", &body("old-asked", "1.0.44"));
+            let new = d.add("new", &body("new-asked", "2.1.358"));
+            let picked = Mutex::new(None);
+            let find = || pick(&picked, || vec![old.clone(), new.clone()]);
+            assert_eq!((find(), find(), find()), (Some(new.clone()), Some(new.clone()), Some(new.clone())));
+            assert_eq!((count("old-asked"), count("new-asked")), (1, 1), "others do not hold up every message");
+            // Replaced by an old one: looked for again, and an old one is not kept.
+            d.add("new", &body("new-asked", "2.1.200"));
+            assert_eq!((find(), find()), (Some(new.clone()), Some(new.clone())));
+            assert_eq!(count("old-asked"), 3);
         }
 
         #[test]

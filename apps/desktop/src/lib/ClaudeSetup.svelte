@@ -69,12 +69,12 @@
 </script>
 
 <div class="setup" role="status">
-  {#if status === "missing" || status === "outdated"}
-    {#if status === "outdated" && cli}
-      <strong>{t("claude.oldTitle")}</strong>
+  {#if status !== "signed-in" && status !== "signed-out"}
+    {#if status !== "missing" && cli}
+      <strong>{t(cli.version ? "claude.oldTitle" : "claude.unknownTitle")}</strong>
       <dl>
         <dt>{t("claude.oldPath")}</dt><dd class="path">{cli.path}</dd>
-        <dt>{t("claude.oldFound")}</dt><dd>{cli.version}</dd>
+        <dt>{t("claude.oldFound")}</dt><dd>{cli.version ?? t("claude.unknownVersion")}</dd>
         <dt>{t("claude.oldNeeded")}</dt><dd>{t("claude.oldOrNewer", { version: cli.required })}</dd>
       </dl>
       <p>{t(cli.chosen ? "claude.oldChosen" : "claude.oldBody")}</p>

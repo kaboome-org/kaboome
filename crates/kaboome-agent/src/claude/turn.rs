@@ -10,7 +10,7 @@ use kaboome_core::crypto::{AwsLc, CryptoProvider};
 use kaboome_core::t;
 use serde_json::{Value, json};
 
-use super::cli::{Kill, REQUIRED, command, version};
+use super::cli::{Kill, REQUIRED, Version, command, find, version};
 use super::{MODELS, SIGNED_OUT};
 use crate::Message;
 use crate::backend::{Backend, Request, Toolbox};
@@ -25,7 +25,8 @@ const MAX_HISTORY_BYTES: usize = 48 * 1024;
 
 /// The assistant on Claude.
 pub struct ClaudeBackend {
-    pub cli: PathBuf,
+    /// Where the user said the CLI is; `None`: it is looked for when a turn starts.
+    pub chosen: Option<PathBuf>,
     /// One of [`MODELS`].
     pub model: String,
 }
@@ -47,38 +48,42 @@ impl From<String> for Failure {
 
 impl Backend for ClaudeBackend {
     fn turn(&self, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, String> {
-        if let Some(v) = version(&self.cli).filter(|v| *v < REQUIRED) {
-            return Err(t!("agent.claudeOutdated", path = self.cli.display(), version = v, required = REQUIRED));
-        }
+        let cli = find(self.chosen.as_deref()).ok_or_else(|| t!("agent.claudeMissing"))?;
+        let version = usable(&cli)?;
         let before = tools.steps().len();
-        let mut result = self.run(request, tools);
+        let mut result = self.run(&cli, request, tools);
         // Once more: another program may just have refreshed the same sign-in. Not
         // after a tool ran, or its proposals would be there twice.
         if matches!(result, Err(Failure::Auth)) && tools.steps().len() == before {
-            result = self.run(request, tools);
+            result = self.run(&cli, request, tools);
         }
         result.map_err(|f| match f {
             Failure::Auth => SIGNED_OUT.into(),
             Failure::Option(option) => {
-                let version = version(&self.cli).map_or("?".into(), |v| v.to_string());
-                t!(
-                    "agent.claudeOption",
-                    path = self.cli.display(),
-                    version = version,
-                    option = option,
-                    required = REQUIRED
-                )
+                t!("agent.claudeOption", path = cli.display(), version = version, option = option, required = REQUIRED)
             }
             Failure::Other(e) => e,
         })
     }
 }
 
+/// The version of `cli`, if a turn may be started with it. One that does not say may be
+/// one whose other tools our options do not take away: some of those know every option.
+fn usable(cli: &Path) -> Result<Version, String> {
+    match version(cli) {
+        None => Err(t!("agent.claudeUnknown", path = cli.display(), required = REQUIRED)),
+        Some(v) if v < REQUIRED => {
+            Err(t!("agent.claudeOutdated", path = cli.display(), version = v, required = REQUIRED))
+        }
+        Some(v) => Ok(v),
+    }
+}
+
 impl ClaudeBackend {
-    fn run(&self, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, Failure> {
+    fn run(&self, cli: &Path, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, Failure> {
         let names = tool_names(&tools.definitions());
         let dir = EmptyDir::new()?;
-        let mut cmd = command(&self.cli);
+        let mut cmd = command(cli);
         cmd.args(arguments(&self.model, &names)?);
         let mut child = cmd
             .current_dir(&dir.0)

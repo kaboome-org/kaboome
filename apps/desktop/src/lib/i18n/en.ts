@@ -761,6 +761,8 @@ export const en = {
   "claude.missingTitle": "Claude Code is needed",
   "claude.missingBody": "Kaboome talks to Claude through the Claude Code program. Install it, then try again. If it is installed in an unusual place, enter where.",
   "claude.oldTitle": "Claude Code is too old",
+  "claude.unknownTitle": "Claude Code does not say its version",
+  "claude.unknownVersion": "unknown",
   "claude.oldPath": "Program",
   "claude.oldFound": "Version found",
   "claude.oldNeeded": "Version needed",

@@ -465,7 +465,7 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
   contain one. `--restricted` confines that to the working directory, which is new and empty for every turn.
 - **Which CLI, which version** (`cli.rs`): the path the user entered, else the newest `claude` on `PATH` and in the
   usual install folders, so an old npm `claude.cmd` does not hide a newer install. `claude --version` is asked first;
-  below 2.1.295 nothing is started, and the chat names path, version found and version needed. 2.1.259 is the first to
+  below 2.1.295, or if it does not say, nothing is started, and the chat names path, version found and version needed. 2.1.259 is the first to
   know all options, but before 2.1.295 `--tools` and `--restricted` did not cover built-in tools that register late.
 - **Nothing on the command line**: system prompt and conversation go through stdin. The CLI saves no transcript,
   loads no `CLAUDE.md`, hooks or settings, and runs without telemetry.

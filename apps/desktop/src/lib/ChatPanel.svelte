@@ -145,7 +145,7 @@
   });
 
   /** What Claude needs before it can answer. */
-  const claudeSetup = $derived(backend === "claude" && (claude === "missing" || claude === "outdated" || claude === "signed-out") ? claude : null);
+  const claudeSetup = $derived(backend === "claude" && claude !== null && claude !== "signed-in" ? claude : null);
 
   const deviceSetup = $derived(backend === "device" && device && device.stage !== "ready" ? device : null);
 

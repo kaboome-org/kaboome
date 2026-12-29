@@ -746,6 +746,8 @@ export const de: Partial<Record<Key, string>> = {
   "claude.missingTitle": "Claude Code wird gebraucht",
   "claude.missingBody": "Kaboome spricht mit Claude über das Programm Claude Code. Installiere es und versuche es dann erneut. Liegt es an einem ungewöhnlichen Ort, gib ihn an.",
   "claude.oldTitle": "Claude Code ist zu alt",
+  "claude.unknownTitle": "Claude Code nennt seine Version nicht",
+  "claude.unknownVersion": "unbekannt",
   "claude.oldPath": "Programm",
   "claude.oldFound": "Gefundene Version",
   "claude.oldNeeded": "Nötige Version",

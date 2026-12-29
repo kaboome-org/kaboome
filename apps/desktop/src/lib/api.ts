@@ -393,7 +393,7 @@ export interface DeviceModelStatus {
   done: number;
   bytes: number;
 }
-export type ClaudeStatus = "signed-in" | "signed-out" | "outdated" | "missing";
+export type ClaudeStatus = "signed-in" | "signed-out" | "outdated" | "unknown" | "missing";
 /** The Claude Code in use; `version` is null when it does not say. */
 export interface ClaudeCli {
   path: string;

@@ -2338,7 +2338,7 @@ struct AgentModels {
     current: String,
     /// running, stopped or missing: the chat shows the matching help.
     ollama: Option<kaboome_agent::OllamaState>,
-    /// signed-in, signed-out, outdated or missing. Only asked when Claude is the backend.
+    /// signed-in, signed-out, outdated, unknown or missing. Only asked when Claude is the backend.
     claude: Option<kaboome_agent::claude::Status>,
     /// Which Claude Code that is.
     claude_cli: Option<kaboome_agent::claude::Info>,
@@ -2382,10 +2382,8 @@ fn chosen_backend(app: &tauri::AppHandle, v: &Vault) -> Res<Box<dyn kaboome_agen
         BackendKind::Device => Box::new(kaboome_agent::device::DeviceBackend(PhoneModel(app.clone()))),
         #[cfg(not(target_os = "android"))]
         BackendKind::Device => return Err(t!("agent.deviceAbsent")),
-        BackendKind::Claude => {
-            let cli = claude::find(claude_path(v).as_deref()).ok_or_else(|| t!("agent.claudeMissing"))?;
-            Box::new(claude::ClaudeBackend { cli, model })
-        }
+        // Looked for when the turn starts: that can take a while, and `v` is locked here.
+        BackendKind::Claude => Box::new(claude::ClaudeBackend { chosen: claude_path(v), model }),
     })
 }
 
