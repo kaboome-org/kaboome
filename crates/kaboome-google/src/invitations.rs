@@ -88,8 +88,10 @@ pub(crate) fn sender(from: impl IntoIterator<Item = Result<MailAddrList, mailpar
 }
 
 /// The same from the headers of a mail; more than one `From` counts as several senders.
+/// A mail without any is unclear: nothing else in it, like the organizer, can stand in.
 pub(crate) fn header_sender(headers: &[MailHeader]) -> String {
-    sender(headers.get_all_headers("From").into_iter().map(addrparse_header))
+    let sender = sender(headers.get_all_headers("From").into_iter().map(addrparse_header));
+    if sender.is_empty() { t!("invite.senderUnclear") } else { sender }
 }
 
 pub fn import(v: &Vault, raw: &[u8]) -> Res<Import> {
@@ -367,7 +369,7 @@ mod tests {
             assert!(s.contains("boss@example.org, x@evil.example") && s != "boss@example.org, x@evil.example", "{s}");
         }
         assert_eq!(of("From: \"boss@example.org x\"@evil.example"), t!("invite.senderUnclear"));
-        assert_eq!(of("Subject: none"), "");
+        assert_eq!(of("Subject: none"), t!("invite.senderUnclear"));
     }
     #[test]
     fn lifecycle() {
