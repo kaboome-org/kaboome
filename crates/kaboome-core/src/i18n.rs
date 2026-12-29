@@ -639,6 +639,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("invite.invalid", "Invalid invitation", "Ungültige Einladung"),
     ("invite.pending", "Review the pending invitation first", "Prüfe zuerst die ausstehende Einladung."),
     ("invite.sequence", "Invalid invitation sequence number", "Ungültige Versionsnummer der Einladung"),
+    ("invite.senders", "{n} senders: {list}", "{n} Absender: {list}"),
+    ("invite.senderUnclear", "Sender unclear", "Absender unklar"),
     ("invite.mime", "Could not read the email.", "Die E-Mail konnte nicht gelesen werden."),
     ("mail.settings", "Check your IMAP settings.", "Prüfe die IMAP-Einstellungen."),
     ("mail.connect", "IMAP connection or sign-in failed.", "IMAP-Verbindung oder Anmeldung fehlgeschlagen."),
