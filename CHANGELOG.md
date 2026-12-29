@@ -51,6 +51,8 @@ version. If you do, the Android app offers you 0.2.0 once it is out.
   cannot be set yet: a later version will offer them, once all your devices can read them. (#113)
 - When a device meets an entry written by a newer version, it now skips it, says so and syncs the rest. Before, the whole
   sync stopped. (#113)
+- Kaboome can show names of group members instead of only their addresses. Nobody can enter one yet: a later version will
+  offer it, once all devices can read them. (#68)
 
 ### Not yet tested on a device
 
