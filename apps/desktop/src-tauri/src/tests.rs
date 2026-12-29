@@ -1263,7 +1263,9 @@ fn free_time_outside_the_working_hours_does_not_call_for_work() {
 fn planner_settings_change_the_plan_and_are_checked() {
     let (_dir, mut v) = temp_vault("planner");
     let now = ts("2031-01-06T05:00:00Z");
-    let task = store_task(&mut v, TaskDto { duration_min: 240, ..task_from_json("Report") }, false).unwrap();
+    let mut json = task_json("Report");
+    json["duration_min"] = json!(240);
+    let task = store_task(&mut v, task_from(json).unwrap(), false).unwrap();
     v.commit_task(&task, Some("2031-01-06".parse().unwrap()), None, now).unwrap();
     let blocks = |v: &Vault| -> Vec<(Timestamp, Timestamp)> {
         let snap = v.snapshot_shared().unwrap();

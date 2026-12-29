@@ -48,6 +48,7 @@ Website: <https://kaboome-org.github.io/kaboome/>
 | | Google sees | Google does not see |
 |---|---|---|
 | Your own events and tasks | when you are busy or have reserved focus time, merged into `Blocked` entries | title, location, notes, priority, deadline, recurrence |
+| Planner settings (breaks, block lengths) | one more encrypted record | the settings |
 | Invitations from others | the invitation (it came from Google) | – |
 | Optional mail client | the mail provider sees mailbox operations you request | message cache stays encrypted on the device, outside Google Calendar |
 | [Mail imports](docs/INVITATIONS.md) | after approval, busy time and an encrypted record by default | mailbox credentials, raw mail and unapproved proposals are never sent to Google Calendar |

@@ -2327,6 +2327,7 @@ impl Syncer<'_> {
         let Ok(theirs) = ciborium::from_reader::<T, _>(bytes.as_slice()) else {
             return self.unopened_record(Cal::Data, ev, &Unopened::Newer, report);
         };
+        self.set_newer(&ev.id, false)?;
         for hlc in theirs.clocks() {
             self.vault.observe(hlc)?;
         }
@@ -2373,6 +2374,11 @@ impl Syncer<'_> {
             if base.as_ref().map_or(local == T::default(), |(_, l)| *l == local) {
                 return Ok(());
             }
+            // Written by a newer version, or sealed with a key this device lacks: not
+            // over it, sent once this device can read it.
+            if self.newer_records()?.contains(&id) {
+                return Ok(());
+            }
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
             ciborium::into_writer(&local, &mut *bytes).map_err(|e| SyncError(e.to_string()))?;
             let ev = self.seal_bytes(T::MARKER, &id, &bytes)?;
@@ -2393,9 +2399,7 @@ impl Syncer<'_> {
                     } else {
                         let unreadable = report.unreadable;
                         self.receive_shared::<T>(&cur, report)?;
-                        // Sealed with a newer key or written by a newer version: not over
-                        // it, sent once this device can read it.
-                        if report.unreadable > unreadable || report.newer.contains(&id) {
+                        if report.unreadable > unreadable {
                             return Ok(());
                         }
                     }
