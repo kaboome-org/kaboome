@@ -1,4 +1,4 @@
-import type { MailDraft, MailSource, MailStatus } from "../api";
+import type { MailDraft, MailSource, MailStatus, ReviewItem } from "../api";
 
 export const NAMES: Record<MailSource, string> = { gmail: "Gmail", outlook: "Outlook", imap: "IMAP" };
 
@@ -27,3 +27,7 @@ export function foundLinks(fromFile: MailDraft[], inboxes: MailStatus[]): Found[
   for (const inbox of inboxes) for (const draft of inbox.drafts) add(draft, inbox.source);
   return [...found.values()];
 }
+
+/** The proposals from mails among everything that waits in the review
+ *  (kaboome-google `invitations.rs`). The phone reviews only these. */
+export const mailInvitations = (items: ReviewItem[]): ReviewItem[] => items.filter((i) => i.key.startsWith("invite-") && i.item_kind === "event");
