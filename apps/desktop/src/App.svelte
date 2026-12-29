@@ -1567,6 +1567,7 @@
 
     {#if show.mail}
       <MailView mobile={android} waiting={fromMail} {refresh} onReview={openReview}
+        onTask={task => editing = { ...emptyTask(), ...task }}
         onEvent={(title, begin, end, link) => {
           const event = emptyEvent(begin, false);
           if (end && end > begin) event.end = end.toISOString();

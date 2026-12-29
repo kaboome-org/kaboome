@@ -11,6 +11,7 @@
 
   let {
     mobile = false,
+    onTask,
     onEvent,
     waiting,
     refresh,
@@ -18,6 +19,7 @@
   }: {
     /** Android: the home screen widget can list the latest mails. */
     mobile?: boolean;
+    onTask: (task: {title:string; notes:string}) => void;
     onEvent: (title: string, start: Date, end: Date | null, link: string) => void;
     /** Proposals from mails that wait in the review. */
     waiting: number;
@@ -89,7 +91,7 @@
   </Dialog>
 {/if}
 {#if active}
-  <MailClient {accounts} initial={active} settings={() => active = null} onImported={imported} {onEvent}/>
+  <MailClient {accounts} initial={active} settings={() => active = null} onImported={imported} {onTask} {onEvent}/>
 {:else}
 <div class="mail">
   <MailSources select={s => active=s} enable={s => consent=s} {mobile} {inboxes} {busy} error={message?.bad ? message.text : ""} {run} onFile={load} />
