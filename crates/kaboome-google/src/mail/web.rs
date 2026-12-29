@@ -111,8 +111,7 @@ fn connection_time(v: &Vault, source: Source, inbox: &mut Inbox, now: Timestamp)
 }
 
 const FULL_GRAPH: &[&str] = &["offline_access", "Mail.ReadWrite", "Mail.Send"];
-const FULL_GMAIL: &[&str] =
-    &["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.send"];
+const FULL_GMAIL: &[&str] = &["https://www.googleapis.com/auth/gmail.modify"];
 
 pub fn authorize_full(v: &Vault, source: Source, open: &dyn Fn(&str) -> bool) -> Res<Zeroizing<String>> {
     match source {
@@ -229,12 +228,14 @@ pub(super) fn headers(
         Folder::Archive => ("archive", "q=-in%3Ainbox%20-in%3Asent%20-in%3Adrafts%20-in%3Aspam%20-in%3Atrash"),
         Folder::Trash => ("deleteditems", "labelIds=TRASH&includeSpamTrash=true"),
     };
+    let party = if folder == Folder::Sent { "To" } else { "From" };
+    let graph_party = if folder == Folder::Sent { "toRecipients" } else { "from" };
     let skip = cursor.parse::<usize>().unwrap_or_default();
     let token = if cursor.is_empty() { String::new() } else { format!("&pageToken={}", url_encode(cursor)) };
     let (list, field) = match source {
         Source::Outlook => (
             format!(
-                "{GRAPH}/mailFolders/{graph}/messages?$select=id,receivedDateTime,from,subject,isRead&$orderby=receivedDateTime%20desc&$top={limit}&$skip={skip}"
+                "{GRAPH}/mailFolders/{graph}/messages?$select=id,receivedDateTime,{graph_party},subject,isRead&$orderby=receivedDateTime%20desc&$top={limit}&$skip={skip}"
             ),
             "value",
         ),
@@ -249,7 +250,7 @@ pub(super) fn headers(
         let (sender, title, at, unread) = match source {
             Source::Gmail => {
                 let url = format!(
-                    "{GMAIL}/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&fields=internalDate,labelIds,payload(headers)",
+                    "{GMAIL}/{}?format=metadata&metadataHeaders={party}&metadataHeaders=Subject&fields=internalDate,labelIds,payload(headers)",
                     url_encode(id)
                 );
                 let Some(bytes) = get(agent, access, &url, 65536)? else { continue };
@@ -264,14 +265,18 @@ pub(super) fn headers(
                         .unwrap_or_default()
                 };
                 (
-                    header("From"),
+                    header(party),
                     header("Subject"),
                     msg["internalDate"].as_str().unwrap_or_default().parse()?,
                     msg["labelIds"].as_array().is_some_and(|l| l.iter().any(|x| x == "UNREAD")),
                 )
             }
             Source::Outlook => (
-                short(&m["from"]["emailAddress"]["address"]),
+                if folder == Folder::Sent {
+                    short(&m["toRecipients"][0]["emailAddress"]["address"])
+                } else {
+                    short(&m["from"]["emailAddress"]["address"])
+                },
                 short(&m["subject"]),
                 m["receivedDateTime"].as_str().unwrap_or_default().parse::<Timestamp>()?.as_millisecond(),
                 m["isRead"] == false,

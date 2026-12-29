@@ -5,7 +5,7 @@ use super::{widget::Header, *};
 use crate::http::url_encode;
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
 use mailparse::MailHeaderMap;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -124,7 +124,7 @@ fn imap_page(i: &Inbox, folder: Folder, cursor: &str) -> Res<Page> {
             Some(Header {
                 source: Source::Imap,
                 id: format!("{validity}:{}", m.uid?),
-                sender: get("From"),
+                sender: get(if folder == Folder::Sent { "To" } else { "From" }),
                 title: get("Subject"),
                 at: m.internal_date()?.timestamp_millis(),
                 unread: !m.flags().contains(&imap::types::Flag::Seen),
@@ -204,18 +204,48 @@ fn mime(v: &Vault, source: Source, folder: Folder, id: &str) -> Res<Vec<u8>> {
 #[derive(Default)]
 struct Text {
     out: RefCell<String>,
-    hidden: Cell<bool>,
+    hidden: RefCell<Vec<String>>,
+    href: RefCell<Option<String>>,
 }
 impl TokenSink for Text {
     type Handle = ();
     fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
         match token {
-            Token::TagToken(tag) => match tag.name.as_ref() {
-                "style" | "script" | "head" | "template" => self.hidden.set(tag.kind == TagKind::StartTag),
-                "p" | "div" | "br" | "li" | "tr" => self.out.borrow_mut().push('\n'),
-                _ => (),
-            },
-            Token::CharacterTokens(t) if !self.hidden.get() => self.out.borrow_mut().push_str(&t),
+            Token::TagToken(tag) => {
+                let name = tag.name.as_ref();
+                let mut hidden = self.hidden.borrow_mut();
+                if matches!(name, "style" | "script" | "template" | "title") {
+                    if tag.kind == TagKind::StartTag {
+                        hidden.push(name.to_owned());
+                    } else if hidden.last().is_some_and(|last| last == name) {
+                        hidden.pop();
+                    }
+                } else if hidden.is_empty() {
+                    match name {
+                        "a" if tag.kind == TagKind::StartTag => {
+                            *self.href.borrow_mut() = tag
+                                .attrs
+                                .iter()
+                                .find(|a| &*a.name.local == "href")
+                                .map(|a| a.value.trim())
+                                .filter(|s| {
+                                    let lower = s.to_ascii_lowercase();
+                                    (lower.starts_with("https://") || lower.starts_with("http://"))
+                                        && !s.chars().any(char::is_control)
+                                })
+                                .map(str::to_owned);
+                        }
+                        "a" => {
+                            if let Some(url) = self.href.take() {
+                                self.out.borrow_mut().push_str(&format!(" <{url}>"));
+                            }
+                        }
+                        "p" | "div" | "br" | "li" | "tr" => self.out.borrow_mut().push('\n'),
+                        _ => (),
+                    }
+                }
+            }
+            Token::CharacterTokens(t) if self.hidden.borrow().is_empty() => self.out.borrow_mut().push_str(&t),
             _ => (),
         }
         TokenSinkResult::Continue
@@ -264,7 +294,26 @@ fn parse(id: String, raw: &[u8]) -> Res<Letter> {
     Ok(Letter { id, text, meeting, reply, message_id: get("Message-ID"), calendar, truncated: chars.next().is_some() })
 }
 
+pub fn safe_error(source: Source, e: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(msg) = warning(source, e, || false) {
+        return msg;
+    }
+    let text = e.to_string();
+    for known in [t!("mail.settings"), t!("mail.consent"), t!("mail.folder"), t!("mail.stale")] {
+        if text == known {
+            return known;
+        }
+    }
+    t!("mail.operation", source = source.name())
+}
+
+pub fn cached(v: &Vault, source: Source, folder: Folder, id: &str) -> Res<Option<Letter>> {
+    account(v, source)?;
+    Ok(cache(v, source, folder)?.letters.into_iter().find(|l| l.id == id))
+}
+
 pub fn read(v: &Vault, source: Source, folder: Folder, id: String) -> Res<Letter> {
+    account(v, source)?;
     let mut data = cache(v, source, folder)?;
     if let Some(l) = data.letters.iter().find(|l| l.id == id) {
         return Ok(l.clone());
@@ -285,6 +334,15 @@ pub fn propose(v: &Vault, source: Source, folder: Folder, id: &str) -> Res<invit
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn html_visibility_and_inert_links() {
+        let html = |body: &str| parse("1".into(), format!("Content-Type: text/html\r\n\r\n{body}").as_bytes()).unwrap();
+        let l = html("<html><head><style>a{}</style><title>TITLE</title><body><p>Hello</p></body>");
+        assert!(l.text.contains("Hello") && !l.text.contains("TITLE"));
+        let l = html(r#"<a href="https://zoom.us/j/1234567890">Join</a><a href="javascript:bad">no</a>"#);
+        assert!(l.text.contains("Join <https://zoom.us/j/1234567890>") && !l.text.contains("javascript"));
+        assert!(l.meeting.is_some());
+    }
     #[test]
     fn inert_reader_and_uid_scope() {
         let l=parse("1".into(),b"From: Sam <sam@example.org>\r\nContent-Type: text/html\r\n\r\n<div>Hello &amp; welcome</div><script>remote()</script><img src='https://tracker.example'>").unwrap();
