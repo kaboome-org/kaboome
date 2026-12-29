@@ -347,8 +347,14 @@ export interface MailDraft {
   sender?: string;
 }
 
-/** A connected mailbox (read-only) and what was found in it. */
+/** A folder is always scoped to one mailbox. */
+export type MailFolder = "inbox" | "sent" | "archive" | "trash";
+export type MailHeader = { source: MailSource; id: string; title: string; sender: string; at: number; unread: boolean };
+export type Letter = { id: string; text: string; reply: string; message_id: string; meeting: string | null; calendar: boolean; truncated: boolean };
+export type MailPage = { rows: MailHeader[]; next: string | null };
+
 export interface MailStatus {
+  full?: boolean;
   source: MailSource;
   drafts: MailDraft[];
 }
@@ -385,6 +391,12 @@ export const api = {
   deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
   /** Android: whether the widget lists the latest mails (sender, subject, time); without `enabled` it only asks. */
   recentMail: (enabled?: boolean) => invoke<boolean>("recent_mail", { enabled }),
+  mailEnable: (source: MailSource) => invoke<void>("mail_enable", { source }),
+  mailList: (source: MailSource, folder: MailFolder, refresh = false, more = false) =>
+    invoke<MailPage>("mail_list", { source, folder, refresh, more }),
+  mailRead: (source: MailSource, folder: MailFolder, id: string) => invoke<Letter>("mail_read", { source, folder, id }),
+  mailPropose: (source: MailSource, folder: MailFolder, id: string) =>
+    invoke<{ staged: number; links: MailDraft[] }>("mail_propose", { source, folder, id }),
   mailStatus: () => invoke<MailStatus[]>("mail_status"),
   /** Signs in to a mailbox with a grant of its own (reading only). */
   mailAuthorize: (source: MailSource) => invoke<void>("mail_authorize", { source }),
