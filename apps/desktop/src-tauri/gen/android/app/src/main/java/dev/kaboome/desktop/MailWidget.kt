@@ -175,7 +175,9 @@ class MailWidgetService : RemoteViewsService() {
         setImageViewResource(R.id.mail_quick, if (join) R.drawable.widget_ic_join else R.drawable.widget_ic_add_event)
         setContentDescription(R.id.mail_quick, if (join) (if (de) "Teilnehmen" else "Join") else add)
         setOnClickFillInIntent(R.id.mail_quick, tap(if (join) "join" else "accept"))
-        setViewVisibility(R.id.mail_archive, View.GONE)
+        val archive = !invitation && row.optString("archive").isNotEmpty()
+        setViewVisibility(R.id.mail_archive, if (archive) View.VISIBLE else View.GONE)
+        setOnClickFillInIntent(R.id.mail_archive, tap("archive"))
         setOnClickFillInIntent(R.id.mail_add, tap("accept"))
         setOnClickFillInIntent(R.id.mail_decline, tap("decline"))
         setOnClickFillInIntent(R.id.mail_join, tap("join"))
@@ -194,7 +196,13 @@ class MailTapActivity : Activity() {
       val row = MailWidget.rows(this).firstOrNull { it.key() == key } ?: return
       val op = intent.getStringExtra("op")
       if (!row.has("kind")) {
-        openMail(row)
+        if (op == "archive") {
+          val token = row.optString("archive")
+          if (token.isNotEmpty() && token == key) {
+            startActivity(MailWidget.inbox(this).setData(
+              Uri.parse("kaboome://mail").buildUpon().appendQueryParameter("archive", token).build()))
+          }
+        } else openMail(row)
       } else if (op == "accept" && row.optString("kind") == "draft") {
         startActivity(MailWidget.inbox(this))
       } else if (op == "accept" || op == "decline") {

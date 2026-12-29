@@ -14,6 +14,7 @@
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
   import FocusHours from "./lib/FocusHours.svelte";
+  import ArchivePreview from "./lib/mail/ArchivePreview.svelte";
   import MailView from "./lib/MailView.svelte";
   import MomentField from "./lib/MomentField.svelte";
   import PlanDay from "./lib/PlanDay.svelte";
@@ -478,13 +479,15 @@
   }
 
   /** Handed over by another app: a new task or event, once the folder is open. */
+  let archiveToken = $state("");
   let shared = $state<Shared | null>(null);
   $effect(() => {
     if (!shared || !status?.open) return;
     const s = shared;
     shared = null;
     if (s.kind === "mail") {
-      openMail();
+      if (/^[0-9a-v]{32}$/.test(s.title)) archiveToken = s.title;
+      else openMail();
       return;
     }
     if (s.kind === "task") {
@@ -2051,6 +2054,15 @@
         </form>
       {/if}
     </div>
+  {/if}
+
+  {#if archiveToken && status?.open}
+    {#key archiveToken}
+      <ArchivePreview token={archiveToken} close={ok => {
+        archiveToken = "";
+        if (ok) toast(t("mail.archived"), "ok");
+      }} />
+    {/key}
   {/if}
 
   {#if editingEvent}

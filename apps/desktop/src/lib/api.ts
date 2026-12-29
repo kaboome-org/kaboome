@@ -384,6 +384,8 @@ export const api = {
     change(() => invoke<string>("save_task", { task, allowPlaintext })),
   deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
   /** Android: whether the widget lists the latest mails (sender, subject, time); without `enabled` it only asks. */
+  mailArchivePreview: (token: string) => invoke<{title:string; sender:string; source:MailSource}>("mail_archive_preview", {token}),
+  mailArchiveConfirm: (token: string) => invoke<void>("mail_archive_confirm", {token}),
   recentMail: (enabled?: boolean) => invoke<boolean>("recent_mail", { enabled }),
   mailStatus: () => invoke<MailStatus[]>("mail_status"),
   /** Signs in to a mailbox with a grant of its own (reading only). */
