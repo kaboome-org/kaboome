@@ -843,7 +843,7 @@ impl Rule {
 
 impl State {
     /// Whether this sets hours over midnight that `before` did not have. Not offered
-    /// yet: 0.2.0-rc.1 and older stop syncing at such a record, so every device has to
+    /// yet: 0.2.0-rc.2 and older stop syncing at such a record, so every device has to
     /// be able to read it first. What a later version wrote is planned with and kept.
     pub fn adds_night_hours(&self, before: Option<&State>) -> bool {
         let night = |r: &&Rule| matches!(r, Rule::FocusHours(h) if h.over_midnight());

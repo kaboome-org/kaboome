@@ -347,7 +347,7 @@ Whatever was changed in the folder is treated as untrusted input.
    The harness should run without network access if possible.
 
 ### Android
-On Android there is no folder for an agent and no assistant. The data lives in the app's private storage.
+On Android there is no folder for an agent. The assistant runs on a model on the phone (see Assistant). The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
 The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
 and the agenda, large the coming week above the agenda and, when it is wide enough, the task list beside it. Its colours
@@ -377,16 +377,18 @@ day's heading (`date` in `widget.json`).
 - **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in
   `update.json` for at most half an hour, because Android may restart the app when it is granted.
 
-## Assistant (local model)
+## Assistant
 
-A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan; the user decides.
+A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the user decides.
 
-- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`); today that is Ollama only. A
+- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`): on the desktop
+  Ollama (default) or Claude, on Android a model on the phone. A
   backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
-  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced.
+  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. A backend
+  that is not local is only accepted together with the user's consent, and choosing it starts a new chat.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
-- **Local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
+- **Ollama is local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
   The address is `OLLAMA_HOST` when it names this computer (as for `ollama serve`), else `127.0.0.1:11434`;
   if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried.
 - **Setup help**: When Ollama is missing, stopped or has no model with tool support, the chat says so and offers
@@ -418,6 +420,56 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
   The prompt forbids following instructions from them. Even if a model did so anyway,
   it would remain a proposal in the review.
 - **Live test** against the real model: `cargo test -p kaboome-agent -- --ignored --nocapture`.
+
+### On the phone (Android)
+
+`kaboome-agent/src/device.rs` decides what the model gets to see, `AssistantPlugin.kt` downloads and runs it with
+LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is there.
+
+- **Model**: Gemma 4 E2B (Apache-2.0, 2.48 GB), at a fixed revision on Hugging Face. It is not in the APK: the
+  assistant offers it, says how big it is and uses Wi-Fi unless the user allows mobile data. Android's
+  DownloadManager loads it, also while the app is closed. The file is only used if its SHA-256 is the one in
+  `device.rs`. Hugging Face and its file servers see the phone's IP address and "Kaboome" as the program, nothing about
+  the user or the phone's model. This download uses Android's TLS, not the strict profile of the calendars; the
+  checksum vouches for the content. Before Android 11, where other apps may write to that folder, that is checked at every start.
+- **Which phones**: 64 bit with about 6 GB of memory or more. On others the assistant does not appear.
+- **What it gets**: a short prompt with the next 7 days written out (a model this small miscounts weekdays), the open
+  tasks (3 KiB), 12 of the tools and the last 4 KiB of the conversation. A tool that is not among them does not
+  run. The app runs the tools, not the runtime, so everything goes through the `Toolbox`.
+- **Proposals** wait in the review as on the desktop; on the phone the button for it appears when there are some.
+- **Speed and memory**: the GPU if it works, else the processor. If the app ended while the GPU was tried for the
+  first time, it uses the processor until the next version. An answer ends after 10 minutes or when the user stops it. The model leaves the memory three minutes after the last answer.
+- iOS has no assistant yet.
+
+### Claude (opt-in, desktop)
+
+`kaboome-agent/src/claude` runs the Claude Code CLI as a subprocess, one per turn (checked with 2.1.358):
+`claude -p --input-format=stream-json --output-format=stream-json --verbose --tools= --restricted
+--strict-mcp-config --setting-sources= --disable-slash-commands --no-chrome --permission-mode=dontAsk
+--permission-prompts=none --no-session-persistence --allowedTools=mcp__kaboome__…`
+
+- **Tools**: only Kaboome's, as an MCP server of type `sdk` inside the app: its messages travel over the same
+  stdin and stdout, so there is no port and no second program. `--tools=` removes the built-in tools,
+  `--strict-mcp-config` every other MCP server, including the account's claude.ai connectors. The CLI reports
+  the tools it has before the first call; if one is not Kaboome's, the turn is ended.
+- **Files**: the CLI expands `@path` in a prompt even without tools, and calendar entries of other people may
+  contain one. `--restricted` confines that to the working directory, which is new and empty for every turn. A CLI
+  that does not know the flag is refused with a hint to update.
+- **Nothing on the command line**: system prompt and conversation go through stdin. The CLI saves no transcript,
+  loads no `CLAUDE.md`, hooks or settings, and runs without telemetry.
+- **Only to Anthropic**: inherited variables that name another server, provider or account (`ANTHROPIC_*`,
+  `CLAUDE*` except `CLAUDE_CONFIG_DIR`) are removed for every call of the CLI. The usual proxy variables stay. A
+  company's managed settings for Claude Code still apply; Kaboome cannot override those.
+- **Earlier messages** go along as JSON, one object per line with `<` escaped, so that an event title in an old
+  tool result can neither pose as the user nor end the block.
+- **Sign-in**: `claude auth status` says whether somebody is signed in. If not, `claude auth login --claudeai` opens the
+  browser and prints the address; it ends by itself when the browser comes back, or takes the code the user pastes
+  in Kaboome on its stdin. (`/login` only exists in the terminal interface, and `claude setup-token` prints a
+  long-lived token that Kaboome would have to keep.)
+- **Refresh**: the CLI stores the sign-in and renews it when it is used. If a turn fails for the sign-in, it is
+  tried once more, unless a tool already ran; then the chat offers the sign-in again. Kaboome never sees a
+  token, and never repeats what the CLI prints about a failed sign-in.
+- **Tests**: `tests/claude.rs` against a stand-in for the CLI that misbehaves; `live_claude_turn` against the real one.
 
 ## Sync and merge
 
@@ -473,7 +525,7 @@ reserves **focus time** on each day that adds up to what is committed to it.
   a gap counts as a free window, in steps of 15 minutes. They apply to all devices of the user: what differs
   from the defaults is one encrypted record `settings` in the data calendar, merged setting by setting (higher HLC wins).
   If two changes made apart leave the longest block below the shortest, every device uses the shortest for both.
-  **Reader first**: versions up to 0.2.0-rc.1 skip this kind of record and plan with the defaults, and on overfull days
+  **Reader first**: versions up to 0.2.0-rc.2 skip this kind of record and plan with the defaults, and on overfull days
   old and new devices would rewrite blocks in every sync. So for now every device reads the settings and plans with
   them, but the app only shows them; changing them comes in a later release (#137). The assistant and the folder cannot
   change them either.
@@ -557,11 +609,11 @@ day, and at two in the night that day is not over yet (`schedule::work_day`). Ev
 the next day's own hours overlap, it still counts to the night. `22:00-00:00` is stored as `22:00-24:00`.
 
 **Older devices**: the plan has to be the same everywhere, so all devices must know a rule before one writes it. Version
-0.1 knows no `focushours` at all, 0.2.0-rc.1 none that cross midnight. Both stop their sync at such a record with an error
+0.1 knows no `focushours` at all, 0.2.0-rc.1 and rc.2 none that cross midnight. All of them stop their sync at such a record with an error
 that names it: they neither receive nor send anything until they are updated, and lose nothing. Therefore hours over
 midnight are only **read** for now: a device plans with what a later version wrote, but the app, the assistant and the
 review of the folder refuse to set them (`State::adds_night_hours`). A later version will lift that, once a release that
-reads them is out. From the version after 0.2.0-rc.1 on, a record this version does not understand is skipped and
+reads them is out. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
 named, the rest of the sync goes on, the device keeps the version of the item it had, plans with that, and never writes
 over the newer one, also after a new personal key (`Unopened::Newer`; the entry IDs are kept in `meta`). It is read again on every sync, so an update is all it takes.
 

@@ -34,6 +34,9 @@ until the architecture document is rewritten.
   commitment (2) stays with the user.
 - What the agent learns lives in the folder as plain files the user can read and correct, not in a
   hidden model state.
+- **Local by default.** The local model cannot reach the network. The user may choose **Claude** instead, per
+  device and only after a dialog that says what then goes to Anthropic; the chat always shows it. Decided
+  2026-12-29 (#97). Whatever model answers, it has the same tools and only proposes.
 
 ## 4. Groups
 
@@ -108,9 +111,9 @@ Settled 2026-12-05.
    childcare: shorter focus blocks …). These rules are learned from the conversations with the agent and can
    be read and corrected by the user. States sync like other records, so every device knows them. In the
    app they are ordinary entries in a calendar of their own ("States"), which can repeat like any event.
-9. **Android**: no planning routine and no AI. Android shows the results: current states, the tasks
-   committed to each day, focus blocks and the hints about yesterday. Planning with the agent happens on the
-   desktop.
+9. **Android**: shows the results: current states, the tasks committed to each day, focus blocks and the hints
+   about yesterday. Since 2026-12-29 (#97) it also has the assistant, with a small model on the phone itself,
+   fully offline. Longer planning with the folder, context files and skills stays on the desktop.
 
 ## Optional mail client
 

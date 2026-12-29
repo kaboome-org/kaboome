@@ -38,7 +38,13 @@ Website: <https://kaboome-org.github.io/kaboome/>
 - **Local assistant.** A built-in chat assistant runs on [Ollama](https://ollama.com) on your machine.
   "Plan my day" gathers context (calendar, states like *sick* or *away*, your notes, how often things
   really come up), follows up on yesterday and suggests what to commit to. It only *proposes* changes –
-  it cannot approve anything, switch off encryption or reach the network.
+  it cannot approve anything or switch off encryption. The local model cannot reach the network.
+- **On the phone too.** On Android a small model runs on the phone itself, offline. It is downloaded once
+  (2.5 GB) from Hugging Face when you ask for it; Hugging Face sees your IP address, but nothing about you or
+  your calendar. It needs a 64-bit phone with about 6 GB of memory.
+- **Claude, if you want.** On the desktop you can choose Claude instead of the local model. That is off by
+  default and asks first, because your chats and what Claude looks up in your calendar then go to Anthropic.
+  It has the same tools and also only proposes.
 - **Several devices, offline.** Devices sync through Google Calendar itself. Concurrent offline edits are
   merged field by field; deletions lose against edits.
 - **Deep links.** Clicking a `Blocked` entry in Google Calendar opens Kaboome at the task behind it.
@@ -55,6 +61,13 @@ Website: <https://kaboome-org.github.io/kaboome/>
 | An event you send as an open invitation | title, time, guests (and location and notes if you choose so); the guests get the same by e-mail (people you share the calendar with see only busy) | – |
 | An event you send as a neutral invitation | time and guests; the title is only "Kaboome" | title, location, notes |
 | An event you also put into another calendar with details | in that calendar: title, time, location, notes (after a confirmation naming it) | anything in your other calendars |
+
+Anthropic sees nothing, unless you choose Claude for the assistant. Then it sees, in plaintext: what you write in
+the chat, your open tasks, context files and skills with every message, and whatever Claude looks up to answer
+(events of all your calendars, including those from other people, states, worked time, earlier chats). Claude Code
+itself adds the date, the operating system and the path of an empty temporary folder, which on Windows contains your
+user name. Keys, your sign-ins, your mailbox and the text of mails are never part of that; a task or event you created
+from a mail is treated like any other, including its title (the subject of the mail).
 
 Cryptography: AES-256-GCM, HKDF-SHA-512, HMAC-SHA-384, following CNSA 2.0 and BSI TR-02102 algorithm
 choices. Keys exist only on your devices; new devices are paired with a recovery code. Kaboome is an
@@ -121,7 +134,7 @@ you can also drop these files into your Kaboome folder or next to the program. T
 |---|---|
 | `crates/kaboome-core` | model, iCalendar, crypto, scheduler, review, sync |
 | `crates/kaboome-google` | Google Calendar API, OAuth (PKCE, loopback), strict TLS, release check on GitHub |
-| `crates/kaboome-agent` | local assistant on Ollama |
+| `crates/kaboome-agent` | assistant: Ollama, optionally Claude through Claude Code |
 | `crates/kaboome-cli` | `kb` command line |
 | `apps/desktop` | desktop app (Tauri 2, Svelte 5) |
 | `site-src` | website and the redirect page for deep links, published to GitHub Pages ([docs/SITE.md](docs/SITE.md)) |
