@@ -6,7 +6,7 @@ const at = (d: number, h: number) => new Date(2027, 2, d, h).toISOString();
 const item = (x: Partial<CalItem>): CalItem => ({
   uid: "u", kind: "event", title: "", location: "", start: at(10, 9), end: at(10, 10), all_day: false, busy: true, account: "private",
   origin: "local", encrypted: true, pinned: false, recurring: false, editable: true, invited: false, task_uid: null, status: "", done: false,
-  lines_done: 0, lines_total: 0, next_line: null, ...x,
+  lines_done: 0, lines_total: 0, next_line: null, day: null, ...x,
 });
 const now = new Date(2027, 2, 10, 12);
 const of = (x: Partial<CalItem>) => actions(item(x), new Date(item(x).start), now);

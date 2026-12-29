@@ -240,7 +240,7 @@
     if (isFocus(i)) c.push("focus");
     if (i.status) c.push(i.status);
     if (i.done) c.push("checked");
-    if (isFocus(i) && lateDays.has(dayKey(new Date(i.start))) && i.status === "planned") c.push("late");
+    if (isFocus(i) && lateDays.has(i.day ?? "") && i.status === "planned") c.push("late");
     if (endOf(i) < now.getTime()) c.push("past");
     if (highlight && (i.uid === highlight || i.task_uid === highlight)) c.push("highlight");
     if (editable(i)) c.push("editable");
@@ -264,7 +264,7 @@
     if (i.pinned) parts.push(t("strip.pinned"));
     if (i.status === "missed" || i.status === "running" || i.status === "worked") parts.push(t(`strip.${i.status}`));
     if (i.done && i.kind === "event") parts.push(t("strip.checked"));
-    if (isFocus(i) && lateDays.has(dayKey(new Date(i.start)))) parts.push(t("strip.late"));
+    if (isFocus(i) && lateDays.has(i.day ?? "")) parts.push(t("strip.late"));
     if (i.lines_total > 0) parts.push(t("checklist.progress", { done: i.lines_done, total: i.lines_total }));
     if (i.next_line && i.status !== "worked") parts.push(t("checklist.next", { line: i.next_line }));
     return parts.join(", ");

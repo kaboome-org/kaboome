@@ -329,27 +329,28 @@ fn a_record_of_a_newer_version_is_skipped_and_never_written_over() {
     a.sync(&w, NOW);
     b.sync(&w, NOW);
 
-    // The same record with a duration no present version can read, sealed properly.
-    let id = a.keys.opaque_id(&AwsLc, "record", &["t1"]);
-    let Item::Task(t) = a.vault.snapshot().unwrap().remove("t1").unwrap() else { unreachable!() };
-    let item = Item::Task(t);
-    let tz = a.vault.tz().clone();
-    let ics = item.to_ics(&tz).replace("X-KABOOME-DURATION:PT2H", "X-KABOOME-DURATION:a while");
+    // Someone writes the record anew, sealed properly.
     #[derive(serde::Serialize)]
     struct Payload {
         path: String,
         ics: String,
         hlc: String,
     }
-    let mut bytes = Vec::new();
-    let payload = Payload { path: item.rel_path(), ics, hlc: a.vault.item_with_clock("t1").unwrap().unwrap().1 };
-    ciborium::into_writer(&payload, &mut bytes).unwrap();
-    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
-    let mut ev = w.google().get(Cal::Data, &id).unwrap();
-    ev.description = sealer.seal_compressed("record", &id, &bytes).unwrap();
-    let etag = ev.etag.clone();
-    w.google().update(Cal::Data, &ev, &etag).unwrap();
-    let written = w.google().get(Cal::Data, &id).unwrap().description;
+    let id = a.keys.opaque_id(&AwsLc, "record", &["t1"]);
+    let write = |a: &Device, change: &dyn Fn(String) -> String| {
+        let (item, hlc) = a.vault.item_with_clock("t1").unwrap().unwrap();
+        let payload = Payload { path: item.rel_path(), ics: change(item.to_ics(a.vault.tz())), hlc };
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&payload, &mut bytes).unwrap();
+        let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+        let mut ev = w.google().get(Cal::Data, &id).unwrap();
+        ev.description = sealer.seal_compressed("record", &id, &bytes).unwrap();
+        let etag = ev.etag.clone();
+        w.google().update(Cal::Data, &ev, &etag).unwrap();
+        ev.description
+    };
+    // A duration no present version can read.
+    let written = write(&a, &|ics| ics.replace("X-KABOOME-DURATION:PT2H", "X-KABOOME-DURATION:a while"));
 
     a.add(task("t2"));
     a.sync(&w, NOW);
@@ -365,6 +366,63 @@ fn a_record_of_a_newer_version_is_skipped_and_never_written_over() {
     assert_eq!(r.newer.len(), 1, "listed again until the device is updated");
     assert_eq!(w.google().get(Cal::Data, &id).unwrap().description, written, "not written over");
     assert_eq!(b.task("t1").priority, 1, "the edit waits here");
+
+    // Also after a new personal key, under which the record looks merely foreign.
+    let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
+    let old = std::mem::replace(&mut b.keys, new.derive(&AwsLc).unwrap());
+    let mut api = w.google();
+    Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs }
+        .reseal_own(&old)
+        .unwrap();
+    let r = b.sync(&w, NOW);
+    assert_eq!(w.google().get(Cal::Data, &id).unwrap().description, written, "nor after a rotation");
+    assert_eq!(r.skipped.len(), 1, "still said: {:?}", r.skipped);
+
+    // Once it is in a form this version knows, it is read and sent as ever.
+    a.keys = new.derive(&AwsLc).unwrap();
+    a.edit("tasks/t1.ics", |t| t.replace("Notes nobody should see", "Other notes"));
+    write(&a, &|ics| ics);
+    let r = b.sync(&w, NOW);
+    assert!(r.newer.is_empty(), "{:?}", r.skipped);
+    assert_eq!(b.task("t1").description, "Other notes", "read again");
+    b.edit("tasks/t1.ics", |t| t.replace("Other notes", "More notes"));
+    assert_eq!(b.sync(&w, NOW).pushed, 1);
+}
+
+/// Taking a task out of a block of last night's hours leaves it on that day.
+#[test]
+fn a_block_after_midnight_belongs_to_the_day_its_hours_began() {
+    let w = World::new("night-block");
+    let mut a = w.device("a");
+    a.add(Item::State(kaboome_core::model::State {
+        uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
+        summary: "Working hours".into(),
+        description: String::new(),
+        start: ts("2026-11-02T00:00:00"),
+        end: None,
+        rrule: None,
+        rules: vec![kaboome_core::model::Rule::decode("focushours=MO,TU/22:00-06:00").unwrap()],
+    }));
+    let Item::Task(mut t) = task("t1") else { unreachable!() };
+    t.duration = SignedDuration::from_hours(5);
+    a.add(Item::Task(t));
+    let now = ts(NOW);
+    a.vault.replan(now).unwrap();
+    let snap = a.vault.snapshot().unwrap();
+    let block = snap
+        .values()
+        .find_map(|i| match i {
+            Item::Block(b) if b.start >= ts("2026-11-03T00:00:00") => Some(b.clone()),
+            _ => None,
+        })
+        .expect("part of the night is after midnight");
+    let tuesday = Some("2026-11-03".parse().unwrap());
+    a.vault.commit_task("t1", tuesday, Some(&block.uid), now).unwrap();
+    assert_eq!(a.task("t1").day, Some("2026-11-02".parse().unwrap()));
+    assert_eq!(a.task("t1").block.as_deref(), Some(block.uid.as_str()));
+    let day = kaboome_core::schedule::work_day(&a.vault.states().unwrap(), block.start, a.vault.tz());
+    a.vault.commit_task("t1", Some(day), None, now).unwrap();
+    assert_eq!((a.task("t1").day, a.task("t1").block), (Some("2026-11-02".parse().unwrap()), None));
 }
 
 #[test]
