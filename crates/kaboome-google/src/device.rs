@@ -826,12 +826,13 @@ pub fn rotate_group_key(v: &mut Vault, account: Account) -> Res<()> {
 pub fn rotate_own_key(v: &mut Vault) -> Res<Zeroizing<String>> {
     let old = keystore(v).load(&AwsLc)?;
     let new = old.rotated(&AwsLc)?;
+    let old_keys = old.derive(&AwsLc)?;
     reseal_group_keys(v, &old, &new)?;
     keystore(v).replace(&AwsLc, &new)?;
     let keys = new.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let mut api = backend(v)?;
-    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal(Cal::Data)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal_own(&old_keys)?;
     Ok(new.recovery_code(&AwsLc))
 }
 
@@ -847,12 +848,13 @@ pub fn rekey(v: &mut Vault, recovery_code: &str) -> Res<()> {
     {
         return Err(t!("device.otherKey").into());
     }
+    let old_keys = old.derive(&AwsLc)?;
     reseal_group_keys(v, &old, &new)?;
     keystore(v).replace(&AwsLc, &new)?;
     let keys = new.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let mut api = backend(v)?;
-    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal(Cal::Data)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.reseal_own(&old_keys)?;
     Ok(())
 }
 

@@ -326,6 +326,9 @@ The home screen widget shows the coming agenda and, when it is wide enough, the 
 
 A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan; the user decides.
 
+- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`); today that is Ollama only. A
+  backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
+  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
 - **Local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
@@ -513,7 +516,9 @@ A group is a calendar shared with others (a partner, a household) plus its task 
 - **A guest's own marks**: reminders a guest acknowledged and lines or occurrences they checked off in an event
   someone else hosts stay theirs. They are no change to the event: the guest's devices exchange them as a `marks`
   record in their own data calendar (sealed with their own key, ID `HMAC(K_id, "marks" ‖ uid)`, merged as a
-  set), so acknowledging on one device silences the others, and a cancellation by the host still removes the event. Host and group learn nothing of it. Finished days of
+  set), so acknowledging on one device silences the others, and a cancellation by the host still removes the event. Host and group learn nothing of it. A
+  series' marks are exchanged for 90 days, so the record stays small; occurrences checked off longer ago stay on
+  the devices that have them. A device that lacks the key after a rotation leaves the record alone. Finished days of
   a group series are taken out of it by the host's devices only.
 - **Taking a task on**: committing a group task to a day records who did (`X-KABOOME-BY`); only that member
   reserves focus time for it, the others see it as taken.
@@ -521,7 +526,8 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   Optionally **rotate** a group key (everything is sealed anew with a new key, same `K_id`; the others need a
   new invitation) or the **personal key** (after an explicit confirmation, all private records are sealed anew
   right away, in a sync started at once; the user's other devices enter the new recovery code, `rekey`). Records with an unknown key are skipped and the sync token is not saved, so they
-  are read again once the key is known.
+  are read again once the key is known. A device remembers the IDs of its own keys given up: marks and the
+  account list that a device without the new key still sealed with one of them are written over.
 
 ## Checklists and habits
 
