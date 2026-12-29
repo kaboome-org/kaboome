@@ -2347,8 +2347,10 @@ struct AgentModels {
     cloud_hidden: bool,
     /// running, stopped or missing: the chat shows the matching help.
     ollama: Option<kaboome_agent::OllamaState>,
-    /// signed-in, signed-out or missing. Claude Code is only asked when Claude is chosen.
+    /// signed-in, signed-out, outdated, unknown or missing. Claude Code is only asked when Claude is chosen.
     claude: Option<kaboome_agent::claude::Status>,
+    /// Which Claude Code that is.
+    claude_cli: Option<kaboome_agent::claude::Info>,
 }
 
 fn meta_text(v: &Vault, key: &str) -> Option<String> {
@@ -2389,10 +2391,8 @@ fn chosen_backend(app: &tauri::AppHandle, v: &Vault) -> Res<Box<dyn kaboome_agen
         BackendKind::Device => Box::new(kaboome_agent::device::DeviceBackend(PhoneModel(app.clone()))),
         #[cfg(not(target_os = "android"))]
         BackendKind::Device => return Err(t!("agent.deviceAbsent")),
-        BackendKind::Claude => {
-            let cli = claude::find(claude_path(v).as_deref()).ok_or_else(|| t!("agent.claudeMissing"))?;
-            Box::new(claude::ClaudeBackend { cli, model })
-        }
+        // Looked for when the turn starts: that can take a while, and `v` is locked here.
+        BackendKind::Claude => Box::new(claude::ClaudeBackend { chosen: claude_path(v), model }),
     })
 }
 
@@ -2414,6 +2414,7 @@ async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
             cloud_hidden: false,
             ollama: None,
             claude: None,
+            claude_cli: None,
         };
         // The phone asks for the model's download by itself (`device_model`).
         if BackendKind::default() == BackendKind::Device {
@@ -2444,7 +2445,10 @@ async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
                 }
             }
             out.ollama = Some(found);
-            out.claude = status.map(|s| s.join().unwrap_or(claude::Status::Missing));
+            if let Some(s) = status {
+                let (status, cli) = s.join().unwrap_or((claude::Status::Missing, None));
+                (out.claude, out.claude_cli) = (Some(status), cli);
+            }
             Ok(())
         })?;
         Ok(out)
