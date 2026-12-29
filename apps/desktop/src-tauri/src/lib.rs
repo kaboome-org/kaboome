@@ -1884,6 +1884,20 @@ fn span(item: &Item) -> Option<(String, String)> {
 
 use kaboome_google::mail;
 
+#[tauri::command]
+async fn recent_mail(state: State<'_, AppState>, enabled: Option<bool>) -> Res<bool> {
+    on_vault(&state, move |v| {
+        if let Some(on) = enabled {
+            mail::widget::set_enabled(v, on).map_err(err)?;
+            if on {
+                autosync::request();
+            }
+        }
+        mail::widget::enabled(v).map_err(err)
+    })
+    .await
+}
+
 #[tauri::command(async)]
 fn mail_status(state: State<AppState>) -> Res<Vec<mail::Status>> {
     with_vault_wait(&state, |v| mail::status(v).map_err(err))
@@ -1894,7 +1908,8 @@ async fn mail_remove(state: State<'_, AppState>, source: mail::Source, link: Opt
     on_vault(&state, move |v| match link {
         Some(url) => mail::dismiss(v, source, &url).map_err(err),
         None => mail::forget(v, source).map_err(err),
-    }).await
+    })
+    .await
 }
 
 #[tauri::command(async)]
@@ -2016,6 +2031,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
 fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> Res<()> {
     with_vault_wait(&state, |v| {
         v.approve(&keys, allow_plaintext).map_err(err)?;
+        mail::widget::clear_review(v, &keys).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(())
     })
@@ -2023,7 +2039,10 @@ fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> 
 
 #[tauri::command(async)]
 fn reject(state: State<AppState>, keys: Vec<String>) -> Res<()> {
-    with_vault_wait(&state, |v| v.reject(&keys).map(|_| ()).map_err(err))
+    with_vault_wait(&state, |v| {
+        v.reject(&keys).map_err(err)?;
+        mail::widget::clear_review(v, &keys).map_err(err)
+    })
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -2046,7 +2065,7 @@ struct SyncResult {
 /// One sync with Google/Outlook, on the folder the caller holds (see `autosync`).
 fn sync_now(v: &mut Vault) -> Res<SyncResult> {
     let (mut r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "android"))]
     {
         kaboome_google::invitations::reconcile(v).map_err(err)?;
         r.skipped.extend(mail::poll(v, autosync::online));
@@ -2139,6 +2158,15 @@ fn current_model(v: &Vault) -> String {
         .unwrap_or_else(|| kaboome_agent::DEFAULT_MODEL.into())
 }
 
+/// The model this device's assistant runs on.
+fn chosen_backend(v: &Vault) -> Box<dyn kaboome_agent::Backend> {
+    match kaboome_agent::BackendKind::load(v) {
+        kaboome_agent::BackendKind::Ollama => {
+            Box::new(kaboome_agent::OllamaBackend { ollama: kaboome_agent::Ollama::local(), model: current_model(v) })
+        }
+    }
+}
+
 #[tauri::command]
 async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
     let current = with_vault(&state, |v| Ok(current_model(v)))?;
@@ -2195,11 +2223,10 @@ async fn agent_chat(
     text: String,
     chat_id: Option<String>,
 ) -> Res<ChatTurn> {
-    let model = with_vault(&state, |v| Ok(current_model(v)))?;
+    let backend = with_vault(&state, |v| Ok(chosen_backend(v)))?;
     let shared = Arc::clone(&state.vault);
     let turn = tauri::async_runtime::spawn_blocking(move || {
-        let ollama = kaboome_agent::Ollama::local();
-        kaboome_agent::run_turn(&ollama, &model, &shared, &history, &text, &|step| {
+        kaboome_agent::run_turn(&*backend, &shared, &history, &text, &|step| {
             let _ = app.emit("agent-step", step);
         })
         .map(|turn| (turn, history))
@@ -2242,7 +2269,7 @@ fn parse_link(url: &tauri::Url) -> Option<String> {
 /// event to add to the calendar ("save in calendar").
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 struct Shared {
-    /// "task" or "event".
+    /// "task", "event" or "mail".
     kind: &'static str,
     title: String,
     notes: String,
@@ -2267,6 +2294,7 @@ fn parse_share(url: &tauri::Url) -> Option<Shared> {
     let q = query(url);
     let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     match url.host_str() {
+        Some("mail") => Some(Shared { kind: "mail", ..Default::default() }),
         Some("share") => shared_task(get("title"), get("text")),
         Some("event") => {
             let start = get("begin").parse::<i64>().ok().filter(|&ms| ms > 0);
@@ -2444,6 +2472,7 @@ pub fn run() {
             tasks,
             save_task,
             delete_task,
+            recent_mail,
             mail_status,
             mail_remove,
             mail_authorize,
