@@ -479,15 +479,15 @@ fn a_fixed_event_is_not_moved() {
     assert!(!list(&mut v).contains("time fixed"));
     let to = json!({ "uid": e.uid, "start": "2026-11-03T16:00", "end": "2026-11-03T17:00" });
     let other = execute(&mut v, "propose_move_block", &to, now()).err().unwrap();
-    assert!(!other.contains("is fixed"), "{other}");
+    assert!(!other.contains("is fixed"), "another reason");
 
     e.fixed = true;
     v.save_user_item(&Item::Event(e), false).unwrap();
-    assert!(list(&mut v).contains("Dentist | time fixed, do not move"), "{}", list(&mut v));
+    assert!(list(&mut v).contains("Dentist | time fixed, do not move"), "marked in the list");
     let refused = execute(&mut v, "propose_move_block", &to, now()).err().unwrap();
     assert!(
         refused.contains("The time of “Dentist” is fixed") && refused.contains("does not want it moved"),
-        "{refused}"
+        "says why"
     );
     assert!(v.review().unwrap().is_empty(), "nothing is proposed");
 }
@@ -514,12 +514,12 @@ fn the_ways_around_a_fixed_time_are_pointed_out() {
     let left_out = start.replace("DTSTART", "EXDATE").replace("20261103", "20261110");
     std::fs::write(&path, text.replace(&start, &format!("{start}\r\n{left_out}"))).unwrap();
     let changes = v.review().unwrap();
-    assert!(matches!(&changes[..], [c @ Change::Modified { .. }] if c.moves_fixed()), "{changes:?}");
+    assert!(matches!(&changes[..], [c @ Change::Modified { .. }] if c.moves_fixed()), "pointed out");
     std::fs::write(&path, &text).unwrap();
     assert!(v.review().unwrap().is_empty());
 
     let told = execute(&mut v, "propose_delete", &json!({ "uid": e.uid }), now()).unwrap().text;
-    assert!(told.contains("time of this event is fixed"), "{told}");
+    assert!(told.contains("time of this event is fixed"), "the assistant is told");
     let changes = v.review().unwrap();
-    assert!(matches!(&changes[..], [c @ Change::Deleted(_)] if c.moves_fixed()), "{changes:?}");
+    assert!(matches!(&changes[..], [c @ Change::Deleted(_)] if c.moves_fixed()), "pointed out");
 }
