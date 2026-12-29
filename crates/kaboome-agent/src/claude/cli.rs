@@ -64,9 +64,10 @@ pub fn status(chosen: Option<&Path>) -> Status {
 /// The CLI without telemetry and update checks, and without a console window.
 pub(super) fn command(cli: &Path) -> Command {
     let mut cmd = Command::new(cli);
+    for (name, _) in std::env::vars_os().filter(|(name, _)| changes_the_cli(&name.to_string_lossy())) {
+        cmd.env_remove(name);
+    }
     cmd.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-    // Set when Kaboome itself was started from a Claude Code session.
-    cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_PLUGIN_DIRS");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -76,9 +77,39 @@ pub(super) fn command(cli: &Path) -> Command {
     cmd
 }
 
+/// Inherited variables that would send the data somewhere else than the user agreed
+/// to (`ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK` …), use another account than the
+/// one signed in (`ANTHROPIC_API_KEY`), or change the CLI in other ways. Where its
+/// sign-in lies stays, and so do the usual proxy variables.
+fn changes_the_cli(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    (name.starts_with("ANTHROPIC_") || name.starts_with("CLAUDE") || name == "NODE_OPTIONS")
+        && name != "CLAUDE_CONFIG_DIR"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variables_that_redirect_the_cli_are_known() {
+        for name in [
+            "ANTHROPIC_BASE_URL",
+            "anthropic_base_url",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_CUSTOM_HEADERS",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDECODE",
+            "NODE_OPTIONS",
+        ] {
+            assert!(changes_the_cli(name), "{name}");
+        }
+        for name in ["CLAUDE_CONFIG_DIR", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "PATH", "HOME"] {
+            assert!(!changes_the_cli(name), "{name}");
+        }
+    }
 
     #[test]
     fn looks_on_the_path_first_and_where_the_installers_put_it() {

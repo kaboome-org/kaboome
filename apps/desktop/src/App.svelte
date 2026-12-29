@@ -28,6 +28,7 @@
   import MiniMonth from "./lib/MiniMonth.svelte";
   import TaskList from "./lib/TaskList.svelte";
   import WeekStrip from "./lib/WeekStrip.svelte";
+  import { canUndoCommit } from "./lib/tasks";
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
   import { THEMES, theme } from "./lib/theme.svelte";
@@ -583,6 +584,12 @@
     editingEvent = event;
   }
 
+  /** Also the question about deleting ends, or the next event would open with it. */
+  function closeEditor() {
+    editingEvent = null;
+    deletingEvent = false;
+  }
+
   /** Delete from the card. For a series the editor asks which events. */
   async function deleteViewed(ev: EventDto) {
     if (ev.occurrence && ev.repeat) return editEvent(ev, true);
@@ -784,7 +791,7 @@
       // For a routine: only this occurrence moves.
       await api.commitTask(task.work_uid, day ? dayKey(day) : null, block);
       toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok",
-        undoable && !task.repeat ? () => void commit(task, before.day, before.block, false) : undefined);
+        undoable && canUndoCommit(task) ? () => void commit(task, before.day, before.block, false) : undefined);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -1304,7 +1311,7 @@
     if (asking) answer(false);
     else if (askingClaude) askingClaude = false;
     else if (searching) searching = null;
-    else if (editingEvent) editingEvent = null;
+    else if (editingEvent) closeEditor();
     else if (editing) editing = null;
     else if (stateEdit) stateEdit = null;
     else if (logging) logging = null;
@@ -2062,7 +2069,7 @@
   {/if}
 
   {#if editingEvent}
-    <EventEditor event={editingEvent} deleting={deletingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={() => ((editingEvent = null), (deletingEvent = false))} />
+    <EventEditor event={editingEvent} deleting={deletingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={closeEditor} />
   {/if}
 
   {#if editing}
@@ -2352,7 +2359,8 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    width: 240px;
+    flex: none;
+    min-width: 240px;
     padding-left: 4px;
     font-size: 21px;
     font-weight: 600;
@@ -3349,7 +3357,7 @@
   }
   @media (max-width: 1240px) {
     .brand {
-      width: auto;
+      min-width: 0;
     }
     .brand > span,
     .weeks {

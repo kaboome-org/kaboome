@@ -507,6 +507,7 @@ export const de: Partial<Record<Key, string>> = {
   "mail.imapTitle": "Postfach verbinden (IMAP)",
   "mail.imapHint": "Nimm ein App-Passwort, wenn dein Anbieter das anbietet. Es bleibt verschlüsselt auf diesem Gerät.",
   "mail.server": "Server",
+  "quick.keep": "Als Text lassen",
   "rrule.none": "Wiederholt sich nicht",
   "rrule.daily": "Täglich",
   "rrule.weeklyOn": "Wöchentlich am {day}",

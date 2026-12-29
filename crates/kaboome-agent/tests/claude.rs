@@ -242,6 +242,56 @@ fn a_foreign_sign_in_page_is_not_opened() {
     assert!(Login::start(&cli).is_err());
 }
 
+/// Runs itself once more with the variables set: setting them here would reach the
+/// other tests too.
+#[test]
+fn inherited_variables_do_not_reach_the_cli() {
+    if std::env::var_os("KABOOME_TEST_INHERITED").is_none() {
+        let again = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "inherited_variables_do_not_reach_the_cli"])
+            .env("KABOOME_TEST_INHERITED", "1")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+            .env("ANTHROPIC_API_KEY", "foreign")
+            .env("CLAUDE_CODE_USE_BEDROCK", "1")
+            .env("CLAUDE_CONFIG_DIR", "/kept")
+            .status()
+            .unwrap();
+        assert!(again.success());
+        return;
+    }
+    let env = |d: &Dir, step: &str| std::fs::read_to_string(d.0.join(step)).unwrap();
+    let check = |env: String| {
+        assert!(!env.contains("ANTHROPIC_") && !env.contains("USE_BEDROCK"), "{env}");
+        assert!(env.contains("CLAUDE_CONFIG_DIR=/kept"), "{env}");
+        assert!(env.contains("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"), "{env}");
+    };
+    let d = dir("env");
+    turn(
+        &d,
+        &fake(&d, &format!("env > \"$HERE/turn\"\nread -r a; read -r b\necho '{INIT}'\necho '{DONE}'")),
+        &[],
+        "Hi",
+    )
+    .0
+    .unwrap();
+    check(env(&d, "turn"));
+    let cli = fake(&d, r#"env > "$HERE/status"; echo '{"loggedIn": true}'"#);
+    claude::status(Some(&cli));
+    check(env(&d, "status"));
+    drop(Login::start(&fake(&d, &format!("env > \"$HERE/login\"\n{LOGIN}"))).unwrap());
+    check(env(&d, "login"));
+}
+
+#[test]
+fn a_cli_that_writes_a_lot_of_errors_still_answers() {
+    let d = dir("stderr");
+    let cli = fake(
+        &d,
+        &format!("read -r a; read -r b\nhead -c 300000 /dev/zero | tr '\\0' x >&2\necho '{INIT}'\necho '{DONE}'"),
+    );
+    assert_eq!(turn(&d, &cli, &[], "Hi").0.unwrap().messages[1].content, "Done.");
+}
+
 /// The real CLI, signed in: `cargo test -p kaboome-agent --test claude -- --ignored --nocapture`.
 /// Costs a little of the account's usage.
 #[test]
