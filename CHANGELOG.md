@@ -26,6 +26,14 @@ the versions follow [SemVer](https://semver.org).
 - "+" beside "Calendars" adds a Google or Outlook calendar and goes right on to its sign-in, joins a group, or adds a
   context calendar. (#102)
 - "Undo" after moving an event or choosing a day for a task. (#102)
+- Android: Kaboome looks for a new version once a day and offers to install it, with the release notes. It checks the
+  file and its signature first. You can turn this off in the settings under *General*; GitHub only sees your IP address
+  and the app's version. (#91)
+
+**Installing on Android:** the APK does not come from a store, so Android asks for permission once per app that
+installs it. For the first installation that is your browser or file manager. For updates it is Kaboome itself:
+*Settings → Apps → Kaboome → Install unknown apps → Allow*. The app shows the way when you install the first update.
+Version 0.1.0 has no updater yet: install the next version by hand once, over the existing app.
 
 ### Changed
 
@@ -46,6 +54,8 @@ the versions follow [SemVer](https://semver.org).
 - "Later" in the task list shows tasks with a day first, as intended.
 - Buttons of days outside the view no longer cover the time column.
 - The shortcuts "e" and "c" no longer type their letter into the title of the new entry.
+- After you change your personal key, a device that does not have the new key yet no longer stops syncing, and it no
+  longer overwrites which reminders and repeating tasks you already dealt with. (#87)
 
 ## [0.1.0] - 2026-12-27
 

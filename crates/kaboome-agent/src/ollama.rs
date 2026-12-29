@@ -14,6 +14,8 @@ use kaboome_core::t;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::backend::{Backend, Request, Toolbox, tool_loop};
+
 pub const DEFAULT_URL: &str = "http://127.0.0.1:11434";
 pub const DEFAULT_MODEL: &str = "gemma4-26b-64k:latest";
 
@@ -228,6 +230,18 @@ impl Ollama {
             return Err(format!("Ollama {status}: {}", v["error"].as_str().unwrap_or("unknown error")));
         }
         Ok(v)
+    }
+}
+
+/// The assistant on one of Ollama's models.
+pub struct OllamaBackend {
+    pub ollama: Ollama,
+    pub model: String,
+}
+
+impl Backend for OllamaBackend {
+    fn turn(&self, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, String> {
+        tool_loop(request, tools, &|messages, definitions| self.ollama.chat(&self.model, messages, definitions))
     }
 }
 

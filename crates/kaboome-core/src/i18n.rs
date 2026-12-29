@@ -746,6 +746,46 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("app.entryNotFound", "Entry not found", "Eintrag nicht gefunden"),
     ("app.desktopOnly", "Only available on the desktop", "Nur auf dem Desktop verfügbar"),
     ("app.noVsCode", "VS Code not found", "VS Code nicht gefunden"),
+    // Updates
+    (
+        "update.failed",
+        "GitHub could not be asked for updates: {error}",
+        "GitHub ließ sich nicht nach Updates fragen: {error}",
+    ),
+    (
+        "update.limited",
+        "GitHub allows no more requests from this network right now. Please try again later.",
+        "GitHub erlaubt aus diesem Netz gerade keine weiteren Anfragen. Bitte später noch einmal versuchen.",
+    ),
+    ("update.gone", "This update is no longer offered", "Dieses Update wird nicht mehr angeboten"),
+    ("update.running", "The update is already being downloaded", "Das Update wird bereits heruntergeladen"),
+    ("update.download", "The download failed: {error}", "Der Download ist fehlgeschlagen: {error}"),
+    (
+        "update.checksum",
+        "The downloaded file does not match the release's checksum and was deleted. Please try again.",
+        "Die heruntergeladene Datei passt nicht zur Prüfsumme der Version und wurde gelöscht. Bitte noch einmal versuchen.",
+    ),
+    (
+        "update.signature",
+        "The update is not signed with the same key as the installed app. Kaboome does not install it.",
+        "Das Update ist nicht mit demselben Schlüssel signiert wie die installierte App. Kaboome installiert es nicht.",
+    ),
+    (
+        "update.wrongApp",
+        "The downloaded file is not a newer version of this app. Kaboome does not install it.",
+        "Die heruntergeladene Datei ist keine neuere Version dieser App. Kaboome installiert sie nicht.",
+    ),
+    ("update.storage", "Not enough storage for the update", "Zu wenig Speicherplatz für das Update"),
+    (
+        "update.blocked",
+        "This device does not allow the installation (for example because of a policy)",
+        "Dieses Gerät erlaubt die Installation nicht (zum Beispiel wegen einer Richtlinie)",
+    ),
+    (
+        "update.install",
+        "Android could not install the update: {error}",
+        "Android konnte das Update nicht installieren: {error}",
+    ),
     // Assistant
     (
         "agent.ollamaUnreachable",
