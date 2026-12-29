@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's colours (src/app.css) for the home screen widgets. tint/ink: an entry
+     of calendar colour 0 to 7, mixed as in the calendar views. -->
+<resources>
+    <color name="widget_surface">#1A1A24</color>
+    <color name="widget_text">#ECECF5</color>
+    <color name="widget_soft">#ABABC1</color>
+    <color name="widget_accent">#BBB4FF</color>
+    <color name="widget_on_accent">#1E1470</color>
+    <color name="widget_accent_soft">#3A329A</color>
+    <color name="widget_on_accent_soft">#E9E6FF</color>
+    <color name="widget_tint_0">#2F4565</color>
+    <color name="widget_ink_0">#D2DEF4</color>
+    <color name="widget_tint_1">#5E3B35</color>
+    <color name="widget_ink_1">#EDD9D9</color>
+    <color name="widget_tint_2">#2A4E45</color>
+    <color name="widget_ink_2">#CFE3E2</color>
+    <color name="widget_tint_3">#483D63</color>
+    <color name="widget_ink_3">#E0DAF3</color>
+    <color name="widget_tint_4">#5C3950</color>
+    <color name="widget_ink_4">#EBD7E8</color>
+    <color name="widget_tint_5">#434552</color>
+    <color name="widget_ink_5">#DDDEE9</color>
+    <color name="widget_tint_6">#55472C</color>
+    <color name="widget_ink_6">#E8DFD4</color>
+    <color name="widget_tint_7">#284C57</color>
+    <color name="widget_ink_7">#CEE2EC</color>
+</resources>
