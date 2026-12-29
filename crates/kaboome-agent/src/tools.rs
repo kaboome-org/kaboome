@@ -51,7 +51,8 @@ deadline, repetition, and their checklist (numbered lines with their current sta
         ),
         f(
             "find_free_time",
-            "Free time slots (without busy events, focus time and worked time) within a time window.",
+            "Free time slots (without busy events, focus time and worked time) within a time window. Any time of day: \
+hours the user set for focus time do not limit it, so check them before suggesting a slot for focus work.",
             json!({ "from": date, "days": { "type": "integer", "minimum": 1, "maximum": 14 },
                   "min_minutes": { "type": "integer" } }),
             &["from", "days"]
@@ -135,7 +136,8 @@ With done the task is finished afterwards and disappears from the list.",
             "propose_state",
             "Proposes a new state, or a change to one (with uid). Rules say what changes while it lasts: \
 'pause=<task uid or title>' leaves out a recurring task, 'effort=<task uid or title>/30m' gives it another effort, \
-'nofocus' reserves no focus time, 'focusmax=2h' at most this much focus time per day. Learn the rules from \
+'nofocus' reserves no focus time, 'focusmax=2h' at most this much focus time per day, \
+'focushours=MO,TU,WE,TH,FR/09:00-17:00' keeps focus time to these hours. Learn the rules from \
 what the user tells you (\"when I am sick I skip the workout\"). A state can repeat like an event \
 (e.g. kids at home every Wednesday afternoon): then start and end give the first occurrence.",
             json!({ "uid": { "type": "string", "description": "Only to change an existing state" },
@@ -767,7 +769,8 @@ fn friendly_duration(s: &str) -> Option<SignedDuration> {
 
 /// A rule as the model writes it, with the task given by uid or title.
 fn state_rule(v: &Vault, r: &str) -> Result<Rule, String> {
-    let bad = || format!("rule {r:?}: pause=<task>, effort=<task>/30m, nofocus or focusmax=2h");
+    let bad =
+        || format!("rule {r:?}: pause=<task>, effort=<task>/30m, nofocus, focusmax=2h or focushours=MO,TU/09:00-17:00");
     let (k, val) = r.split_once('=').unwrap_or((r, ""));
     let rule = match k.trim().to_ascii_lowercase().as_str() {
         "pause" => Rule::Pause(task_uid(v, val)?),
@@ -806,6 +809,7 @@ fn list_states(v: &Vault, now: Timestamp) -> Result<String, String> {
                     Rule::Effort(u, d) => format!("{} takes {}", title(u), mins(*d)),
                     Rule::NoFocus => "no focus time".into(),
                     Rule::FocusMax(d) => format!("at most {} focus time a day", mins(*d)),
+                    Rule::FocusHours(_) => format!("keeps focus time to hours ({})", r.encode()),
                 })
                 .collect();
             format!(

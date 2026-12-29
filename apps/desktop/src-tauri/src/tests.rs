@@ -1194,3 +1194,62 @@ fn a_guest_cannot_move_a_group_event() {
     assert_eq!(err, t!("sync.notHost"));
     assert_eq!(stored_event(&v, &uid).start, ts("2031-01-07T18:00:00Z"));
 }
+
+#[test]
+fn working_hours_are_one_setting_that_bounds_focus_time() {
+    let (_dir, mut v) = temp_vault("focus-hours");
+    // Monday morning, before work.
+    let now = ts("2031-01-06T05:00:00Z");
+    let hours = |days: &[u8], from: &str, to: &str| {
+        Some(FocusHoursDto { days: days.to_vec(), from: from.into(), to: to.into() })
+    };
+    assert_eq!(stored_focus_hours(&mut v).unwrap(), None, "off by default");
+    store_focus_hours(&mut v, None, now).unwrap();
+
+    let task = store_task(&mut v, task_from(task_json("Report")).unwrap(), false).unwrap();
+    v.commit_task(&task, Some("2031-01-06".parse().unwrap()), None, now).unwrap();
+    store_focus_hours(&mut v, hours(&[0, 1, 2, 3, 4], "09:00", "17:00"), now).unwrap();
+    assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0, 1, 2, 3, 4], "09:00", "17:00"));
+    let blocks = |v: &Vault| -> Vec<(Timestamp, Timestamp)> {
+        let snap = v.snapshot_shared().unwrap();
+        snap.values().filter_map(|i| if let Item::Block(b) = i { Some((b.start, b.end)) } else { None }).collect()
+    };
+    // Berlin is an hour ahead of UTC in winter.
+    assert!(!blocks(&v).is_empty());
+    assert!(blocks(&v).iter().all(|(s, e)| *s >= ts("2031-01-06T08:00:00Z") && *e <= ts("2031-01-06T16:00:00Z")));
+
+    // It is no entry of the calendar, the list of states or the search.
+    assert!(state_dtos(&v, now).unwrap().is_empty());
+    let words = [t!("app.focusHours").split(' ').next().unwrap().to_lowercase()];
+    assert!(find_events(&v, &words, now).unwrap().is_empty());
+
+    // Changing keeps the one record; turning it off and on again works.
+    store_focus_hours(&mut v, hours(&[5], "10:00", "24:00"), now).unwrap();
+    assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[5], "10:00", "24:00"));
+    store_focus_hours(&mut v, None, now).unwrap();
+    assert_eq!(stored_focus_hours(&mut v).unwrap(), None);
+    store_focus_hours(&mut v, hours(&[0], "08:00", "09:00"), now).unwrap();
+    assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "08:00", "09:00"));
+
+    for bad in [
+        hours(&[], "09:00", "17:00"),
+        hours(&[0], "17:00", "09:00"),
+        hours(&[0], "9", "17:00"),
+        hours(&[0], "09:00", "24:30"),
+    ] {
+        assert_eq!(store_focus_hours(&mut v, bad, now).unwrap_err(), t!("app.badHours"));
+    }
+}
+
+#[test]
+fn free_time_outside_the_working_hours_does_not_call_for_work() {
+    let (_dir, mut v) = temp_vault("focus-hours-alarm");
+    store_task(&mut v, task_from(task_json("Report")).unwrap(), false).unwrap();
+    let evening = ts("2031-01-06T19:00:00Z");
+    assert!(v.free_window(evening).unwrap().is_some(), "without hours any free time counts");
+    let hours = FocusHoursDto { days: vec![0, 1, 2, 3, 4], from: "09:00".into(), to: "17:00".into() };
+    store_focus_hours(&mut v, Some(hours), evening).unwrap();
+    assert!(v.free_window(evening).unwrap().is_none());
+    let (_, until) = v.free_window(ts("2031-01-07T10:00:00Z")).unwrap().expect("in the hours it does");
+    assert_eq!(until, ts("2031-01-07T16:00:00Z"), "and ends with them");
+}

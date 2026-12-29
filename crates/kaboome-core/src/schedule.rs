@@ -251,7 +251,9 @@ pub fn schedule(input: &Input, block_id: &dyn Fn(&str, u32) -> String) -> Result
                 want = allowed;
             }
         }
-        let mut free = subtract(&[(from, to)], &occupied);
+        // Outside the user's hours the day counts as taken.
+        let closed = closed_hours(input.states, day, &tz);
+        let mut free = subtract(&subtract(&[(from, to)], &occupied), &closed);
         let pressured = deadline.get(&(day, account)).is_some_and(|due| {
             let before: SignedDuration = subtract(&free, &[(*due, Timestamp::MAX)])
                 .iter()
@@ -438,6 +440,35 @@ pub fn notices(tasks: &[Task], me: Option<&str>, tz: &TimeZone, now: Timestamp) 
         }
     }
     out
+}
+
+/// The part of a day the user's hours leave out (`focushours` of the states of
+/// that day). Empty without such a rule: then any free time will do.
+pub fn closed_hours(states: &[State], day: Date, tz: &TimeZone) -> Vec<Interval> {
+    let Ok(next) = day.tomorrow() else { return vec![] };
+    let whole = (day_start(day, tz), day_start(next, tz));
+    let weekday = day.weekday().to_monday_zero_offset() as u8;
+    // In local time, so nine o'clock stays nine o'clock when the clocks change.
+    let at = |min: u16| match min {
+        1440 => whole.1,
+        m => day
+            .at((m / 60) as i8, (m % 60) as i8, 0, 0)
+            .to_zoned_datetime(tz.clone())
+            .map_or(whole.1, |z| z.timestamp()),
+    };
+    let mut closed = Vec::new();
+    for st in states.iter().filter(|st| st.overlaps(whole.0, whole.1, tz)) {
+        let hours: Vec<_> =
+            st.rules.iter().filter_map(|r| if let Rule::FocusHours(h) = r { Some(h) } else { None }).collect();
+        if hours.is_empty() {
+            continue;
+        }
+        // The hours of one state add up; those of two states both have to hold.
+        let open: Vec<Interval> =
+            hours.iter().filter(|h| h.days().any(|d| d == weekday)).map(|h| (at(h.span().0), at(h.span().1))).collect();
+        closed.extend(subtract(&[whole], &open));
+    }
+    normalize(closed)
 }
 
 /// A free window: no busy event, nothing running, and the gap is long enough.
@@ -842,6 +873,72 @@ mod tests {
         let tired = State { rules: vec![Rule::FocusMax(SignedDuration::from_hours(1))], ..sick };
         let plan = run_with("2026-11-02T08:00:00", &tasks, &[], &[], &[tired]);
         assert_eq!(future(&plan, "2026-11-02T08:00:00"), SignedDuration::from_hours(1));
+    }
+
+    fn hours(rules: &[&str]) -> State {
+        State {
+            uid: crate::model::FOCUS_HOURS_UID.into(),
+            summary: "Working hours".into(),
+            description: String::new(),
+            start: ts("2026-10-01T00:00:00"),
+            end: None,
+            rrule: None,
+            rules: rules.iter().map(|r| Rule::decode(r).unwrap()).collect(),
+        }
+    }
+
+    #[test]
+    fn working_hours_bound_focus_time() {
+        // Monday, 2 November 2026.
+        let tasks = [task("a", 4, Some("2026-11-02"), None)];
+        let now = "2026-11-02T06:00:00";
+        let without = run_with(now, &tasks, &[], &[], &[]);
+        assert_eq!(without.blocks[0].start, ts("2026-11-02T09:00:00"), "by default right after the night");
+
+        let st = [hours(&["focushours=MO,TU,WE,TH,FR/10:00-13:00"])];
+        let plan = run_with(now, &tasks, &[], &[], &st);
+        assert!(!plan.blocks.is_empty());
+        for b in &plan.blocks {
+            assert!(b.start >= ts("2026-11-02T10:00:00") && b.end <= ts("2026-11-02T13:00:00"), "{b:?}");
+        }
+        let planned: SignedDuration = plan.blocks.iter().map(|b| b.end.duration_since(b.start)).sum();
+        assert_eq!(plan.at_risk.len(), 1, "what does not fit into the hours is reported");
+        assert_eq!(plan.at_risk[0].missing + planned, SignedDuration::from_hours(4));
+    }
+
+    #[test]
+    fn setting_hours_moves_blocks_that_lie_outside_but_not_pinned_ones() {
+        let tasks = [task("a", 1, Some("2026-11-02"), None)];
+        let now = "2026-11-02T06:00:00";
+        let before = run_with(now, &tasks, &[], &[], &[]).blocks;
+        let st = [hours(&["focushours=MO/14:00-18:00"])];
+        assert_eq!(run_with(now, &tasks, &[], &before, &st).blocks[0].start, ts("2026-11-02T14:00:00"));
+        let mut pinned = before.clone();
+        pinned[0].pinned = true;
+        pinned[0].start = ts("2026-11-02T20:00:00");
+        pinned[0].end = ts("2026-11-02T21:00:00");
+        assert_eq!(run_with(now, &tasks, &[], &pinned, &st).blocks, pinned, "moved there by the user");
+    }
+
+    #[test]
+    fn hours_of_one_state_add_up_and_days_without_any_stay_free() {
+        let tz = Settings::default().tz().unwrap();
+        let split = [hours(&["focushours=MO/08:00-12:00", "focushours=MO,SA/14:00-24:00"])];
+        assert_eq!(
+            closed_hours(&split, date("2026-11-02"), &tz),
+            [
+                (ts("2026-11-02T00:00:00"), ts("2026-11-02T08:00:00")),
+                (ts("2026-11-02T12:00:00"), ts("2026-11-02T14:00:00"))
+            ]
+        );
+        assert_eq!(
+            closed_hours(&split, date("2026-11-03"), &tz),
+            [(ts("2026-11-03T00:00:00"), ts("2026-11-04T00:00:00"))]
+        );
+        assert_eq!(closed_hours(&[], date("2026-11-02"), &tz), []);
+        // The clocks go forward on 28 March 2027: nine o'clock is then an hour earlier in UTC.
+        let sunday = [hours(&["focushours=SU/09:00-10:00"])];
+        assert_eq!(closed_hours(&sunday, date("2027-03-28"), &tz)[0].1, "2027-03-28T07:00:00Z".parse().unwrap());
     }
 
     #[test]

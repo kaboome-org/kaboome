@@ -46,9 +46,9 @@ the folder has no encrypted volume of its own, and nothing is certified.
 
 - **Committing is the user's act.** Kaboome reserves focus time and warns when it gets tight; it never assigns a
   task to a day by itself.
-- **No hard-coded life.** No working hours, no fixed number of calendars, no assumption that everything is at
-  Google or that every device reaches every calendar. Sleep is an event, a state (sick, away) is an entry in a
-  calendar of its own.
+- **No hard-coded life.** No working hours unless the user sets some, no fixed number of calendars, no assumption
+  that everything is at Google or that every device reaches every calendar. Sleep is an event, a state (sick, away)
+  is an entry in a calendar of its own.
 - **The past is honest.** The future shows reserved time, the past what was really worked on. Done tasks vanish.
 - **Loud until acted on, but always satisfiable.** Reminders nag until acknowledged. Every one needs a visible way
   to answer it, and answering on one device silences the others.
