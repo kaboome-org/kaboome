@@ -5,6 +5,13 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+## [0.2.0-rc.1] - 2026-12-29
+
+A release candidate, for testing. Kaboome gets a new look on the desktop and the phone, a setup that takes you by the hand,
+and a view for meetings from your mails. On Android it can now update itself. Kaboome offers this candidate to nobody:
+install it by hand. If you do, the app offers you 0.2.0 once it is out.
+
+**Before you try it:** keep a backup of your Kaboome folder, and update all your devices.
 
 ### Added
 
@@ -61,6 +68,16 @@ Version 0.1.0 has no updater yet: install the next version by hand once, over th
   longer overwrites which reminders and repeating tasks you already dealt with. (#87)
 - When someone in a group acknowledges a reminder, for example the host of an event, it no longer falls silent for the
   others as well. (#85, #88)
+
+### Not yet tested on a device
+
+This is where your reports help most. All of it was tested automatically or with simulated data, but nobody has tried it
+on a real device or account:
+
+- **Updating from within the app** on Android: the download, Android's permission, and the installation.
+- **The mail widget** on a real home screen, and its links into Gmail, Outlook and other mail apps.
+- **The new look on a phone**: gestures, the back button, and the calendar widget in different launchers.
+- **Mailboxes**: finding invitations in a real Gmail, Outlook or IMAP inbox.
 
 ## [0.1.0] - 2026-12-27
 
@@ -132,5 +149,6 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
-[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.1...HEAD
+[0.2.0-rc.1]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0-rc.1
 [0.1.0]: https://github.com/kaboome-org/kaboome/releases/tag/v0.1.0
