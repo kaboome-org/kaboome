@@ -124,7 +124,7 @@ fn imap_page(i: &Inbox, folder: Folder, cursor: &str) -> Res<Page> {
             Some(Header {
                 source: Source::Imap,
                 id: format!("{validity}:{}", m.uid?),
-                sender: get(if folder == Folder::Sent { "To" } else { "From" }),
+                sender: if folder == Folder::Sent { get("To") } else { invitations::header_sender(&headers) },
                 title: get("Subject"),
                 at: m.internal_date()?.timestamp_millis(),
                 unread: !m.flags().contains(&imap::types::Flag::Seen),

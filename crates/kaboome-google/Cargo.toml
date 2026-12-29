@@ -1,6 +1,6 @@
 [package]
 name = "kaboome-google"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -11,9 +11,10 @@ html5ever = "0.40.1"
 imap = { version = "2.4.1", default-features = false }
 jiff = "1.0.3"
 lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "rustls", "aws-lc-rs", "webpki-roots"] }
-kaboome-core = { version = "0.1.0", path = "../kaboome-core" }
+kaboome-core = { version = "0.2.0-rc.1", path = "../kaboome-core" }
 mailparse = "0.19.0"
 rustls = "0.23.46"
+semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 ureq = { version = "3.5.0", default-features = false, features = ["rustls", "json"] }

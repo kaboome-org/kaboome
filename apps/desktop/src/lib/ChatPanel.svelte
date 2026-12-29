@@ -1,21 +1,23 @@
 <script lang="ts">
   import { t, tn } from "./i18n/index.svelte";
   import { en, type Key } from "./i18n/en";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { api, type AgentMessage, type AgentStep, type ChatSummary, type OllamaState } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
+  import Icon from "./Icon.svelte";
 
   let {
     onProposals,
-    onClose,
-    plan = false,
+    plan = 0,
+    shown = true,
     fill = false,
   }: {
     onProposals: (n: number) => void;
-    onClose: () => void;
-    /** Opened with "Plan my day": the planning routine starts right away. */
-    plan?: boolean;
+    /** Counts up with every "Plan my day": the planning routine starts right away. */
+    plan?: number;
+    /** The panel stays loaded behind the task list, so a chat goes on. */
+    shown?: boolean;
     /** Takes the free width (the calendar is hidden) instead of a fixed column. */
     fill?: boolean;
   } = $props();
@@ -139,9 +141,7 @@
   const examples: Key[] = ["chat.ex1", "chat.ex2", "chat.ex3"];
 
   onMount(() => {
-    field.focus();
     void check();
-    if (plan) void send(t("chat.planPrompt"));
     const un = listen<AgentStep>("agent-step", (e) => {
       feed = [...feed, { kind: "step", step: e.payload }];
       scrollDown();
@@ -149,6 +149,16 @@
     return () => {
       un.then((f) => f());
     };
+  });
+
+  let planned = 0;
+  $effect(() => {
+    if (plan <= planned) return;
+    planned = plan;
+    untrack(() => void send(t("chat.planPrompt")));
+  });
+  $effect(() => {
+    if (shown) field.focus();
   });
 
   async function scrollDown() {
@@ -224,16 +234,15 @@
   }
 </script>
 
-<aside class="chat" class:fill aria-labelledby="chat-title">
+<aside class="chat" hidden={!shown} class:fill aria-labelledby="chat-title">
   <header>
     <strong id="chat-title">{t("chat.title")}</strong>
     <select bind:value={model} onchange={changeModel} title={t("chat.model")} aria-label={t("chat.model")}>
       {#each models as m (m)}<option value={m}>{m}</option>{/each}
       {#if !models.includes(model) && model}<option value={model}>{model}</option>{/if}
     </select>
-    <button class="icon-btn" class:on={showHistory} onclick={toggleHistory} aria-pressed={showHistory} title={t("chat.history")} aria-label={t("chat.history")}>🕘</button>
-    <button class="icon-btn" onclick={reset} title={t("chat.new")} aria-label={t("chat.new")}>↺</button>
-    <button class="icon-btn" onclick={onClose} title={t("common.close")} aria-label={t("chat.close")}>✕</button>
+    <button class="icon-btn" class:on={showHistory} onclick={toggleHistory} aria-pressed={showHistory} title={t("chat.history")} aria-label={t("chat.history")}><Icon name="history" /></button>
+    <button class="icon-btn" onclick={reset} title={t("chat.new")} aria-label={t("chat.new")}><Icon name="plus" /></button>
   </header>
 
   {#if showHistory}
@@ -252,7 +261,7 @@
               <span class="tt">{c.title || t("common.untitledPlain")}</span>
               <span class="meta">{when(c.updated)} · {c.snippet}</span>
             </button>
-            <button class="icon-btn" onclick={() => deletePast(c)} title={t("chat.deleteChat")} aria-label={t("chat.deleteChatLabel", { title: c.title })}>✕</button>
+            <button class="icon-btn" onclick={() => deletePast(c)} title={t("chat.deleteChat")} aria-label={t("chat.deleteChatLabel", { title: c.title })}><Icon name="trash" size={16} /></button>
           </li>
         {:else}
           <li class="muted">{query ? t("chat.noneFound") : t("chat.noneYet")}</li>
@@ -266,7 +275,7 @@
       <div class="intro">
         <p>{t("chat.intro1")}</p>
         <p>{t("chat.intro2")}</p>
-        <button class="example" onclick={() => send(t("chat.planPrompt"))}>✦ {t("chat.plan")}</button>
+        <button class="example" onclick={() => send(t("chat.planPrompt"))}>{t("chat.plan")}</button>
         {#each examples as ex (ex)}
           <button class="example" onclick={() => send(t(ex))}>{t(ex)}</button>
         {/each}
@@ -275,7 +284,7 @@
     {#each feed as f, i (i)}
       {#if f.kind === "step"}
         <div class="step" class:fail={!f.step.ok} title={f.step.summary}>
-          {f.step.ok ? "✓" : "✗"} {toolLabel(f.step.tool)}
+          <Icon name={f.step.ok ? "check" : "close"} size={12} stroke={2.6} />{toolLabel(f.step.tool)}
         </div>
       {:else}
         <div class="bubble {f.kind}">
@@ -315,7 +324,7 @@
 
   <div class="compose">
     <textarea
-      rows="3"
+      rows="1"
       placeholder={t("chat.placeholder")}
       aria-label={t("chat.message")}
       bind:value={input}
@@ -330,26 +339,17 @@
       title={t("chat.send")}
       aria-label={t("chat.send")}
     >
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-        <path fill="currentColor" d="M3.4 20.4 21.85 12.5a.55.55 0 0 0 0-1L3.4 3.6a.5.5 0 0 0-.7.6L5 11l9 1-9 1-2.3 6.8a.5.5 0 0 0 .7.6Z" />
-      </svg>
+      <Icon name="up" />
     </button>
   </div>
 </aside>
 
 <style>
   .chat {
-    width: 380px;
-    flex: none;
-    border-left: 1px solid var(--line);
+    flex: 1;
     display: flex;
     flex-direction: column;
-    background: var(--bg-soft);
     min-height: 0;
-  }
-  .chat.fill {
-    width: auto;
-    flex: 1;
   }
   .chat.fill .feed,
   .chat.fill .compose,
@@ -419,18 +419,21 @@
   header {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 8px 8px 8px 16px;
-    border-bottom: 1px solid var(--line);
+    gap: 2px;
+    padding: 4px 10px 6px 14px;
   }
   header strong {
-    flex: 1;
-    font-weight: 500;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
   header select {
-    max-width: 170px;
-    font-size: 12px;
-    padding: 4px 6px;
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    padding: 6px 10px;
   }
   .feed {
     flex: 1;
@@ -441,45 +444,50 @@
     gap: 8px;
   }
   .intro {
-    color: var(--text-soft);
-    font-size: 13px;
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
     gap: 8px;
   }
   .intro p {
     margin: 0;
+    max-width: 92%;
+    background: var(--bg-hover);
+    border-radius: 20px 20px 20px 6px;
+    padding: 12px 16px;
+    line-height: 1.45;
   }
   .example {
     text-align: left;
     border: 1px solid var(--line);
-    background: var(--surface);
-    border-radius: 12px;
-    padding: 8px 12px;
-    color: var(--text);
+    background: none;
+    border-radius: 14px;
+    padding: 9px 14px;
+    font-weight: 500;
   }
   .example:hover {
     background: var(--bg-hover);
   }
   .bubble {
-    max-width: 92%;
-    padding: 8px 12px;
-    border-radius: 14px;
+    max-width: 90%;
+    padding: 12px 16px;
+    border-radius: 20px;
     user-select: text;
-    font-size: 13.5px;
+    font-size: 14.5px;
+    line-height: 1.45;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .bubble.user {
     align-self: flex-end;
-    background: var(--accent);
-    color: var(--bg);
-    border-bottom-right-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--on-accent-soft);
+    border-bottom-right-radius: 6px;
   }
   .bubble.assistant {
     align-self: flex-start;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-bottom-left-radius: 4px;
+    background: var(--bg-hover);
+    border-bottom-left-radius: 6px;
     white-space: normal;
   }
   .bubble :global(p) {
@@ -500,11 +508,15 @@
   }
   .step {
     align-self: flex-start;
-    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
     color: var(--text-soft);
-    background: var(--bg-hover);
+    border: 1px solid var(--line);
     border-radius: 999px;
-    padding: 2px 10px;
+    padding: 3px 10px;
   }
   .step.fail {
     color: var(--danger);
@@ -539,19 +551,17 @@
     }
   }
   .setup {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    padding: 12px 14px;
-    font-size: 13px;
+    background: var(--warn-soft);
+    border-radius: 20px;
+    padding: 16px 18px;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 8px;
+    gap: 10px;
   }
   .setup p {
     margin: 0;
-    color: var(--text-soft);
+    line-height: 1.45;
   }
   .error {
     background: var(--danger-soft);
@@ -563,28 +573,33 @@
   .compose {
     display: flex;
     gap: 8px;
-    padding: 12px;
-    border-top: 1px solid var(--line);
+    padding: 12px 14px 14px;
     align-items: flex-end;
   }
   .compose textarea {
     flex: 1;
     min-width: 0;
-    min-height: 64px;
+    min-height: 46px;
+    max-height: 160px;
+    border-radius: 23px;
+    padding: 12px 18px;
+    line-height: 1.45;
     resize: none;
+    /* Grows with what is typed, where the web view can do that. */
+    field-sizing: content;
   }
   /* Round send button with only a paper plane, so the text field gets the room. */
   .send {
     flex: none;
-    width: 36px;
-    height: 36px;
+    width: 46px;
+    height: 46px;
     padding: 0;
     border: 0;
     border-radius: 50%;
     display: grid;
     place-items: center;
     background: var(--accent);
-    color: var(--bg);
+    color: var(--on-accent);
   }
   .send:hover:not(:disabled) {
     filter: brightness(1.08);
@@ -592,8 +607,5 @@
   .send:disabled {
     opacity: 0.5;
     cursor: default;
-  }
-  .send svg {
-    margin-left: 2px;
   }
 </style>

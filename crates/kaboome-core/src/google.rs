@@ -179,6 +179,11 @@ pub trait CalendarApi {
     fn connected(&self, _account: Account) -> bool {
         true
     }
+    /// Which calendar of which login this device uses for the account, the same on
+    /// every device that uses it. `None`: not known.
+    fn binding(&self, _account: Account) -> Option<String> {
+        None
+    }
     /// Calendars of the account the user could choose from.
     fn calendars(&mut self, _account: Account) -> Result<Vec<CalendarChoice>, ApiError> {
         Ok(Vec::new())
@@ -230,6 +235,8 @@ pub trait CalendarApi {
 #[derive(Default)]
 pub struct Router {
     pub accounts: BTreeMap<Account, Box<dyn CalendarApi>>,
+    /// See `CalendarApi::binding`.
+    pub bindings: BTreeMap<Account, String>,
 }
 
 impl Router {
@@ -242,6 +249,9 @@ impl Router {
 impl CalendarApi for Router {
     fn connected(&self, account: Account) -> bool {
         self.accounts.get(&account).is_some_and(|api| api.connected(account))
+    }
+    fn binding(&self, account: Account) -> Option<String> {
+        self.bindings.get(&account).cloned()
     }
     fn calendars(&mut self, account: Account) -> Result<Vec<CalendarChoice>, ApiError> {
         self.api(Cal::Primary(account))?.calendars(account)
@@ -382,6 +392,10 @@ impl MockGoogle {
 impl CalendarApi for MockGoogle {
     fn connected(&self, account: Account) -> bool {
         !self.unreachable.contains(&account)
+    }
+
+    fn binding(&self, account: Account) -> Option<String> {
+        Some(format!("mock/{account}"))
     }
 
     fn list(&mut self, cal: Cal, sync_token: Option<&str>) -> Result<Page, ApiError> {

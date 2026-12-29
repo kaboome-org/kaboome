@@ -38,7 +38,7 @@ function fmt(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
 }
 
 export const fmtTime = (d: Date) => fmt({ hour: "2-digit", minute: "2-digit" }).format(d);
-export const fmtWeekday = (d: Date) => fmt({ weekday: "short" }).format(d).replace(".", "").toUpperCase();
+export const fmtWeekday = (d: Date) => fmt({ weekday: "short" }).format(d).replace(".", "");
 export const fmtMonth = (d: Date) => fmt({ month: "long", year: "numeric" }).format(d);
 export const fmtDayMonth = (d: Date) => fmt({ weekday: "short", day: "numeric", month: "short" }).format(d);
 

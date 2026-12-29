@@ -19,7 +19,7 @@ use kaboome_core::keystore::{DevFileKeystore, Keystore};
 use kaboome_core::model::Account;
 use kaboome_core::schedule::Plan;
 use kaboome_core::sync::{Report, Syncer};
-use kaboome_core::vault::Vault;
+use kaboome_core::vault::{Change, Vault};
 use zeroize::Zeroizing;
 
 use crate::msoauth::MsClient;
@@ -675,17 +675,34 @@ fn backend_with(v: &Vault, extra: Option<Account>) -> Res<Box<dyn CalendarApi>> 
     for id in v.accounts()?.into_iter().map(|i| i.id).chain(extra) {
         if let Some(api) = account_api(v, id)? {
             router.accounts.insert(id, api);
+            // Without a chosen calendar there is nothing to tell apart.
+            if let Some((provider, email, cal)) = binding(v, id)?
+                && !cal.is_empty()
+            {
+                // Google's calendar IDs are unique (the default one's is the address),
+                // whatever login reaches them. Outlook's belong to a mailbox.
+                let login = if provider == Provider::Google { String::new() } else { email.to_lowercase() };
+                router.bindings.insert(id, format!("{}\n{login}\n{cal}", provider.as_str()));
+            }
         }
     }
     Ok(Box::new(router))
 }
 
-/// Only authenticated mail proposals may wait through a sync. Their UIDs
-/// are excluded from both directions until the user decides.
+/// Syncs with what waits in the review left alone, in both directions, until the user
+/// decides. On a computer only authenticated mail proposals may wait: other changes
+/// come from the data folder, where anything can have happened. A phone has no such
+/// folder; there it is what the assistant proposed.
 pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
+    sync_past(v, now, cfg!(target_os = "android"))
+}
+
+/// `proposals`: every readable change may wait. A broken file always ends the sync.
+fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Plan)> {
     let mut report = Report::default();
     for change in v.review()? {
-        if !crate::mail::widget::is_proposal(v, &change)? {
+        let readable = !matches!(change, Change::Invalid { .. });
+        if !(proposals && readable) && !crate::mail::widget::is_proposal(v, &change)? {
             return Err(t!("device.pendingReview").into());
         }
         report.protected.insert(change.key().to_owned());
@@ -888,6 +905,7 @@ fn reseal_group_keys(v: &Vault, old: &MasterKeys, new: &MasterKeys) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaboome_core::model::{Item, Task};
 
     const GUID: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
     const GOOGLE: &str = r#"{"installed": {"client_id": "id.apps.googleusercontent.com", "client_secret": "s",
@@ -926,6 +944,107 @@ mod tests {
         assert!(v.state_dir().join("client_secret_imported.json").is_file());
         assert_eq!(client(&v).unwrap().client_id, "id.apps.googleusercontent.com");
         assert_eq!(outlook_client(&v).unwrap().client_id, GUID);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two devices with the same key on one mock calendar.
+    fn pair() -> [(PathBuf, Vault); 2] {
+        let both = [vault("phone"), vault("desktop")];
+        let mock = format!("mock:{}", both[0].0.join("mock.json").display());
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        for (_, v) in &both {
+            v.set_meta("google", mock.as_bytes()).unwrap();
+            let _ = std::fs::remove_dir_all(v.state_dir().join("dev-keys"));
+            keystore(v).store(&AwsLc, &key).unwrap();
+        }
+        both
+    }
+
+    fn task(title: &str) -> Item {
+        Item::Task(Task {
+            uid: Vault::new_uid(&AwsLc).unwrap(),
+            account: Account::PRIVATE,
+            summary: title.into(),
+            description: String::new(),
+            priority: 0,
+            duration: jiff::SignedDuration::from_mins(30),
+            earliest: None,
+            due: None,
+            day: None,
+            block: None,
+            category: String::new(),
+            by: None,
+            done: false,
+            encrypt: true,
+            rrule: None,
+            done_at: vec![],
+            moved: vec![],
+            ticks: vec![],
+        })
+    }
+
+    fn titles(v: &Vault) -> Vec<String> {
+        let mut t: Vec<String> = v.snapshot().unwrap().values().map(|i| i.summary().to_owned()).collect();
+        t.sort();
+        t
+    }
+
+    fn add(v: &mut Vault, item: &Item) {
+        v.propose(item).unwrap();
+        v.approve(&[item.uid().to_owned()], false).unwrap();
+    }
+
+    #[test]
+    fn sync_goes_on_while_a_proposal_of_the_assistant_waits() {
+        let now = Timestamp::now();
+        let [(da, mut phone), (db, mut desktop)] = pair();
+        let (kept, changed, deleted) = (task("Kept"), task("Changed"), task("Deleted"));
+        for t in [&kept, &changed, &deleted] {
+            add(&mut phone, t);
+        }
+        sync_past(&mut phone, now, true).unwrap();
+        sync_past(&mut desktop, now, false).unwrap();
+        assert_eq!(titles(&desktop), ["Changed", "Deleted", "Kept"]);
+
+        // What an assistant can propose: a new task, a change, a deletion.
+        let new = task("Proposed");
+        phone.propose(&new).unwrap();
+        let Item::Task(mut t) = changed.clone() else { unreachable!() };
+        t.summary = "Changed by the assistant".into();
+        phone.propose_update(&Item::Task(t)).unwrap();
+        phone.propose_delete(deleted.uid()).unwrap();
+        assert_eq!(phone.review().unwrap().len(), 3);
+        assert!(sync_past(&mut phone, now, false).is_err(), "a computer waits for the review");
+
+        // Meanwhile both sides go on.
+        add(&mut desktop, &task("From the desktop"));
+        sync_past(&mut desktop, now, false).unwrap();
+        sync_past(&mut phone, now, true).unwrap();
+        sync_past(&mut desktop, now, false).unwrap();
+        assert!(titles(&phone).contains(&"From the desktop".to_owned()));
+        assert_eq!(titles(&desktop), ["Changed", "Deleted", "From the desktop", "Kept"], "no proposal got out");
+        assert_eq!(phone.review().unwrap().len(), 3, "they still wait");
+
+        // Once approved, they go out as usual.
+        let keys: Vec<String> = phone.review().unwrap().iter().map(|c| c.key().to_owned()).collect();
+        phone.approve(&keys, false).unwrap();
+        sync_past(&mut phone, now, true).unwrap();
+        sync_past(&mut desktop, now, false).unwrap();
+        assert_eq!(titles(&desktop), ["Changed by the assistant", "From the desktop", "Kept", "Proposed"]);
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn a_broken_file_still_ends_the_sync() {
+        let (dir, mut v) = vault("broken");
+        v.set_meta("google", format!("mock:{}", dir.join("mock.json").display()).as_bytes()).unwrap();
+        let item = task("X");
+        v.propose(&item).unwrap();
+        std::fs::write(v.data_dir().join(item.rel_path()), "BEGIN:VCALENDAR\r\nnonsense").unwrap();
+        assert!(matches!(v.review().unwrap()[0], Change::Invalid { .. }));
+        assert!(sync_past(&mut v, Timestamp::now(), true).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
