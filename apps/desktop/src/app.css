@@ -56,6 +56,9 @@
   --state-text: #4e4538;
   --task: #4a3fd4;
   --task-free-bg: #e3e0fd;
+  /* What is over is drawn darker (#32). */
+  --past: brightness(0.7) saturate(0.75);
+  --past-hover: brightness(0.8) saturate(0.75);
   --task-free-text: #2a1f96;
   --now: #c93a14;
   --shadow: 0 12px 40px rgb(27 27 60 / 20%), 0 2px 8px rgb(27 27 60 / 10%);
@@ -109,6 +112,8 @@
   --state-text: #efe8dc;
   --task: #bbb4ff;
   --task-free-bg: #3a329a;
+  --past: brightness(0.7) saturate(0.6);
+  --past-hover: brightness(0.82) saturate(0.6);
   --task-free-text: #e9e6ff;
   --now: #ff9a7a;
   --shadow: 0 16px 48px rgb(0 0 0 / 60%);
