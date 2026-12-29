@@ -19,6 +19,16 @@ class WidgetLogicTest {
   }
 
   @Test
+  fun the_address_of_a_sender_comes_before_a_name_anyone_can_choose() {
+    assertEquals("jane@example.org · Doe, Jane", WidgetLogic.senderFull("\"Doe, Jane\" <jane@example.org>"))
+    assertEquals("x@evil.example · boss@example.org", WidgetLogic.senderFull("\"boss@example.org\" <x@evil.example>"))
+    assertEquals("x@evil.example · Boss", WidgetLogic.senderFull("Boss <boss@example.org> <x@evil.example>"))
+    assertEquals("jane@example.org", WidgetLogic.senderFull("jane@example.org"))
+    assertEquals("jane@example.org", WidgetLogic.senderFull("<jane@example.org>"))
+    assertEquals("", WidgetLogic.senderFull(""))
+  }
+
+  @Test
   fun the_key_of_a_day_has_plain_digits_in_every_language() {
     val before = Locale.getDefault()
     try {
@@ -52,6 +62,19 @@ class WidgetLogicTest {
     val eve = GregorianCalendar(2027, Calendar.DECEMBER, 31, 23, 30).timeInMillis
     assertEquals("2027-12-31", WidgetLogic.dayKey(eve, 0))
     assertEquals("2028-01-01", WidgetLogic.dayKey(eve, 1))
+  }
+
+  @Test
+  fun a_sender_shows_with_name_and_initials() {
+    assertEquals("Doe, Jane", WidgetLogic.senderName("\"Doe, Jane\" <jane@example.org>"))
+    assertEquals("jane@example.org", WidgetLogic.senderName("<jane@example.org>"))
+    assertEquals("jane@example.org", WidgetLogic.senderName("jane@example.org"))
+    assertEquals("", WidgetLogic.senderName(""))
+    assertEquals("DJ", WidgetLogic.initials("Doe, Jane"))
+    assertEquals("ÄB", WidgetLogic.initials("ärzte Berlin GmbH"))
+    assertEquals("JE", WidgetLogic.initials("jane@example.org"))
+    assertEquals("", WidgetLogic.initials("—"))
+    assertEquals(WidgetLogic.avatarSlot("Jane"), WidgetLogic.avatarSlot("jane"))
   }
 
   @Test

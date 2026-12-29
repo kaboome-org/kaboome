@@ -44,5 +44,30 @@ object WidgetLogic {
   /** A new event starts at the next half hour. */
   fun nextHalfHour(now: Long): Long = (now / HALF_HOUR + 1) * HALF_HOUR
 
+  /** `"Doe, Jane" <jane@example.org>` → `Doe, Jane`; without a name the address. */
+  fun senderName(from: String): String {
+    val name = from.substringBefore('<').trim().trim('"').trim()
+    return name.ifEmpty { from.substringAfter('<').substringBefore('>').trim() }
+  }
+
+  /**
+   * Who an invitation is from, for deciding about it: the address first, since anyone can choose
+   * the name, and a long one must not push the address out of sight.
+   */
+  fun senderFull(from: String): String {
+    val name = senderName(from)
+    val address = if ('<' in from) from.substringAfterLast('<').substringBefore('>').trim() else name
+    return if (address.isEmpty() || address == name) name else "$address · $name"
+  }
+
+  /** Up to two letters for the circle beside a mail. */
+  fun initials(name: String): String {
+    val words = name.split(' ', ',', '.', '@', '-', '_').filter { it.firstOrNull()?.isLetterOrDigit() == true }
+    return words.take(2).joinToString("") { String(Character.toChars(it.codePointAt(0))).uppercase() }
+  }
+
+  /** The same colour for the same sender every time. */
+  fun avatarSlot(name: String): Int = Math.floorMod(name.lowercase().hashCode(), COLORS.size)
+
   private const val HALF_HOUR = 1_800_000L
 }
