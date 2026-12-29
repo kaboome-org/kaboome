@@ -903,6 +903,34 @@ fn mcp_leaves_out_what_the_assistant_noted_from_chats() {
     assert!(!tools.contains("learned before"), "the description promises it: {tools}");
 }
 
+/// The client keeps the server running while the app is updated. What the newer
+/// version wrote must stay.
+#[test]
+fn mcp_left_over_from_an_older_version_does_not_touch_the_folder() {
+    let w = mcp_world("mcp-update");
+    let mut c = Client::start(&w, &["--allow-proposals"]);
+    let agents = w.dir().join("data/AGENTS.md");
+    fs::write(&agents, "rules of a newer version").unwrap();
+    assert_eq!(c.call("list_tasks", json!({}))["result"]["isError"], false);
+    assert_eq!(fs::read_to_string(&agents).unwrap(), "rules of a newer version");
+
+    // Not `w.vault()` from here on: this version would migrate the folder.
+    let v = w.vault();
+    fs::write(&agents, "rules of a newer version").unwrap();
+    v.set_meta("layout", b"99").unwrap();
+    for (tool, args) in
+        [("list_tasks", json!({})), ("propose_new_task", json!({ "title": "X", "duration_minutes": 30 }))]
+    {
+        let answer = c.call(tool, args);
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        assert!(answer.to_string().contains("another version"), "{answer}");
+    }
+    assert_eq!(v.meta("layout").unwrap().as_deref(), Some(&b"99"[..]), "not migrated");
+    assert_eq!(fs::read_to_string(&agents).unwrap(), "rules of a newer version");
+    assert!(!w.dir().join(".kaboome/state.db.bak-v1").exists());
+    assert!(v.review().unwrap().is_empty());
+}
+
 #[test]
 fn mcp_proposals_wait_in_the_review() {
     let w = mcp_world("mcp-propose");

@@ -111,7 +111,7 @@ fn claude_command(program: &str, args: &[String], windows: bool) -> String {
     // PowerShell drops a bare `--` before it reaches a script such as `claude.ps1`.
     let (quote, dashes): (fn(&str) -> String, _) = if windows { (quote_windows, "\"--\"") } else { (quote_unix, "--") };
     let parts: Vec<String> = std::iter::once(program).chain(args.iter().map(String::as_str)).map(quote).collect();
-    format!("claude mcp add kaboome {dashes} {}", parts.join(" "))
+    format!("claude mcp add --scope user kaboome {dashes} {}", parts.join(" "))
 }
 
 fn plain(s: &str, more: &str) -> bool {
@@ -123,9 +123,15 @@ fn quote_unix(s: &str) -> String {
     if plain(s, "") { s.to_owned() } else { format!("'{}'", s.replace('\'', r"'\''")) }
 }
 
-/// For cmd and PowerShell. A path contains no `"` there.
+/// For cmd and PowerShell. A path contains no `"` there. PowerShell expands `$` and
+/// a backtick inside `"…"`; such a path gets its `'…'`, which cmd does not know.
 fn quote_windows(s: &str) -> String {
-    if plain(s, r":\") { s.to_owned() } else { format!("\"{}\"", s.trim_end_matches('\\')) }
+    let path = s.trim_end_matches('\\');
+    match () {
+        () if plain(s, r":\") => s.to_owned(),
+        () if s.contains(['$', '`']) => format!("'{}'", path.replace('\'', "''")),
+        () => format!("\"{path}\""),
+    }
 }
 
 fn config(program: &str, args: &[String]) -> String {
@@ -151,16 +157,17 @@ mod tests {
     fn the_command_survives_blanks_and_quotes() {
         assert_eq!(
             claude_command("/usr/bin/kaboome-desktop", &args("/home/me/Kaboome"), false),
-            "claude mcp add kaboome -- /usr/bin/kaboome-desktop mcp --dir /home/me/Kaboome"
+            "claude mcp add --scope user kaboome -- /usr/bin/kaboome-desktop mcp --dir /home/me/Kaboome"
         );
         assert_eq!(
             claude_command("/Applications/My Apps/Kaboome", &args("/Users/me/Zoe's $x"), false),
-            r"claude mcp add kaboome -- '/Applications/My Apps/Kaboome' mcp --dir '/Users/me/Zoe'\''s $x'"
+            r"claude mcp add --scope user kaboome -- '/Applications/My Apps/Kaboome' mcp --dir '/Users/me/Zoe'\''s $x'"
         );
         assert_eq!(
             claude_command(r"C:\Users\A B\Kaboome\kaboome-desktop.exe", &args(r"D:\Kaboome"), true),
-            r#"claude mcp add kaboome "--" "C:\Users\A B\Kaboome\kaboome-desktop.exe" mcp --dir D:\Kaboome"#
+            r#"claude mcp add --scope user kaboome "--" "C:\Users\A B\Kaboome\kaboome-desktop.exe" mcp --dir D:\Kaboome"#
         );
+        assert_eq!(quote_windows(r"C:\Zoe's $x"), r"'C:\Zoe''s $x'");
     }
 
     /// A shell must hand over exactly the arguments we mean.
@@ -174,7 +181,10 @@ mod tests {
             .output()
             .unwrap();
         let got = String::from_utf8(out.stdout).unwrap();
-        assert_eq!(got.lines().collect::<Vec<_>>(), ["mcp", "add", "kaboome", "--", program, "mcp", "--dir", dir]);
+        assert_eq!(
+            got.lines().collect::<Vec<_>>(),
+            ["mcp", "add", "--scope", "user", "kaboome", "--", program, "mcp", "--dir", dir]
+        );
     }
 
     #[test]

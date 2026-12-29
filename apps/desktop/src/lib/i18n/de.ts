@@ -783,7 +783,7 @@ export const de: Partial<Record<Key, string>> = {
   "mcp.proposalsHint": "Sie warten in der Prüfung, bis du sie freigibst.",
   "mcp.claudeCode": "Claude Code: im Terminal ausführen",
   "mcp.config": "Claude Desktop und andere: in die Konfiguration eintragen",
-  "mcp.changed": "Wenn du Kaboome oder seinen Ordner verschiebst oder den Schalter oben änderst, entferne Kaboome aus dem Programm und trage es neu ein (Claude Code: claude mcp remove kaboome).",
+  "mcp.changed": "Wenn du Kaboome oder seinen Ordner verschiebst oder den Schalter oben änderst, entferne Kaboome aus dem Programm und trage es neu ein (Claude Code: claude mcp remove --scope user kaboome).",
   "mcp.move": "Kaboome läuft gerade von einem vorübergehenden Ort. Verschiebe es nach „Programme“ und öffne es dort, dann erscheint hier der Befehl.",
   "claude.askTitle": "Claude statt des lokalen Modells verwenden?",
   "claude.askLead": "Dann arbeitet der Assistent nicht mehr nur auf diesem Computer. Das geht über das Internet an Anthropic:",

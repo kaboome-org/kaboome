@@ -798,7 +798,7 @@ export const en = {
   "mcp.proposalsHint": "They wait in the review until you approve them.",
   "mcp.claudeCode": "Claude Code: run this in a terminal",
   "mcp.config": "Claude Desktop and others: add this to the configuration",
-  "mcp.changed": "If you move Kaboome or its folder, or change the switch above, remove Kaboome from the program and add it again (Claude Code: claude mcp remove kaboome).",
+  "mcp.changed": "If you move Kaboome or its folder, or change the switch above, remove Kaboome from the program and add it again (Claude Code: claude mcp remove --scope user kaboome).",
   "mcp.move": "Kaboome is running from a temporary place. Move it to “Applications” and open it from there; then the command appears here.",
   "claude.askTitle": "Use Claude instead of the local model?",
   "claude.askLead": "Then the assistant no longer works only on this computer. These go to Anthropic over the internet:",

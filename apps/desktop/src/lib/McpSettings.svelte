@@ -14,10 +14,13 @@
   $effect(() => {
     void version;
     copied = "";
+    // Two quick clicks may be answered in the wrong order.
+    let current = true;
     api
       .mcpInfo(proposals)
-      .then((i) => ((info = i), (error = "")))
-      .catch((e) => (error = String(e)));
+      .then((i) => current && ((info = i), (error = "")))
+      .catch((e) => current && (error = String(e)));
+    return () => (current = false);
   });
 
   async function copy(text: string) {

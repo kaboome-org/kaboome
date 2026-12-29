@@ -146,17 +146,18 @@ mailbox and the text of mails. A task or event made from a mail counts as any ot
 
 **From the installed app:** open **Settings → Assistant and folder → Other AI programs (MCP)** and allow it. The settings then show
 the exact command for Claude Code and the configuration for Claude Desktop (Settings → Developer → Edit Config) and
-others, with the paths of your installation. The command starts the app's own program with `mcp --dir <folder>`. On macOS
+others, with the paths of your installation. After an update of Kaboome, restart the client. The command starts the app's own program with `mcp --dir <folder>`. On macOS
 move Kaboome to "Applications" first. You can forbid it again in the same place.
 
 **With the `kb` command line** (see [Building](#building)):
 
 ```sh
 kb --dir ~/Kaboome mcp allow       # shows the above and asks, once per device; "mcp deny" takes it back
-claude mcp add kaboome -- kb --dir ~/Kaboome mcp
+claude mcp add --scope user kaboome -- kb --dir ~/Kaboome mcp
 ```
 
-Give the folder, because the client starts the program wherever it likes. In a configuration file write full paths, `~` does
+Without `--scope user` it counts only for the folder you run this in.
+Give the data folder with `--dir`, because the client starts the program wherever it likes. In a configuration file write full paths, `~` does
 not work there.
 
 The client can only read. With `--allow-proposals` ("May suggest changes" in the settings) it can also suggest changes. They wait in the
