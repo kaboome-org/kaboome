@@ -169,7 +169,8 @@ mod tests {
         let mut wrong = t.to_vec();
         wrong[0] ^= 1;
         assert!(accept(&p, &wrong, &inv.event, now).is_err());
-        assert!(!inv.event.description.contains("abc"), "nothing readable at Google");
+        // With the "@", which Base64 does not have: "abc" alone turns up in it by chance.
+        assert!(!inv.event.description.contains("abc@group"), "nothing readable at Google");
     }
 
     #[test]

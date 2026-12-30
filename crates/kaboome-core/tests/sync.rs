@@ -4261,8 +4261,9 @@ fn planner_settings_reach_every_device_and_nobody_else() {
     let found = records(&w);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].start, "2000-01-01T00:00:00Z".parse().unwrap(), "at the dummy date like every record");
+    // (Nothing as short as "mins", which the random Base64 has by chance now and then.)
     let seen = w.google_text();
-    for word in ["focus_break", "focus_max", "free_window", "mins"] {
+    for word in ["focus_break", "focus_max", "free_window"] {
         assert!(!seen.contains(word), "{word} in {seen}");
     }
 }
@@ -5244,6 +5245,225 @@ fn details_taken_back_have_to_be_confirmed_again() {
     fs::write(a.file(rel), &before).unwrap();
     assert!(a.vault.review().unwrap()[0].exposes_plaintext());
     assert!(a.vault.approve(&["party".into()], false).is_err());
+}
+
+/// A change of the event waits in the review of B, so B puts off what A sends: that the
+/// details are taken back, or the event is deleted. B must not show them again from its
+/// older version, and the time stays busy.
+#[test]
+fn details_taken_back_stay_away_while_a_change_waits_for_the_review() {
+    for (i, ev) in released_both_ways().into_iter().enumerate() {
+        for (known, deleted) in [(true, false), (false, false), (true, true)] {
+            let case = format!("way {i}, known at the start: {known}, deleted: {deleted}");
+            let w = World::new(&format!("released-waits-{i}-{known}-{deleted}"));
+            let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+            // Only what came from a mail is looked for during the sync.
+            let uid = "invite-party";
+            a.add(Item::Event(Event { uid: uid.into(), ..ev.clone() }));
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+            assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "{case}");
+
+            if deleted {
+                a.vault.delete_user_item(uid).unwrap();
+            } else {
+                let mut e = Event { also: vec![], encrypt: true, ..stored(&a, uid) };
+                e.normalize_released();
+                a.vault.save_user_item(&Item::Event(e), false).unwrap();
+            }
+            sync_bound(&mut a, &w, office());
+            let e = Event { location: "Cellar".into(), ..stored(&b, uid) };
+            b.vault.propose_update(&Item::Event(e)).unwrap();
+            for round in 0..2 {
+                let mut api = Bound { google: w.google(), to: office() };
+                let mut report = Report::default();
+                if known {
+                    report.protected.insert(uid.into());
+                }
+                let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                s.pull(&mut report).unwrap();
+                s.push(ts(NOW), &mut report).unwrap();
+                assert!(report.deferred > 0, "{case}");
+                assert_eq!(readable_in(&w), vec![], "{case}, round {round}, after B");
+                sync_bound(&mut a, &w, office());
+                assert_eq!(readable_in(&w), vec![], "{case}, round {round}, after A");
+                assert_eq!(blocked_in(&w, office()), usize::from(!deleted), "{case}, round {round}: busy or gone");
+            }
+            // The user decides: the change is taken over, the details stay away.
+            b.vault.approve(&[uid.into()], true).unwrap();
+            for _ in 0..2 {
+                sync_bound(&mut b, &w, office());
+                assert!(deleted || readable_in(&w).is_empty(), "{case}, after the review");
+                sync_bound(&mut a, &w, office());
+            }
+            assert_eq!(stored(&a, uid).location, "Cellar", "{case}: no edit is lost");
+        }
+    }
+}
+
+/// A does not reach the calendar, so only B can remove the copy it wrote: it does so with
+/// its next sync, although its change still waits.
+#[test]
+fn a_copy_that_is_there_already_goes_while_a_change_waits_for_the_review() {
+    let w = World::new("released-waits-copy");
+    let (mut a, mut b) = (w.device("a"), device_at(&w, "b", office()));
+    b.add(Item::Event(also_at_work()));
+    sync_bound(&mut b, &w, office());
+    a.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    let mut e = Event { also: vec![], ..stored(&a, "party") };
+    e.normalize_released();
+    a.vault.save_user_item(&Item::Event(e), false).unwrap();
+    a.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "A cannot remove it");
+
+    let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+    b.vault.propose_update(&Item::Event(e)).unwrap();
+    let mut api = Bound { google: w.google(), to: office() };
+    let mut report = Report::default();
+    report.protected.insert("party".into());
+    let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+    s.pull(&mut report).unwrap();
+    s.push(ts(NOW), &mut report).unwrap();
+    assert_eq!(readable_in(&w), vec![]);
+    assert_eq!(blocked_in(&w, office()), 1);
+    assert_eq!(b.vault.review().unwrap().len(), 1, "still waits");
+}
+
+/// Syncs `d` while a change of `uid` waits in its review.
+fn sync_waiting(d: &mut Device, api: &mut dyn CalendarApi, uid: &str) -> Report {
+    let mut report = Report::default();
+    report.protected.insert(uid.into());
+    let mut s = Syncer { vault: &mut d.vault, api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+    s.pull(&mut report).unwrap();
+    s.push(ts(NOW), &mut report).unwrap();
+    report
+}
+
+/// The event stays shown, only its note goes: the note does not come back either, and
+/// the devices do not write the entry over and over. In an invitation the guests would
+/// get a mail each time.
+#[test]
+fn a_note_taken_out_stays_out_while_a_change_waits_for_the_review() {
+    let mut invited = Event { account: Account::WORK, invite: Invite::OpenDetails, ..party() };
+    invited.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    let [home, further] = released_both_ways();
+    for (i, ev) in [home, further, invited].into_iter().enumerate() {
+        let w = World::new(&format!("note-waits-{i}"));
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+        a.add(Item::Event(ev));
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+        let note = || {
+            let all = [Account::PRIVATE, Account::WORK, office()].map(Cal::Primary).into_iter().chain([Cal::Data]);
+            all.map(|c| format!("{:?}", live(&w, c))).any(|t| t.contains(DETAILS[2]))
+        };
+        assert!(note(), "case {i}: shown at first");
+        let e = Event { description: String::new(), ..stored(&a, "party") };
+        a.vault.save_user_item(&Item::Event(e), true).unwrap();
+        sync_bound(&mut a, &w, office());
+        assert!(!note(), "case {i}");
+        let sent = mails(&w);
+
+        let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+        b.vault.propose_update(&Item::Event(e)).unwrap();
+        for round in 0..3 {
+            let r = sync_waiting(&mut b, &mut Bound { google: w.google(), to: office() }, "party");
+            assert!(!note(), "case {i}, round {round}, after B");
+            let q = sync_bound(&mut a, &w, office());
+            assert!(!note(), "case {i}, round {round}, after A");
+            assert!(round == 0 || r.owned_written + q.owned_written == 0, "case {i}, round {round}: at rest");
+        }
+        assert_eq!(mails(&w), sent, "case {i}: no further mail");
+        b.vault.approve(&["party".into()], true).unwrap();
+        for _ in 0..2 {
+            sync_bound(&mut b, &w, office());
+            assert!(!note(), "case {i}, after the review");
+            sync_bound(&mut a, &w, office());
+        }
+        let e = stored(&a, "party");
+        assert_eq!((e.location.as_str(), e.description.as_str()), ("Cellar", ""), "case {i}: both edits");
+    }
+}
+
+/// A readable event moves from one group to another, in either direction: it does not come
+/// back in the old group's calendar, and is shown in the new one.
+#[test]
+fn an_event_moved_to_another_group_leaves_the_old_one_while_a_change_waits_for_the_review() {
+    for (from, to) in [(Account::PRIVATE, Account::WORK), (Account::WORK, Account::PRIVATE)] {
+        let w = World::new("group-moved-waits");
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let [mut a, mut b] = ["a", "b"].map(|name| {
+            let d = w.device(name);
+            for g in [from, to] {
+                let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, g, &key).unwrap();
+                d.vault.set_group_key(g, Some(sealed)).unwrap();
+            }
+            d
+        });
+        a.add(Item::Event(Event { account: from, encrypt: false, ..party() }));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let shown = || [from, to].map(|g| format!("{:?}", live(&w, Cal::Primary(g))).contains(DETAILS[0]));
+        assert_eq!(shown(), [true, false], "from {from}");
+        let [old, new] = [from, to].map(|g| a.file(&format!("calendars/{g}/party.ics")));
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        fs::rename(old, new).unwrap();
+        a.vault.approve(&["party".into()], true).unwrap();
+        a.sync(&w, NOW);
+        assert_eq!(shown(), [false, true], "from {from}");
+        let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+        b.vault.propose_update(&Item::Event(e)).unwrap();
+        for round in 0..2 {
+            let r = sync_waiting(&mut b, &mut w.google(), "party");
+            assert!(r.deferred > 0);
+            assert_eq!(shown(), [false, true], "from {from}, round {round}, after B");
+            a.sync(&w, NOW);
+            assert_eq!(shown(), [false, true], "from {from}, round {round}, after A");
+        }
+    }
+}
+
+/// The same for an event the user showed in a group's calendar and encrypted again.
+#[test]
+fn a_group_event_encrypted_again_stays_so_while_a_change_waits_for_the_review() {
+    let shared_dir = World::new("group-waits-circle");
+    let shared = shared_dir.root.join("shared.cbor");
+    let w = World::new("group-waits");
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    let local = shared_id();
+    let [mut a, mut b] = ["a", "b"].map(|name| {
+        let d = w.device(name);
+        d.vault.update_account(local, Some("family"), None).unwrap();
+        let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, local, &key).unwrap();
+        d.vault.set_group_key(local, Some(sealed)).unwrap();
+        d
+    });
+    // Whether the group's calendar has something of the event to read afterwards.
+    let readable_after = |d: &mut Device, waits: bool| {
+        let mut api = Person { own: w.google(), shared: MockGoogle::open(&shared).unwrap(), local };
+        let mut report = Report::default();
+        if waits {
+            report.protected.insert("party".into());
+        }
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        s.pull(&mut report).unwrap();
+        s.push(ts(NOW), &mut report).unwrap();
+        assert_eq!(report.deferred > 0, waits);
+        let events = MockGoogle::open(&shared).unwrap().events(Cal::Primary(shared_id()));
+        let text = format!("{:?}", events.iter().filter(|e| !e.cancelled).collect::<Vec<_>>());
+        DETAILS.iter().any(|s| text.contains(s))
+    };
+    a.add(Item::Event(Event { account: local, encrypt: false, ..party() }));
+    assert!(readable_after(&mut a, false) && readable_after(&mut b, false));
+    let e = Event { encrypt: true, ..stored(&a, "party") };
+    a.vault.save_user_item(&Item::Event(e), false).unwrap();
+    assert!(!readable_after(&mut a, false));
+    let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+    b.vault.propose_update(&Item::Event(e)).unwrap();
+    for _ in 0..2 {
+        assert!(!readable_after(&mut b, true), "after B");
+        assert!(!readable_after(&mut a, false), "after A");
+    }
 }
 
 /// The record that took the release back is damaged, and a device that has not heard
