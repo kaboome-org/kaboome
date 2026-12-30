@@ -684,6 +684,11 @@ impl Task {
             .ok_or_else(|| t!("vault.routineNotOnDay", title = self.summary, day = day))
     }
 
+    /// Whether one of the days of this routine begins at `start` by its rule.
+    pub fn has_occurrence(&self, start: Timestamp, tz: &TimeZone) -> bool {
+        self.windows(tz, start, start + SignedDuration::from_secs(1)).iter().any(|(s, _)| *s == start)
+    }
+
     /// The date on which the occurrence `start` is planned: where it was moved, else its own.
     pub fn date_of(&self, start: Timestamp, tz: &TimeZone) -> Date {
         self.moved_to(start).unwrap_or_else(|| crate::schedule::day_of(start, tz))

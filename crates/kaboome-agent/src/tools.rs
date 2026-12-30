@@ -470,7 +470,9 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 if t.is_recurring() {
                     // One of its days, never all of it.
                     let start = match split_occurrence(args["uid"].as_str().unwrap_or_default().trim()) {
-                        Some((_, start)) => start,
+                        // The time in it may be wrong: then the day it falls on.
+                        Some((_, at)) if !t.has_occurrence(at, &tz) => t.day_meant(&tz, at, at)?,
+                        Some((_, at)) => at,
                         None => t.day_meant(&tz, now, now)?,
                     };
                     t.set_done_at(start, d);
@@ -752,11 +754,16 @@ would end them for good): {}. The user can decline those single dates in Google.
             if end.duration_since(start) < SignedDuration::from_mins(1) || end > now {
                 return Err("start before end, and both in the past".into());
             }
-            // A recurring task's work goes on the occurrence it falls into.
-            let task_ref = match t.windows(&tz, start - SignedDuration::from_hours(24 * 8), end).last() {
-                Some((s, _)) if t.is_recurring() => t.occurrence(*s).uid,
-                _ => t.uid.clone(),
+            let done = args["done"].as_bool().unwrap_or(false);
+            // A recurring task's work goes on the day it was on, which is also the one that is
+            // done. Time alone may lie on none: then the last one before it.
+            let day = match t.day_meant(&tz, start, end) {
+                _ if !t.is_recurring() => None,
+                Ok(day) => Some(day),
+                Err(e) if done => return Err(e),
+                Err(_) => t.windows(&tz, start - SignedDuration::from_hours(24 * 8), end).last().map(|(s, _)| *s),
             };
+            let task_ref = day.map_or_else(|| t.uid.clone(), |d| t.occurrence(d).uid);
             let b = Block {
                 uid: Vault::new_uid(&AwsLc).map_err(|e| e.to_string())?,
                 task_uid: Some(task_ref),
@@ -770,11 +777,9 @@ would end them for good): {}. The user can decline those single dates in Google.
             };
             let mut uids = vec![b.uid.clone()];
             v.propose(&Item::Block(b)).map_err(|e| e.to_string())?;
-            let done = args["done"].as_bool().unwrap_or(false);
-            if done && t.is_recurring() {
+            if let (true, Some(day)) = (done, day) {
                 let mut t = t.clone();
-                let start = t.day_meant(&tz, start, end)?;
-                t.set_done_at(start, true);
+                t.set_done_at(day, true);
                 v.propose_update(&Item::Task(t)).map_err(|e| e.to_string())?;
                 uids.push(uid);
             } else if done {

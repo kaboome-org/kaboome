@@ -141,9 +141,33 @@ fn done_about_a_routine_checks_off_one_day() {
     let out = execute(&mut v, "propose_log_work", &log, now()).unwrap();
     assert!(out.text.contains("then done") && v.review().unwrap().len() == 2, "{}", out.text);
     assert_eq!(approve(&mut v, &["2026-11-02"]), [mon]);
-    // No such day: said.
-    let e = execute(&mut v, "propose_task_change", &json!({ "uid": uid, "done": true }), ts("2026-10-01T08:00:00"));
-    assert!(e.err().unwrap().contains("2026-10-01"));
+    execute(&mut v, "propose_task_change", &json!({ "uid": uid, "done": false }), now()).unwrap();
+    assert!(approve(&mut v, &["2026-11-02"]).is_empty());
+    // A model that gets the time in the UID wrong means that day all the same.
+    let wrong = format!("{uid}~20261102T090000Z");
+    execute(&mut v, "propose_task_change", &json!({ "uid": wrong, "done": true }), now()).unwrap();
+    assert_eq!(approve(&mut v, &["2026-11-02"]), [mon]);
+    // Before the window: the time and the check mark are on the same day.
+    let log = json!({ "uid": uid, "start": "2026-11-03T06:00", "end": "2026-11-03T06:30", "done": true });
+    execute(&mut v, "propose_log_work", &log, ts("2026-11-03T08:00:00")).unwrap();
+    let booked = v.review().unwrap().iter().find_map(|c| match c {
+        kaboome_core::vault::Change::Added(Item::Block(b)) => b.task_uid.clone(),
+        _ => None,
+    });
+    assert_eq!(booked, Some(format!("{uid}~{}", kaboome_core::model::fmt_utc(tue))));
+    assert_eq!(approve(&mut v, &["2026-11-03"]), [mon, tue]);
+    // No such day: said, and nothing is left waiting.
+    let october = ts("2026-10-01T08:00:00");
+    let log = json!({ "uid": uid, "start": "2026-10-01T06:00", "end": "2026-10-01T06:30", "done": true });
+    for (tool, args) in [
+        ("propose_task_change", json!({ "uid": uid, "done": true })),
+        ("propose_task_change", json!({ "uid": format!("{uid}~20261001T060000Z"), "done": true })),
+        ("propose_log_work", log),
+    ] {
+        let e = execute(&mut v, tool, &args, october).err().unwrap();
+        assert!(e.contains("2026-10-01"), "{e}");
+        assert!(v.review().unwrap().is_empty(), "{tool} left something behind");
+    }
 }
 
 /// A file with a mistake in it is the user's edit: no tool overwrites or deletes it, and
