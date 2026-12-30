@@ -1,6 +1,7 @@
 //! Checklists, recurring tasks and reminders for the UI (see
 //! `kaboome_core::checklist` and `kaboome_core::reminders`).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -254,6 +255,31 @@ fn bell() -> std::sync::MutexGuard<'static, reminders::Bell> {
     BELL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Reminders of Google and Outlook events acknowledged here, for a day: nothing is stored
+/// on such an event. Only on this device.
+const ACKS: &str = "reminders.acks";
+
+/// The bell, which knows what was acknowledged before the app was started again.
+fn bell_of(v: &Vault) -> std::sync::MutexGuard<'static, reminders::Bell> {
+    static READ: AtomicBool = AtomicBool::new(false);
+    let mut bell = bell();
+    if !READ.swap(true, Ordering::Relaxed) {
+        bell.remember(stored_acks(v));
+    }
+    bell
+}
+
+fn stored_acks(v: &Vault) -> Vec<(String, String, Timestamp)> {
+    v.meta(ACKS).ok().flatten().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// A reminder was answered on this device.
+fn acknowledged(v: &Vault, uid: &str, key: &str, now: Timestamp) -> Res<()> {
+    let mut bell = bell_of(v);
+    bell.ack(uid, key, now);
+    v.set_meta(ACKS, &serde_json::to_vec(&bell.acks(now)).map_err(err)?).map_err(err)
+}
+
 /// What alerts at `now`, and when a reminder was last acknowledged (on any device).
 fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option<Timestamp>)> {
     let snap = v.snapshot_shared().map_err(err)?;
@@ -265,7 +291,7 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option
         now + SignedDuration::from_hours(24),
     )
     .for_scheduler();
-    let mut reminders: Vec<_> = bell()
+    let mut reminders: Vec<_> = bell_of(v)
         .reminders(kaboome_core::goal::all_settled(&snap, &tz).iter().map(|i| &**i), &tz, &busy, after, now)
         .into_iter()
         .map(|a| AlertDto { text: a.text_at(now), task_uid: a.task_uid, task: a.task, key: a.key, at: a.at.to_string() })
@@ -316,9 +342,10 @@ pub fn ack_reminder(state: State<AppState>, uid: String, key: String) -> Res<()>
         }
         return Ok(());
     }
-    with_vault_wait(&state, |v| v.ack_reminder(&uid, &key, now).map_err(err))?;
-    bell().ack(&uid, &key, now);
-    Ok(())
+    with_vault_wait(&state, |v| {
+        v.ack_reminder(&uid, &key, now).map_err(err)?;
+        acknowledged(v, &uid, &key, now)
+    })
 }
 
 /// "I need N more minutes" on a task past its estimate.
@@ -378,7 +405,8 @@ const REPEAT: SignedDuration = reminders::COOLDOWN;
 pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) {
     std::thread::spawn(move || {
         take_over_alarm(&app);
-        let mut last = Timestamp::now() - SignedDuration::from_mins(1);
+        let mut last = Timestamp::now() - reminders::MISSED_FOR;
+        let mut first = true;
         // What alerted last round, and when a notification was last shown.
         let mut state = Alarms::default();
         let mut shown: Option<Timestamp> = None;
@@ -411,7 +439,8 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
             let (current, last_ack) = {
                 let Ok(guard) = vault.try_lock() else { continue };
                 let Some(v) = guard.as_ref() else {
-                    last = now;
+                    // Not open yet: the window does that, moments after the start.
+                    last = last.max(now - reminders::MISSED_FOR);
                     continue;
                 };
                 if cfg!(mobile) {
@@ -424,6 +453,9 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
                 }
             };
             last = now;
+            if std::mem::take(&mut first) {
+                forget_left(&app);
+            }
             let changed = current != state;
             // A device set to quiet only shows the banner.
             let ring = bell().ring(current.any() && loud, last_ack, now);
@@ -553,10 +585,34 @@ fn reminders_in(alarm: &str) -> Vec<(String, String)> {
 fn take_over_alarm(app: &tauri::AppHandle) {
     if cfg!(mobile) {
         use tauri::Manager;
-        let Ok(dir) = app.path().app_data_dir() else { return };
-        if let Ok(alarm) = std::fs::read_to_string(dir.join("alarm.json")) {
-            bell().resume(reminders_in(&alarm));
-            remove_alarm(app);
+        if let Ok(dir) = app.path().app_data_dir() {
+            bell().resume(set_aside(&dir));
+        }
+    }
+}
+
+/// Out of the phone's sight, but kept until the first round is over (`forget_left`): the
+/// app may end again before that. Returns the reminders in it and in one set aside earlier.
+fn set_aside(dir: &std::path::Path) -> Vec<(String, String)> {
+    let (alarm, aside) = (dir.join("alarm.json"), dir.join(LEFT));
+    let mut left: Vec<_> = std::fs::read_to_string(&aside).map(|a| reminders_in(&a)).unwrap_or_default();
+    if let Ok(a) = std::fs::read_to_string(&alarm) {
+        left.extend(reminders_in(&a));
+        left.sort();
+        left.dedup();
+        let _ = std::fs::write(&aside, serde_json::json!({ "acks": left }).to_string());
+        let _ = std::fs::remove_file(&alarm);
+    }
+    left
+}
+
+const LEFT: &str = ".alarm.left.json";
+
+fn forget_left(app: &tauri::AppHandle) {
+    if cfg!(mobile) {
+        use tauri::Manager;
+        if let Ok(dir) = app.path().app_data_dir() {
+            let _ = std::fs::remove_file(dir.join(LEFT));
         }
     }
 }
@@ -1178,7 +1234,9 @@ pub fn apply_widget_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
             "ack" => match &a.action.key {
                 Some(key) => {
                     let now = Timestamp::now();
-                    bell().ack(&a.action.uid, key, now);
+                    if let Err(e) = acknowledged(v, &a.action.uid, key, now) {
+                        crate::log_error(app, "reminder", &e);
+                    }
                     v.ack_reminder(&a.action.uid, key, now)
                 }
                 None => continue,
@@ -1441,6 +1499,43 @@ mod tests {
         let before = Timestamp::now().as_millisecond() as u64 - 60_000;
         let (first, second) = (next_ring(), next_ring());
         assert!(first > before && second > first, "{first}, {second}");
+    }
+
+    #[test]
+    fn an_alarm_left_behind_survives_a_second_end_of_the_app() {
+        let tv = TempVault::new();
+        let dir = tv.1.state_dir();
+        let one = |uid: &str| (uid.to_owned(), "start".to_owned());
+        assert!(set_aside(&dir).is_empty());
+        std::fs::write(dir.join("alarm.json"), r#"{"ring":3,"acks":[["a","start"]]}"#).unwrap();
+        assert_eq!(set_aside(&dir), [one("a")]);
+        assert!(!dir.join("alarm.json").exists(), "the phone does not ring with it");
+        // Ended before the first round; then once more after another alarm.
+        assert_eq!(set_aside(&dir), [one("a")]);
+        std::fs::write(dir.join("alarm.json"), r#"{"ring":4,"acks":[["a","start"],["b","start"]]}"#).unwrap();
+        assert_eq!(set_aside(&dir), [one("a"), one("b")]);
+    }
+
+    #[test]
+    fn a_reminder_that_came_while_the_app_was_not_running_rings_unless_answered() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let now = Timestamp::now();
+        for (uid, ago) in [("just-now", 5), ("long-ago", 40)] {
+            let mut e = event(uid, Origin::Google, now - SignedDuration::from_mins(ago));
+            e.end = now + SignedDuration::from_hours(1);
+            v.put_synced(&Item::Event(e), "1.0.later").unwrap();
+        }
+        let rings = |v: &Vault, after: Timestamp| -> Vec<String> {
+            let mine = |a: &AlertDto| a.task_uid.starts_with("just-now") || a.task_uid.starts_with("long-ago");
+            alarms_of(v, after, now).unwrap().0.reminders.into_iter().filter(mine).map(|a| a.task_uid).collect()
+        };
+        let found = rings(v, now - reminders::MISSED_FOR);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("just-now"));
+        acknowledged(v, &found[0], "start", now).unwrap();
+        assert!(rings(v, now - reminders::MISSED_FOR).is_empty());
+        assert!(stored_acks(v).iter().any(|(uid, ..)| *uid == found[0]), "also after a restart");
     }
 
     #[test]
