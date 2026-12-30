@@ -620,7 +620,7 @@ export const api = {
   muteOverrun: () => change(() => invoke<void>("mute_overrun")),
   makeGroup: (account: AccountName) => invoke<void>("make_group", { account }),
   groupInvite: (account: AccountName) => invoke<{ code: string; check: string }>("group_invite", { account }),
-  groupJoin: (account: AccountName, code: string) => invoke<string>("group_join", { account, code }),
+  groupJoin: (account: AccountName, code: string) => invoke<{ check: string; left: string | null }>("group_join", { account, code }),
   rotateGroupKey: (account: AccountName) => invoke<void>("rotate_group_key", { account }),
   rotateOwnKey: () => invoke<string>("rotate_own_key"),
   rekey: (code: string) => invoke<void>("rekey", { code }),
@@ -671,7 +671,8 @@ export const api = {
     change(() => invoke<void>("answer_event", { uid, status })),
   logout: (account: AccountName) => invoke<string | null>("logout", { account }),
   calendars: (account: AccountName) => invoke<CalendarChoice[]>("calendars", { account }),
-  setCalendar: (account: AccountName, choice: CalendarChoice) => invoke<void>("set_calendar", { account, choice }),
+  /** Says why entries are left in the calendar used before, if so. */
+  setCalendar: (account: AccountName, choice: CalendarChoice) => invoke<string | null>("set_calendar", { account, choice }),
   addAccount: (name: string, provider: Provider) => invoke<string>("add_account", { name, provider }),
   renameAccount: (account: AccountName, name: string) => invoke<void>("rename_account", { account, name }),
   setAccountProvider: (account: AccountName, provider: Provider) =>
