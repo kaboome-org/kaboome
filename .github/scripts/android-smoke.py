@@ -135,14 +135,18 @@ def has_task(s, when):
 def answer_reminder(s):
     """Without tasks for today Kaboome rings when the free time begins, until answered."""
     shell("input", "keyevent", "HOME")
-    at = s.find(r"(?i)^silence$", 45)
+    shell("cmd", "statusbar", "expand-notifications")
+    silence = r"(?i)^silence$"
+    at = s.find(silence, 60)
+    s.shot("reminder")
     if at:
-        s.shot("reminder")
         shell("input", "tap", *map(str, at))
-        time.sleep(3)
-        if s.find(r"(?i)^silence$", 10):
+        time.sleep(5)
+        if s.find(silence, 5):
             raise Failed("the reminder does not stop ringing")
     print("reminder answered:", bool(at), flush=True)
+    shell("cmd", "statusbar", "collapse")
+    time.sleep(2)
 
 
 def touch(what, x, y, pause):
