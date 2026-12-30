@@ -616,6 +616,8 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - Field-by-field 3-way merge against the base. If both sides changed the same field, the higher HLC wins.
    - Retry.
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
+   - A native event that was deleted at the provider cannot be created anew there. An edit made here, also one approved
+     later in the review, goes with it: the one case in which an edit does not beat a deletion. The sync names the event.
    - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED`, `X-KABOOME-ALSO` and `X-KABOOME-RELEASED` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that is **damaged** at the provider (cut off, changed by hand) does not stop the sync: it is reported
