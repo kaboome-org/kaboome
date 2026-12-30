@@ -14,7 +14,9 @@ the versions follow [SemVer](https://semver.org).
 ### Changed
 
 - An event that someone else's Kaboome wrote into your calendar with details now shows up in yours, and focus time is
-  planned around it. Before, it was only visible in Google or Outlook. (#155)
+  planned around it. Before, it was only visible in Google or Outlook. Your other calendars do not show "Blocked" for it
+  yet, and a device that is not signed in to that calendar does not show it: that comes with a later version, once all
+  your devices know these events. (#155)
 - Before an event is shown with details, Kaboome names exactly which calendar gets them: the calendar at Google or Outlook
   and the login, for example "Work: Projects (Google, kim@example.org)". (#180)
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the

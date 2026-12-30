@@ -207,8 +207,9 @@ in a single data calendar, at fake dates.
     A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
     copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
   - **Entries another person's Kaboome wrote** into a calendar of this user (`kb` = `plain`, another person's tag) are
-    shown and planned around like native events, but not editable: their author's Kaboome overwrites changes. In a
-    group they are ignored, because its encrypted records show them.
+    shown and planned around like native events, but not editable: their author's Kaboome would overwrite changes. In a
+    group they are ignored, because its encrypted records show them. No "Blocked" elsewhere and no encrypted copy for
+    the user's other devices yet: versions up to 0.2.0 ignore the entry and would delete both at every sync.
   - **A release counts for one calendar at the provider** (`X-KABOOME-RELEASED`, `<account>/<calendar tag>`), because
     another device may use another calendar for the same account. The tag is
     `BASE32HEX(SHA-384("kaboome/calendar" ‖ 0 ‖ binding)[..20])`, the binding being provider, login (Outlook only)
