@@ -1377,6 +1377,18 @@
     }
   }
   let planner = $state<Planner | null>(null);
+  async function setPlanner(next: Planner) {
+    if (!planner) return;
+    const shown = $state.snapshot(planner);
+    planner = next;
+    try {
+      await api.setPlanner(shown, next);
+      await refresh();
+    } catch (e) {
+      toast(String(e), "error");
+      void loadPlanner();
+    }
+  }
   const loadPlanner = () => api.planner().then((p) => (planner = p)).catch((e) => toast(String(e), "error"));
   function openSettings(tab: SettingsTab = "general") {
     if (status?.open) void loadPlanner();
@@ -2533,14 +2545,14 @@
       {/if}
     {/if}
   {:else if tab === "planning"}
-    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
+    {#if status?.open && planner}<PlannerSettings value={planner} onChange={setPlanner} />{/if}
   {:else if tab === "assistant" && !hasEditor}
-    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
+    {#if status?.open && planner}<PlannerSettings value={planner} onChange={setPlanner} />{/if}
     <SettingRow title={t("settings.deviceModel")} hint={deviceModel?.stage === "ready" ? t("settings.deviceModelHint", { size: gigabytes(deviceModel.bytes) }) : t("settings.deviceModelAbsent")}>
       {#if deviceModel?.stage === "ready"}<button class="btn text" onclick={deleteModel}>{t("settings.deviceDelete")}</button>{/if}
     </SettingRow>
   {:else if tab === "assistant"}
-    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
+    {#if status?.open && planner}<PlannerSettings value={planner} onChange={setPlanner} />{/if}
     <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")}>
       <button class="btn text" onclick={() => { settings = null; openPanel("chat"); }} disabled={!status?.open}>{t("settings.chooseModel")}</button>
     </SettingRow>

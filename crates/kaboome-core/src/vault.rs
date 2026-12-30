@@ -946,21 +946,8 @@ impl Vault {
                 changes.push(Change::Deleted(item.clone()));
             }
         }
-        // Not to be written yet: shown with the reason, and only to be rejected.
-        for c in &mut changes {
-            if let Change::Modified { before, after } = c
-                && let Some(error) = not_yet(after, Some(before))
-            {
-                let (path, before) = (after.rel_path(), Some(before.clone()));
-                *c = Change::Invalid { path, error, before };
-            }
-        }
         for a in added {
             let a = from_folder(&a, None);
-            if let Some(error) = not_yet(&a, None) {
-                changes.push(Change::Invalid { path: a.rel_path(), error, before: None });
-                continue;
-            }
             match snapshot.get(a.uid()) {
                 // UID exists in the snapshot under another path that still holds it.
                 Some(_) => changes.push(Change::Invalid {
@@ -1365,9 +1352,6 @@ impl Vault {
         if self.item_with_clock(item.uid())?.is_some_and(|(old, _)| old.rel_path() != item.rel_path()) {
             return Err(VaultError::Invalid(t!("vault.moveBetweenFolders")));
         }
-        if let Some(error) = not_yet(item, self.item_with_clock(item.uid())?.map(|(old, _)| old).as_ref()) {
-            return Err(VaultError::Invalid(error));
-        }
         self.write_item(item)?;
         let released = if let Item::Event(e) = item { e.released.as_slice() } else { &[] };
         if self.review()?.iter().any(|c| c.key() == item.uid()) {
@@ -1728,18 +1712,6 @@ pub(crate) fn set_meta(db: &Connection, key: &str, value: &[u8]) -> Result<()> {
         params![key, value],
     )?;
     Ok(())
-}
-
-/// Why `item` cannot be saved yet: it has something new that not every device in use can
-/// read. See `State::adds_night_hours`.
-fn not_yet(item: &Item, before: Option<&Item>) -> Option<String> {
-    match item {
-        Item::State(s) => {
-            let before = before.and_then(|b| if let Item::State(b) = b { Some(b) } else { None });
-            s.adds_night_hours(before).then(|| t!("vault.nightHours"))
-        }
-        _ => None,
-    }
 }
 
 pub(crate) fn parse_hlc(s: &str) -> (u64, u32) {
