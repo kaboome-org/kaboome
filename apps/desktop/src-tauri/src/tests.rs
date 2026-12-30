@@ -1514,3 +1514,33 @@ fn details_not_confirmed_for_this_devices_calendar_are_asked_about() {
     v.set_meta("login.calendar.private", b"primary").unwrap();
     assert!(event_dto(&v, &uid, None).unwrap().unconfirmed.is_empty());
 }
+
+/// The buttons of a routine's row (start, done, log) and "I did work on this" send the
+/// row's `work_uid`: one day is done, the routine goes on (#246).
+#[test]
+fn the_rows_of_a_routine_act_on_their_day() {
+    let start: Timestamp = "2031-01-06T07:00:00Z".parse().unwrap();
+    let at = |h: i64| start + jiff::SignedDuration::from_hours(h);
+    for way in ["done", "start and done", "log"] {
+        let (_dir, mut v) = temp_vault("routine-row");
+        let mut j = task_json("Sport");
+        j["repeat"] = json!("FREQ=DAILY");
+        (j["earliest"], j["due"]) = (json!(start.to_string()), json!(at(13).to_string()));
+        let t = task_from_dto(serde_json::from_value(j).unwrap()).unwrap();
+        v.save_user_item(&Item::Task(t.clone()), false).unwrap();
+        let row = task_rows(&v, at(1)).unwrap().remove(0);
+        assert_eq!(row.work_uid, habits::occurrence_uid(&t.uid, start), "{way}");
+        match way {
+            "log" => drop(v.log_work(&row.work_uid, at(1), at(2), true, at(3)).unwrap()),
+            _ => {
+                if way != "done" {
+                    v.start_work(&row.work_uid, at(1)).unwrap();
+                }
+                v.finish_task(&row.work_uid, None, at(2)).unwrap();
+            }
+        }
+        let Some(Item::Task(now)) = v.snapshot().unwrap().remove(&t.uid) else { panic!("{way}: gone") };
+        assert_eq!((now.done, now.done_at), (false, vec![start]), "{way}");
+        assert!(!task_rows(&v, at(3)).unwrap().is_empty(), "{way}: the next days stay in the list");
+    }
+}

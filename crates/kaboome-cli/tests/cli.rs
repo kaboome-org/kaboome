@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use kaboome_core::crypto::{AwsLc, CryptoProvider};
 use kaboome_core::google::{Cal, CalendarApi, MockGoogle, RemoteEvent};
 use kaboome_core::model::{Account, Item, Task};
@@ -395,6 +395,91 @@ fn working_on_a_task_logs_time_and_finishing_keeps_it() {
     let out = w.ok(&["task", "done", "Report"]);
     assert!(out.contains("✅ Report done, 1 h 15 min worked"), "{out}");
     assert!(w.fails(&["task", "start", "Report"]).contains("no open task"));
+}
+
+/// On a routine the commands mean one day: the others stay, the routine goes on (#246).
+#[test]
+fn task_commands_on_a_routine_act_on_one_day() {
+    // Every day, all day long, for a week already: whatever the clock says, today is open.
+    let now = Timestamp::now();
+    let tz = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
+    let day_start = |days: i64| {
+        let day = (now + SignedDuration::from_hours(24 * days)).to_zoned_datetime(tz.clone()).date();
+        kaboome_core::schedule::day_start(day, &tz)
+    };
+    for (i, args) in
+        [&["task", "done", "Sport"][..], &["task", "start", "Sport"], &["task", "log", "Sport"]].iter().enumerate()
+    {
+        let w = World::new(&format!("routine-{i}"));
+        let (first, today, yesterday) = (day_start(-7), day_start(0), day_start(-1));
+        let t = Task {
+            earliest: Some(first),
+            due: Some(first + SignedDuration::from_hours(23)),
+            rrule: Some("FREQ=DAILY".into()),
+            ..blank_task("Sport")
+        };
+        let mut v = w.vault();
+        v.save_user_item(&Item::Task(t.clone()), false).unwrap();
+        drop(v);
+        let mut want = today;
+        let said;
+        if i == 2 {
+            let at = |h: i64| (yesterday + SignedDuration::from_hours(h)).to_string();
+            said = w.ok(&[*args, &[at(9).as_str(), at(10).as_str(), "--done"][..]].concat());
+            want = yesterday;
+        } else {
+            said = w.ok(args);
+        }
+        let day = want.to_zoned_datetime(tz.clone()).strftime("%a %Y-%m-%d").to_string();
+        assert!(said.contains(&day), "says which day: {said}");
+        let v = w.vault();
+        let snap = v.snapshot().unwrap();
+        let Some(Item::Task(now_t)) = snap.get(&t.uid) else { panic!("{args:?}: the routine is gone") };
+        assert!(!now_t.done, "{args:?}: the routine goes on");
+        if i == 1 {
+            let r = v.running().unwrap().unwrap();
+            assert_eq!(r.task_uid, Some(t.occurrence(want).uid), "started for today");
+            assert!(now_t.done_at.is_empty());
+        } else {
+            // A day that is over leaves the series for an entry of its own.
+            let kept =
+                snap.values().any(|i| matches!(i, Item::Event(e) if e.uid.starts_with(&t.uid) && e.is_done_at(want)));
+            assert!(now_t.done_at == [want] || kept, "{args:?}: {:?}", now_t.done_at);
+        }
+        assert!(w.ok(&["task", "start", "Sport"]).contains("Sport"), "still there");
+    }
+}
+
+/// `kb` of 0.3.0 and older ended a routine that way. It comes back by its UID or by its file.
+#[test]
+fn a_routine_ended_by_mistake_can_be_brought_back() {
+    let now = Timestamp::now();
+    for by_file in [false, true] {
+        let w = World::new(&format!("routine-back-{by_file}"));
+        let start = now - SignedDuration::from_hours(24 * 7 + 1);
+        let t = Task {
+            earliest: Some(start),
+            due: Some(start + SignedDuration::from_hours(23)),
+            rrule: Some("FREQ=DAILY".into()),
+            done: true,
+            ..blank_task("Sport")
+        };
+        w.vault().save_user_item(&Item::Task(t.clone()), false).unwrap();
+        w.ok(&["sync"]);
+        assert!(w.fails(&["task", "start", "Sport"]).contains("no open task"));
+        if by_file {
+            let text = fs::read_to_string(w.task_file(&t.uid)).unwrap();
+            assert!(text.contains("STATUS:COMPLETED"), "{text}");
+            fs::write(w.task_file(&t.uid), text.replace("STATUS:COMPLETED", "STATUS:NEEDS-ACTION")).unwrap();
+            w.approve_all();
+        } else {
+            w.ok(&["task", "start", &t.uid]);
+            w.ok(&["task", "stop"]);
+        }
+        let Some(Item::Task(back)) = w.vault().snapshot().unwrap().remove(&t.uid) else { panic!("gone") };
+        assert!(!back.done && back.is_recurring(), "by file: {by_file}");
+        w.ok(&["task", "done", "Sport"]);
+    }
 }
 
 #[test]
