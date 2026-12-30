@@ -25,6 +25,8 @@ the versions follow [SemVer](https://semver.org).
   devices can read them. (#144)
 - If a change is edited while you look at it in the review, approving or discarding it does nothing, and the review shows
   the new state. (#169)
+- Links in the assistant's answers no longer lead to addresses on your computer or in your local network. The questions
+  before a link opens and before a change goes out in plain text start on "Cancel". (#170)
 
 ### Fixed
 
