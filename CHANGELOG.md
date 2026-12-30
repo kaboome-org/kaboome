@@ -7,6 +7,9 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- "Undo" for deleting, declining, finishing, checking off, splitting and saving changes, and now for every move and every
+  day you choose, routines and focus time included. It is offered for a few seconds. Until then nothing is sent: no
+  invitation is declined, no guest gets a mail. "Sync" sends at once and ends the offer. (#101)
 - Count what you do in a repeating task, for example 60 push-ups or 5 km each time: set it up under "Count" in the task.
   Click the number of a counter to add any amount at once, or a negative one to take some back. Whole numbers only. (#144)
 - **New Android widget "Today"**: the tasks you committed to today and today's repeating tasks, to be checked off there.
@@ -51,7 +54,8 @@ the versions follow [SemVer](https://semver.org).
 - "Busy for a moment, please try again" no longer appears by itself, for example right after the start on a slow phone, and
   no longer keeps a chat with the assistant from being saved. 0.2.0 has this error too. (#225)
 - A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
-  key this device does not have yet. It is named, and no change another device made gets lost over it. (#60)
+  key this device does not have yet. It is named, and changes from other devices are far less likely to get lost over
+  it. (#60)
 - Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
   the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
 - If you invite someone whose calendar is connected in your Kaboome, neither calendar gets a "Blocked" on top of the
