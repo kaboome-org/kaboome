@@ -552,13 +552,6 @@ pub struct Task {
 pub const OCCURRENCE_SEP: char = '~';
 
 impl Task {
-    /// Whether this sets a goal per week that `before` did not have. Not offered yet:
-    /// 0.2.0 and older plan without it and drop it when they change the task, so
-    /// every device has to be able to read it first.
-    pub fn adds_goal(&self, before: Option<&Task>) -> bool {
-        self.goal.is_some() && self.goal != before.and_then(|b| b.goal)
-    }
-
     /// Priority used for ordering; undefined sorts like a medium priority.
     pub fn effective_priority(&self) -> u8 {
         if self.priority == 0 { 5 } else { self.priority }

@@ -421,10 +421,11 @@ it shows only the one worked on now, with its checklist; the others have a widge
   otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
-- **Today widget** (`tasks` in `widget.json`, made by `widget_today`): open tasks committed to today or earlier and
-  today's occurrences of recurring tasks (with the goal per week, if there is one). What has a time today is listed at
-  that time, the rest on top. A task has a time only if the user tied it to a focus block of today; a habit if its window
-  is at most 15 minutes longer than its effort. Tasks someone else in a group committed to are left out.
+- **Today widget** (`tasks` in `widget.json`, made by `widget_today`): the task running now, whatever its day (as
+  under "Today" in the app), then open tasks committed to today or earlier and today's occurrences of recurring tasks
+  (with the goal per week, if there is one). What has a time today is listed at that time, the rest on top. A task has
+  a time only if the user tied it to a focus block of today; a habit if its window is at most 15 minutes longer than
+  its effort. Tasks someone else in a group committed to are left out.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
 **Installed version**: the sidebar shows what `app_version` returns, on every platform and without asking anybody. A
@@ -869,9 +870,12 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
     leave the series"), each day once. A day that was moved counts in the week where the rule has it.
   - `goal::settled` checks the remaining days off in memory only, for the planner, the reminders and the lists. It is
     never saved.
-  - **Reader first**: versions up to 0.2.0 plan without the goal and drop it when they change the task, also when
-    they check off a day. So for now every device reads, keeps, shows and plans with a goal, but nothing can set one:
-    `save_user_item` and the review refuse it. Setting it comes in a later release (#164).
+  - **Devices**: readable since 0.3.0, to be set since the version after it. 0.2.0 and older plan without the goal and
+    drop it when they change the task, also when they check off a day; the editor says so.
+  - A goal asks for less than the rule does (`goal::most_days`): the editor and the assistant offer only that, as many
+    days as the rule has are "every time". One in a file that asks for more is kept; it is never reached.
+  - What the calendar shows as done counts. If a day was taken back while another device added an amount to it offline,
+    its entry comes back and counts, although the day is open in the list; deleting the entry ends that.
   - A goal on a task without a rule is ignored, not refused. A merge can bring that about, and refusing the result would
     drop what one of the sides changed.
 
@@ -961,6 +965,10 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
 - **Five minutes of calm** (`reminders::Bell`, `COOLDOWN`): a ringing alarm takes along every reminder due
   within the next five minutes, and acknowledging covers those too. After an alarm was answered (here, or an
   `ack` from another device) nothing new rings for five minutes; what comes meanwhile rings together after that.
+- **Wrong clocks**: an answer stamped more than ten minutes ahead of now (`reminders::has_happened`) is from a device whose
+  clock is ahead. It holds nothing back here, neither the bell nor other reminders of its line, and a counter's "nothing
+  for 90 minutes" goes by the last step before it. The amount itself counts. Such a reminder has to be answered here, too.
+  The same if the clock of this device is behind: right answers from the others count only once it gets there.
 - **Free window**: every gap of at least 15 minutes between busy events (sleep is one) in which nothing is
   running. While it lasts and there are open tasks, Kaboome alerts the same way, offering the tasks committed
   to today, until one is started. Whoever wants quiet enters a "free time" event ("Take a break"), or

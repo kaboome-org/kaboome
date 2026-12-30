@@ -695,26 +695,33 @@ fn a_goal_is_merged_like_any_other_field() {
     }
 }
 
-/// Until every device can read them, nobody sets a goal; one that is there is kept.
+/// A goal is set in the app or in the folder, there after the review, which shows it. It
+/// reaches the other device; one that is no number of days is refused.
 #[test]
-fn a_goal_per_week_cannot_be_set_yet() {
-    let w = World::new("goal-refused");
-    let mut a = w.device("a");
-    let e = a.vault.save_user_item(&sport(), false).unwrap_err().to_string();
-    assert!(e.contains("X-KABOOME-GOAL"), "{e}");
-    assert!(a.vault.review().unwrap().is_empty(), "nothing is left behind");
-    a.vault.propose(&sport()).unwrap();
-    let changes = a.vault.review().unwrap();
-    assert!(matches!(&changes[..], [kaboome_core::vault::Change::Invalid { .. }]), "{changes:?}");
-    let keys = vec![changes[0].key().to_owned()];
-    assert!(a.vault.approve(&keys, true).is_err());
-    a.vault.reject(&keys).unwrap();
+fn a_goal_per_week_can_be_set_and_the_review_shows_it() {
+    let w = World::new("goal-set");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(plain) = sport() else { unreachable!() };
+    a.vault.save_user_item(&Item::Task(Task { goal: None, ..plain.clone() }), false).unwrap();
+    a.vault.save_user_item(&sport(), false).unwrap();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    assert_eq!(b.task("sport").goal, Some(3));
 
-    a.add_from_later(sport());
-    a.edit("tasks/sport.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
-    assert_eq!((a.task("sport").goal, a.task("sport").priority), (Some(3), 1));
-    fs::write(a.file("tasks/sport.ics"), sport().to_ics(a.vault.tz()).replace("3/WEEK", "5/WEEK")).unwrap();
-    assert!(matches!(&a.vault.review().unwrap()[..], [kaboome_core::vault::Change::Invalid { .. }]));
+    let file = b.file("tasks/sport.ics");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("3/WEEK", "9/WEEK")).unwrap();
+    assert!(matches!(&b.vault.review().unwrap()[..], [kaboome_core::vault::Change::Invalid { .. }]));
+    fs::write(&file, text.replace("3/WEEK", "4/WEEK")).unwrap();
+    let changes = b.vault.review().unwrap();
+    let [kaboome_core::vault::Change::Modified { before, after }] = &changes[..] else { panic!("{changes:?}") };
+    let shown = kaboome_core::diff::changes(before, after, b.vault.tz());
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].before.contains('3') && shown[0].after.contains('4'), "{shown:?}");
+    b.approve_all();
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!(a.task("sport").goal, Some(4));
 }
 
 /// Writes `d`'s version of an item to Google like a sync does, with `change` made
@@ -3099,7 +3106,7 @@ fn an_acknowledgement_is_alexs_own(name: &str, edit: impl Fn(&mut Event)) {
     assert!(!alerts(&a.device, "cinema", now));
     assert!(!alerts(&phone, "cinema", now), "Alex's phone falls silent too");
     assert!(alerts(&b.device, "cinema", now), "Sam has not acknowledged anything");
-    assert_eq!(kaboome_core::reminders::last_ack(b.items().iter()), None);
+    assert_eq!(kaboome_core::reminders::last_ack(b.items().iter(), ts(NOW)), None);
     assert_eq!(group(&a), before, "nothing about it in the group's calendar");
 
     // A change by Alex does not take it along either.
