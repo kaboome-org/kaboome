@@ -64,7 +64,7 @@ Website: <https://kaboome-org.github.io/kaboome/>
 | The other account | only `Blocked` | anything else |
 | An event you send as an open invitation | title, time, guests (and location and notes if you choose so); the guests get the same by e-mail (people you share the calendar with see only busy) | – |
 | An event you send as a neutral invitation | time and guests; the title is only "Kaboome" | title, location, notes |
-| An event you also put into another calendar with details | in that calendar: title, time, location, notes (after a confirmation naming it) | anything in your other calendars |
+| An event you also put into another calendar with details | in that calendar: title, time, location, notes (after a confirmation naming it; it counts for that one calendar, also if another device uses a different one) | anything in your other calendars |
 
 Anthropic sees nothing, unless you choose Claude for the assistant or [connect an MCP client](#connecting-an-mcp-client)
 that uses it. If you choose Claude for the assistant, it sees, in plaintext: what you write in

@@ -29,6 +29,19 @@ the versions follow [SemVer](https://semver.org).
   get their "Blocked" entries, copies and invitations. The sync names the calendar and tries it again. What you delete or
   move there meanwhile waits until the calendar is back. (#157)
 
+### Security
+
+- **Details of an event could reach a calendar you had not confirmed.** This concerns 0.1.0 and all release candidates of
+  0.2.0 so far. You are affected if you showed an event with details in a calendar ("Also in calendar", or encryption
+  off), and that calendar in Kaboome belonged to different Google or Outlook calendars: on two of your devices, or on one
+  device because you switched it later. Then title, time, place and notes were written there too, without a new question.
+  The provider, and everyone that calendar is shared with, could read them. Now the confirmation counts for exactly one
+  calendar, and any other shows "Blocked". (#156)
+  - **Please update all your devices.** The device that wrote such copies removes them with its next sync. If you have
+    signed it out of that calendar since, delete them there yourself. What others have already read cannot be taken back.
+  - Kaboome does not know which calendar you meant with events released before. They show as "Blocked" until you confirm
+    them again: the app lists them. As long as one device has an older version, the details may come and go.
+
 ## [0.2.0-rc.3] - 2026-12-29
 
 The third release candidate, for testing. It closes two ways in which the assistant's chats could leave your computer, and

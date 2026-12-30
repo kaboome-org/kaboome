@@ -552,6 +552,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 ticks: vec![],
                 done: vec![],
                 also: vec![],
+                released: vec![],
                 invite: kaboome_core::model::Invite::Private,
                 host: None,
                 fixed: false,
