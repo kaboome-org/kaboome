@@ -1,19 +1,9 @@
 # Changelog
 
 What changed for people who use Kaboome. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-the versions follow [SemVer](https://semver.org).
+the versions follow [SemVer](https://semver.org). What the next release changes is in [changelog.d](changelog.d).
 
 ## [Unreleased]
-
-### Fixed
-
-- An event you move into a group no longer returns to its old calendar when another of your devices edits it before it
-  hears of the move. Both changes stay. (#239)
-- The Android widgets show days and times in the time zone of the phone, like the app. Before, it was always that of Berlin.
-  Working hours and what repeats are still planned in that zone. (#230)
-- If you answered a reminder, or counted a step, on a device whose clock was ahead, your other devices stayed silent until
-  that time, for other reminders as well. Now only an answer from a clock that is about right counts for them. You may
-  have to answer such a reminder on a second device. (#223)
 
 ## [0.3.0] - 2026-12-30
 

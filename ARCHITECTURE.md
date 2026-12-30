@@ -421,10 +421,11 @@ it shows only the one worked on now, with its checklist; the others have a widge
   otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
-- **Today widget** (`tasks` in `widget.json`, made by `widget_today`): open tasks committed to today or earlier and
-  today's occurrences of recurring tasks (with the goal per week, if there is one). What has a time today is listed at
-  that time, the rest on top. A task has a time only if the user tied it to a focus block of today; a habit if its window
-  is at most 15 minutes longer than its effort. Tasks someone else in a group committed to are left out.
+- **Today widget** (`tasks` in `widget.json`, made by `widget_today`): the task running now, whatever its day (as
+  under "Today" in the app), then open tasks committed to today or earlier and today's occurrences of recurring tasks
+  (with the goal per week, if there is one). What has a time today is listed at that time, the rest on top. A task has
+  a time only if the user tied it to a focus block of today; a habit if its window is at most 15 minutes longer than
+  its effort. Tasks someone else in a group committed to are left out.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
 **Installed version**: the sidebar shows what `app_version` returns, on every platform and without asking anybody. A
@@ -862,6 +863,9 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
   Occurrences that worked time refers to stay known, so it remains on record.
 - Checking an occurrence off stores its window start in `X-KABOOME-DONE`; the series itself goes on.
   Start, pause and done work on occurrences like on tasks (`work.rs`).
+  Given the series itself, as `kb` does, they take the day whose window is open, else the nearest of that date, open
+  ones first, and refuse if there is none (`Task::day_meant`). Only the task's editor or its file ends a series, never a
+  check mark or a proposal of the assistant: "done" about a series checks off one of its days, which the review names.
 - The app shows the series once, acting on its current occurrence (open window, else the next one).
 - The effort is the same for every occurrence. "About this much left" is for plain tasks only.
 - **Goal per week** (`goal.rs`, `X-KABOOME-GOAL:3/WEEK`, 1 to 7): done on that many days of a week, Monday to Sunday,
@@ -872,9 +876,12 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
     leave the series"), each day once. A day that was moved counts in the week where the rule has it.
   - `goal::settled` checks the remaining days off in memory only, for the planner, the reminders and the lists. It is
     never saved.
-  - **Reader first**: versions up to 0.2.0 plan without the goal and drop it when they change the task, also when
-    they check off a day. So for now every device reads, keeps, shows and plans with a goal, but nothing can set one:
-    `save_user_item` and the review refuse it. Setting it comes in a later release (#164).
+  - **Devices**: readable since 0.3.0, to be set since the version after it. 0.2.0 and older plan without the goal and
+    drop it when they change the task, also when they check off a day; the editor says so.
+  - A goal asks for less than the rule does (`goal::most_days`): the editor and the assistant offer only that, as many
+    days as the rule has are "every time". One in a file that asks for more is kept; it is never reached.
+  - What the calendar shows as done counts. If a day was taken back while another device added an amount to it offline,
+    its entry comes back and counts, although the day is open in the list; deleting the entry ends that.
   - A goal on a task without a rule is ignored, not refused. A merge can bring that about, and refusing the result would
     drop what one of the sides changed.
 

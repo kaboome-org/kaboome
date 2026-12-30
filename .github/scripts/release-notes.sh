@@ -48,6 +48,11 @@ if grep -n 'PENDING' <<<"$notes" >&2; then
   echo "CHANGELOG.md: the section of $version still has open points (PENDING)" >&2
   bad=1
 fi
+# Entries still in files of their own would be missing in the notes.
+if left=$(ls changelog.d 2>/dev/null | grep -v '^README\.md$'); then
+  echo "changelog.d/ still has entries: $left (see changelog.mjs release)" >&2
+  bad=1
+fi
 [ "$bad" -eq 0 ] || exit 1
 printf '%s\n' "$notes"
 [ -z "${2:-}" ] || printf '\n%s\n' "$2"

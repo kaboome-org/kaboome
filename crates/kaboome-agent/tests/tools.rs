@@ -95,6 +95,125 @@ fn proposals_only_create_pending_changes() {
     assert_eq!((t.priority, t.due), (1, None));
 }
 
+/// "Sport on 3 days a week": proposed, changed and taken away again, with clear errors.
+#[test]
+fn a_goal_per_week_can_be_proposed() {
+    let (_d, mut v) = vault("goal");
+    let new = |days: serde_json::Value, repeat: &str| {
+        json!({ "title": "Sport", "duration_minutes": 45, "repeat": repeat, "days_per_week": days,
+                "earliest": "2026-11-02T07:00", "due": "2026-11-02T21:00" })
+    };
+    for (days, repeat, says) in [
+        (json!(3), "none", "repeat"),
+        (json!(6), "weekdays", "only 5 day"),
+        (json!(3), "weekly", "repeat to daily"),
+        (json!(2), "monthly", "repeat to daily"),
+        (json!(9), "daily", "1 to 6"),
+        (json!(2.5), "daily", "whole number"),
+        (json!("often"), "daily", "whole number"),
+    ] {
+        let e = execute(&mut v, "propose_new_task", &new(days, repeat), now()).err().unwrap();
+        assert!(e.contains(says), "{e}");
+    }
+    execute(&mut v, "propose_new_task", &new(json!(3), "daily"), now()).unwrap();
+    let uid = v.review().unwrap()[0].key().to_owned();
+    v.approve(std::slice::from_ref(&uid), false).unwrap();
+    let list = execute(&mut v, "list_tasks", &json!({}), now()).unwrap().text;
+    assert!(list.contains("enough on 3 day(s) a week"), "{list}");
+    let goal = |v: &Vault| match v.current(&uid).unwrap() {
+        Some(Item::Task(t)) => t.goal,
+        _ => panic!("no task"),
+    };
+    for (args, want) in [
+        (json!({ "title": "Swimming" }), Some(3)),
+        (json!({ "days_per_week": "2" }), Some(2)),
+        (json!({ "repeat": "weekdays" }), Some(2)),
+        (json!({ "days_per_week": 0 }), None),
+        (json!({ "days_per_week": 4.0 }), Some(4)),
+        (json!({ "repeat": "weekly" }), None),
+    ] {
+        let mut args = args;
+        args["uid"] = json!(uid);
+        execute(&mut v, "propose_task_change", &args, now()).unwrap();
+        assert_eq!(goal(&v), want, "{args}");
+    }
+}
+
+/// "Sport is done" about a routine means a day: the proposal checks off that one, the
+/// review names it, and the routine goes on (#246, #250).
+#[test]
+fn done_about_a_routine_checks_off_one_day() {
+    let (_d, mut v) = vault("routine-done");
+    let new = json!({ "title": "Sport", "duration_minutes": 45, "repeat": "daily",
+                      "earliest": "2026-11-02T07:00", "due": "2026-11-02T21:00" });
+    execute(&mut v, "propose_new_task", &new, now()).unwrap();
+    let uid = v.review().unwrap()[0].key().to_owned();
+    v.approve(std::slice::from_ref(&uid), false).unwrap();
+    let (mon, tue) = (ts("2026-11-02T07:00:00"), ts("2026-11-03T07:00:00"));
+    let approve = |v: &mut Vault, says: &[&str]| {
+        let changes = v.review().unwrap();
+        for c in &changes {
+            if let kaboome_core::vault::Change::Modified { before, after } = c {
+                let shown = kaboome_core::diff::changes(before, after, v.tz());
+                assert_eq!(shown.len(), 1, "{shown:?}");
+                assert!(says.iter().all(|d| format!("{shown:?}").contains(d)), "{shown:?}");
+            }
+        }
+        let keys: Vec<String> = changes.iter().map(|c| c.key().to_owned()).collect();
+        v.approve(&keys, false).unwrap();
+        let Some(Item::Task(t)) = v.current(&uid).unwrap() else { panic!("the routine is gone") };
+        assert!(!t.done, "the routine goes on");
+        t.done_at
+    };
+    // Today, by the UID of the routine.
+    let out = execute(&mut v, "propose_task_change", &json!({ "uid": uid, "done": true }), now()).unwrap().text;
+    assert!(out.contains("2026-11-02") && out.contains("done"), "{out}");
+    assert_eq!(approve(&mut v, &["2026-11-02"]), [mon]);
+    // Another day, by its own.
+    let day = format!("{uid}~{}", kaboome_core::model::fmt_utc(tue));
+    execute(&mut v, "propose_task_change", &json!({ "uid": day, "done": true }), now()).unwrap();
+    // While it waits, the app changes nothing about the task: no edit can get lost here.
+    let monday = format!("{uid}~{}", kaboome_core::model::fmt_utc(mon));
+    assert!(v.set_task_done(&monday, false).is_err());
+    assert_eq!(approve(&mut v, &["2026-11-02", "2026-11-03"]), [mon, tue]);
+    for day in [day, monday] {
+        execute(&mut v, "propose_task_change", &json!({ "uid": day, "done": false }), now()).unwrap();
+        approve(&mut v, &["2026-11-0"]);
+    }
+    // With the time worked.
+    let log = json!({ "uid": uid, "start": "2026-11-02T07:00", "end": "2026-11-02T07:30", "done": true });
+    let out = execute(&mut v, "propose_log_work", &log, now()).unwrap();
+    assert!(out.text.contains("then done") && v.review().unwrap().len() == 2, "{}", out.text);
+    assert_eq!(approve(&mut v, &["2026-11-02"]), [mon]);
+    execute(&mut v, "propose_task_change", &json!({ "uid": uid, "done": false }), now()).unwrap();
+    assert!(approve(&mut v, &["2026-11-02"]).is_empty());
+    // A model that gets the time in the UID wrong means that day all the same.
+    let wrong = format!("{uid}~20261102T090000Z");
+    execute(&mut v, "propose_task_change", &json!({ "uid": wrong, "done": true }), now()).unwrap();
+    assert_eq!(approve(&mut v, &["2026-11-02"]), [mon]);
+    // Before the window: the time and the check mark are on the same day.
+    let log = json!({ "uid": uid, "start": "2026-11-03T06:00", "end": "2026-11-03T06:30", "done": true });
+    execute(&mut v, "propose_log_work", &log, ts("2026-11-03T08:00:00")).unwrap();
+    let booked = v.review().unwrap().iter().find_map(|c| match c {
+        kaboome_core::vault::Change::Added(Item::Block(b)) => b.task_uid.clone(),
+        _ => None,
+    });
+    assert_eq!(booked, Some(format!("{uid}~{}", kaboome_core::model::fmt_utc(tue))));
+    assert_eq!(approve(&mut v, &["2026-11-03"]), [mon, tue]);
+    // No such day: said, and nothing is left waiting.
+    let october = ts("2026-10-01T08:00:00");
+    let log = json!({ "uid": uid, "start": "2026-10-01T06:00", "end": "2026-10-01T06:30", "done": true });
+    for (tool, args) in [
+        ("propose_task_change", json!({ "uid": uid, "done": true })),
+        ("propose_task_change", json!({ "uid": format!("{uid}~20261001T060000Z"), "done": true })),
+        ("propose_log_work", log),
+    ] {
+        let e = execute(&mut v, tool, &args, october).err().unwrap();
+        assert!(e.contains("2026-10-01"), "{e}");
+        assert!(v.review().unwrap().is_empty(), "{tool} left something behind");
+    }
+}
+
 /// A file with a mistake in it is the user's edit: no tool overwrites or deletes it, and
 /// the answer names the file, so that the mistake can be found.
 #[test]

@@ -1087,6 +1087,9 @@ struct TaskDto {
     /// first occurrence.
     #[serde(default)]
     repeat: Option<String>,
+    /// Recurring tasks: on how many days of a week it is enough (`None`: every time).
+    #[serde(default)]
+    goal_days: Option<u8>,
     /// Read-only: what start, finish and check marks act on: the task itself, or
     /// for a recurring task its current occurrence (`<uid>~<start>`).
     #[serde(default)]
@@ -1164,6 +1167,7 @@ fn task_dto(
         repeat: t.rrule.clone(),
         window: window.map(|(s, e)| (s.to_string(), e.to_string())),
         moved: occurrence.is_some_and(|o| t.moved_to(o).is_some()),
+        goal_days: t.goal,
         goal: None,
         work_uid,
         checklist: habits::checklist_of(t, occurrence),
@@ -1288,7 +1292,7 @@ fn task_from_dto(task: TaskDto) -> Res<Task> {
         done: task.done,
         encrypt: task.encrypt,
         rrule: repeat_rule(task.repeat.as_deref()),
-        goal: None,
+        goal: task.goal_days,
         done_at: vec![],
         moved: vec![],
         ticks: vec![],
@@ -1316,13 +1320,12 @@ fn store_task(v: &mut Vault, t: Task, allow_plaintext: bool) -> Res<String> {
     if let Some(Item::Task(old)) = v.snapshot_shared().map_err(err)?.get(&t.uid) {
         (t.done_at, t.ticks, t.moved) = (old.done_at.clone(), old.ticks.clone(), old.moved.clone());
         (t.day, t.block, t.by) = (old.day, old.block.clone(), old.by.clone());
-        t.goal = old.goal;
         if t.rrule.is_none() {
-            t.goal = None;
             t.done_at.clear();
             t.moved.clear();
         }
     }
+    t.goal = kaboome_core::goal::sensible(t.goal, t.rrule.as_deref());
     // The same checks as for a file in the folder (window, checklist, rule).
     let item = Item::Task(t);
     Item::from_ics(&item.to_ics(v.tz()), &item.rel_path(), v.tz())?;

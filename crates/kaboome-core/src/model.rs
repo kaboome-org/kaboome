@@ -552,13 +552,6 @@ pub struct Task {
 pub const OCCURRENCE_SEP: char = '~';
 
 impl Task {
-    /// Whether this sets a goal per week that `before` did not have. Not offered yet:
-    /// 0.2.0 and older plan without it and drop it when they change the task, so
-    /// every device has to be able to read it first.
-    pub fn adds_goal(&self, before: Option<&Task>) -> bool {
-        self.goal.is_some() && self.goal != before.and_then(|b| b.goal)
-    }
-
     /// Priority used for ordering; undefined sorts like a medium priority.
     pub fn effective_priority(&self) -> u8 {
         if self.priority == 0 { 5 } else { self.priority }
@@ -662,6 +655,36 @@ impl Task {
             moved: vec![],
             ..self.clone()
         }
+    }
+
+    /// The day of a routine that is meant by something between `from` and `to`: the one whose
+    /// window it falls into, else the nearest one of that date, and an open one before one
+    /// that is done. The error says that there is none.
+    pub fn day_meant(&self, tz: &TimeZone, from: Timestamp, to: Timestamp) -> Result<Timestamp, String> {
+        let day = crate::schedule::day_of(from, tz);
+        let around = SignedDuration::from_hours(48);
+        // Between the work and the window; nothing if they touch.
+        let gap =
+            |s: Timestamp, e: Timestamp| s.duration_since(to).max(from.duration_since(e)).max(SignedDuration::ZERO);
+        self.planned_windows(tz, from - around, to + around)
+            .into_iter()
+            .filter(|(_, s, e)| {
+                gap(*s, *e).is_zero() || [*s, *e].iter().any(|at| crate::schedule::day_of(*at, tz) == day)
+            })
+            // One that only ends when the work begins is not the one it falls into.
+            .min_by_key(|(start, s, e)| (gap(*s, *e), *e <= from, self.done_at.contains(start), *s))
+            .map(|(start, _, _)| start)
+            .ok_or_else(|| t!("vault.routineNotOnDay", title = self.summary, day = day))
+    }
+
+    /// Whether one of the days of this routine begins at `start` by its rule.
+    pub fn has_occurrence(&self, start: Timestamp, tz: &TimeZone) -> bool {
+        self.windows(tz, start, start + SignedDuration::from_secs(1)).iter().any(|(s, _)| *s == start)
+    }
+
+    /// The date on which the occurrence `start` is planned: where it was moved, else its own.
+    pub fn date_of(&self, start: Timestamp, tz: &TimeZone) -> Date {
+        self.moved_to(start).unwrap_or_else(|| crate::schedule::day_of(start, tz))
     }
 
     /// Checks an occurrence off, or unchecks it.

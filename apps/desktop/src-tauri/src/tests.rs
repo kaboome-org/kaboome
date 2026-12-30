@@ -1471,18 +1471,35 @@ fn a_habit_shows_its_week_and_leaves_the_list_once_the_goal_is_reached() {
     v.set_task_done(&of("07"), true).unwrap();
     assert_eq!(rows(&v, "2031-01-08T10:00:00Z"), [(of("13"), 0, false)], "back next Monday");
 
-    // The dialog does not carry the goal; saving keeps it, and without a rule it goes.
-    t.goal = None;
-    t.summary = "Swimming".into();
-    store_task(&mut v, t.clone(), false).unwrap();
+    // The dialog carries the goal: saving another title keeps it.
+    let mut dto = serde_json::to_value(&task_rows(&v, "2031-01-07T10:00:00Z".parse().unwrap()).unwrap()[0]).unwrap();
+    assert_eq!(dto["goal_days"], 2);
+    dto["title"] = json!("Swimming");
+    let save = |v: &mut Vault, dto: &serde_json::Value| {
+        store_task(v, task_from_dto(serde_json::from_value(dto.clone()).unwrap()).unwrap(), false)
+    };
+    save(&mut v, &dto).unwrap();
     let goal = |v: &Vault| match v.snapshot_shared().unwrap().get(&uid) {
         Some(Item::Task(t)) => t.goal,
         _ => panic!("the task is gone"),
     };
     assert_eq!(goal(&v), Some(2));
-    t.rrule = None;
-    store_task(&mut v, t, false).unwrap();
-    assert_eq!(goal(&v), None);
+    // On as many days as the rule has, or more, is every time. No number of days: refused.
+    for (rule, days, want) in [
+        ("FREQ=DAILY", 5, Some(5)),
+        ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", 5, None),
+        ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", 4, Some(4)),
+        ("FREQ=WEEKLY", 1, None),
+    ] {
+        (dto["repeat"], dto["goal_days"]) = (json!(rule), json!(days));
+        save(&mut v, &dto).unwrap();
+        assert_eq!(goal(&v), want, "{rule} {days}");
+    }
+    (dto["repeat"], dto["goal_days"]) = (json!("FREQ=DAILY"), json!(0));
+    assert!(save(&mut v, &dto).is_err());
+    (dto["repeat"], dto["goal_days"]) = (json!(null), json!(3));
+    save(&mut v, &dto).unwrap();
+    assert_eq!(goal(&v), None, "without a rule there is none");
 }
 
 /// Details confirmed on another device, for another calendar: the editor learns of it,
@@ -1513,4 +1530,34 @@ fn details_not_confirmed_for_this_devices_calendar_are_asked_about() {
     // Back at the first calendar: that release still stands.
     v.set_meta("login.calendar.private", b"primary").unwrap();
     assert!(event_dto(&v, &uid, None).unwrap().unconfirmed.is_empty());
+}
+
+/// The buttons of a routine's row (start, done, log) and "I did work on this" send the
+/// row's `work_uid`: one day is done, the routine goes on (#246).
+#[test]
+fn the_rows_of_a_routine_act_on_their_day() {
+    let start: Timestamp = "2031-01-06T07:00:00Z".parse().unwrap();
+    let at = |h: i64| start + jiff::SignedDuration::from_hours(h);
+    for way in ["done", "start and done", "log"] {
+        let (_dir, mut v) = temp_vault("routine-row");
+        let mut j = task_json("Sport");
+        j["repeat"] = json!("FREQ=DAILY");
+        (j["earliest"], j["due"]) = (json!(start.to_string()), json!(at(13).to_string()));
+        let t = task_from_dto(serde_json::from_value(j).unwrap()).unwrap();
+        v.save_user_item(&Item::Task(t.clone()), false).unwrap();
+        let row = task_rows(&v, at(1)).unwrap().remove(0);
+        assert_eq!(row.work_uid, habits::occurrence_uid(&t.uid, start), "{way}");
+        match way {
+            "log" => drop(v.log_work(&row.work_uid, at(1), at(2), true, at(3)).unwrap()),
+            _ => {
+                if way != "done" {
+                    v.start_work(&row.work_uid, at(1)).unwrap();
+                }
+                v.finish_task(&row.work_uid, None, at(2)).unwrap();
+            }
+        }
+        let Some(Item::Task(now)) = v.snapshot().unwrap().remove(&t.uid) else { panic!("{way}: gone") };
+        assert_eq!((now.done, now.done_at), (false, vec![start]), "{way}");
+        assert!(!task_rows(&v, at(3)).unwrap().is_empty(), "{way}: the next days stay in the list");
+    }
 }

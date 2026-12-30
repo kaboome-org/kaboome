@@ -377,6 +377,7 @@ const REPEAT: SignedDuration = reminders::COOLDOWN;
 /// round while the folder is busy (sync) and catches up in the next one.
 pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) {
     std::thread::spawn(move || {
+        take_over_alarm(&app);
         let mut last = Timestamp::now() - SignedDuration::from_mins(1);
         // What alerted last round, and when a notification was last shown.
         let mut state = Alarms::default();
@@ -481,7 +482,14 @@ fn notify(app: &tauri::AppHandle, alarms: &Alarms) {
     ring(app, alarms, &lines);
 }
 
-static RINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Counts on from the time of the start: the phone takes an alarm with the number of the
+/// last one for the same, also if that is from before the app was started again.
+static RINGS: std::sync::LazyLock<std::sync::atomic::AtomicU64> =
+    std::sync::LazyLock::new(|| (Timestamp::now().as_millisecond().max(0) as u64).into());
+
+fn next_ring() -> u64 {
+    RINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
 
 /// What the phone's alarm screen shows and acknowledges (`alarm.json`).
 #[derive(Serialize)]
@@ -499,7 +507,7 @@ struct Ring<'a> {
 }
 
 fn ring(app: &tauri::AppHandle, alarms: &Alarms, lines: &[(String, String)]) {
-    let n = RINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let n = next_ring();
     if cfg!(mobile) {
         use tauri::Manager;
         let Ok(dir) = app.path().app_data_dir() else { return };
@@ -531,14 +539,40 @@ fn ring(app: &tauri::AppHandle, alarms: &Alarms, lines: &[(String, String)]) {
     let _ = app.emit("ring", n);
 }
 
-/// Nothing alerts any more: the phone's alarm stops ringing.
-fn quiet(app: &tauri::AppHandle) {
+/// Which reminders an `alarm.json` is about: (task or occurrence uid, key).
+fn reminders_in(alarm: &str) -> Vec<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Left {
+        acks: Vec<(String, String)>,
+    }
+    serde_json::from_str::<Left>(alarm).map(|l| l.acks).unwrap_or_default()
+}
+
+/// The alarm the app left behind when it ended (an update, or Android needed the memory):
+/// perhaps answered since on another device, so it goes. What still waits rings anew.
+fn take_over_alarm(app: &tauri::AppHandle) {
+    if cfg!(mobile) {
+        use tauri::Manager;
+        let Ok(dir) = app.path().app_data_dir() else { return };
+        if let Ok(alarm) = std::fs::read_to_string(dir.join("alarm.json")) {
+            bell().resume(reminders_in(&alarm));
+            remove_alarm(app);
+        }
+    }
+}
+
+fn remove_alarm(app: &tauri::AppHandle) {
     if cfg!(mobile) {
         use tauri::Manager;
         if let Ok(dir) = app.path().app_data_dir() {
             let _ = std::fs::remove_file(dir.join("alarm.json"));
         }
     }
+}
+
+/// Nothing alerts any more: the phone's alarm stops ringing.
+fn quiet(app: &tauri::AppHandle) {
+    remove_alarm(app);
     let _ = app.emit("ring", 0u64);
 }
 
@@ -558,7 +592,7 @@ struct WidgetData {
     tasks: Vec<WidgetRow>,
 }
 
-#[derive(Serialize, PartialEq, Default)]
+#[derive(Serialize, PartialEq, Default, Clone)]
 struct WidgetRow {
     /// "running" (the task worked on now), "line" (one of its checklist lines),
     /// "day" (a heading) or "item"
@@ -750,6 +784,7 @@ fn widget_data(
     let to = from + SignedDuration::from_hours(24 * widget_days(v));
     let mut details = std::collections::BTreeMap::new();
     let mut rows = Vec::new();
+    let mut now_running = None;
 
     // The task worked on right now, with its checklist.
     let running = snap.values().find_map(|i| match i {
@@ -760,14 +795,19 @@ fn widget_data(
         && let Some(work_uid) = b.task_uid.clone()
         && let Some((t, occ)) = stored(&snap, &work_uid)
     {
-        rows.push(WidgetRow {
+        let row = WidgetRow {
             kind: "running",
             text: format!("▶ {}", t.summary),
             time: format!("{} {}", if de() { "seit" } else { "since" }, hm(b.start)),
             color: account_color(t.account.as_str()).into(),
             check: Some(WidgetAction { op: "task".into(), uid: work_uid.clone(), start: None, key: None }),
             ..Default::default()
-        });
+        };
+        // Checked off on another device while it ran here: no longer open.
+        if !t.done && !occ.is_some_and(|o| t.done_at.binary_search(&o).is_ok()) {
+            now_running = Some((work_uid.clone(), row.clone()));
+        }
+        rows.push(row);
         for l in checklist_of(t, occ).lines {
             rows.push(WidgetRow {
                 kind: "line",
@@ -870,7 +910,7 @@ fn widget_data(
         title: today.strftime("%-d").to_string(),
         updated: hm(now),
         rows,
-        tasks: widget_today(v, &snap, today, now, here),
+        tasks: widget_today(v, &snap, today, now, here, now_running),
     };
     Some((data, details))
 }
@@ -909,8 +949,9 @@ fn window_label(start: Timestamp, end: Timestamp, today: jiff::civil::Date, tz: 
     }
 }
 
-/// The rows of the "Today" widget: open tasks committed to today (or earlier) and
-/// today's habits. What has no time today comes first, like all-day events; the rest
+/// The rows of the "Today" widget: the task running now (`running`: its UID and row),
+/// whatever its day, as in the app's list; then open tasks committed to today (or
+/// earlier) and today's habits. What has no time today comes first, like all-day events; the rest
 /// in the order of the day. Only the user gives a task a time, by tying it to a focus
 /// block; focus time in general belongs to no task.
 fn widget_today(
@@ -919,6 +960,7 @@ fn widget_today(
     today: jiff::civil::Date,
     now: Timestamp,
     here: &TimeZone,
+    running: Option<(String, WidgetRow)>,
 ) -> Vec<WidgetRow> {
     use kaboome_core::schedule::day_of;
     let tz = v.tz().clone();
@@ -926,6 +968,7 @@ fn widget_today(
     // begin at another hour.
     let planned_today = day_of(now, &tz);
     let me = v.member().ok().flatten();
+    let runs = |uid: &str| running.as_ref().is_some_and(|(r, _)| r == uid);
     let hm = |t: Timestamp| t.to_zoned_datetime(here.clone()).strftime("%H:%M").to_string();
     let row = |t: &Task, uid: String, time: String| WidgetRow {
         kind: "item",
@@ -943,7 +986,7 @@ fn widget_today(
             continue;
         }
         if !t.is_recurring() {
-            if t.day.is_some_and(|d| d <= today) {
+            if t.day.is_some_and(|d| d <= today) && !runs(&t.uid) {
                 let block = t.block.as_ref().and_then(|b| snap.get(b)).and_then(|i| match i {
                     Item::Block(b) if day_of(b.start, here) == today => Some((b.start, b.end)),
                     _ => None,
@@ -956,13 +999,14 @@ fn widget_today(
         for (key, start, end) in t.planned_windows(&tz, now, now + SignedDuration::from_hours(24)) {
             // One under way since yesterday (over midnight) is still up.
             let day = day_of(start, &tz);
-            if day > planned_today || t.done_at.binary_search(&key).is_ok() {
+            let uid = occurrence_uid(&t.uid, key);
+            if day > planned_today || t.done_at.binary_search(&key).is_ok() || runs(&uid) {
                 continue;
             }
             let window = window_label(start, end, today, here);
             let time = [window, goal_label(&t, key, snap, &tz)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let fixed = day == planned_today && end.duration_since(start) <= t.duration + FIXED_TIME_SLACK;
-            habits.push((start, fixed, row(&t, occurrence_uid(&t.uid, key), time)));
+            habits.push((start, fixed, row(&t, uid, time)));
         }
     }
     // Like the task list in the app: without priority like a medium one.
@@ -970,7 +1014,8 @@ fn widget_today(
         (a.effective_priority(), a.due, &a.summary).cmp(&(b.effective_priority(), b.due, &b.summary))
     });
     habits.sort_by(|a, b| (a.0, &a.2.text).cmp(&(b.0, &b.2.text)));
-    let (mut out, mut timed) = (Vec::new(), Vec::new());
+    let mut out: Vec<_> = running.into_iter().map(|(_, r)| r).collect();
+    let mut timed = Vec::new();
     for (t, block) in tasks {
         match block {
             Some((start, end)) => timed.push((start, row(t, t.uid.clone(), format!("{}–{}", hm(start), hm(end))))),
@@ -1389,6 +1434,15 @@ mod tests {
         assert!(serde_json::from_str::<QueuedAction>(r#"{"uid":"t"}"#).is_err(), "an action needs an op");
     }
 
+    /// The phone may still know the last alarm of the app before it was started again, and
+    /// shows an alarm with the same number as the old one.
+    #[test]
+    fn no_alarm_has_the_number_of_one_before_the_app_was_started() {
+        let before = Timestamp::now().as_millisecond() as u64 - 60_000;
+        let (first, second) = (next_ring(), next_ring());
+        assert!(first > before && second > first, "{first}, {second}");
+    }
+
     #[test]
     fn the_alarm_file_has_the_shape_the_phone_reads() {
         let alarms = Alarms {
@@ -1411,6 +1465,12 @@ mod tests {
             overrun: None,
             free: true,
         };
+        assert_eq!(
+            reminders_in(&serde_json::to_string(&ring).unwrap()),
+            alarms.reminders.iter().map(|a| (a.task_uid.clone(), a.key.clone())).collect::<Vec<_>>(),
+            "read again after a restart"
+        );
+        assert!(reminders_in("{\"ring\":").is_empty(), "cut off");
         let json: serde_json::Value = serde_json::to_value(&ring).unwrap();
         assert_eq!(
             json,
@@ -1657,6 +1717,53 @@ mod tests {
                 ("tied", "14:00–15:00"),
             ]
         );
+    }
+
+    #[test]
+    fn the_today_widget_lists_the_running_task_first_and_once_whatever_its_day() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let tz = v.tz().clone();
+        let day = kaboome_core::schedule::day_of(Timestamp::now(), &tz);
+        let at = |d: jiff::civil::Date, h: i8| d.at(h, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap().timestamp();
+        let tomorrow = day.tomorrow().unwrap();
+        for (uid, d) in [("no day", None), ("tomorrow", Some(tomorrow)), ("today", Some(day)), ("other", Some(day))] {
+            let t = Task { summary: uid.into(), day: d, ..task(&uid.replace(' ', "-"), "- [ ] a line") };
+            v.put_synced(&Item::Task(t), "1.0.later").unwrap();
+        }
+        let sport = Task {
+            summary: "sport".into(),
+            earliest: Some(at(day, 7)),
+            due: Some(at(day, 21)),
+            rrule: Some("FREQ=DAILY".into()),
+            ..task("sport", "")
+        };
+        v.put_synced(&Item::Task(sport), "1.0.later").unwrap();
+        let rows = |v: &Vault| {
+            let rows = widget_data(v, at(day, 12), &tz, &|_| None).unwrap().0.tasks;
+            rows.into_iter().map(|r| (r.kind, r.text)).collect::<Vec<_>>()
+        };
+        let item = |s: &str| ("item", s.to_owned());
+        assert_eq!(rows(v), [item("other"), item("today"), item("sport")]);
+        let (sport_today, sport_tomorrow) =
+            (occurrence_uid("sport", at(day, 7)), occurrence_uid("sport", at(tomorrow, 7)));
+        for (uid, name, rest) in [
+            ("no-day", "no day", &["other", "today", "sport"][..]),
+            ("tomorrow", "tomorrow", &["other", "today", "sport"]),
+            ("today", "today", &["other", "sport"]),
+            (&sport_today, "sport", &["other", "today"]),
+            (&sport_tomorrow, "sport", &["other", "today", "sport"]),
+        ] {
+            v.start_work(uid, at(day, 11)).unwrap();
+            let mut expected = vec![("running", format!("▶ {name}"))];
+            expected.extend(rest.iter().map(|r| item(r)));
+            assert_eq!(rows(v), expected);
+        }
+        // Since when, by the clock of the phone.
+        let york = TimeZone::get("America/New_York").unwrap();
+        let since = at(day, 11).to_zoned_datetime(york.clone()).strftime("%H:%M").to_string();
+        let first = widget_data(v, at(day, 12), &york, &|_| None).unwrap().0.tasks.swap_remove(0);
+        assert!(first.kind == "running" && first.time.ends_with(&since), "{}", first.time);
     }
 
     #[test]
