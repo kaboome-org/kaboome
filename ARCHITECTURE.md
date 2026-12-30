@@ -985,8 +985,9 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   most; what begins after the next busy time is a new one. The person's devices exchange it as a `marks` record of its
   own (`FREE_WINDOW` in place of an item's UID; the latest counts, but none more than ten minutes ahead of now, as from
   a wrong clock). 0.2.0 leaves that record alone and goes on alerting.
-- The app checks every 30 seconds. On macOS, closing the window keeps the app running so alarms still come;
-  ⌘Q quits. On other systems they come while the app runs.
+- The app checks every 30 seconds, and every second while it rings, so that any answer ends it at once (the phone's alarm
+  service looks at `alarm.json` every 2 seconds). On macOS, closing the window keeps the app running so alarms still
+  come; ⌘Q quits. On other systems they come while the app runs.
 
 ## Milestones
 
