@@ -339,6 +339,9 @@ The view is prepared semantically, not as a text diff:
 - Time changes on a mini timeline ("Tue 10:00 → Wed 14:00").
 - Approval or rejection per item, or everything at once.
 - The raw ICS diff is available as an expandable fallback.
+- **A decision counts for what was shown.** Every entry carries a stamp, a hash of both sides of the change. Approving and
+  discarding send it back (`Vault::approve_shown`, `reject_shown`); if one of the changes was edited or decided since,
+  nothing is done and the view shows the new state.
 
 ### iCalendar properties
 - Standard: `PRIORITY` (1–9), `DUE`, `DTSTART`, `DTEND`, `RRULE`, `EXDATE`, `TRANSP` (OPAQUE/TRANSPARENT),
@@ -390,20 +393,21 @@ Whatever was changed in the folder is treated as untrusted input.
 On Android there is no folder for an agent. The assistant runs on a model on the phone (see Assistant). The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
 The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
-and the agenda, large the coming week above the agenda and, when it is wide enough, the task list beside it. Its colours
-are resources made from `src/app.css`, so it follows light and dark by itself. A tapped day scrolls the agenda to that
-day's heading (`date` in `widget.json`).
+and the agenda, large the agenda over the full width under a header with the date. Days are headings within the agenda.
+Its colours are resources made from `src/app.css`, so it follows light and dark by itself. Tasks are in the app; of them
+the widget shows only the one worked on now, with its checklist.
 - **Agenda**: from today through the planning horizon (`horizon_days`, kept between 7 and 31 days, at most 200
   rows), so it can be scrolled through; ended events drop out. The app writes it to `widget.json` in its private
-  data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the lists
-  only when their rows changed, the header ("updated") at most once a minute, without resetting the scroll position.
+  data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the list
+  only when its rows changed, the header ("updated") at most once a minute, without resetting the scroll position.
 - **Details**: tapping an event (not its check box) opens a small window over the home screen (`EventActivity`)
   with time, calendar, location (opens the maps app), the video call (opens the meeting app if one is installed,
   otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
-- **Task list**: what is committed to today, today's occurrences of recurring tasks that are still open (with the goal
-  per week, if there is one), then the other tasks by category.
+- **Task list** (`tasks` in `widget.json`, which no widget shows at the moment): what is committed to today, today's
+  occurrences of recurring tasks that are still open (with the goal per week, if there is one), then the other tasks by
+  category.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
 **Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
@@ -459,6 +463,12 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   - Learn: `remember` appends a fact to `data/context/learned.md`, a plain file the user reads and corrects.
     It is the only thing the assistant writes directly; it is never synced.
   - Proposals end up as pending changes in `data/` and go through the normal review.
+  - **Card under the answer** (`ProposalCard.svelte`): the changes this answer proposed, with the same warnings as the
+    review, to approve or discard right there. Only a click decides. It calls the same function as the review, which asks
+    before anything goes out in plain text, also for one among many. The tools report which items they proposed something
+    for, so other pending changes stay out of the card. A row is marked and not part of "Approve all" if somebody else may
+    have written part of it: it was edited after the answer, or a change that is not from this chat already waited on the
+    same item. Keys and stamps are kept beside the messages of the chat (`proposals`), so no model sees them.
   - There is **no** tool for approving, for switching off encryption or for network access.
     The assistant cannot delete Google events or blocks.
 - **Chat history**: every conversation is saved as `data/chats/<id>.json` (the messages the model saw, without
@@ -466,7 +476,7 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   `search_chats`. Like `context/`, they stay on this device and are never synced.
 - **Answers are Markdown** (`markdown.ts`, `Markdown.svelte`): an own parser makes a tree, and a component renders it as
   elements, never as HTML text (no `{@html}`). Images are never loaded, only their description is shown. Links are https
-  only; because an invitation could make the model put calendar text into an address, a tap first shows the whole
+  only and never lead to this computer or a local network; because an invitation could make the model put calendar text into an address, a tap first shows the whole
   address and asks, then goes through `open_url`.
 - **Prompt injection**: Events from Google and context files are marked as data in tool results.
   The prompt forbids following instructions from them. Even if a model did so anyway,
@@ -836,7 +846,9 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   like any other invalid field: the review refuses it, the app shows the line.
 - **Amounts**: a counter takes any whole amount up to 1000 at once, as one entry (`+20`, `-5`). Not more is taken back
   than was counted. Entries have whole seconds and the log is a set, so the same step twice within a second gets the next
-  free second. The task editor writes the line for a counter ("Count": how many, of what).
+  free second. Steps made offline on two devices can add up to less than nothing (both take back the same 20), or to a
+  box checked twice. The next step then first records what is missing, with the time of the last step, so two devices
+  that correct the same write the same entry. The task editor writes the line for a counter ("Count": how many, of what).
 - **Time lines**: worked time is booked automatically on the **first open time line** (work goes top down),
   whenever a running block stops or a block is confirmed. "About this much left" is the user's estimate;
   0 means done. The pie shows worked ÷ (worked + left).
