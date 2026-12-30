@@ -5279,8 +5279,7 @@ fn details_taken_back_stay_away_while_a_change_waits_for_the_review() {
                 if known {
                     report.protected.insert(uid.into());
                 }
-                let mut s =
-                    Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
                 s.pull(&mut report).unwrap();
                 s.push(ts(NOW), &mut report).unwrap();
                 assert!(report.deferred > 0, "{case}");
@@ -5299,6 +5298,34 @@ fn details_taken_back_stay_away_while_a_change_waits_for_the_review() {
             assert_eq!(stored(&a, uid).location, "Cellar", "{case}: no edit is lost");
         }
     }
+}
+
+/// A does not reach the calendar, so only B can remove the copy it wrote: it does so with
+/// its next sync, although its change still waits.
+#[test]
+fn a_copy_that_is_there_already_goes_while_a_change_waits_for_the_review() {
+    let w = World::new("released-waits-copy");
+    let (mut a, mut b) = (w.device("a"), device_at(&w, "b", office()));
+    b.add(Item::Event(also_at_work()));
+    sync_bound(&mut b, &w, office());
+    a.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    let mut e = Event { also: vec![], ..stored(&a, "party") };
+    e.normalize_released();
+    a.vault.save_user_item(&Item::Event(e), false).unwrap();
+    a.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "A cannot remove it");
+
+    let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+    b.vault.propose_update(&Item::Event(e)).unwrap();
+    let mut api = Bound { google: w.google(), to: office() };
+    let mut report = Report::default();
+    report.protected.insert("party".into());
+    let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+    s.pull(&mut report).unwrap();
+    s.push(ts(NOW), &mut report).unwrap();
+    assert_eq!(readable_in(&w), vec![]);
+    assert_eq!(blocked_in(&w, office()), 1);
+    assert_eq!(b.vault.review().unwrap().len(), 1, "still waits");
 }
 
 /// The same for an event the user showed in a group's calendar and encrypted again.
