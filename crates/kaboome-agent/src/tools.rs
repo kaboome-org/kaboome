@@ -1077,7 +1077,7 @@ fn list_tasks(v: &Vault, args: &Value, now: Timestamp) -> Result<String, String>
                 repeat_label(r),
                 occurrence
                     .and_then(|o| kaboome_core::goal::progress(&t.uid, o, &by_uid, &tz))
-                    .map(|p| format!(", {} days a week are enough ({} done in that week)", p.target, p.done))
+                    .map(|p| format!(", enough on {} day(s) a week ({} done in that week)", p.target, p.done))
                     .unwrap_or_default(),
                 s.to_zoned_datetime(tz.clone()).strftime("%H:%M"),
                 d.to_zoned_datetime(tz.clone()).strftime("%H:%M"),
@@ -1232,7 +1232,9 @@ fn repeat_rule(args: &Value) -> Result<Option<String>, String> {
 /// The goal per week for a task with `rule`: `Some(None)` is every time, `None` not given.
 fn opt_goal(args: &Value, rule: Option<&str>) -> Result<Option<Option<u8>>, String> {
     let given = &args["days_per_week"];
-    let Some(n) = given.as_i64().or_else(|| given.as_str().and_then(|s| s.trim().parse().ok())) else {
+    let whole = |f: f64| (f.fract() == 0.0 && f.abs() < 100.0).then_some(f as i64);
+    let number = given.as_f64().or_else(|| given.as_str().and_then(|s| s.trim().parse().ok()));
+    let Some(n) = number.and_then(whole) else {
         return if given.is_null() || given == "" { Ok(None) } else { Err("days_per_week: a whole number".into()) };
     };
     let Some(rule) = rule else {
@@ -1243,7 +1245,11 @@ fn opt_goal(args: &Value, rule: Option<&str>) -> Result<Option<Option<u8>>, Stri
         0 => Ok(Some(None)),
         n if n == most => Ok(Some(None)),
         n if (1..most).contains(&n) => Ok(Some(Some(n as u8))),
-        _ => Err(format!("days_per_week: this repetition has {most} days a week at most; 0 = every time")),
+        2..=6 if n > most => Err(format!(
+            "days_per_week: this repetition has only {most} day(s) a week. For {n} days a week, whichever they are, \
+set repeat to daily and days_per_week to {n}"
+        )),
+        _ => Err("days_per_week: 1 to 6, or 0 for every time".into()),
     }
 }
 

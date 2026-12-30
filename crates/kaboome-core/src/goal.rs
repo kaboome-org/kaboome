@@ -87,12 +87,17 @@ pub fn all_settled<'a>(items: &'a BTreeMap<String, Item>, tz: &TimeZone) -> Vec<
     items.values().map(settle).collect()
 }
 
-/// On how many days of a week `rule` lets a task happen: a goal makes sense only below
-/// that. A rule that is not about weeks allows all of them.
+/// On how many days of a week at most `rule` lets a task happen: a goal makes sense only
+/// below that. A rule nobody can read allows all of them.
 pub fn most_days(rule: &str) -> u8 {
+    use crate::recur::Freq;
     match crate::recur::parse(rule) {
-        Ok(r) if r.freq == crate::recur::Freq::Weekly => r.by_day.len().clamp(1, 7) as u8,
-        _ => 7,
+        Ok(r) => match r.freq {
+            Freq::Daily => 7u64.div_ceil(r.interval.clamp(1, 7) as u64) as u8,
+            Freq::Weekly => r.by_day.len().clamp(1, 7) as u8,
+            Freq::Monthly | Freq::Yearly => 1,
+        },
+        Err(_) => 7,
     }
 }
 
@@ -179,7 +184,11 @@ mod tests {
             ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", 5),
             ("FREQ=WEEKLY;BYDAY=SA", 1),
             ("FREQ=WEEKLY", 1),
-            ("FREQ=MONTHLY", 7),
+            ("FREQ=DAILY;INTERVAL=2", 4),
+            ("FREQ=DAILY;INTERVAL=3", 3),
+            ("FREQ=DAILY;INTERVAL=30", 1),
+            ("FREQ=MONTHLY", 1),
+            ("FREQ=YEARLY", 1),
         ] {
             assert_eq!(most_days(rule), most, "{rule}");
             assert_eq!(sensible(Some(most), Some(rule)), None, "{rule}: every time");

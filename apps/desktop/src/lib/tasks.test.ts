@@ -66,7 +66,11 @@ describe("mostDays", () => {
     expect(mostDays("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR")).toBe(5);
     expect(mostDays("FREQ=WEEKLY;BYDAY=SA")).toBe(1);
     expect(mostDays("FREQ=WEEKLY")).toBe(1);
-    expect(mostDays("FREQ=MONTHLY")).toBe(7);
+    expect(mostDays("FREQ=DAILY;INTERVAL=2")).toBe(4);
+    expect(mostDays("FREQ=DAILY;INTERVAL=3")).toBe(3);
+    expect(mostDays("FREQ=DAILY;INTERVAL=30")).toBe(1);
+    expect(mostDays("FREQ=MONTHLY")).toBe(1);
+    expect(mostDays("FREQ=YEARLY")).toBe(1);
     expect(mostDays(null)).toBe(0);
   });
 });

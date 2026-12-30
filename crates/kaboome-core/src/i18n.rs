@@ -379,7 +379,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("field.description", "Description", "Beschreibung"),
     ("field.repeat", "Repeat", "Wiederholung"),
     ("field.goal", "Goal", "Ziel"),
-    ("value.goal", "{days} days a week are enough", "{days} Tage pro Woche genügen"),
+    ("value.goal", "enough on {days} of 7 days a week", "genügt an {days} von 7 Tagen der Woche"),
     ("field.transp", "Availability", "Belegung"),
     ("field.attendees", "Attendees", "Teilnehmer"),
     ("field.atGoogle", "At Google", "Bei Google"),

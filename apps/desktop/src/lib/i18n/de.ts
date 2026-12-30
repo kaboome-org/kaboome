@@ -707,7 +707,7 @@ export const de: Partial<Record<Key, string>> = {
   "task.goalAlways": "Jedes Mal",
   "task.goalDays_one": "{n} Tag pro Woche genügt",
   "task.goalDays_other": "{n} Tage pro Woche genügen",
-  "task.goalHint": "An jedem Tag wird Zeit reserviert, bis das Ziel erreicht ist; dann hast du den Rest der Woche frei. Alle deine Geräte brauchen Kaboome 0.3.0 oder neuer: Ein älteres entfernt das Ziel, wenn es die Aufgabe ändert.",
+  "task.goalHint": "An jedem Tag wird Zeit reserviert, bis das Ziel erreicht ist; dann hast du den Rest der Woche frei. Alle deine Geräte, in einer Gruppe die aller Mitglieder, brauchen Kaboome 0.3.0 oder neuer: Ein älteres entfernt das Ziel, wenn es die Aufgabe ändert.",
   "task.count": "Zählen",
   "task.countTarget": "Wie viele pro Mal",
   "task.countWhat": "Liegestütze, km …",

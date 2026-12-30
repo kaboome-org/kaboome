@@ -103,9 +103,15 @@ fn a_goal_per_week_can_be_proposed() {
         json!({ "title": "Sport", "duration_minutes": 45, "repeat": repeat, "days_per_week": days,
                 "earliest": "2026-11-02T07:00", "due": "2026-11-02T21:00" })
     };
-    for (days, repeat, says) in
-        [(json!(3), "none", "repeat"), (json!(6), "weekdays", "5 days"), (json!("often"), "daily", "whole number")]
-    {
+    for (days, repeat, says) in [
+        (json!(3), "none", "repeat"),
+        (json!(6), "weekdays", "only 5 day"),
+        (json!(3), "weekly", "repeat to daily"),
+        (json!(2), "monthly", "repeat to daily"),
+        (json!(9), "daily", "1 to 6"),
+        (json!(2.5), "daily", "whole number"),
+        (json!("often"), "daily", "whole number"),
+    ] {
         let e = execute(&mut v, "propose_new_task", &new(days, repeat), now()).err().unwrap();
         assert!(e.contains(says), "{e}");
     }
@@ -113,7 +119,7 @@ fn a_goal_per_week_can_be_proposed() {
     let uid = v.review().unwrap()[0].key().to_owned();
     v.approve(std::slice::from_ref(&uid), false).unwrap();
     let list = execute(&mut v, "list_tasks", &json!({}), now()).unwrap().text;
-    assert!(list.contains("3 days a week are enough"), "{list}");
+    assert!(list.contains("enough on 3 day(s) a week"), "{list}");
     let goal = |v: &Vault| match v.current(&uid).unwrap() {
         Some(Item::Task(t)) => t.goal,
         _ => panic!("no task"),
@@ -123,7 +129,7 @@ fn a_goal_per_week_can_be_proposed() {
         (json!({ "days_per_week": "2" }), Some(2)),
         (json!({ "repeat": "weekdays" }), Some(2)),
         (json!({ "days_per_week": 0 }), None),
-        (json!({ "days_per_week": 4 }), Some(4)),
+        (json!({ "days_per_week": 4.0 }), Some(4)),
         (json!({ "repeat": "weekly" }), None),
     ] {
         let mut args = args;
