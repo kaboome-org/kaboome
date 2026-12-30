@@ -825,7 +825,8 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   that has left the series looks the same. So an entry that exists stays, and ticks for its day join it, also while
   the series shows the day as open (its window was made longer, or another device added a tick to a day taken back
   here). One entry too many can be deleted by the user, one too few is lost. While an entry has a folder
-  edit waiting in the review, its day stays in the series, or its ticks would be in neither. An occurrence of one of Kaboome's own recurring
+  edit waiting in the review, its day stays in the series, or its ticks would be in neither. (A file that cannot
+  be read is such an edit too, here and for every change made in the app: it is never overwritten.) An occurrence of one of Kaboome's own recurring
   **events** with ticks or a check mark is taken out of the series as an event of its own once it is over.
   A checked-off occurrence reminds of nothing from its checklist any more.
 - A line is identified by a hash of its text (plus a counter for repeated texts). Renaming a line starts its

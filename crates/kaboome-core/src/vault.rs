@@ -89,6 +89,19 @@ impl Change {
         }
     }
 
+    /// Whether the item `uid` has this change. Not the same as `key() == uid`: a file
+    /// that cannot be read is addressed by its path, but it is an edit of its item too.
+    pub fn is_of(&self, uid: &str) -> bool {
+        self.item_uid() == Some(uid)
+    }
+
+    fn item_uid(&self) -> Option<&str> {
+        match self {
+            Change::Invalid { before, .. } => before.as_ref().map(Item::uid),
+            _ => Some(self.key()),
+        }
+    }
+
     /// Approving this would put plaintext at Google that is not there yet: into
     /// a calendar that did not get any from this item before.
     pub fn exposes_plaintext(&self) -> bool {
@@ -1087,10 +1100,15 @@ impl Vault {
         Ok((plan, skipped))
     }
 
+    /// The items with unreviewed folder edits, also those whose file cannot be read.
+    pub(crate) fn pending(&self) -> Result<BTreeSet<String>> {
+        Ok(self.review()?.iter().filter_map(|c| c.item_uid().map(str::to_owned)).collect())
+    }
+
     /// Writes the scheduler's plan: blocks are replaced by `plan`, except where
     /// a block file has unreviewed edits. Returns the UIDs left alone for that reason.
     pub fn apply_plan(&mut self, plan: &[Block]) -> Result<Vec<String>> {
-        let pending: Vec<String> = self.review()?.iter().map(|c| c.key().to_owned()).collect();
+        let pending = self.pending()?;
         let current: BTreeMap<String, Item> =
             self.snapshot()?.into_iter().filter(|(_, i)| i.kind() == Kind::Block).collect();
         let mut skipped = Vec::new();
@@ -1278,7 +1296,7 @@ impl Vault {
     }
 
     fn save_user_item_now(&mut self, item: &Item, allow_plaintext: bool) -> Result<()> {
-        if self.review()?.iter().any(|c| c.key() == item.uid()) {
+        if self.review()?.iter().any(|c| c.is_of(item.uid())) {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = item.summary())));
         }
         if self.item_with_clock(item.uid())?.is_some_and(|(old, _)| old.rel_path() != item.rel_path()) {
@@ -1321,7 +1339,7 @@ impl Vault {
     }
 
     fn delete_user_item_now(&mut self, uid: &str) -> Result<()> {
-        if self.review()?.iter().any(|c| c.key() == uid) {
+        if self.review()?.iter().any(|c| c.is_of(uid)) {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = uid)));
         }
         let Some((old, _)) = self.item_with_clock(uid)? else { return Ok(()) };
@@ -2029,6 +2047,52 @@ mod tests {
         v.approve(&["b1".into()], false).unwrap();
         let Item::Block(b) = &v.snapshot().unwrap()["b1"] else { panic!() };
         assert!(b.pinned);
+    }
+
+    /// A file with a mistake in it is the user's edit as well: whatever the app does
+    /// with the item, the file stays until the user corrects or rejects it.
+    #[test]
+    fn a_folder_edit_with_a_mistake_is_not_overwritten() {
+        let dir = TempDir::new("mistake");
+        let mut v = Vault::init(&dir.0).unwrap();
+        let now: jiff::Timestamp = "2026-11-02T08:00:00Z".parse().unwrap();
+        let mut planned = task("t1");
+        let Item::Task(t) = &mut planned else { unreachable!() };
+        t.day = Some("2026-11-03".parse().unwrap());
+        v.save_user_item(&planned, false).unwrap();
+        v.replan(now).unwrap();
+        let block = v.snapshot().unwrap().into_values().find(|i| i.kind() == Kind::Block).expect("a block");
+        let t1 = v.snapshot().unwrap().remove("t1").unwrap();
+        let broken = |item: &Item| {
+            let path = dir.0.join("data").join(item.rel_path());
+            let text = std::fs::read_to_string(&path).unwrap().replace("END:V", "EDN:V");
+            std::fs::write(&path, &text).unwrap();
+            (path, text)
+        };
+        let files = [broken(&t1), broken(&block)];
+        let untouched = |v: &Vault, what: &str| {
+            for (path, text) in &files {
+                assert_eq!(&std::fs::read_to_string(path).unwrap_or_default(), text, "{what}");
+            }
+            assert_eq!(v.review().unwrap().iter().filter(|c| matches!(c, Change::Invalid { .. })).count(), 2, "{what}");
+        };
+        untouched(&v, "to begin with");
+        let mut renamed = planned.clone();
+        let Item::Task(t) = &mut renamed else { unreachable!() };
+        t.summary = "Renamed in the app".into();
+        assert!(v.save_user_item(&renamed, false).is_err());
+        untouched(&v, "saved in the app");
+        assert!(v.delete_user_item("t1").is_err());
+        untouched(&v, "deleted in the app");
+        v.replan(now + SignedDuration::from_hours(30)).unwrap();
+        untouched(&v, "planned again");
+        assert_eq!(v.apply_plan(&[]).unwrap(), [block.uid()]);
+        untouched(&v, "the plan no longer has the block");
+        // Rejected: the app's version is back and can be changed again.
+        let keys: Vec<String> = v.review().unwrap().iter().map(|c| c.key().to_owned()).collect();
+        v.reject(&keys).unwrap();
+        v.save_user_item(&renamed, false).unwrap();
+        assert!(v.review().unwrap().is_empty());
     }
 
     #[test]
