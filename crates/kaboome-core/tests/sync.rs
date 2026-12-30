@@ -6360,3 +6360,79 @@ fn an_unsent_edit_shows_nothing_while_a_change_waits_for_the_review() {
         }
     }
 }
+
+/// A moves an event to a calendar that B does not reach just then, and B has an edit of
+/// it. For B it is deleted, and comes back. Once B reaches the calendar again, the move
+/// and the edit are both there, with one record, whoever syncs when.
+#[test]
+fn an_edit_stays_when_the_event_was_moved_out_of_reach() {
+    let (private, work) = (Account::PRIVATE, Account::WORK);
+    for (groups, readable) in [(vec![work], true), (vec![private, work], true), (vec![work], false)] {
+        for n in 0..16 {
+            let [between, a_syncs, move_later, again] = [1, 2, 4, 8].map(|bit| n & bit != 0);
+            let case = format!(
+                "groups {groups:?}, readable: {readable}, moved between pull and push: {between}, \
+                 A syncs meanwhile: {a_syncs}, moved after the edit: {move_later}, edited again: {again}"
+            );
+            let w = World::new("out-of-reach");
+            let key = MasterKeys::generate(&AwsLc).unwrap();
+            let [mut a, mut b] = ["a", "b"].map(|name| {
+                let d = w.device(name);
+                for g in &groups {
+                    let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, *g, &key).unwrap();
+                    d.vault.set_group_key(*g, Some(sealed)).unwrap();
+                }
+                d
+            });
+            a.add(Item::Event(Event { encrypt: !readable, ..party() }));
+            a.sync(&w, NOW);
+            b.sync(&w, NOW);
+            let nap = || std::thread::sleep(std::time::Duration::from_millis(5));
+            let edit = |b: &mut Device| {
+                let e = Event { location: "Cellar".into(), ..stored(b, "party") };
+                b.vault.save_user_item(&Item::Event(e), true).unwrap();
+            };
+            let mut report = Report::default();
+            if move_later || between {
+                edit(&mut b);
+                nap();
+            }
+            if between {
+                half_sync(&mut b, &mut w.google(), &mut report, false);
+            }
+            fs::create_dir_all(a.file("calendars/work")).unwrap();
+            fs::rename(a.file("calendars/private/party.ics"), a.file("calendars/work/party.ics")).unwrap();
+            a.vault.approve(&["party".into()], true).unwrap();
+            a.sync(&w, NOW);
+            if !move_later && !between {
+                nap();
+                edit(&mut b);
+            }
+            let away = || Listing { google: w.google(), refuses: Some(Cal::Primary(work)), expired: false, lists: 0 };
+            if !between {
+                half_sync(&mut b, &mut away(), &mut report, false);
+            }
+            half_sync(&mut b, &mut away(), &mut report, true);
+            assert_eq!(stored(&b, "party").account, private, "{case}: it is back");
+            if again {
+                let e = Event { description: "Bring cake".into(), ..stored(&b, "party") };
+                b.vault.save_user_item(&Item::Event(e), true).unwrap();
+                sync_with(&mut b, &mut away());
+            }
+            if a_syncs {
+                a.sync(&w, NOW);
+            }
+            for _ in 0..3 {
+                b.sync(&w, NOW);
+                a.sync(&w, NOW);
+            }
+            for d in [&mut a, &mut b] {
+                let e = stored(d, "party");
+                let text = if again { "Bring cake" } else { DETAILS[2] };
+                assert_eq!((e.account, e.location.as_str(), e.description.as_str()), (work, "Cellar", text), "{case}");
+                let r = d.sync(&w, NOW);
+                assert_eq!((r.pushed, r.received, r.merged), (0, 0, 0), "{case}: at rest");
+            }
+        }
+    }
+}
