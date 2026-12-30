@@ -20,9 +20,13 @@ const BOT = "github-actions[bot]";
 const pause = (s) => new Promise((done) => setTimeout(done, s * 1000));
 
 class Refused extends Error {
-  constructor(what, status, text) {
-    super(`${what}: HTTP ${status} ${text.slice(0, 300)}`);
-    this.status = status;
+  constructor(what, response, text) {
+    super(`${what}: HTTP ${response.status} ${text.slice(0, 300)}`);
+    this.status = response.status;
+    this.wait = Math.min(Number(response.headers.get("retry-after")) || 0, 120);
+    // GitHub also says 403 when there were too many requests.
+    const slower = response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0";
+    this.passing = this.status >= 500 || this.status === 429 || (this.status === 403 && slower);
   }
 }
 
@@ -40,11 +44,11 @@ async function once(method, url, body, type) {
     signal: AbortSignal.timeout(type ? 600_000 : 60_000),
   });
   const text = await r.text();
-  if (!r.ok) throw new Refused(what, r.status, text);
+  if (!r.ok) throw new Refused(what, r, text);
   return text ? JSON.parse(text) : null;
 }
 
-/** Tries again after an error of GitHub or the network, not after a refusal (4xx). `before`
+/** Tries again after an error of GitHub or the network, not after a real refusal (4xx). `before`
  *  clears away what the failed attempt may have left behind. */
 async function again(attempt, { before, also = [] } = {}) {
   for (let n = 0; ; n++) {
@@ -52,10 +56,11 @@ async function again(attempt, { before, also = [] } = {}) {
       if (n > 0) await before?.();
       return await attempt();
     } catch (e) {
-      const passing = !(e instanceof Refused) || e.status >= 500 || e.status === 429 || also.includes(e.status);
+      const passing = !(e instanceof Refused) || e.passing || also.includes(e.status);
       if (!passing || n >= WAITS.length) throw e;
-      console.log(`${e.message}; again in ${WAITS[n]} s`);
-      await pause(WAITS[n]);
+      const wait = Math.max(WAITS[n], e.wait ?? 0);
+      console.log(`${e.message}; again in ${wait} s`);
+      await pause(wait);
     }
   }
 }
@@ -173,6 +178,8 @@ async function release(tag, notes, dir) {
   }
   const fields = { name: tag, body, prerelease: candidate };
   const next = await draft(tag, fields, files);
+  // Every full release becomes the latest. That would be wrong for a fix of an older line (1.0.1
+  // after 2.0.0), which we do not have.
   await publish(next, { ...fields, tag_name: tag }, !candidate);
   if (candidate) await notLatest(tag);
   console.log(`${tag} is published`);
@@ -196,7 +203,11 @@ async function add(tag, notes, dir) {
       for (const a of there) if (a.name === f.name) await remove(`/releases/assets/${a.id}`);
     }
     for (const f of files) await upload(out, f);
-    await check(out, files);
+    await check(out, files).catch(async (e) => {
+      // Not left there: the next run takes what is there for good.
+      for (const a of await assets(out)) if (files.some((f) => f.name === a.name)) await remove(`/releases/assets/${a.id}`);
+      throw e;
+    });
   }
   await describe(out, readFileSync(notes, "utf8"));
 }

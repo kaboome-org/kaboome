@@ -97,11 +97,11 @@ class GitHub {
         const url = new URL(req.url, this.base);
         this.log.push(`${req.method} ${url.pathname.replace("/repos/o/r", "")}`);
         const fail = this.fails(req.method, url.pathname.replace("/repos/o/r", ""), Buffer.concat(parts).toString());
-        let answer = fail === "before" ? [500, "oops"] : typeof fail === "number" ? [fail, "no"] : this.handle(req.method, url, Buffer.concat(parts));
+        let answer = fail === "before" ? [500, "oops"] : typeof fail === "number" ? [fail, "no"] : fail?.status ? [fail.status, "slow down", fail.headers] : this.handle(req.method, url, Buffer.concat(parts));
         if (fail === "after") answer = [500, "oops"];
         this.look();
-        const [status, data] = answer;
-        res.writeHead(status).end(status === 204 ? undefined : typeof data === "string" ? data : JSON.stringify(data));
+        const [status, data, headers] = answer;
+        res.writeHead(status, headers).end(status === 204 ? undefined : typeof data === "string" ? data : JSON.stringify(data));
       });
     });
     await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -231,6 +231,16 @@ test("a refusal is not tried again, and the token is not shown", async () => {
   assert.ok(!r.out.includes("secret"));
 });
 
+test("a 403 that only means too many requests is tried again", async () => {
+  for (const headers of [{ "retry-after": "0" }, { "x-ratelimit-remaining": "0" }]) {
+    const gh = withNightly();
+    gh.fails = first(2, { status: 403, headers }, (m, p) => m === "POST" && p === "/releases");
+    const r = await run(gh, nightly, NEW);
+    assert.equal(r.code, 0, r.out);
+    assertNew(gh);
+  }
+});
+
 test("nothing built replaces nothing", async () => {
   const gh = withNightly();
   assert.equal((await run(gh, nightly, {})).code, 1);
@@ -301,6 +311,13 @@ test("the iOS build is added once, with its checksum", async () => {
   assert.equal((await run(gh, ["add", "v1.1.0"], ios)).code, 0);
   assert.equal(of("x.ipa"), digest("ipa 2"), "what is out stays");
   assert.equal(gh.names("v1.1.0").length, 5);
+  // One that arrived damaged does not stay, so that a repeat brings it in order.
+  gh.out("v1.1.0").assets.splice(3);
+  gh.look = () => gh.out("v1.1.0").assets.filter((a) => a.name === "x.ipa").forEach((a) => (a.digest = digest("broken")));
+  assert.equal((await run(gh, ["add", "v1.1.0"], ios)).code, 1);
+  gh.look = () => {};
+  assert.equal((await run(gh, ["add", "v1.1.0"], ios)).code, 0);
+  assert.equal(of("x.ipa"), digest("ipa"));
   const r = await run(gh, ["files", "v1.1.0"]);
   assert.ok(r.out.split("\n").includes("x.ipa"));
   assert.deepEqual(await run(gh, ["files", "v9.9.9"]), { code: 0, out: "" });
