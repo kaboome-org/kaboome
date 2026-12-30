@@ -219,12 +219,6 @@ fn connect(inbox: &Inbox) -> Res<Session> {
     if inbox.host == mock::HOST {
         return login(mock::stream(inbox.port)?, inbox);
     }
-    let name = rustls::pki_types::ServerName::try_from(inbox.host.clone())?;
-    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
     let socket = (inbox.host.as_str(), inbox.port)
         .to_socket_addrs()?
         .take(4)
@@ -232,8 +226,17 @@ fn connect(inbox: &Inbox) -> Res<Session> {
         .ok_or("Connection failed")?;
     socket.set_read_timeout(Some(Duration::from_secs(15)))?;
     socket.set_write_timeout(Some(Duration::from_secs(15)))?;
-    let tls = rustls::ClientConnection::new(config.into(), name)?;
-    login(Box::new(rustls::StreamOwned::new(tls, socket)), inbox)
+    login(Box::new(secure(&inbox.host, tidy::Patient::new(socket))?), inbox)
+}
+
+fn secure<S: Stream>(host: &str, socket: S) -> Res<impl Stream + use<S>> {
+    let name = rustls::pki_types::ServerName::try_from(host.to_owned())?;
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(rustls::StreamOwned::new(rustls::ClientConnection::new(config.into(), name)?, socket))
 }
 
 fn login(stream: Box<dyn Stream>, inbox: &Inbox) -> Res<Session> {
