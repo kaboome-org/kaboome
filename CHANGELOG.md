@@ -5,17 +5,6 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
-### Added
-
-- `kb mcp`: MCP clients such as Claude Desktop, Claude Code or Cursor can look things up in your calendar, and with
-  `--allow-proposals` suggest changes for the review. Nothing is readable until you allow it with `kb mcp allow`, which
-  says who then sees what. See "Connecting an MCP client" in the README. (#148)
-- The same from the installed app: the settings under "Assistant and folder" allow it and show the command for Claude Code and the
-  configuration for Claude Desktop and others. (#153)
-- "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
-  code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
-  code as text. (#149)
-
 ## [0.2.0] - DATE
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for
@@ -65,7 +54,8 @@ update.** This section sums up everything since 0.1.0; the details are in the se
   to Anthropic, and the chat always shows it. It needs Claude Code 2.1.295 or newer. As before, the assistant only
   proposes. (#97, #140, #141)
 - `kb mcp`: programs such as Claude Desktop, Claude Code or Cursor can look things up in your calendar and suggest changes
-  for the review. Nothing is readable until you allow it; Kaboome says who then sees what. (#148, #153)
+  for the review, the latter only if you start it with `--allow-proposals`. Nothing is readable until you allow it, in the
+  settings or with `kb mcp allow`, and Kaboome says who then sees what. (#148, #153)
 - PENDING: tables in the chat.
 
 **Mail** (optional, for Gmail, Outlook and IMAP)
@@ -75,7 +65,9 @@ update.** This section sums up everything since 0.1.0; the details are in the se
 
 **Groups and devices**
 - Guests of an encrypted group event can suggest another title, time, place or notes; the host decides. (#68)
-- "Add device" passes the Google client on in the QR code. Both devices need this version. (#149)
+- "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
+  code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
+  code as text. (#149)
 
 **Updates on Android**
 - Kaboome looks for a new version once a day and offers to install it, after checking the file and its signature. You can
