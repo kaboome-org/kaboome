@@ -134,6 +134,36 @@ fn a_cloud_model_gets_nothing_of_the_conversation() {
     assert!(seen.iter().any(|(path, body)| path == "/api/chat" && body.contains("Dentist-4711")));
 }
 
+/// The model was checked at one address, and that Ollama is gone before the chat. What
+/// listens at the other loopback address was not checked and gets nothing.
+#[test]
+fn the_conversation_goes_only_to_the_address_that_was_checked() {
+    let Ok(other) = TcpListener::bind("[::1]:0") else { return }; // no IPv6 here
+    let port = other.local_addr().unwrap().port();
+    // Only if IPv4 is free on that port as well.
+    let Ok(checked) = TcpListener::bind(("127.0.0.1", port)) else { return };
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let seen = notes.clone();
+    std::thread::spawn(move || other.incoming().flatten().for_each(|s| answer(s, &seen)));
+    let at_checked = Arc::new(Mutex::new(Vec::new()));
+    let seen = at_checked.clone();
+    std::thread::spawn(move || {
+        let (s, _) = checked.accept().unwrap();
+        drop(checked);
+        answer(s, &seen);
+    });
+    let fake = Fake { url: format!("http://127.0.0.1:{port}"), seen: notes };
+    let e = turn(&fake, LOCAL).unwrap_err();
+    assert_eq!(at_checked.lock().unwrap()[0].0, "/api/show");
+    assert!(fake.requests().is_empty(), "the other one was asked");
+    assert!(e.contains(&fake.url), "{e}");
+
+    // Asked again, the other one is checked first, and then used.
+    assert_eq!(turn(&fake, LOCAL).unwrap(), "Hello.");
+    let paths: Vec<String> = fake.requests().into_iter().map(|(path, _)| path).collect();
+    assert_eq!(paths, ["/api/show", "/api/chat"]);
+}
+
 const FAKE: &str = "KABOOME_TEST_OLLAMA";
 
 /// The environment counts for a whole process, so this runs in one of its own.

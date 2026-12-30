@@ -30,6 +30,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Fixed
 
+- The assistant sends a conversation only to the Ollama it has just asked whether the model runs on this computer. Before,
+  if that one stopped at the same moment, another Ollama on this computer could get it without having been asked. (#196)
 - Two clicks on a counter within one second count twice. (#144)
 - After two devices took back the same amount while offline, the next step on that counter counts in full again. The same
   for a box that both checked or unchecked: one click is enough. (#173)
