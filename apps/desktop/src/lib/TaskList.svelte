@@ -8,7 +8,7 @@
   import { addDays, fmtDayMonth, fmtMinutes, sameDay, startOfDay } from "./dates";
   import { t } from "./i18n/index.svelte";
   import Icon from "./Icon.svelte";
-  import { groupByCategory, groupByDay, prioLabel, type TaskGroup } from "./tasks";
+  import { goalLabel, groupByCategory, groupByDay, prioLabel, type TaskGroup } from "./tasks";
 
   let {
     tasks,
@@ -38,7 +38,7 @@
     onCommit: (task: TaskDto, day: Date | null) => void;
     onLog: (task: TaskDto) => void;
     onSplit: (task: TaskDto) => void;
-    onStep: (task: TaskDto, key: string, delta: 1 | -1) => Promise<void>;
+    onStep: (task: TaskDto, key: string, delta: number) => Promise<void>;
     onLeft: (task: TaskDto, key: string, minutes: number) => Promise<void>;
     onError: (message: string) => void;
   } = $props();
@@ -139,7 +139,7 @@
                   <span class="meta">
                     <i class="dot" style={accountStyle(task.account)} aria-hidden="true"></i>
                     <span>
-                      {fmtMinutes(task.duration_min)}{#if task.repeat}&nbsp;· {t("strip.recurring")}{/if}
+                      {fmtMinutes(task.duration_min)}{#if task.goal}&nbsp;· {goalLabel(task.goal)}{:else if task.repeat}&nbsp;· {t("strip.recurring")}{/if}
                       {#if task.due && !task.repeat}· {t("side.due", { date: fmtDayMonth(new Date(task.due)) })}{/if}
                       {#if task.running_since}· <b class="run">{t("work.running", { time: fmtMinutes(runningMin(task)) })}</b>
                       {:else if task.worked_min > 0}· {t("work.worked", { time: fmtMinutes(task.worked_min) })}{/if}

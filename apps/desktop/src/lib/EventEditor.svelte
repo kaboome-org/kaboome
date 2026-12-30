@@ -70,7 +70,7 @@
   let confirmPlain = $state(false);
   /** Calendars that would get plaintext for the first time, named in the confirmation. */
   let plainTargets = $state<string[]>([]);
-  /** "Work (Google), ACME (Outlook)": who reads the plaintext. */
+  /** "Work: Projects (Google, kim@example.org), …": which calendars get the plaintext. */
   const targetNames = $derived(plainTargets.map(accountWithProvider).join(", "));
   /** Of those, the ones this device cannot confirm: it does not know which calendar that is. */
   const elsewhere = $derived(plainTargets.filter((a) => accounts.list.find((x) => x.account === a)?.bound === false));

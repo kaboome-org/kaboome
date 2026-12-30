@@ -5,6 +5,7 @@
   // occurrence (see kaboome-core/src/checklist.rs).
   import { api, type Checklist, type ChecklistLine } from "./api";
   import { cheer } from "./Cheer.svelte";
+  import { parseAmount } from "./counter";
   import { fmtMinutes } from "./dates";
   import { t } from "./i18n/index.svelte";
 
@@ -21,8 +22,8 @@
     compact?: boolean;
     /** Shown only (events from Google or Outlook). */
     readonly?: boolean;
-    /** Check off (+1) or back (−1); resolves once the state is saved and reloaded. */
-    onStep: (key: string, delta: 1 | -1) => Promise<void>;
+    /** Check off (+1) or back (−1), a counter by any amount; resolves once the state is saved and reloaded. */
+    onStep: (key: string, delta: number) => Promise<void>;
     /** "About this much left" on a time line, in minutes. */
     onLeft: (key: string, minutes: number) => Promise<void>;
     onError: (message: string) => void;
@@ -48,12 +49,12 @@
     return `M9 9 L9 1 A8 8 0 ${f > 0.5 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)} Z`;
   }
 
-  async function step(l: ChecklistLine, delta: 1 | -1, el: HTMLElement) {
+  async function step(l: ChecklistLine, delta: number, el: HTMLElement) {
     try {
       const anchor = el.getBoundingClientRect();
       await onStep(l.key, delta);
       if (delta > 0) {
-        const completes = l.kind === "count" ? l.count + 1 === l.target : true;
+        const completes = l.kind === "count" ? l.count < l.target && l.count + delta >= l.target : true;
         cheer(completes ? "done" : "start", anchor);
       }
     } catch (e) {
@@ -64,6 +65,22 @@
   function editLeft(l: ChecklistLine) {
     editingKey = l.key;
     leftInput = l.remaining_min >= 60 ? String(Math.round((l.remaining_min / 60) * 10) / 10) : `${l.remaining_min}m`;
+  }
+
+  let amountInput = $state("");
+  function editAmount(l: ChecklistLine) {
+    editingKey = l.key;
+    amountInput = "";
+  }
+
+  async function saveAmount(l: ChecklistLine, el: HTMLElement) {
+    const n = parseAmount(amountInput);
+    if (n === null) {
+      onError(t("checklist.amountInvalid"));
+      return;
+    }
+    editingKey = null;
+    await step(l, n, el);
   }
 
   /** Focuses an input as it appears, with its text selected for overtyping. */
@@ -160,7 +177,16 @@
           {/each}
         </span>
         {#if l.kind === "count"}
-          <span class="num">{l.count}/{l.target}</span>
+          {#if readonly}
+            <span class="num">{l.count}/{l.target}</span>
+          {:else if editingKey === l.key}
+            <form class="left" onsubmit={(e) => { e.preventDefault(); void saveAmount(l, e.currentTarget as HTMLElement); }}>
+              <label>{t("checklist.amount")} <input bind:value={amountInput} size="5" inputmode="text" placeholder="10" use:focusSelect onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); editingKey = null; } }} aria-label={t("checklist.amountLabel", { line: l.label })} /></label>
+              <button class="link" type="submit">{t("checklist.amountAdd")}</button>
+            </form>
+          {:else}
+            <button class="num link" onclick={() => editAmount(l)} title={t("checklist.amountHint")} aria-label={t("checklist.amountLabel", { line: l.label })}>{l.count}/{l.target}</button>
+          {/if}
         {:else if l.kind === "time"}
           {#if readonly}
             <span class="num">{l.done ? fmtMinutes(l.worked_min) : t("checklist.leftShort", { time: fmtMinutes(l.remaining_min) })}</span>
