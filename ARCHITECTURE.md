@@ -222,7 +222,8 @@ in a single data calendar, at fake dates.
     "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
   - **While a change waits in the review**, a newer version of the record at the provider is put off. What this device
     derives from the records (copies, "Blocked") then follows that version, not the older one here: what another
-    device took back, changed or deleted does not return. A sent invitation stays as it is until the review.
+    device took back, changed or deleted does not return. If this device has an edit it has not sent, only the
+    busy time shows. A sent invitation stays as it is until the review.
 - **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
   in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
   calendar, ends the sync. Such a calendar can still be exchanged for another one or signed out: Kaboome's entries
@@ -604,6 +605,11 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      are listed again before the edit revives the record. A device that does not reach the new calendar just then
      takes the move for a deletion, and its edit brings the event back in the old one. When it reaches the calendar
      again, the move wins, and that edit is lost (#242).
+   - An event deleted elsewhere and edited here comes back, as an edit beats a deletion, but **without its details**: its
+     releases are taken back (in a group: it is encrypted, and the sync says so), and the user is asked again. An
+     invitation comes back as a private event. A moved event keeps its details. If the edit still waits in the review,
+     `Vault::comes_back` says that approving it would bring the event back, if the device knows: on a computer and
+     iOS most waiting changes stop the sync, so it hears of the deletion only after the decision.
 2. **Local changes** (from the app UI or review approval) go into the outbox and remember their base version.
 3. **Push of the records** to the Kaboome calendar with `If-Match: <etag>`. On `412`:
    - Fetch the remote version.
