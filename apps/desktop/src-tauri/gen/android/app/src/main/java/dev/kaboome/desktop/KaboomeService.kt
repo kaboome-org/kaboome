@@ -221,6 +221,7 @@ class KaboomeService : Service() {
       val rows = listOf(
         data.optString("title"),
         data.optJSONArray(KaboomeWidget.LIST_AGENDA)?.toString(),
+        data.optJSONArray(KaboomeWidget.LIST_TODAY)?.toString(),
       ).hashCode()
       val waiting = widgetUpdated == "…"
       widgetUpdated = data.optString("updated")

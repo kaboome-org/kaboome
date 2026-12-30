@@ -9,13 +9,15 @@ the versions follow [SemVer](https://semver.org).
 
 - Count what you do in a repeating task, for example 60 push-ups or 5 km each time: set it up under "Count" in the task.
   Click the number of a counter to add any amount at once, or a negative one to take some back. Whole numbers only. (#144)
-- The Android widget lists today's repeating tasks, to be checked off there. (#144)
+- **New Android widget "Today"**: the tasks you committed to today and today's repeating tasks, to be checked off there.
+  What has a time is listed at that time, the rest on top. Add "Kaboome · Today" from the widget list of your phone.
+  (#144, #192)
 
 ### Changed
 
 - **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
-  top. The row of days and the task list beside the agenda are gone; your tasks are in the app. Widgets already on the
-  home screen change by themselves.
+  top. The row of days and the task list beside the agenda are gone; for tasks there is the new "Today" widget. Widgets
+  already on the home screen change by themselves.
 - Before an event is shown with details, Kaboome names exactly which calendar gets them: the calendar at Google or Outlook
   and the login, for example "Work: Projects (Google, kim@example.org)". (#180)
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the

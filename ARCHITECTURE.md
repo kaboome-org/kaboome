@@ -389,8 +389,8 @@ On Android there is no folder for an agent. The assistant runs on a model on the
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
 The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
 and the agenda, large the agenda over the full width under a header with the date. Days are headings within the agenda.
-Its colours are resources made from `src/app.css`, so it follows light and dark by itself. Tasks are in the app; of them
-the widget shows only the one worked on now, with its checklist.
+Its colours are resources made from `src/app.css`, so it follows light and dark by itself. Of the tasks
+it shows only the one worked on now, with its checklist; the others have a widget of their own (`TodayWidget`).
 - **Agenda**: from today through the planning horizon (`horizon_days`, kept between 7 and 31 days, at most 200
   rows), so it can be scrolled through; ended events drop out. The app writes it to `widget.json` in its private
   data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the list
@@ -400,9 +400,10 @@ the widget shows only the one worked on now, with its checklist.
   otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
-- **Task list** (`tasks` in `widget.json`, which no widget shows at the moment): what is committed to today, today's
-  occurrences of recurring tasks that are still open (with the goal per week, if there is one), then the other tasks by
-  category.
+- **Today widget** (`tasks` in `widget.json`, made by `widget_today`): open tasks committed to today or earlier and
+  today's occurrences of recurring tasks (with the goal per week, if there is one). What has a time today is listed at
+  that time, the rest on top. A task has a time only if the user tied it to a focus block of today; a habit if its window
+  is at most 15 minutes longer than its effort. Tasks someone else in a group committed to are left out.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
 **Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
