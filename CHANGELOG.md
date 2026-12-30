@@ -16,6 +16,10 @@ the versions follow [SemVer](https://semver.org).
   phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
 - The installed version and a link to Kaboome on GitHub are at the bottom of the sidebar, on the phone at the bottom of
   the side menu. Click the version for its release notes; they open in your browser. (#208)
+- Kaboome tells you about a new version on the desktop and on iOS too: once a day it asks GitHub, as the Android app does,
+  and shows "Update to …" beside the version at the bottom of the sidebar. A click shows what is new and leads to the
+  release page; on Android it brings the update banner back after "Later". GitHub sees your IP address and the version of
+  the app. You can turn the check off in the settings under "General". (#214)
 
 ### Changed
 

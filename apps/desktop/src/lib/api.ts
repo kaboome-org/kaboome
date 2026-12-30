@@ -480,12 +480,15 @@ export interface AppVersion {
 }
 
 export interface UpdateStatus {
-  /** Whether this platform updates itself (Android). */
-  supported: boolean;
+  /** Android installs updates itself, iOS opens the release's page, the desktop shows the notes first. */
+  way: "install" | "page" | "notes";
   /** Whether it looks for updates by itself. */
   enabled: boolean;
   current: string;
   checked: string | null;
+  /** For the hint beside the version: a newer version that was not skipped. */
+  newer: Release | null;
+  /** For the banner: the same, but not for a day after "Later". */
   offer: Release | null;
   /** An installation waits for the permission to install apps. */
   waiting: boolean;
@@ -643,6 +646,8 @@ export const api = {
   /** Asks GitHub now; also shows a version that was skipped. */
   updateCheck: () => invoke<UpdateStatus>("update_check"),
   updateDismiss: (version: string, skip: boolean) => invoke<UpdateStatus>("update_dismiss", { version, skip }),
+  /** Brings the banner back after "Later". */
+  updateShow: () => invoke<UpdateStatus>("update_show"),
   /** Downloads, checks and installs. "permission": Android does not allow Kaboome to install apps yet;
    *  "blocked": a protection such as Play Protect stopped it, or Android gave no answer. */
   updateInstall: (version: string) => invoke<"permission" | "cancelled" | "blocked" | "done">("update_install", { version }),

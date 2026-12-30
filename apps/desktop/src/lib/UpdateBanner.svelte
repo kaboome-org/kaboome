@@ -1,10 +1,14 @@
-<!-- A new version: a quiet banner with the notes, and the dialog about Android's permission. -->
+<!-- A new version. Android: a quiet banner with the notes, and the dialog about the permission. Desktop: the notes, on request. -->
 <script lang="ts">
   import Dialog from "./Dialog.svelte";
   import { t } from "./i18n/index.svelte";
+  import { versionUrl } from "./version";
   import { cancelPermission, dismissUpdate, installUpdate, openInstallSettings, plainNotes, updates } from "./updates.svelte";
 
-  const offer = $derived(updates.status?.offer ?? null);
+  let { openPage }: { openPage: (url: string) => void } = $props();
+
+  const offer = $derived(updates.status?.way === "install" ? updates.status.offer : null);
+  const newer = $derived(updates.status?.newer ?? null);
   const loading = $derived(updates.percent !== null && updates.percent < 100);
 </script>
 
@@ -41,6 +45,19 @@
       </details>
     {/if}
   </section>
+{/if}
+
+{#if updates.reading && newer}
+  {@const page = () => { updates.reading = false; openPage(versionUrl({ version: newer.version, commit: "" })); }}
+  {#snippet choices()}
+    <button class="btn text" onclick={() => dismissUpdate(newer.version, true)}>{t("update.skip")}</button>
+    <button class="btn primary" onclick={page}>{t("update.openPage")}</button>
+  {/snippet}
+  <Dialog label={t("update.available", { version: newer.version })} title={t("update.available", { version: newer.version })} width={560} onClose={() => (updates.reading = false)} onSubmit={page} footer={choices}>
+    <div class="notes">{plainNotes(newer.notes) || t("update.noNotes")}</div>
+    {#if updates.error}<p class="error" role="alert">{updates.error}</p>{/if}
+    <p class="how">{t("update.how")}</p>
+  </Dialog>
 {/if}
 
 {#if updates.asking}
@@ -96,6 +113,11 @@
     margin-top: 6px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    color: var(--text-soft);
+  }
+  .how {
+    margin: 12px 0 0;
+    font-size: 13px;
     color: var(--text-soft);
   }
   .help {
