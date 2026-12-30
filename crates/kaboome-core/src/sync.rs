@@ -32,11 +32,27 @@ use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
 
 #[derive(Debug)]
-pub struct SyncError(pub String);
+pub struct SyncError {
+    message: String,
+    /// The provider does not let this device use a calendar (or it is gone there).
+    /// Of no concern to the others, see `Syncer::unless_refused`.
+    refused: bool,
+}
+
+impl SyncError {
+    fn new(message: impl Into<String>) -> SyncError {
+        SyncError { message: message.into(), refused: false }
+    }
+
+    /// Says where it happened.
+    fn within(self, context: &str) -> SyncError {
+        SyncError { message: format!("{context}: {}", self.message), ..self }
+    }
+}
 
 impl fmt::Display for SyncError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -46,14 +62,22 @@ macro_rules! from_err {
     ($($t:ty),*) => {$(
         impl From<$t> for SyncError {
             fn from(e: $t) -> Self {
-                SyncError(e.to_string())
+                SyncError::new(e.to_string())
             }
         }
     )*};
 }
-from_err!(VaultError, ApiError, CryptoError, rusqlite::Error);
+from_err!(VaultError, CryptoError, rusqlite::Error);
+
+impl From<ApiError> for SyncError {
+    fn from(e: ApiError) -> Self {
+        SyncError { message: e.to_string(), refused: matches!(e, ApiError::Refused(_) | ApiError::NotFound) }
+    }
+}
 
 type Result<T> = std::result::Result<T, SyncError>;
+/// Every item with its clock, none of them still to be undone (see `Syncer::settled`).
+type Settled = BTreeMap<String, (Item, String)>;
 /// An opened entry, or why a damaged one could not be opened.
 type Opened = std::result::Result<Record, Unopened>;
 
@@ -173,6 +197,9 @@ pub struct Report {
     pub newer: BTreeSet<String>,
     /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
     pub held: bool,
+    /// Calendars the provider refused in this sync: left out of the rest of it, tried
+    /// again with the next one.
+    pub refused: BTreeSet<Account>,
 }
 
 /// One record of the data calendar that all devices share as a whole, merged
@@ -568,9 +595,31 @@ impl Syncer<'_> {
         // The data calendar first: it may bring accounts added on other devices.
         self.pull_calendar(Cal::Data, report)?;
         for account in self.accounts()? {
-            self.pull_calendar(Cal::Primary(account), report)?;
+            let pulled = self.pull_calendar(Cal::Primary(account), report);
+            self.unless_refused(account, pulled, report)?;
         }
         self.offer_suggestions(report)
+    }
+
+    /// One calendar the provider refuses must not stop the others: it is named in the
+    /// report and left out until the next sync. Any other error ends the sync, as does
+    /// a refused data calendar.
+    fn unless_refused(&self, account: Account, done: Result<()>, report: &mut Report) -> Result<()> {
+        match done {
+            Err(e) if e.refused => {
+                if report.refused.insert(account) {
+                    let name = self.vault.account_label(account);
+                    report.skipped.push(t!("sync.refused", account = name, error = e));
+                }
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    /// Whether this sync still uses the account's calendar.
+    fn reaches(&self, account: Account, report: &Report) -> bool {
+        self.api.connected(account) && !report.refused.contains(&account)
     }
 
     fn pull_calendar(&mut self, cal: Cal, report: &mut Report) -> Result<()> {
@@ -608,6 +657,19 @@ impl Syncer<'_> {
         Ok(())
     }
 
+    /// The calendars pushing an item touches, apart from the data calendar: where it is
+    /// at the provider, and the group it goes to.
+    fn calendars_of(&self, uid: &str) -> Result<Vec<Account>> {
+        let mut out = Vec::new();
+        if let Some(Row { cal: Cal::Primary(a), .. }) = self.row(uid)? {
+            out.push(a);
+        }
+        if let Some((item, _)) = self.vault.item_with_clock(uid)? {
+            out.extend(self.group_of(&item)?.filter(|g| !out.contains(g)));
+        }
+        Ok(out)
+    }
+
     /// Sends local changes, then reconciles blockers and plaintext copies.
     ///
     /// Nothing is sent about a record whose last change can still be undone, and
@@ -625,8 +687,22 @@ impl Syncer<'_> {
         }
         drop(stmt);
         for uid in uids {
-            if !report.protected.contains(&uid) {
-                self.push_item(&uid, clock(), report)?;
+            if report.protected.contains(&uid) {
+                continue;
+            }
+            let calendars = self.calendars_of(&uid)?;
+            // Waits as it is until the calendar is back. Tried now, "not found" would pass
+            // for "deleted already", and a deletion would never arrive.
+            if calendars.iter().any(|a| report.refused.contains(a)) {
+                continue;
+            }
+            match self.push_item(&uid, clock(), report) {
+                // Perhaps just this event: the rest of that calendar is still tried.
+                Err(e) if e.refused && !calendars.is_empty() => {
+                    let names: Vec<String> = calendars.iter().map(|a| self.vault.account_label(*a)).collect();
+                    report.skipped.push(format!("{}, {uid}: {e}", names.join(" / ")));
+                }
+                done => done?,
             }
         }
         self.reconcile_owned(clock(), report)?;
@@ -638,7 +714,7 @@ impl Syncer<'_> {
 
     /// The items to derive entries at the provider from; `None` while the last change
     /// of any can still be undone.
-    fn settled(&mut self, now: Timestamp, report: &mut Report) -> Result<Option<BTreeMap<String, (Item, String)>>> {
+    fn settled(&mut self, now: Timestamp, report: &mut Report) -> Result<Option<Settled>> {
         // Both in one step: a change after it is not seen, one before it is held.
         let _gate = self.vault.exclusive();
         if !self.vault.held(now)?.is_empty() {
@@ -806,7 +882,7 @@ impl Syncer<'_> {
     /// read can be found again in the calendar.
     fn receive(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<Taken> {
         let context = entry_context(cal, &ev);
-        self.receive_entry(cal, ev, report).map_err(|e| SyncError(format!("{context}: {e}")))
+        self.receive_entry(cal, ev, report).map_err(|e| e.within(&context))
     }
 
     fn receive_entry(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<Taken> {
@@ -1048,7 +1124,7 @@ impl Syncer<'_> {
     }
 
     fn open_group_record(&self, g: Account, ev: &RemoteEvent) -> Result<Opened> {
-        let keys = self.group_keys(g)?.ok_or_else(|| SyncError(t!("sync.noGroupKey", account = g.as_str())))?;
+        let keys = self.group_keys(g)?.ok_or_else(|| SyncError::new(t!("sync.noGroupKey", account = g.as_str())))?;
         let mut record = match self.try_open_with(&keys, RECORD, ev)? {
             Ok(x) => x,
             Err(e) => return Ok(Err(e)),
@@ -1282,9 +1358,18 @@ impl Syncer<'_> {
             let mut local = local;
             // Deleted since the record was found damaged (see `unopened_record`): it is
             // back, and sent at once, so that this happens only once.
-            if !native && local.is_none() && row.as_ref().is_some_and(|r| r.over.is_some()) && self.bring_back(uid)? {
-                report.skip(format!("{uid}: {}", t!("sync.deletionWaits")));
-                local = self.vault.item_with_clock(uid)?;
+            if !native
+                && local.is_none()
+                && let Some(r) = row.as_ref().filter(|r| r.over.is_some())
+            {
+                // Not while its calendar refuses: then the deletion waits as it is.
+                if r.cal != Cal::Data {
+                    self.api.get(r.cal, &r.event_id)?;
+                }
+                if self.bring_back(uid)? {
+                    report.skip(format!("{uid}: {}", t!("sync.deletionWaits")));
+                    local = self.vault.item_with_clock(uid)?;
+                }
             }
             let outcome = if native { self.push_native(uid, local, row)? } else { self.push_record(uid, local, row)? };
             match outcome {
@@ -1387,7 +1472,9 @@ impl Syncer<'_> {
         };
         let cal = group.map_or(Cal::Data, Cal::Primary);
         let group_keys = match group {
-            Some(g) => Some(self.group_keys(g)?.ok_or_else(|| SyncError(t!("sync.noGroupKey", account = g.as_str())))?),
+            Some(g) => {
+                Some(self.group_keys(g)?.ok_or_else(|| SyncError::new(t!("sync.noGroupKey", account = g.as_str())))?)
+            }
             None => None,
         };
         let keys = group_keys.as_ref().unwrap_or(self.keys);
@@ -1552,7 +1639,7 @@ impl Syncer<'_> {
 
         let tag = self.member_tag();
         let mut desired: BTreeMap<(Cal, String), RemoteEvent> = BTreeMap::new();
-        for account in known.iter().copied().filter(|a| self.api.connected(*a)) {
+        for account in known.iter().copied().filter(|a| self.reaches(*a, report)) {
             let busy_here: Vec<(Interval, String)> =
                 busy.iter().filter(|(shown, ..)| !shown.contains(&account)).map(|(_, i, u)| (*i, u.clone())).collect();
             let busy_merged = merge_runs(busy_here, gap);
@@ -1619,45 +1706,50 @@ impl Syncer<'_> {
 
         let owned = self.owned()?;
         for ((cal, id), ev) in &desired {
-            let fp = self.fingerprint(ev);
-            let saved = match owned.get(&(*cal, id.clone())) {
-                Some((_, f)) if *f == fp => continue,
-                Some((etag, _)) => match self.api.update(*cal, ev, etag) {
-                    Err(ApiError::PreconditionFailed) => {
-                        let cur = self.api.get(*cal, id)?;
-                        self.api.update(*cal, ev, &cur.etag)?
-                    }
-                    other => other?,
-                },
-                None => match self.api.insert(*cal, ev) {
-                    // Exists already (another device, or a deleted one): take it over.
-                    Err(ApiError::Conflict) => {
-                        let cur = self.api.get(*cal, id)?;
-                        self.api.update(*cal, ev, &cur.etag)?
-                    }
-                    other => other?,
-                },
-            };
-            self.set_owned(*cal, id, &saved.etag, &fp)?;
-            report.owned_written += 1;
+            if self.reaches(cal.account(), report) {
+                let done = self.write_owned(*cal, ev, owned.get(&(*cal, id.clone())), report);
+                self.unless_refused(cal.account(), done, report)?;
+            }
         }
         for ((cal, id), (etag, _)) in owned {
-            if desired.contains_key(&(cal, id.clone())) || !self.api.connected(cal.account()) {
-                continue;
+            if !desired.contains_key(&(cal, id.clone())) && self.reaches(cal.account(), report) {
+                let done = self.delete_owned(cal, &id, &etag, report);
+                self.unless_refused(cal.account(), done, report)?;
             }
-            match self.api.delete(cal, &id, &etag) {
-                Err(ApiError::PreconditionFailed) => {
-                    let cur = self.api.get(cal, &id)?;
-                    self.api.delete(cal, &id, &cur.etag)?;
-                }
-                Err(ApiError::NotFound) | Ok(()) => {}
-                Err(e) => return Err(e.into()),
-            }
-            self.vault
-                .db()
-                .execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![cal.key(), id])?;
-            report.owned_deleted += 1;
         }
+        Ok(())
+    }
+
+    /// Writes a blocker or plaintext copy, unless it is there already (`known`: etag and
+    /// fingerprint).
+    fn write_owned(
+        &mut self,
+        cal: Cal,
+        ev: &RemoteEvent,
+        known: Option<&(String, String)>,
+        report: &mut Report,
+    ) -> Result<()> {
+        let fp = self.fingerprint(ev);
+        let saved = match known {
+            Some((_, f)) if *f == fp => return Ok(()),
+            Some((etag, _)) => match self.api.update(cal, ev, etag) {
+                // Changed or removed there meanwhile. If the calendar itself is gone,
+                // this says so again.
+                Err(ApiError::PreconditionFailed | ApiError::NotFound) => self.upsert(cal, ev)?,
+                other => other?,
+            },
+            // Exists already (another device, or a deleted one): taken over.
+            None => self.upsert(cal, ev)?,
+        };
+        self.set_owned(cal, &ev.id, &saved.etag, &fp)?;
+        report.owned_written += 1;
+        Ok(())
+    }
+
+    fn delete_owned(&mut self, cal: Cal, id: &str, etag: &str, report: &mut Report) -> Result<()> {
+        self.delete_remote(cal, id, etag)?;
+        self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![cal.key(), id])?;
+        report.owned_deleted += 1;
         Ok(())
     }
 
@@ -1677,7 +1769,7 @@ impl Syncer<'_> {
     ) -> Result<RemoteEvent> {
         let payload = Payload { path: item.rel_path(), ics: item.to_ics(self.vault.tz()), hlc: hlc.to_owned(), over };
         let mut bytes = zeroize::Zeroizing::new(Vec::new());
-        ciborium::into_writer(&payload, &mut *bytes).map_err(|e| SyncError(e.to_string()))?;
+        ciborium::into_writer(&payload, &mut *bytes).map_err(|e| SyncError::new(e.to_string()))?;
         self.seal_bytes_with(keys, marker, id, &bytes)
     }
 
@@ -1692,7 +1784,7 @@ impl Syncer<'_> {
         ev.summary = "Kaboome".into();
         let envelope = sealer.seal_compressed(marker, id, bytes)?;
         split_envelope(&mut ev, &envelope).ok_or_else(|| {
-            SyncError(t!("sync.recordTooLarge", what = format!("{marker} {id}"), len = envelope.len()))
+            SyncError::new(t!("sync.recordTooLarge", what = format!("{marker} {id}"), len = envelope.len()))
         })?;
         (ev.all_day, ev.busy) = (true, false);
         ev.private.insert("kb".into(), marker.into());
@@ -1837,85 +1929,96 @@ impl Syncer<'_> {
         }
         let claims: BTreeSet<String> =
             wanted.iter().map(|((account, _), (e, ..))| self.claim_id(*account, &e.uid)).collect();
-        let reachable: Vec<Account> = known.into_iter().filter(|a| self.api.connected(*a)).collect();
-        for account in reachable {
-            let key = invite_key(account);
-            let cal = Cal::Primary(account);
-            let owned = self.owned_by(&key)?;
-            let under_key = sent_under_key(account);
-            let sent_under = self.owned_by(&under_key)?;
-            for ((a, id), (e, hlc, ahead)) in &wanted {
-                if *a != account || !*ahead {
-                    continue;
-                }
-                let mut ev = self.invite_event(e, id);
-                let fp = self.invite_fingerprint(&ev);
-                if let Some((etag, f)) = owned.get(id)
-                    && f == CANCELLED
-                {
-                    self.invite_cancelled(account, id, etag, report)?;
-                    continue;
-                }
-                let under = sent_under.get(id).map(|(_, tag)| tag);
-                let tag = match self.claim(account, &e.uid, under, report)? {
-                    Sender::Here(tag) => tag,
-                    Sender::Unknown => continue,
-                    // The same calendar under another name (a renamed login, one shared
-                    // between two logins): the invitation in it is the claimed one.
-                    Sender::Elsewhere(tag) if under == Some(&tag) => tag,
-                    Sender::Elsewhere(tag) => {
-                        let ours = owned.get(id).is_some_and(|(_, f)| f != ELSEWHERE);
-                        if !ours || !self.is_sent_here(account, id, &tag, e, report)? {
-                            continue;
-                        }
-                        tag
-                    }
-                };
-                if !tag.is_empty() {
-                    ev.private.insert(SENT_UNDER.into(), tag.clone());
-                }
-                let saved = match owned.get(id) {
-                    // Up to date, and not marked with a claim that is gone.
-                    Some((_, f)) if *f == fp && under.is_none_or(|u| *u == tag) => {
-                        if under.is_none() && !tag.is_empty() {
-                            self.set_owned_key(&under_key, id, "", &tag)?;
-                        }
-                        continue;
-                    }
-                    // Back at the calendar it was sent from.
-                    Some((_, f)) if f == ELSEWHERE => self.send_invite(cal, &ev, hlc)?,
-                    Some((etag, _)) => self.update_invite(cal, &ev, etag)?,
-                    None => self.send_invite(cal, &ev, hlc)?,
-                };
-                let Some(saved) = saved else {
-                    self.invite_cancelled(account, id, "", report)?;
-                    continue;
-                };
-                self.set_owned_key(&key, id, &saved.etag, &fp)?;
-                if !tag.is_empty() {
-                    self.set_owned_key(&under_key, id, "", &tag)?;
-                }
-                report.owned_written += 1;
-            }
-            for (id, (etag, _)) in owned {
-                match wanted.get(&(account, id.clone())) {
-                    Some(_) => {}
-                    // Gone, back to private, or moved to another calendar: cancelled.
-                    None => {
-                        self.cancel_invite(cal, &id, &etag)?;
-                        self.forget_invite(account, &id)?;
-                        report.owned_deleted += 1;
-                    }
-                }
-                // Over or cancelled: no longer Kaboome's business.
-                if !wanted.get(&(account, id.clone())).is_some_and(|(_, _, ahead)| *ahead) {
-                    self.vault
-                        .db()
-                        .execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, id])?;
-                }
+        for account in known {
+            if self.reaches(account, report) {
+                let done = self.reconcile_invites_of(account, &wanted, report);
+                self.unless_refused(account, done, report)?;
             }
         }
         self.drop_claims(&claims, report)
+    }
+
+    /// `wanted`: see `reconcile_invites`.
+    fn reconcile_invites_of(
+        &mut self,
+        account: Account,
+        wanted: &BTreeMap<(Account, String), (&Event, &str, bool)>,
+        report: &mut Report,
+    ) -> Result<()> {
+        let key = invite_key(account);
+        let cal = Cal::Primary(account);
+        let owned = self.owned_by(&key)?;
+        let under_key = sent_under_key(account);
+        let sent_under = self.owned_by(&under_key)?;
+        for ((a, id), (e, hlc, ahead)) in wanted {
+            if *a != account || !*ahead {
+                continue;
+            }
+            let mut ev = self.invite_event(e, id);
+            let fp = self.invite_fingerprint(&ev);
+            if let Some((etag, f)) = owned.get(id)
+                && f == CANCELLED
+            {
+                self.invite_cancelled(account, id, etag, report)?;
+                continue;
+            }
+            let under = sent_under.get(id).map(|(_, tag)| tag);
+            let tag = match self.claim(account, &e.uid, under, report).map_err(in_data_calendar)? {
+                Sender::Here(tag) => tag,
+                Sender::Unknown => continue,
+                // The same calendar under another name (a renamed login, one shared
+                // between two logins): the invitation in it is the claimed one.
+                Sender::Elsewhere(tag) if under == Some(&tag) => tag,
+                Sender::Elsewhere(tag) => {
+                    let ours = owned.get(id).is_some_and(|(_, f)| f != ELSEWHERE);
+                    if !ours || !self.is_sent_here(account, id, &tag, e, report)? {
+                        continue;
+                    }
+                    tag
+                }
+            };
+            if !tag.is_empty() {
+                ev.private.insert(SENT_UNDER.into(), tag.clone());
+            }
+            let saved = match owned.get(id) {
+                // Up to date, and not marked with a claim that is gone.
+                Some((_, f)) if *f == fp && under.is_none_or(|u| *u == tag) => {
+                    if under.is_none() && !tag.is_empty() {
+                        self.set_owned_key(&under_key, id, "", &tag)?;
+                    }
+                    continue;
+                }
+                // Back at the calendar it was sent from.
+                Some((_, f)) if f == ELSEWHERE => self.send_invite(cal, &ev, hlc)?,
+                Some((etag, _)) => self.update_invite(cal, &ev, etag)?,
+                None => self.send_invite(cal, &ev, hlc)?,
+            };
+            let Some(saved) = saved else {
+                self.invite_cancelled(account, id, "", report)?;
+                continue;
+            };
+            self.set_owned_key(&key, id, &saved.etag, &fp)?;
+            if !tag.is_empty() {
+                self.set_owned_key(&under_key, id, "", &tag)?;
+            }
+            report.owned_written += 1;
+        }
+        for (id, (etag, _)) in owned {
+            match wanted.get(&(account, id.clone())) {
+                Some(_) => {}
+                // Gone, back to private, or moved to another calendar: cancelled.
+                None => {
+                    self.cancel_invite(cal, &id, &etag)?;
+                    self.forget_invite(account, &id)?;
+                    report.owned_deleted += 1;
+                }
+            }
+            // Over or cancelled: no longer Kaboome's business.
+            if !wanted.get(&(account, id.clone())).is_some_and(|(_, _, ahead)| *ahead) {
+                self.vault.db().execute("DELETE FROM owned WHERE calendar = ?1 AND event_id = ?2", params![key, id])?;
+            }
+        }
+        Ok(())
     }
 
     fn cancel_invite(&mut self, cal: Cal, id: &str, etag: &str) -> Result<()> {
@@ -1983,7 +2086,7 @@ impl Syncer<'_> {
         let (hlc, from) = known.split_once(' ').unwrap_or_default();
         let mut bytes = Vec::new();
         ciborium::into_writer(&ClaimPayload { hlc: hlc.to_owned(), from: from.to_owned() }, &mut bytes)
-            .map_err(|e| SyncError(e.to_string()))?;
+            .map_err(|e| SyncError::new(e.to_string()))?;
         self.seal_bytes(CLAIM, id, &bytes)
     }
 
@@ -2363,7 +2466,7 @@ impl Syncer<'_> {
             if reseal || merged != there {
                 let mut bytes = Vec::new();
                 ciborium::into_writer(&MarksPayload { uid, marks: merged.clone() }, &mut bytes)
-                    .map_err(|e| SyncError(e.to_string()))?;
+                    .map_err(|e| SyncError::new(e.to_string()))?;
                 let ev = self.seal_bytes(MARKS, &id, &bytes)?;
                 let sent = match &etag {
                     Some(etag) => self.api.update(Cal::Data, &ev, etag),
@@ -2409,53 +2512,64 @@ impl Syncer<'_> {
         let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
         for g in self.accounts()? {
-            if !self.is_group(g)? || !self.api.connected(g) {
+            if self.is_group(g)? && self.reaches(g, report) {
+                let done = self.reconcile_records_of(g, &me, &snapshot, report);
+                self.unless_refused(g, done, report)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn reconcile_records_of(
+        &mut self,
+        g: Account,
+        me: &str,
+        snapshot: &BTreeMap<String, Item>,
+        report: &mut Report,
+    ) -> Result<()> {
+        let Some(keys) = self.group_keys(g)? else { return Ok(()) };
+        let cal = Cal::Primary(g);
+        // (key, id) → (fingerprint, payload)
+        let mut desired: Vec<(String, String, String, Vec<u8>)> = Vec::new();
+        let email = self.vault.meta(&format!("login.email.{g}"))?.map(|v| String::from_utf8_lossy(&v).into_owned());
+        if let Some(email) = email.filter(|e| !e.is_empty()) {
+            let name = self.vault.account_list()?.get(g).map(|i| i.member_name.clone()).unwrap_or_default();
+            let m = MemberPayload { tag: me.to_owned(), email, name };
+            let mut bytes = Vec::new();
+            ciborium::into_writer(&m, &mut bytes).map_err(|e| SyncError::new(e.to_string()))?;
+            let id = keys.opaque_id(self.provider, MEMBER, &[me]);
+            desired.push((format!("{MEMBER}/{g}"), id, format!("{}\0{}", m.email, m.name), bytes));
+        }
+        for item in snapshot.values() {
+            let Item::Event(e) = item else { continue };
+            if e.account != g || !e.hosted_by_other(me) || !e.attendees.iter().any(|a| a.tag == me) {
                 continue;
             }
-            let Some(keys) = self.group_keys(g)? else { continue };
-            let cal = Cal::Primary(g);
-            // (key, id) → (fingerprint, payload)
-            let mut desired: Vec<(String, String, String, Vec<u8>)> = Vec::new();
-            let email = self.vault.meta(&format!("login.email.{g}"))?.map(|v| String::from_utf8_lossy(&v).into_owned());
-            if let Some(email) = email.filter(|e| !e.is_empty()) {
-                let name = self.vault.account_list()?.get(g).map(|i| i.member_name.clone()).unwrap_or_default();
-                let m = MemberPayload { tag: me.clone(), email, name };
-                let mut bytes = Vec::new();
-                ciborium::into_writer(&m, &mut bytes).map_err(|e| SyncError(e.to_string()))?;
-                let id = keys.opaque_id(self.provider, MEMBER, &[&me]);
-                desired.push((format!("{MEMBER}/{g}"), id, format!("{}\0{}", m.email, m.name), bytes));
-            }
-            for item in snapshot.values() {
-                let Item::Event(e) = item else { continue };
-                if e.account != g || !e.hosted_by_other(&me) || !e.attendees.iter().any(|a| a.tag == me) {
-                    continue;
+            let Some(status) = self.vault.rsvp(&e.uid)? else { continue };
+            let r = RsvpPayload { uid: e.uid.clone(), tag: me.to_owned(), status: status.clone() };
+            let mut bytes = Vec::new();
+            ciborium::into_writer(&r, &mut bytes).map_err(|e| SyncError::new(e.to_string()))?;
+            let id = keys.opaque_id(self.provider, RSVP, &[&e.uid, me]);
+            desired.push((format!("{RSVP}/{g}"), id, status, bytes));
+        }
+        for (key, id, fp, bytes) in desired {
+            let owned = self.owned_by(&key)?;
+            let saved = match owned.get(&id) {
+                Some((_, f)) if *f == fp => continue,
+                Some((etag, _)) => {
+                    let ev = self.seal_bytes_with(&keys, key.split('/').next().unwrap_or(RSVP), &id, &bytes)?;
+                    match self.api.update(cal, &ev, etag) {
+                        Err(ApiError::PreconditionFailed | ApiError::NotFound) => self.upsert(cal, &ev)?,
+                        other => other?,
+                    }
                 }
-                let Some(status) = self.vault.rsvp(&e.uid)? else { continue };
-                let r = RsvpPayload { uid: e.uid.clone(), tag: me.clone(), status: status.clone() };
-                let mut bytes = Vec::new();
-                ciborium::into_writer(&r, &mut bytes).map_err(|e| SyncError(e.to_string()))?;
-                let id = keys.opaque_id(self.provider, RSVP, &[&e.uid, &me]);
-                desired.push((format!("{RSVP}/{g}"), id, status, bytes));
-            }
-            for (key, id, fp, bytes) in desired {
-                let owned = self.owned_by(&key)?;
-                let saved = match owned.get(&id) {
-                    Some((_, f)) if *f == fp => continue,
-                    Some((etag, _)) => {
-                        let ev = self.seal_bytes_with(&keys, key.split('/').next().unwrap_or(RSVP), &id, &bytes)?;
-                        match self.api.update(cal, &ev, etag) {
-                            Err(ApiError::PreconditionFailed | ApiError::NotFound) => self.upsert(cal, &ev)?,
-                            other => other?,
-                        }
-                    }
-                    None => {
-                        let ev = self.seal_bytes_with(&keys, key.split('/').next().unwrap_or(RSVP), &id, &bytes)?;
-                        self.upsert(cal, &ev)?
-                    }
-                };
-                self.set_owned_key(&key, &id, &saved.etag, &fp)?;
-                report.owned_written += 1;
-            }
+                None => {
+                    let ev = self.seal_bytes_with(&keys, key.split('/').next().unwrap_or(RSVP), &id, &bytes)?;
+                    self.upsert(cal, &ev)?
+                }
+            };
+            self.set_owned_key(&key, &id, &saved.etag, &fp)?;
+            report.owned_written += 1;
         }
         Ok(())
     }
@@ -2562,7 +2676,7 @@ impl Syncer<'_> {
     /// host says, until they take the suggestion over.
     fn send_suggestion(&mut self, wanted: &Event, base: &Event, edit: Edit) -> Result<Outcome> {
         let g = base.account;
-        let keys = self.group_keys(g)?.ok_or_else(|| SyncError(t!("sync.noGroupKey", account = g.as_str())))?;
+        let keys = self.group_keys(g)?.ok_or_else(|| SyncError::new(t!("sync.noGroupKey", account = g.as_str())))?;
         if !self.api.connected(g) {
             return Ok(Outcome::Skipped(t!("sync.groupOffline", account = g.as_str())));
         }
@@ -2588,7 +2702,7 @@ impl Syncer<'_> {
             &SuggestPayload { uid: base.uid.clone(), tag: me, host: base.host.clone().unwrap_or_default(), edit },
             &mut bytes,
         )
-        .map_err(|e| SyncError(e.to_string()))?;
+        .map_err(|e| SyncError::new(e.to_string()))?;
         let ev = self.seal_bytes_with(&keys, SUGGEST, &id, &bytes)?;
         let sent = match &earlier {
             Some(cur) => self.api.update(cal, &ev, &cur.etag),
@@ -2729,7 +2843,7 @@ impl Syncer<'_> {
     fn receive_shared<T: SharedRecord>(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
         // Another one than this key's: the wrong recovery code, not a damaged entry.
         if ev.id != self.shared_id::<T>() {
-            return Err(SyncError(t!("sync.recordId", id = ev.id)));
+            return Err(SyncError::new(t!("sync.recordId", id = ev.id)));
         }
         // Of a device that did not know of the rotation: this one's version goes over it,
         // and that device adds its changes once it has the key.
@@ -2774,7 +2888,7 @@ impl Syncer<'_> {
 
     fn set_shared_base<T: SharedRecord>(&self, etag: &str, value: &T) -> Result<()> {
         let mut buf = Vec::new();
-        ciborium::into_writer(&(etag, value), &mut buf).map_err(|e| SyncError(e.to_string()))?;
+        ciborium::into_writer(&(etag, value), &mut buf).map_err(|e| SyncError::new(e.to_string()))?;
         Ok(self.vault.set_meta(T::BASE, &buf)?)
     }
 
@@ -2806,7 +2920,7 @@ impl Syncer<'_> {
                 return Ok(());
             }
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
-            ciborium::into_writer(&local, &mut *bytes).map_err(|e| SyncError(e.to_string()))?;
+            ciborium::into_writer(&local, &mut *bytes).map_err(|e| SyncError::new(e.to_string()))?;
             let ev = self.seal_bytes(T::MARKER, &id, &bytes)?;
             let res = match &base {
                 Some((etag, _)) => self.api.update(Cal::Data, &ev, etag),
@@ -2833,7 +2947,7 @@ impl Syncer<'_> {
                 Err(e) => return Err(e.into()),
             }
         }
-        Err(SyncError(t!("sync.tooManyEdits", uid = T::MARKER)))
+        Err(SyncError::new(t!("sync.tooManyEdits", uid = T::MARKER)))
     }
 
     /// Insert, or take over an entry that exists already (another device, a deleted one).
@@ -2944,10 +3058,10 @@ impl Syncer<'_> {
             )
             .optional()?;
         let Some((cal, event_id, etag, path, ics, hlc)) = raw else { return Ok(None) };
-        let cal = Cal::from_key(&cal).ok_or_else(|| SyncError(t!("sync.unknownCalendar", cal = cal)))?;
+        let cal = Cal::from_key(&cal).ok_or_else(|| SyncError::new(t!("sync.unknownCalendar", cal = cal)))?;
         let base = match (path, ics) {
             (Some(path), Some(ics)) => {
-                Some(without_acks(cal, Item::from_ics(&ics, &path, self.vault.tz()).map_err(SyncError)?))
+                Some(without_acks(cal, Item::from_ics(&ics, &path, self.vault.tz()).map_err(SyncError::new)?))
             }
             _ => None,
         };
@@ -3024,6 +3138,11 @@ fn plaintext_targets(e: &Event, known: &[Account], groups: &[Account]) -> Vec<Ac
         return (!e.encrypt && known.contains(&e.account)).then_some(e.account).into_iter().collect();
     }
     e.plaintext_targets().into_iter().filter(|a| known.contains(a)).collect()
+}
+
+/// A refusal of the data calendar while working on another one: ends the sync.
+fn in_data_calendar(e: SyncError) -> SyncError {
+    SyncError { refused: false, ..e }
 }
 
 fn native_uid(account: Account, event_id: &str) -> String {

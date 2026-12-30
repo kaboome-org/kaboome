@@ -30,6 +30,9 @@ the versions follow [SemVer](https://semver.org).
 
 - A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
   key this device does not have yet. It is named, and no change another device made gets lost over it. (#60)
+- If Google or Outlook refuses access to one calendar, for example because its owner stopped sharing it, the others still
+  get their "Blocked" entries, copies and invitations. The sync names the calendar and tries it again. What you delete or
+  move there meanwhile waits until the calendar is back. (#157)
 
 ## [0.2.0-rc.3] - 2026-12-29
 
