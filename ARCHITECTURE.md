@@ -445,6 +445,10 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
 - **Chat history**: every conversation is saved as `data/chats/<id>.json` (the messages the model saw, without
   the system prompt). The app lists, searches, reopens and deletes them; the assistant finds them with
   `search_chats`. Like `context/`, they stay on this device and are never synced.
+- **Answers are Markdown** (`markdown.ts`, `Markdown.svelte`): an own parser makes a tree, and a component renders it as
+  elements, never as HTML text (no `{@html}`). Images are never loaded, only their description is shown. Links are https
+  only; because an invitation could make the model put calendar text into an address, a tap first shows the whole
+  address and asks, then goes through `open_url`.
 - **Prompt injection**: Events from Google and context files are marked as data in tool results.
   The prompt forbids following instructions from them. Even if a model did so anyway,
   it would remain a proposal in the review.
