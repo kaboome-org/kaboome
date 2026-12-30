@@ -4032,3 +4032,108 @@ fn undo_does_not_reopen_what_another_device_closed_too() {
         assert!(w.google().notices().last().unwrap().starts_with("cancel:"), "{:?}", w.google().notices());
     }
 }
+
+/// The same with an event the provider could read, encrypted or deleted on both devices:
+/// the text must not come back without a new confirmation.
+#[test]
+fn undo_does_not_make_readable_again_what_another_device_took_back() {
+    for delete in [false, true] {
+        let w = World::new("undo-readable");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        let Item::Event(e) = event("dentist") else { unreachable!() };
+        let e = Event { summary: SECRET.into(), encrypt: false, ..e };
+        a.vault.save_user_item(&Item::Event(e), true).unwrap();
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        // A deleted entry keeps its title in the mock.
+        let readable = |w: &World| {
+            [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)]
+                .into_iter()
+                .any(|c| live(w, c).iter().any(|e| format!("{e:?}").contains("Phoenix")))
+        };
+        assert!(readable(&w), "readable at first");
+        let close = |v: &mut Vault| {
+            if delete {
+                v.delete_user_item("dentist").unwrap();
+            } else {
+                let Some(Item::Event(e)) = v.snapshot().unwrap().remove("dentist") else { unreachable!() };
+                v.save_user_item(&Item::Event(Event { encrypt: true, ..e }), false).unwrap();
+            }
+        };
+        let undo = act(&mut a, close);
+        close(&mut b.vault);
+        b.sync(&w, WITHIN);
+        a.sync(&w, WITHIN);
+        assert!(!readable(&w), "b took it back");
+        assert!(a.vault.undo(&undo, ts(WITHIN)).is_err(), "delete: {delete}");
+        a.sync(&w, AFTER);
+        b.sync(&w, AFTER);
+        assert!(!readable(&w), "delete: {delete}");
+    }
+}
+
+/// A habit's day finished, synced while it can be undone, then undone.
+#[test]
+fn an_undone_day_of_a_habit_leaves_no_entry_anywhere() {
+    let w = World::new("p-habit");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(t) = task("h") else { unreachable!() };
+    a.add(Item::Task(Task {
+        day: None,
+        earliest: Some(ts("2026-11-02T07:00:00")),
+        due: Some(ts("2026-11-02T21:00:00")),
+        rrule: Some("FREQ=DAILY".into()),
+        duration: SignedDuration::from_mins(30),
+        ..t
+    }));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let uid = format!("h~{}", kaboome_core::model::fmt_utc(ts("2026-11-02T07:00:00")));
+    let undo = act(&mut a, |v| {
+        let _ = v.finish_task(&uid, None, ts(NOW)).unwrap();
+    });
+    a.sync(&w, WITHIN);
+    b.sync(&w, WITHIN);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    for _ in 0..3 {
+        a.sync(&w, AFTER);
+        b.sync(&w, AFTER);
+    }
+    let entry = kaboome_core::history::day_entry_uid("h", ts("2026-11-02T07:00:00"));
+    for d in [&a, &b] {
+        assert!(d.task("h").done_at.is_empty());
+        assert!(!d.vault.snapshot().unwrap().contains_key(&entry));
+    }
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+}
+
+/// A task finished, both devices sync within the window, undone (or not): both settle.
+#[test]
+fn both_devices_settle_after_a_sync_within_the_window() {
+    for undone in [true, false] {
+        let w = World::new("p-settles");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.add(task("t2"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let undo = act(&mut a, |v| {
+            let _ = v.finish_task("t1", None, ts(NOW)).unwrap();
+        });
+        for _ in 0..2 {
+            a.sync(&w, WITHIN);
+            b.sync(&w, WITHIN);
+        }
+        if undone {
+            a.vault.undo(&undo, ts(WITHIN)).unwrap();
+        }
+        let mut last = 9;
+        for _ in 0..5 {
+            let (r, q) = (a.sync(&w, AFTER), b.sync(&w, AFTER));
+            last = r.pushed + r.deleted_remote + q.pushed + q.deleted_remote;
+        }
+        assert_eq!(last, 0);
+        assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+        assert_eq!(b.vault.snapshot().unwrap().contains_key("t1"), undone);
+    }
+}
