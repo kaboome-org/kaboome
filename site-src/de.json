@@ -6,7 +6,7 @@
   "nav_features": "Funktionen",
   "nav_how": "So geht's",
   "nav_privacy": "Datenschutz",
-  "update_html": "<strong>Nutzt du Version 0.1.0?</strong> Bitte installiere <a href=\"https://github.com/kaboome-org/kaboome/releases/tag/v0.2.0\">Version 0.2.0</a> von Hand. Sie behebt Datenschutzprobleme, und 0.1.0 kann nicht selbst nach Updates suchen. Meldet Android „App nicht installiert“, hast du eine Testversion von vor dem 27. Dezember 2026: synchronisiere, deinstalliere sie einmal und füge das Handy mit „Gerät hinzufügen“ neu hinzu.",
+  "update_html": "<strong>Nutzt du Version 0.1.0 oder 0.2.0?</strong> Bitte installiere <a href=\"https://github.com/kaboome-org/kaboome/releases/tag/v0.3.0\">Version 0.3.0</a> auf allen deinen Geräten. Sie behebt Datenschutzprobleme. Unter Android bietet 0.2.0 sie von selbst an; auf allen anderen Geräten und mit 0.1.0 installierst du sie von Hand. Meldet Android „App nicht installiert“, hast du eine Testversion von vor dem 27. Dezember 2026: synchronisiere, deinstalliere sie einmal und füge das Handy mit „Gerät hinzufügen“ neu hinzu.",
   "eyebrow": "Kalender · Aufgaben · Verschlüsselung",
   "h1_a": "Dein Kalender plant mit.",
   "h1_b": "Und schweigt.",
