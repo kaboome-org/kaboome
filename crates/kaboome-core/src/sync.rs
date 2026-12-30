@@ -529,6 +529,17 @@ struct Row {
     over: Option<Option<Item>>,
 }
 
+impl Row {
+    fn last_known(&self) -> Option<&Item> {
+        self.base.as_ref().or(self.over.as_ref()?.as_ref())
+    }
+}
+
+/// Focus time as the planner put it, not moved by hand.
+fn is_planned(i: &Item) -> bool {
+    matches!(i, Item::Block(b) if b.status == BlockStatus::Planned && !b.pinned)
+}
+
 enum Outcome {
     Pushed,
     DeletedRemote,
@@ -921,6 +932,7 @@ impl Syncer<'_> {
             }
         };
         let uid = self.uid_for(cal, &ev.id)?.filter(|uid| !report.protected.contains(uid));
+        let mut dropped = None;
         if let Some(uid) = uid {
             let known = self.vault.item_with_clock(&uid)?.is_some();
             if known || self.bring_back(&uid)? {
@@ -932,6 +944,12 @@ impl Syncer<'_> {
                 });
                 return Ok(Taken::Damaged);
             }
+            dropped = self.row(&uid)?.is_some_and(|r| r.last_known().is_some_and(is_planned)).then_some(uid);
+        }
+        if let Some(uid) = dropped {
+            // Gone here: the push removes the record.
+            self.set_damaged(&uid, cal, &ev.id, &ev.etag)?;
+            return Ok(Taken::Damaged);
         }
         report.unreadable += 1;
         report.skip(t!("sync.damagedUnknown", entry = entry, error = error));
@@ -939,9 +957,12 @@ impl Syncer<'_> {
     }
 
     /// Restores an item deleted here from the last version known to be at the provider.
+    ///
+    /// Not focus time the planner dropped: no edit of the user's can be lost with it,
+    /// and the planner would only drop it again.
     fn bring_back(&mut self, uid: &str) -> Result<bool> {
         let Some(row) = self.row(uid)? else { return Ok(false) };
-        let Some(item) = row.base.or(row.over.flatten()) else { return Ok(false) };
+        let Some(item) = row.base.or(row.over.flatten()).filter(|i| !is_planned(i)) else { return Ok(false) };
         let _gate = self.vault.exclusive();
         self.vault.put_synced(&item, &row.hlc)?;
         Ok(true)
@@ -1245,6 +1266,13 @@ impl Syncer<'_> {
                 && r.event_id != native_event_id(g_of(r.cal), uid));
             let native = matches!(&local, Some((Item::Event(e), _)) if e.origin == Origin::Google)
                 || (matches!(&row, Some(r) if r.cal != Cal::Data) && !group_row);
+            let mut local = local;
+            // Deleted since the record was found damaged (see `unopened_record`): it is
+            // back, and sent at once, so that this happens only once.
+            if !native && local.is_none() && row.as_ref().is_some_and(|r| r.over.is_some()) && self.bring_back(uid)? {
+                report.skip(format!("{uid}: {}", t!("sync.deletionWaits")));
+                local = self.vault.item_with_clock(uid)?;
+            }
             let outcome = if native { self.push_native(uid, local, row)? } else { self.push_record(uid, local, row)? };
             match outcome {
                 Outcome::Pushed => report.pushed += 1,
@@ -1274,6 +1302,8 @@ impl Syncer<'_> {
                             // like a block with a derived UID): its version goes over it.
                             Taken::Damaged if here => self.set_damaged(uid, cal, &id, &etag)?,
                             Taken::Foreign if here && retired => self.set_damaged(uid, cal, &id, &etag)?,
+                            // Focus time dropped here: its record goes, damaged or not.
+                            Taken::Damaged if self.row(uid)?.is_some_and(|r| r.over.is_some()) => {}
                             Taken::Damaged => return Ok(()),
                             // A version this device cannot read stays: the change waits here.
                             Taken::Foreign => {
@@ -1369,10 +1399,6 @@ impl Syncer<'_> {
         let id = row.as_ref().map_or_else(|| keys.opaque_id(self.provider, RECORD, &[uid]), |r| r.event_id.clone());
         let Some((item, hlc)) = local.map(|(i, h)| (without_acks(cal, i), h)) else {
             let row = row.expect("without a local version there is a row");
-            // Deleted since the record was found damaged: see `unopened_record`.
-            if row.over.is_some() && self.bring_back(uid)? {
-                return Ok(Outcome::Skipped(t!("sync.deletionWaits")));
-            }
             return match self.api.delete(cal, &row.event_id, &row.etag) {
                 Ok(()) | Err(ApiError::NotFound) => {
                     self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;

@@ -1637,13 +1637,40 @@ fn a_deletion_does_not_go_over_a_damaged_record() {
 
     // On its own, the device repairs the record; deleting again then goes through.
     damage(&w, &id);
-    for _ in 0..2 {
-        fs::remove_file(a.file("tasks/t1.ics")).unwrap();
-        a.approve_all();
-        a.sync(&w, NOW);
-    }
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    let r = a.sync(&w, NOW);
+    assert!(r.pushed == 1 && a.vault.snapshot().unwrap().contains_key("t1"), "back and repaired at once: {r:?}");
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    a.sync(&w, NOW);
+    assert!(live(&w, Cal::Data).iter().all(|e| e.id != id), "deleted the second time");
     b.sync(&w, NOW);
     assert!(!a.vault.snapshot().unwrap().contains_key("t1") && !b.vault.snapshot().unwrap().contains_key("t1"));
+}
+
+/// The block of a task that is gone, with a damaged record.
+#[test]
+fn a_dropped_block_with_a_damaged_record_goes_away() {
+    let w = World::new("damaged-dropped");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let block =
+        a.vault.snapshot().unwrap().into_values().find(|i| matches!(i, Item::Block(_))).unwrap().uid().to_owned();
+    damage(&w, &record_id(&a, &block));
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    for n in 0..2 {
+        let r = a.sync(&w, NOW);
+        let q = b.sync(&w, NOW);
+        let has = [&a, &b].map(|d| d.vault.snapshot().unwrap().contains_key(&block));
+        assert_eq!(has, [false; 2], "round {n}: {r:?} {q:?}");
+        // The damage is reported once, by the device that found it.
+        assert!((n == 0 || r.skipped.is_empty()) && q.skipped.is_empty(), "round {n}: {r:?} {q:?}");
+    }
+    assert!(live(&w, Cal::Data).iter().all(|e| e.id != record_id(&a, &block)), "the record is gone");
 }
 
 /// A device that plans a block anew over the damaged record does not know that it
