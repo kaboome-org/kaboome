@@ -143,6 +143,8 @@ export interface TaskDto {
   running_since: string | null;
   /** RRULE of a recurring task; `earliest`–`due` is the first window. */
   repeat: string | null;
+  /** Recurring tasks: on how many days of a week it is enough (null: every time). */
+  goal_days?: number | null;
   /** What start, finish and check marks act on (the current occurrence of a recurring task). */
   work_uid: string;
   /** Occurrences of a routine only: their window (on the day they fall on), and

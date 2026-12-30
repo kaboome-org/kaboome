@@ -1,14 +1,9 @@
 # Changelog
 
 What changed for people who use Kaboome. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-the versions follow [SemVer](https://semver.org).
+the versions follow [SemVer](https://semver.org). What the next release changes is in [changelog.d](changelog.d).
 
 ## [Unreleased]
-
-### Fixed
-
-- If an entry in your Kaboome calendar is damaged, for example cut off or changed by hand, details you had taken back
-  no longer show up again for a while. Kaboome hides the details of such an event and asks you again. (#224)
 
 ## [0.3.0] - 2026-12-30
 

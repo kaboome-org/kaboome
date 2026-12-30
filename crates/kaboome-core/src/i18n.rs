@@ -116,11 +116,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Nur Zähler nehmen eine Menge an, höchstens 1000 auf einmal",
     ),
     (
-        "vault.goal",
-        "Goals per week (X-KABOOME-GOAL) cannot be set yet. A later version will offer them, once all your devices can read them",
-        "Wochenziele (X-KABOOME-GOAL) lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",
-    ),
-    (
         "vault.focusLength",
         "Focus time takes at least 15 minutes and at most a day",
         "Fokuszeit dauert mindestens 15 Minuten und höchstens einen Tag",
@@ -184,6 +179,16 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("vault.tooLarge", "larger than {kib} KiB", "größer als {kib} KiB"),
     ("vault.notUtf8", "not valid UTF-8", "kein gültiges UTF-8"),
+    (
+        "vault.routineNotOnDay",
+        "“{title}” is a repeating task and has no time on {day}. Nothing was changed",
+        "„{title}“ ist eine wiederkehrende Aufgabe und hat am {day} keinen Termin. Nichts wurde geändert",
+    ),
+    (
+        "vault.routineNeedsDay",
+        "“{title}” is a repeating task: check off one of its days, not all of it",
+        "„{title}“ ist eine wiederkehrende Aufgabe: Hake einen ihrer Tage ab, nicht die ganze Aufgabe",
+    ),
     ("vault.taskNotFound", "This task does not exist (anymore)", "Diesen Task gibt es nicht (mehr)"),
     (
         "vault.notOwnEventLines",
@@ -383,6 +388,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("field.location", "Location", "Ort"),
     ("field.description", "Description", "Beschreibung"),
     ("field.repeat", "Repeat", "Wiederholung"),
+    ("field.goal", "Goal", "Ziel"),
+    ("value.goal", "enough on {days} of 7 days a week", "genügt an {days} von 7 Tagen der Woche"),
     ("field.transp", "Availability", "Belegung"),
     ("field.attendees", "Attendees", "Teilnehmer"),
     ("field.atGoogle", "At Google", "Bei Google"),

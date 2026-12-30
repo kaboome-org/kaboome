@@ -88,7 +88,10 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
             push(t!("field.earliest"), task.earliest.map(|s| local(s, tz)).unwrap_or_default());
             push(t!("field.deadline"), task.due.map(|d| local(d, tz)).unwrap_or_default());
             push(t!("field.repeat"), repeat(task.rrule.as_deref(), task.earliest.or(task.due), tz));
+            push(t!("field.goal"), task.goal.map(|g| t!("value.goal", days = g)).unwrap_or_default());
             push(t!("field.status"), if task.done { t!("value.done") } else { t!("value.open") });
+            let days = task.done_at.iter().map(|d| task.date_of(*d, tz).strftime("%a %Y-%m-%d").to_string());
+            push(t!("field.checked"), days.collect::<Vec<_>>().join(", "));
             push(t!("field.description"), task.description.clone());
             push(t!("field.atGoogle"), if task.encrypt { t!("value.encrypted") } else { t!("value.plaintext") });
         }

@@ -15,6 +15,21 @@ export interface TaskGroup {
   tasks: TaskDto[];
 }
 
+/** On how many days of a week at most a rule lets a task happen (as `goal::most_days` in
+ *  Rust): a goal makes sense only below that. */
+export function mostDays(rule: string | null): number {
+  if (!rule) return 0;
+  const part = (k: string) => rule.split(";").find((p) => p.startsWith(k + "="))?.slice(k.length + 1);
+  switch (part("FREQ")) {
+    case "DAILY":
+      return Math.ceil(7 / Math.min(7, Number(part("INTERVAL") ?? 1)));
+    case "WEEKLY":
+      return Math.min(7, part("BYDAY")?.split(",").length ?? 1);
+    default:
+      return 1;
+  }
+}
+
 /** "2 of 3 this week"; of a coming week only what is planned: "3 days a week". */
 export function goalLabel(g: NonNullable<TaskDto["goal"]>): string {
   return g.this_week ? t("task.goalWeek", { done: g.done, target: g.target }) : t("task.goalEvery", { target: g.target });

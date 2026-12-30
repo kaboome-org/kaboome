@@ -695,26 +695,33 @@ fn a_goal_is_merged_like_any_other_field() {
     }
 }
 
-/// Until every device can read them, nobody sets a goal; one that is there is kept.
+/// A goal is set in the app or in the folder, there after the review, which shows it. It
+/// reaches the other device; one that is no number of days is refused.
 #[test]
-fn a_goal_per_week_cannot_be_set_yet() {
-    let w = World::new("goal-refused");
-    let mut a = w.device("a");
-    let e = a.vault.save_user_item(&sport(), false).unwrap_err().to_string();
-    assert!(e.contains("X-KABOOME-GOAL"), "{e}");
-    assert!(a.vault.review().unwrap().is_empty(), "nothing is left behind");
-    a.vault.propose(&sport()).unwrap();
-    let changes = a.vault.review().unwrap();
-    assert!(matches!(&changes[..], [kaboome_core::vault::Change::Invalid { .. }]), "{changes:?}");
-    let keys = vec![changes[0].key().to_owned()];
-    assert!(a.vault.approve(&keys, true).is_err());
-    a.vault.reject(&keys).unwrap();
+fn a_goal_per_week_can_be_set_and_the_review_shows_it() {
+    let w = World::new("goal-set");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(plain) = sport() else { unreachable!() };
+    a.vault.save_user_item(&Item::Task(Task { goal: None, ..plain.clone() }), false).unwrap();
+    a.vault.save_user_item(&sport(), false).unwrap();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    assert_eq!(b.task("sport").goal, Some(3));
 
-    a.add_from_later(sport());
-    a.edit("tasks/sport.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
-    assert_eq!((a.task("sport").goal, a.task("sport").priority), (Some(3), 1));
-    fs::write(a.file("tasks/sport.ics"), sport().to_ics(a.vault.tz()).replace("3/WEEK", "5/WEEK")).unwrap();
-    assert!(matches!(&a.vault.review().unwrap()[..], [kaboome_core::vault::Change::Invalid { .. }]));
+    let file = b.file("tasks/sport.ics");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("3/WEEK", "9/WEEK")).unwrap();
+    assert!(matches!(&b.vault.review().unwrap()[..], [kaboome_core::vault::Change::Invalid { .. }]));
+    fs::write(&file, text.replace("3/WEEK", "4/WEEK")).unwrap();
+    let changes = b.vault.review().unwrap();
+    let [kaboome_core::vault::Change::Modified { before, after }] = &changes[..] else { panic!("{changes:?}") };
+    let shown = kaboome_core::diff::changes(before, after, b.vault.tz());
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].before.contains('3') && shown[0].after.contains('4'), "{shown:?}");
+    b.approve_all();
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!(a.task("sport").goal, Some(4));
 }
 
 /// Writes `d`'s version of an item to Google like a sync does, with `change` made
@@ -3099,7 +3106,7 @@ fn an_acknowledgement_is_alexs_own(name: &str, edit: impl Fn(&mut Event)) {
     assert!(!alerts(&a.device, "cinema", now));
     assert!(!alerts(&phone, "cinema", now), "Alex's phone falls silent too");
     assert!(alerts(&b.device, "cinema", now), "Sam has not acknowledged anything");
-    assert_eq!(kaboome_core::reminders::last_ack(b.items().iter()), None);
+    assert_eq!(kaboome_core::reminders::last_ack(b.items().iter(), ts(NOW)), None);
     assert_eq!(group(&a), before, "nothing about it in the group's calendar");
 
     // A change by Alex does not take it along either.
@@ -4261,8 +4268,9 @@ fn planner_settings_reach_every_device_and_nobody_else() {
     let found = records(&w);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].start, "2000-01-01T00:00:00Z".parse().unwrap(), "at the dummy date like every record");
+    // (Nothing as short as "mins", which the random Base64 has by chance now and then.)
     let seen = w.google_text();
-    for word in ["focus_break", "focus_max", "free_window", "mins"] {
+    for word in ["focus_break", "focus_max", "free_window"] {
         assert!(!seen.contains(word), "{word} in {seen}");
     }
 }
@@ -5955,4 +5963,204 @@ fn an_event_written_into_a_calendar_of_another_kaboome_user_arrives() {
     host.sync(&shared, NOW);
     guest.sync(&shared, NOW);
     assert_eq!((sees(&host), sees(&guest)), (1, 0), "taken out again");
+}
+
+/// A moves an event to another calendar and encrypts it, B changes its place before it
+/// hears of that. Whichever calendar B lists first, both edits stay, and nothing of the
+/// event is readable after any single sync.
+#[test]
+fn a_move_and_an_edit_on_another_device_both_stay() {
+    let (private, work) = (Account::PRIVATE, Account::WORK);
+    for (from, to, groups) in [
+        (private, work, vec![work]),
+        (work, private, vec![work]),
+        (private, work, vec![private, work]),
+        (work, private, vec![private, work]),
+        (private, work, vec![]),
+    ] {
+        // `Some(true)`: the move is there first, `None`: it arrives between B's pull and push.
+        for moved_first in [Some(true), Some(false), None] {
+            let case = format!("{from} to {to}, groups {groups:?}, moved first: {moved_first:?}");
+            let w = World::new("moved-and-edited");
+            let key = MasterKeys::generate(&AwsLc).unwrap();
+            let [mut a, mut b] = ["a", "b"].map(|name| {
+                let d = w.device(name);
+                for g in &groups {
+                    let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, *g, &key).unwrap();
+                    d.vault.set_group_key(*g, Some(sealed)).unwrap();
+                }
+                d
+            });
+            a.add(Item::Event(Event { account: from, encrypt: false, ..party() }));
+            a.sync(&w, NOW);
+            b.sync(&w, NOW);
+            let shift = |a: &mut Device| {
+                let [old, new] = [from, to].map(|g| a.file(&format!("calendars/{g}/party.ics")));
+                fs::create_dir_all(new.parent().unwrap()).unwrap();
+                let text =
+                    fs::read_to_string(&old).unwrap().replace("X-KABOOME-ENCRYPT:FALSE", "X-KABOOME-ENCRYPT:TRUE");
+                fs::remove_file(old).unwrap();
+                fs::write(new, text).unwrap();
+                a.vault.approve(&["party".into()], true).unwrap();
+            };
+            if moved_first == Some(true) {
+                shift(&mut a);
+                a.sync(&w, NOW);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+            b.vault.save_user_item(&Item::Event(e), true).unwrap();
+            match moved_first {
+                Some(true) => {}
+                Some(false) => {
+                    shift(&mut a);
+                    b.sync(&w, NOW);
+                    a.sync(&w, NOW);
+                }
+                None => {
+                    let mut api = w.google();
+                    let mut report = Report::default();
+                    let mut s =
+                        Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                    s.pull(&mut report).unwrap();
+                    shift(&mut a);
+                    a.sync(&w, NOW);
+                    let mut api = w.google();
+                    let mut s =
+                        Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                    s.push(ts(NOW), &mut report).unwrap();
+                }
+            }
+            let readable = || {
+                let text = [private, work].map(|c| format!("{:?}", live(&w, Cal::Primary(c)))).concat();
+                DETAILS.iter().any(|s| text.contains(s)) || text.contains("Cellar")
+            };
+            for round in 0..3 {
+                b.sync(&w, NOW);
+                assert!(!readable(), "{case}, round {round}, after B");
+                a.sync(&w, NOW);
+                assert!(!readable(), "{case}, round {round}, after A");
+            }
+            for d in [&a, &b] {
+                let e = stored(d, "party");
+                assert_eq!((e.account, e.encrypt, e.location.as_str()), (to, true, "Cellar"), "{case}");
+            }
+        }
+    }
+}
+
+/// Counts the listings, answers them all with "token expired" first if `expired`, and
+/// refuses the calendar `refuses`.
+struct Listing {
+    google: MockGoogle,
+    refuses: Option<Cal>,
+    expired: bool,
+    lists: usize,
+}
+
+impl CalendarApi for Listing {
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<kaboome_core::google::Page> {
+        self.lists += 1;
+        if self.refuses == Some(cal) {
+            return Err(kaboome_core::google::ApiError::Refused("403 no access".into()));
+        }
+        if self.expired && token.is_some() {
+            return Err(kaboome_core::google::ApiError::Gone);
+        }
+        self.google.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.google.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.google.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.google.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.google.delete(cal, id, etag)
+    }
+    fn cancel(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.google.cancel(cal, id, etag)
+    }
+}
+
+/// Between B's pull and push, A moves an event into a group and adds another there. B
+/// looks for the moved one: with an expired token as well, and the added one arrives.
+/// If the group's calendar refuses just then, the sync goes on.
+#[test]
+fn looking_for_a_moved_event_loses_nothing() {
+    for (expired, refused) in [(false, false), (true, false), (false, true)] {
+        let case = format!("expired: {expired}, refused: {refused}");
+        let w = World::new("moved-look");
+        let work = Account::WORK;
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let [mut a, mut b] = ["a", "b"].map(|name| {
+            let d = w.device(name);
+            let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, work, &key).unwrap();
+            d.vault.set_group_key(work, Some(sealed)).unwrap();
+            d
+        });
+        a.add(Item::Event(party()));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+        b.vault.save_user_item(&Item::Event(e), true).unwrap();
+        let mut report = Report::default();
+        let refuses = refused.then_some(Cal::Primary(work));
+        let mut api = Listing { google: w.google(), refuses: None, expired, lists: 0 };
+        let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+        s.pull(&mut report).unwrap();
+        fs::create_dir_all(a.file("calendars/work")).unwrap();
+        fs::rename(a.file("calendars/private/party.ics"), a.file("calendars/work/party.ics")).unwrap();
+        a.vault.approve(&["party".into()], true).unwrap();
+        a.add(Item::Event(Event { uid: "after".into(), account: work, ..party() }));
+        a.sync(&w, NOW);
+        let mut api = Listing { google: w.google(), refuses, expired, lists: 0 };
+        let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+        s.push(ts(NOW), &mut report).unwrap();
+        assert_eq!(report.refused.contains(&work), refused, "{case}");
+        for _ in 0..3 {
+            b.sync(&w, NOW);
+            a.sync(&w, NOW);
+        }
+        for d in [&a, &b] {
+            let e = stored(d, "party");
+            assert_eq!(e.account, work, "{case}: moved");
+            // Not reached, the move looked like a deletion: the edit is still lost (#242).
+            assert!(refused || e.location == "Cellar", "{case}: the edit stays");
+            assert_eq!(stored(d, "after").account, work, "{case}: nothing is skipped");
+        }
+    }
+}
+
+/// Events deleted on A and edited on B come back, without a listing for each.
+#[test]
+fn many_edited_events_deleted_elsewhere_need_no_further_listings() {
+    let w = World::new("many-deleted");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let uids: Vec<String> = (0..6).map(|i| format!("party-{i}")).collect();
+    for uid in &uids {
+        a.add(Item::Event(Event { uid: uid.clone(), ..party() }));
+    }
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    for uid in &uids {
+        a.vault.delete_user_item(uid).unwrap();
+        let e = Event { location: "Cellar".into(), ..stored(&b, uid) };
+        b.vault.save_user_item(&Item::Event(e), true).unwrap();
+    }
+    a.sync(&w, NOW);
+    let mut lists = [0; 2];
+    for n in &mut lists {
+        let mut api = Listing { google: w.google(), refuses: None, expired: false, lists: 0 };
+        sync_with(&mut b, &mut api);
+        *n = api.lists;
+    }
+    assert_eq!(lists[0], lists[1], "as many as with nothing to do");
+    a.sync(&w, NOW);
+    for uid in &uids {
+        assert_eq!(stored(&a, uid).location, "Cellar");
+    }
 }

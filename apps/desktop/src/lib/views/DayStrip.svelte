@@ -131,7 +131,8 @@
   }
 
   function settle() {
-    if (drag) return;
+    // The timer can outlive the view: scrolled, then switched to the tasks.
+    if (drag || !scroller) return;
     const idx = Math.round(scroller.scrollLeft / colW);
     const target = idx * colW;
     if (!coarse && Math.abs(scroller.scrollLeft - target) > 1) {

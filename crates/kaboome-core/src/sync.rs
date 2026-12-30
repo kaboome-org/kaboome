@@ -26,11 +26,11 @@ use crate::google::{ApiError, Cal, CalendarApi, RemoteEvent};
 use crate::group;
 use crate::merge::merge;
 use crate::model::{Account, BlockStatus, Event, Invite, Item, Origin, Transp};
+use crate::reminders::has_happened;
 use crate::schedule::{Interval, subtract};
 use crate::settings::Shared;
 use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
-use crate::work::dismissal_counts;
 
 #[derive(Debug)]
 pub struct SyncError {
@@ -207,6 +207,9 @@ pub struct Report {
     /// version (`None`: deleted). What is derived from the records follows it: this
     /// device's version is older and may show what was taken back since.
     put_off: BTreeMap<String, (Cal, Option<Item>)>,
+    /// Records deleted in one calendar and kept because of an edit here: the version both
+    /// sides had. If the record turns up in another calendar, it was moved there.
+    left: BTreeMap<String, (Item, String)>,
     /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
     pub held: bool,
     /// Calendars the provider refused in this sync: left out of the rest of it, tried
@@ -1344,8 +1347,12 @@ impl Syncer<'_> {
             row.as_ref().and_then(|r| r.written_over.as_ref()).is_some_and(|mine| mine.damage == o.damage)
         };
         let first_heard = had && over.as_ref().is_some_and(|o| !heard_of(o));
-        let mine = row.and_then(|r| Some((r.base.or(r.over.flatten().filter(|_| whole))?, r.hlc)));
+        let mine = match row {
+            Some(r) => r.base.or(r.over.flatten().filter(|_| whole)).map(|b| (b, r.hlc)),
+            None => report.left.remove(uid).filter(|_| whole),
+        };
         let (mut base, mut unknown_base) = (mine.as_ref().map(|(b, _)| b.clone()), false);
+        let mine_left = mine.clone().filter(|_| !whole);
         let mut over = over;
         // Written over a damaged record by a device that did not know what was in it. The
         // base both sides share is the older one of what either knew before: a newer one
@@ -1396,6 +1403,8 @@ impl Syncer<'_> {
             {
                 self.vault.remove_synced(uid)?;
                 report.removed += 1;
+            } else if let Some(mine) = mine_left {
+                report.left.insert(uid.to_owned(), mine);
             }
             return Ok(());
         };
@@ -1518,6 +1527,19 @@ impl Syncer<'_> {
                     report.retries += 1;
                     let current = self.api.get(cal, &id)?;
                     if current.cancelled {
+                        // Perhaps moved to another calendar since the pull: then it is new
+                        // there, and is merged against the base this row still has. (No
+                        // base: the pull has seen the deletion, and nothing elsewhere.)
+                        let row = self.row(uid)?.filter(|r| (r.cal, &r.event_id) == (cal, &id));
+                        if !native && row.is_some_and(|r| r.base.is_some()) {
+                            if self.moved_since(uid, cal, &id, report)? {
+                                continue;
+                            }
+                            // There, but it waits for the review: so does this edit.
+                            if report.put_off.contains_key(uid) {
+                                return Ok(());
+                            }
+                        }
                         // Deleted elsewhere: keep the tombstone's etag so the update revives it.
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
                     } else {
@@ -1567,6 +1589,22 @@ impl Syncer<'_> {
         // Only this item waits, everything else goes on.
         report.skip(t!("sync.tooManyEdits", uid = uid));
         Ok(())
+    }
+
+    /// Whether the record of `uid`, gone from `cal` since the pull, turns up in another
+    /// calendar. They are listed now: waiting for the next pull could be for good, as a
+    /// full listing need not name a deletion.
+    fn moved_since(&mut self, uid: &str, cal: Cal, id: &str, report: &mut Report) -> Result<bool> {
+        let others: Vec<_> =
+            self.accounts()?.into_iter().filter(|a| self.reaches(*a, report)).map(Cal::Primary).collect();
+        for other in std::iter::once(Cal::Data).chain(others).filter(|c| *c != cal) {
+            let pulled = self.pull_calendar(other, report);
+            match other {
+                Cal::Primary(a) => self.unless_refused(a, pulled, report)?,
+                Cal::Data => pulled?,
+            }
+        }
+        Ok(self.row(uid)?.is_some_and(|r| (r.cal, r.event_id.as_str()) != (cal, id)))
     }
 
     /// The entry ID of an item's record: in the data calendar, or in its group's.
@@ -2725,14 +2763,14 @@ impl Syncer<'_> {
         let mine = {
             let _gate = self.vault.exclusive();
             let mine = self.vault.free_window_dismissed(now)?;
-            if let Some(t) = theirs.filter(|t| dismissal_counts(*t, now) && mine.is_none_or(|m| m < *t)) {
+            if let Some(t) = theirs.filter(|t| has_happened(*t, now) && mine.is_none_or(|m| m < *t)) {
                 self.vault.dismiss_free_window(t, now)?;
             }
             mine
         };
         let Some(at) = mine else { return Ok(()) };
         let sent = self.vault.meta(DISMISSED_SENT)?.is_some_and(|s| s == at.to_string().as_bytes());
-        if theirs.is_some_and(|t| sent || (at <= t && dismissal_counts(t, now))) {
+        if theirs.is_some_and(|t| sent || (at <= t && has_happened(t, now))) {
             return Ok(());
         }
         let tick = Tick { at, occurrence: None, key: FREE_WINDOW.into(), op: Op::Ack };

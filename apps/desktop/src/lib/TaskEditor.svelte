@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t as tr } from "./i18n/index.svelte";
+  import { t as tr, tn as trn } from "./i18n/index.svelte";
   import type { Key } from "./i18n/en";
   import { onMount, untrack } from "svelte";
   import { api, type TaskDto } from "./api";
@@ -9,7 +9,7 @@
   import { fmtMinutes, fromLocalInput, toLocalInput } from "./dates";
   import Dialog from "./Dialog.svelte";
   import MomentField from "./MomentField.svelte";
-  import { goalLabel } from "./tasks";
+  import { goalLabel, mostDays } from "./tasks";
 
   let {
     task,
@@ -63,6 +63,13 @@
     !r ? "none" : (Object.entries(RULES).find(([, v]) => v === r)?.[0] ?? "custom");
   let repeatId = $state(ruleId(initial.repeat));
   const recurring = $derived(repeatId !== "none");
+
+  const rule = $derived(repeatId === "none" ? null : repeatId === "custom" ? initial.repeat : RULES[repeatId]);
+
+  // Habits: on how many days of a week it is enough; 0 is every time.
+  let goalDays = $state(initial.goal_days ?? 0);
+  const goals = $derived(Array.from({ length: Math.max(0, mostDays(rule) - 1) }, (_, i) => i + 1));
+  const goal = $derived(goals.includes(goalDays) ? goalDays : 0);
 
   function onRepeat() {
     // A repeating task needs a window; suggest today 07:00–21:00.
@@ -133,7 +140,8 @@
       duration_min: hours * 60 + minutes,
       due: fromLocalInput(due),
       earliest: fromLocalInput(earliest),
-      repeat: repeatId === "none" ? null : repeatId === "custom" ? initial.repeat : RULES[repeatId],
+      repeat: rule,
+      goal_days: goal || null,
     };
     const newlyPlain = !out.encrypt && (isNew || initial.encrypt);
     if (newlyPlain && !confirmPlain) {
@@ -249,9 +257,18 @@
         <span class="hint">{tr("task.windowHint")}</span>
       </div>
 
-      {#if live.goal}
-        <span class="lbl">{tr("task.goal")}</span>
-        <span class="hint">{goalLabel(live.goal)}</span>
+      {#if goals.length}
+        <label class="lbl" for="task-goal">{tr("task.goal")}</label>
+        <div class="inline">
+          <select id="task-goal" value={goal} onchange={(e) => (goalDays = Number(e.currentTarget.value))}>
+            <option value={0}>{tr("task.goalAlways")}</option>
+            {#each goals as n (n)}<option value={n}>{trn("task.goalDays", n)}</option>{/each}
+          </select>
+          {#if goal}
+            {#if live.goal && goal === initial.goal_days}<span>{goalLabel(live.goal)}</span>{/if}
+            <span class="hint">{tr("task.goalHint")}</span>
+          {/if}
+        </div>
       {/if}
 
       <span class="lbl" id="task-count">{tr("task.count")}</span>
