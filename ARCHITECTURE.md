@@ -446,7 +446,8 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   is not offered, and before every request to `/api/chat` the client asks `/api/show` and refuses it, also when an old
   setting names it. Nothing of the conversation is sent before that.
   The address is `OLLAMA_HOST` when it names this computer (as for `ollama serve`), else `127.0.0.1:11434`;
-  if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried.
+  if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried. The conversation goes only to
+  the address where its model was checked just before, never on to the other one: another Ollama may listen there.
 - **Setup help**: When Ollama is missing, stopped or has no model with tool support, the chat says so and offers
   the download link, "Start Ollama" (the Windows tray app / macOS app, else `ollama serve`) and "Try again".
 - **Own system prompt** (not taken from other products), plus `data/skills/*.md` as lower-priority instructions
