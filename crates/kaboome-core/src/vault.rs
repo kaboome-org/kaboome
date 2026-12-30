@@ -1431,14 +1431,18 @@ impl Vault {
     }
 
     /// The item as it currently stands in `data/`: including unreviewed edits,
-    /// `None` if it does not exist or its file is deleted or invalid.
+    /// `None` if it does not exist or its file is deleted. A file that cannot be read is
+    /// an error that names it: the approved version is not what the folder says.
     pub fn current(&self, uid: &str) -> Result<Option<Item>> {
         for c in self.review()? {
-            if c.key() == uid {
-                return Ok(match c {
-                    Change::Added(i) | Change::Modified { after: i, .. } => Some(i),
-                    Change::Deleted(_) | Change::Invalid { .. } => None,
-                });
+            if c.is_of(uid) {
+                return match c {
+                    Change::Added(i) | Change::Modified { after: i, .. } => Ok(Some(i)),
+                    Change::Deleted(_) => Ok(None),
+                    Change::Invalid { path, error, .. } => {
+                        Err(VaultError::Invalid(t!("vault.fileMistake", path = path, error = error)))
+                    }
+                };
             }
         }
         Ok(self.item_with_clock(uid)?.map(|(i, _)| i))
