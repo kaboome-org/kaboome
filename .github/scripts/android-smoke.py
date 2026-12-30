@@ -145,8 +145,9 @@ def start_task(s):
     s.tap(f"Start working on .{TASK}", pause=0)
     started = time.time()
     while rings():
-        if time.time() > started + 60:
-            raise Failed("the ringing goes on after a task was started")
+        # About 3 seconds in the emulator; 20 before #233 was fixed.
+        if time.time() > started + 10:
+            raise Failed("the ringing goes on 10 s after a task was started")
         time.sleep(0.2)
     print(f"quiet {time.time() - started:.1f} s after the task was started", flush=True)
     time.sleep(3)
