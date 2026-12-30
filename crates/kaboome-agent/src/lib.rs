@@ -18,7 +18,7 @@ use jiff::Timestamp;
 use kaboome_core::vault::Vault;
 use serde::Serialize;
 
-pub use backend::{Backend, BackendKind, Request, Toolbox};
+pub use backend::{Backend, BackendKind, Proposal, Request, Toolbox};
 pub use launch::OllamaState;
 pub use ollama::{DEFAULT_MODEL, DEFAULT_URL, Message, Models, Ollama, OllamaBackend, is_cloud_name};
 
@@ -46,7 +46,8 @@ pub struct Turn {
     /// Messages to append to the conversation (user, assistant, tool, assistant …).
     pub messages: Vec<Message>,
     pub steps: Vec<Step>,
-    pub proposals: usize,
+    /// The changes proposed in this turn.
+    pub proposals: Vec<Proposal>,
 }
 
 /// Runs one user turn on `backend`, whichever model that is.

@@ -10,20 +10,31 @@ the versions follow [SemVer](https://semver.org).
 - Count what you do in a repeating task, for example 60 push-ups or 5 km each time: set it up under "Count" in the task.
   Click the number of a counter to add any amount at once, or a negative one to take some back. Whole numbers only. (#144)
 - The Android widget lists today's repeating tasks, to be checked off there. (#144)
+- What the assistant proposes can be approved or discarded right under its answer, one by one or all at once, on the
+  phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
 
 ### Changed
 
 - You can invite someone whose calendar is connected in your Kaboome, for example your partner. Before, the address of
   every connected login was taken for your own and never offered. (#69)
+- **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
+  top. The row of days and the task list beside the agenda are gone; your tasks are in the app. Widgets already on the
+  home screen change by themselves.
 - Before an event is shown with details, Kaboome names exactly which calendar gets them: the calendar at Google or Outlook
   and the login, for example "Work: Projects (Google, kim@example.org)". (#180)
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
   goal is reached and shows "2 of 3 this week". They cannot be set yet: a later version will offer them, once all your
   devices can read them. (#144)
+- If a change is edited while you look at it in the review, approving or discarding it does nothing, and the review shows
+  the new state. (#169)
+- Links in the assistant's answers no longer lead to addresses on your computer or in your local network. The questions
+  before a link opens and before a change goes out in plain text start on "Cancel". (#170)
 
 ### Fixed
 
 - Two clicks on a counter within one second count twice. (#144)
+- After two devices took back the same amount while offline, the next step on that counter counts in full again. The same
+  for a box that both checked or unchecked: one click is enough. (#173)
 - A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
 - A finished day of a repeating task no longer disappears from the calendar, with its amounts, when you make the task's
   time longer that evening and check off another line. (#179)

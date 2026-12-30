@@ -3,7 +3,6 @@
     <string name="widget_add">Neuer Termin</string>
     <string name="widget_sync">Synchronisieren</string>
     <string name="widget_nothing">Nichts geplant.</string>
-    <string name="widget_no_tasks">Keine offenen Aufgaben.</string>
     <string name="widget_check">%1$s abhaken</string>
-    <string name="widget_description">Deine Termine und Aufgaben</string>
+    <string name="widget_description">Deine Termine</string>
 </resources>
