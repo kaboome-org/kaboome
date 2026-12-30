@@ -34,7 +34,6 @@
   import Icon from "./lib/Icon.svelte";
   import MiniMonth from "./lib/MiniMonth.svelte";
   import TaskList from "./lib/TaskList.svelte";
-  import { canUndoCommit } from "./lib/tasks";
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
   import { THEMES, theme } from "./lib/theme.svelte";
@@ -87,7 +86,7 @@
   /** The background sync is running (the folder answers "busy" meanwhile). */
   let bgSyncing = $state(false);
   let lastSync = $state<Date | null>(null);
-  let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info"; undo?: () => void }[]>([]);
+  let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info"; undo: number | null }[]>([]);
   let hidden = $state<Record<string, boolean>>({});
   let hasEditor = $state(false);
   // Beside the calendar: the task list or the assistant. On phones and in narrow
@@ -337,11 +336,23 @@
 
   let toastId = 0;
   const undoLabel = $derived(t("common.undo"));
-  /** `undo`: offered as a button, for changes that can be taken back exactly. */
-  function toast(text: string, kind: "ok" | "error" | "info" = "info", undo?: () => void) {
+  /** `undo`: the number of the action (see `Done`), offered as a button. It goes a
+   *  little before the action can no longer be undone. */
+  function toast(text: string, kind: "ok" | "error" | "info" = "info", undo: number | null = null) {
     const id = ++toastId;
     toasts = [...toasts, { id, text, kind, undo }];
-    setTimeout(() => dismiss(id), kind === "error" || undo ? 9000 : 4500);
+    setTimeout(() => dismiss(id), kind === "error" || undo !== null ? 9000 : 4500);
+  }
+  async function undoAction(id: number) {
+    selected = null;
+    try {
+      await api.undo(id);
+      toast(t("toast.undone"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
   }
   function dismiss(id: number) {
     toasts = toasts.filter((t) => t.id !== id);
@@ -410,7 +421,8 @@
   function syncSoon() {
     clearTimeout(syncTimer);
     syncTimer = setTimeout(() => {
-      if (syncing || changes.waiting > 0) syncSoon();
+      // What can still be undone is not sent yet.
+      if (syncing || changes.waiting > 0 || toasts.some((x) => x.undo !== null)) syncSoon();
       else void sync(true);
     }, SYNC_DEBOUNCE_MS);
   }
@@ -440,13 +452,18 @@
     }
     syncing = true;
     try {
+      if (!auto) {
+        // "Send now": what was offered to be undone goes along.
+        await api.undoEnd();
+        toasts = toasts.filter((x) => x.undo === null);
+      }
       const r = await api.sync();
       if (r.offline) {
         // Without a connection an automatic attempt stays quiet.
         if (!auto) toast(t("toast.offline"), "info");
         return;
       }
-      synced(taken);
+      if (!r.held) synced(taken);
       report(r, auto);
     } catch (e) {
       toast(t("toast.syncFailed", { error: String(e) }), "error");
@@ -623,15 +640,15 @@
   }
 
   async function saveFocus(account: string, from: Date, to: Date) {
-    const uid = await api.addFocus(account, from, to);
-    toast(t("toast.focusCreated"), "ok", () => void removeFocus(uid));
+    const { undo } = await api.addFocus(account, from, to);
+    toast(t("toast.focusCreated"), "ok", undo);
     await refresh();
   }
   async function removeFocus(uid: string) {
     selected = null;
     try {
-      await api.removeFocus(uid);
-      toast(t("toast.focusRemoved"), "ok");
+      const { undo } = await api.removeFocus(uid);
+      toast(t("toast.focusRemoved"), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -640,12 +657,9 @@
   }
 
   /** Drag and drop in a view. */
-  async function reschedule(item: CalItem, s: Date, e: Date, undoable = true) {
+  async function reschedule(item: CalItem, s: Date, e: Date) {
     try {
-      await api.reschedule(item.uid, s, e, item.recurring ? item.start : null);
-      // A moved block stays pinned and a moved occurrence leaves its series:
-      // moving those back would not restore what was there.
-      const undo = undoable && item.kind === "event" && !item.recurring ? () => void reschedule(item, new Date(item.start), new Date(item.end), false) : undefined;
+      const { undo } = await api.reschedule(item.uid, s, e, item.recurring ? item.start : null);
       toast(t(item.kind === "block" ? "toast.blockMoved" : "toast.eventMoved"), "ok", undo);
     } catch (err) {
       toast(String(err), "error");
@@ -655,8 +669,8 @@
   }
 
   async function saveEvent(e: EventDto, allowPlaintext: boolean, onlyThis = false) {
-    await api.saveEvent(e, allowPlaintext, onlyThis);
-    toast(t(e.host_other ? "toast.suggested" : e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok");
+    const { undo } = await api.saveEvent(e, allowPlaintext, onlyThis);
+    toast(t(e.host_other ? "toast.suggested" : e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok", undo);
     await refresh();
   }
 
@@ -690,10 +704,10 @@
     }
   }
 
-  /** Native events are removed at the provider right away (declined if they are an invitation). */
+  /** Native events are removed at the provider once undo is over (declined if they are an invitation). */
   async function deleteEvent(ev: EventDto, onlyThis = false) {
-    await api.deleteEvent(ev.uid, onlyThis ? (ev.occurrence ?? null) : null);
-    toast(t(ev.invited ? "toast.eventDeclined" : "toast.eventDeleted"), "ok");
+    const { undo } = await api.deleteEvent(ev.uid, onlyThis ? (ev.occurrence ?? null) : null);
+    toast(t(ev.invited ? "toast.eventDeclined" : "toast.eventDeleted"), "ok", undo);
     await refresh();
   }
 
@@ -711,14 +725,14 @@
   }
 
   async function saveTask(task: TaskDto, allowPlaintext: boolean) {
-    await api.saveTask(task, allowPlaintext);
-    toast(t(task.uid ? "toast.taskSaved" : "toast.taskCreated"), "ok");
+    const { undo } = await api.saveTask(task, allowPlaintext);
+    toast(t(task.uid ? "toast.taskSaved" : "toast.taskCreated"), "ok", undo);
     await refresh();
   }
 
   async function deleteTask(uid: string) {
-    await api.deleteTask(uid);
-    toast(t("toast.taskDeleted"), "ok");
+    const { undo } = await api.deleteTask(uid);
+    toast(t("toast.taskDeleted"), "ok", undo);
     await refresh();
   }
 
@@ -752,12 +766,13 @@
   /** `block`: the calendar block it was checked in (counts as worked up to now if under way). */
   async function finishTask(task: { uid: string; title: string }, anchor?: DOMRect, block: string | null = null) {
     try {
-      const min = await api.finishTask(task.uid, block);
+      const { value: min, undo } = await api.finishTask(task.uid, block);
       cheer("done", anchor);
       const line = t(cheerLine("done"));
       toast(
         min > 0 ? t("toast.finishedWorked", { title: task.title, time: fmtMinutes(min), cheer: line }) : t("toast.finished", { title: task.title, cheer: line }),
         "ok",
+        undo,
       );
     } catch (e) {
       toast(String(e), "error");
@@ -789,10 +804,10 @@
     if (item.kind === "block" && !item.task_uid) return selectItem(item, anchor);
     if (item.kind === "block" && item.task_uid) return finishTask({ uid: item.task_uid, title: item.title }, anchor, item.uid);
     try {
-      await api.setEventDone(item.uid, at, !item.done);
+      const { undo } = await api.setEventDone(item.uid, at, !item.done);
       if (!item.done) {
         cheer("done", anchor);
-        toast(t("toast.checked", { title: item.title, cheer: t(cheerLine("done")) }), "ok");
+        toast(t("toast.checked", { title: item.title, cheer: t(cheerLine("done")) }), "ok", undo);
       }
     } catch (e) {
       toast(String(e), "error");
@@ -873,13 +888,11 @@
     await commit(task, blockDay(item), on ? item.uid : null);
   }
 
-  async function commit(task: TaskDto, day: Date | null, block: string | null = null, undoable = true) {
-    const before = { day: task.day ? parseDay(task.day) : null, block: task.block };
+  async function commit(task: TaskDto, day: Date | null, block: string | null = null) {
     try {
       // For a routine: only this occurrence moves.
-      await api.commitTask(task.work_uid, day ? dayKey(day) : null, block);
-      toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok",
-        undoable && canUndoCommit(task) ? () => void commit(task, before.day, before.block, false) : undefined);
+      const { undo } = await api.commitTask(task.work_uid, day ? dayKey(day) : null, block);
+      toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -895,8 +908,8 @@
   async function confirmFocus(item: CalItem, task: TaskDto, done: boolean) {
     selected = null;
     try {
-      await api.confirmBlock(item.uid, task.work_uid, done);
-      toast(t("toast.confirmed"), "ok");
+      const { undo } = await api.confirmBlock(item.uid, task.work_uid, done);
+      toast(t("toast.confirmed"), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -917,9 +930,9 @@
     if (!logging) return;
     const { task, from, to, done } = logging;
     try {
-      await api.logWork(task.work_uid, new Date(fromLocalInput(from)!), new Date(fromLocalInput(to)!), done);
+      const { undo } = await api.logWork(task.work_uid, new Date(fromLocalInput(from)!), new Date(fromLocalInput(to)!), done);
       logging = null;
-      toast(t("toast.logged"), "ok");
+      toast(t("toast.logged"), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -936,8 +949,8 @@
     if (!splitting) return;
     const steps = splitting.steps.filter((x) => x.title.trim()).map((x) => [x.title.trim(), x.min] as [string, number]);
     try {
-      await api.splitTask(splitting.task.uid, steps);
-      toast(t("toast.split", { n: steps.length }), "ok");
+      const { undo } = await api.splitTask(splitting.task.uid, steps);
+      toast(t("toast.split", { n: steps.length }), "ok", undo);
       splitting = null;
     } catch (e) {
       toast(String(e), "error");
@@ -951,16 +964,17 @@
   }
 
   async function saveState(item: StateDto) {
-    await api.saveState(item);
-    toast(t("toast.stateSaved"), "ok");
+    const { undo } = await api.saveState(item);
+    toast(t("toast.stateSaved"), "ok", undo);
     await refresh();
   }
 
   async function deleteState(item: StateDto) {
     if (!(await ask(t("state.deleteTitle"), t("state.deleteConfirm", { title: item.title }), t("common.delete"), true))) return;
     try {
-      await api.deleteState(item.uid);
+      const { undo } = await api.deleteState(item.uid);
       stateEdit = null;
+      toast(t("toast.stateDeleted"), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -2289,7 +2303,7 @@
   <Cheer />
   <div class="toasts" role="status" aria-live="polite">
     {#each toasts as t (t.id)}
-      <div class="toast {t.kind}" role={t.kind === "error" ? "alert" : undefined}><span>{t.text}</span>{#if t.undo}<button onclick={() => { t.undo?.(); dismiss(t.id); }}>{undoLabel}</button>{/if}</div>
+      <div class="toast {t.kind}" role={t.kind === "error" ? "alert" : undefined}><span>{t.text}</span>{#if t.undo !== null}<button onclick={() => { void undoAction(t.undo!); dismiss(t.id); }}>{undoLabel}</button>{/if}</div>
     {/each}
   </div>
 </div>

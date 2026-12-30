@@ -76,6 +76,8 @@ impl From<ApiError> for SyncError {
 }
 
 type Result<T> = std::result::Result<T, SyncError>;
+/// Every item with its clock, none of them still to be undone (see `Syncer::settled`).
+type Settled = BTreeMap<String, (Item, String)>;
 /// An opened entry, or why a damaged one could not be opened.
 type Opened = std::result::Result<Record, Unopened>;
 
@@ -200,6 +202,8 @@ pub struct Report {
     pub unreadable: usize,
     /// Entry IDs of the records a newer version wrote (see `Unopened::Newer`).
     pub newer: BTreeSet<String>,
+    /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
+    pub held: bool,
     /// Calendars the provider refused in this sync: left out of the rest of it, tried
     /// again with the next one.
     pub refused: BTreeSet<Account>,
@@ -683,7 +687,13 @@ impl Syncer<'_> {
     }
 
     /// Sends local changes, then reconciles blockers and plaintext copies.
+    ///
+    /// Nothing is sent about a record whose last change can still be undone, and
+    /// nothing derived from the records (which cannot be told apart by record).
     pub fn push(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        // Holds end by the clock, and a sync can take longer than one lasts.
+        let began = std::time::Instant::now();
+        let clock = || now + SignedDuration::try_from(began.elapsed()).unwrap_or_default();
         self.push_shared::<AccountList>(report)?;
         self.push_shared::<Shared>(report)?;
         let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
@@ -702,7 +712,7 @@ impl Syncer<'_> {
             if calendars.iter().any(|a| report.refused.contains(a)) {
                 continue;
             }
-            match self.push_item(&uid, report) {
+            match self.push_item(&uid, clock(), report) {
                 // Perhaps just this event: the rest of that calendar is still tried.
                 Err(e) if e.refused && !calendars.is_empty() => {
                     let names: Vec<String> = calendars.iter().map(|a| self.vault.account_label(*a)).collect();
@@ -711,11 +721,23 @@ impl Syncer<'_> {
                 done => done?,
             }
         }
-        self.reconcile_owned(now, report)?;
-        self.reconcile_mirrors(now, report)?;
-        self.reconcile_invites(now, report)?;
-        self.reconcile_group_records(report)?;
-        self.reconcile_marks(now, report)
+        self.reconcile_owned(clock(), report)?;
+        self.reconcile_mirrors(clock(), report)?;
+        self.reconcile_invites(clock(), report)?;
+        self.reconcile_group_records(clock(), report)?;
+        self.reconcile_marks(clock(), report)
+    }
+
+    /// The items to derive entries at the provider from; `None` while the last change
+    /// of any can still be undone.
+    fn settled(&mut self, now: Timestamp, report: &mut Report) -> Result<Option<Settled>> {
+        // Both in one step: a change after it is not seen, one before it is held.
+        let _gate = self.vault.exclusive();
+        if !self.vault.held(now)?.is_empty() {
+            report.held = true;
+            return Ok(None);
+        }
+        Ok(Some(self.vault.snapshot_with_clock()?))
     }
 
     /// Before an account is signed out or bound to another calendar: removes
@@ -1366,11 +1388,28 @@ impl Syncer<'_> {
         self.set_written_over(uid, over.as_ref())
     }
 
-    fn push_item(&mut self, uid: &str, report: &mut Report) -> Result<()> {
+    fn push_item(&mut self, uid: &str, now: Timestamp, report: &mut Report) -> Result<()> {
         for _ in 0..4 {
+            // The app holds a record in the same step that changes it.
+            let gate = self.vault.exclusive();
+            let held = self.vault.held(now)?;
+            if held.contains(uid) {
+                report.held = true;
+                return Ok(());
+            }
             let newer = self.newer_records()?;
             let local = self.vault.item_with_clock(uid)?;
             let row = self.row(uid)?;
+            drop(gate);
+            // Focus time follows from the rest: another device would see it change without
+            // the reason, and plan it anew.
+            let block = |i: Option<&Item>| matches!(i, Some(Item::Block(_)));
+            if !held.is_empty()
+                && (block(local.as_ref().map(|(i, _)| i)) || block(row.as_ref().and_then(|r| r.last_known())))
+            {
+                report.held = true;
+                return Ok(());
+            }
             let in_sync = match (&local, &row) {
                 (None, None) => true,
                 (Some((l, _)), Some(r)) => {
@@ -1668,7 +1707,8 @@ impl Syncer<'_> {
 
     /// Makes the blockers and plaintext copies at Google match what the snapshot implies.
     fn reconcile_owned(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
-        let snapshot = self.vault.snapshot()?;
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
+        let snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
         let settings = self.vault.settings().clone();
         let gap = SignedDuration::from_mins(settings.blocker_merge_gap_mins as i64);
         // Only what is still ahead: the past is Kaboome's alone. Whatever Kaboome
@@ -1913,7 +1953,7 @@ impl Syncer<'_> {
         let horizon = self.vault.settings().horizon_days as i64;
         let (lo, hi) =
             (now - SignedDuration::from_hours(24 * MIRROR_PAST_DAYS), now + SignedDuration::from_hours(24 * horizon));
-        let snapshot = self.vault.snapshot_with_clock()?;
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         // Another device reaches the calendar with a newer version: its copy stays.
         let newer = self.newer_records()?;
         let others = self.written_by_others()?;
@@ -2000,7 +2040,7 @@ impl Syncer<'_> {
     /// is over (deleting it would tell the guests it was cancelled).
     fn reconcile_invites(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         self.reseal_claims(report)?;
-        let snapshot = self.vault.snapshot_with_clock()?;
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let known = self.accounts()?;
         let groups = self.groups()?;
         // id → (event, its clock, still to come)
@@ -2479,13 +2519,14 @@ impl Syncer<'_> {
         if !self.api.connected(Cal::Data.account()) {
             return Ok(());
         }
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let me = self.member_tag();
         // Only in events of another host: everywhere else check marks are shared.
         let acks_only = |i: &Item| !matches!(i, Item::Event(e) if e.hosted_by_other(&me));
         let (mut known, mut bases) = (self.owned_by(MARKS)?, self.owned_by(MARKS_BASE)?);
         let mut ids = BTreeSet::new();
         let mut uids = Vec::new();
-        for i in self.vault.snapshot_shared()?.values() {
+        for (i, _) in snapshot.values() {
             if matches!(i, Item::Task(_) | Item::Event(_)) && self.group_of(i)?.is_some() {
                 let id = self.keys.opaque_id(self.provider, MARKS, &[i.uid()]);
                 if known.contains_key(&id) || bases.contains_key(&id) || !marks_of(i, acks_only(i)).is_empty() {
@@ -2598,9 +2639,10 @@ impl Syncer<'_> {
 
     /// Per group: this person's member record (address and name, so others can
     /// invite them) and their answers to events others host (RSVP records).
-    fn reconcile_group_records(&mut self, report: &mut Report) -> Result<()> {
+    fn reconcile_group_records(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let me = self.member_tag();
-        let snapshot = self.vault.snapshot()?;
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
+        let snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
         for g in self.accounts()? {
             if self.is_group(g)? && self.reaches(g, report) {
                 let done = self.reconcile_records_of(g, &me, &snapshot, report);
