@@ -82,6 +82,9 @@ export const en = {
 
   // Side bar and account settings
   "side.label": "Sidebar",
+  "side.versionNotes": "Release notes",
+  "side.versionCommit": "The commit it was built from",
+  "side.github": "Kaboome on GitHub",
   "side.newTask": "Task",
   "side.newTaskKey": "Key c",
   "side.newEvent": "Event",
