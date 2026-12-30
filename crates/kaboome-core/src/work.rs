@@ -270,7 +270,8 @@ impl Vault {
     /// come in between, on all of the person's devices. `at` is when the user said so;
     /// of two answers the later one counts.
     pub fn dismiss_free_window(&mut self, at: Timestamp, now: Timestamp) -> Result<()> {
-        let at = whole_second(at.min(now + CLOCKS_APART)).max(self.free_window_dismissed(now)?.unwrap_or(Timestamp::MIN));
+        let at =
+            whole_second(at.min(now + CLOCKS_APART)).max(self.free_window_dismissed(now)?.unwrap_or(Timestamp::MIN));
         self.set_meta(FREE_DISMISSED, at.to_string().as_bytes())
     }
 
