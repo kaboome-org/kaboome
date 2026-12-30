@@ -210,6 +210,9 @@ pub struct Report {
     /// Records deleted in one calendar and kept because of an edit here. If the record
     /// turns up in another calendar, it was moved there.
     left: BTreeMap<String, Left>,
+    /// Items deleted in one calendar whose record is in another one, but cannot be read
+    /// here: moved, so an edit made here waits instead of bringing them back.
+    moved_unread: BTreeSet<String>,
     /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
     pub held: bool,
     /// Calendars the provider refused in this sync: left out of the rest of it, tried
@@ -1088,6 +1091,7 @@ impl Syncer<'_> {
     ///
     /// One written by a newer version is left alone: this device keeps what it has.
     fn unopened_record(&mut self, cal: Cal, ev: &RemoteEvent, why: &Unopened, report: &mut Report) -> Result<Taken> {
+        report.moved_unread.extend(self.left_in(cal, &ev.id)?);
         let entry = entry_context(cal, ev);
         let error = match why {
             Unopened::Damaged(e) => e,
@@ -1502,6 +1506,9 @@ impl Syncer<'_> {
                 report.held = true;
                 return Ok(());
             }
+            if row.is_none() && report.moved_unread.contains(uid) {
+                return Ok(());
+            }
             let in_sync = match (&local, &row) {
                 (None, None) => true,
                 (Some((l, _)), Some(r)) => {
@@ -1567,11 +1574,14 @@ impl Syncer<'_> {
                         // there, and is merged against the base this row still has. (No
                         // base: the pull has seen the deletion, and nothing elsewhere.)
                         let row = self.row(uid)?.filter(|r| (r.cal, &r.event_id) == (cal, &id));
-                        if !native
-                            && let Some(base) = row.and_then(|r| Some((r.base?, r.hlc)))
-                        {
+                        if !native && let Some(base) = row.and_then(|r| Some((r.base?, r.hlc))) {
+                            self.keep_left_base(uid, &base)?;
                             if self.moved_since(uid, cal, &id, report)? {
                                 continue;
+                            }
+                            // There, but not to be read: the next pull hears of the deletion.
+                            if report.moved_unread.contains(uid) {
+                                return Ok(());
                             }
                             // There, but it waits for the review: so does this edit.
                             if report.put_off.contains_key(uid) {
@@ -1580,7 +1590,6 @@ impl Syncer<'_> {
                             if let Some((shown, _)) = self.hide_details(uid)? {
                                 self.say_hidden(&shown, "sync.backInGroup", report)?;
                             }
-                            self.keep_left_base(uid, &base)?;
                         }
                         // Deleted elsewhere: keep the tombstone's etag so the update revives it.
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
@@ -1837,13 +1846,12 @@ impl Syncer<'_> {
     fn reconcile_owned(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let mut snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
-        // An edit whose record is not sent yet, because a change to it waits in the review:
-        // another device may have changed it since the pull. What stands there counts.
-        for uid in &report.protected {
-            if let Some(base) = self.row(uid)?.and_then(|r| r.base)
-                && let Some(mine) = snapshot.get_mut(uid)
-            {
-                *mine = base;
+        // Edits whose record is not sent yet, because a change to it waits in the review.
+        let mut unsent = Vec::new();
+        for uid in report.protected.iter().chain(report.put_off.keys()) {
+            let base = self.row(uid)?.and_then(|r| r.base);
+            if base.is_some() && snapshot.get(uid).is_some_and(|mine| Some(mine) != base.as_ref()) {
+                unsent.push(uid);
             }
         }
         for (uid, (_, theirs)) in &report.put_off {
@@ -1851,6 +1859,14 @@ impl Syncer<'_> {
                 Some(t) => snapshot.insert(uid.clone(), t.clone()),
                 None => snapshot.remove(uid),
             };
+        }
+        // Either side may have taken details back that the other still has: this device with
+        // the edit, another one since the pull. Until the review only the busy time shows.
+        for uid in unsent {
+            if let Some(item) = snapshot.get_mut(uid) {
+                let group = self.group_of(item)?.is_some();
+                hide(item, group);
+            }
         }
         let settings = self.vault.settings().clone();
         let gap = SignedDuration::from_mins(settings.blocker_merge_gap_mins as i64);
@@ -3386,6 +3402,21 @@ impl Syncer<'_> {
             params![uid, base.rel_path(), base.to_ics(self.vault.tz()), hlc],
         )?;
         Ok(())
+    }
+
+    /// The item kept in `left_base` whose record would have the ID `id` in `cal`.
+    fn left_in(&self, cal: Cal, id: &str) -> Result<Option<String>> {
+        let mut stmt = self.vault.db().prepare("SELECT uid FROM left_base")?;
+        let uids = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        if uids.is_empty() {
+            return Ok(None);
+        }
+        let group = match cal {
+            Cal::Primary(g) => self.group_keys(g)?,
+            Cal::Data => None,
+        };
+        let keys = group.as_ref().unwrap_or(self.keys);
+        Ok(uids.into_iter().find(|uid| keys.opaque_id(self.provider, RECORD, &[uid]) == id))
     }
 
     /// The version kept for `uid`, for one use: with any newer version of the item, the

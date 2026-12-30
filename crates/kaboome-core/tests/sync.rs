@@ -6111,8 +6111,7 @@ fn looking_for_a_moved_event_loses_nothing() {
         for d in [&a, &b] {
             let e = stored(d, "party");
             assert_eq!(e.account, work, "{case}: moved");
-            // Not reached, the move looked like a deletion: the edit is still lost (#242).
-            assert!(refused || e.location == "Cellar", "{case}: the edit stays");
+            assert_eq!(e.location, "Cellar", "{case}: the edit stays");
             assert_eq!(stored(d, "after").account, work, "{case}: nothing is skipped");
         }
     }
@@ -6361,6 +6360,41 @@ fn an_unsent_edit_shows_nothing_while_a_change_waits_for_the_review() {
     }
 }
 
+/// The other way round: B itself hides the event, or takes its note out, and has not sent
+/// that when a further change comes into the review. It takes effect at once all the same.
+#[test]
+fn details_hidden_here_go_at_once_while_a_change_waits_for_the_review() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for hidden in [true, false] {
+            let case = format!("way {way}, hidden: {hidden}");
+            let w = World::new(&format!("hidden-here-{way}"));
+            let mut b = device_at(&w, "b", office());
+            b.add(Item::Event(ev.clone()));
+            sync_bound(&mut b, &w, office());
+            assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "{case}");
+            let mut e = stored(&b, "party");
+            if hidden {
+                (e.also, e.encrypt) = (vec![], true);
+                e.normalize_released();
+            } else {
+                e.description = String::new();
+            }
+            b.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+            b.vault.propose_update(&Item::Event(Event { location: "Cellar".into(), ..e })).unwrap();
+            for round in 0..3 {
+                sync_waiting(&mut b, &mut Bound { google: w.google(), to: office() }, "party");
+                assert_eq!(readable_in(&w), vec![], "{case}, round {round}");
+                assert_eq!(blocked_in(&w, office()), 1, "{case}, round {round}: busy");
+            }
+            b.vault.approve(&["party".into()], true).unwrap();
+            sync_bound(&mut b, &w, office());
+            let text = format!("{:?}", live(&w, Cal::Primary(office())));
+            assert_eq!(text.contains("Cellar"), !hidden, "{case}: shown again if it still may be");
+            assert!(!text.contains(DETAILS[2]), "{case}: the note is gone");
+        }
+    }
+}
+
 /// A moves an event to a calendar that B does not reach just then, and B has an edit of
 /// it. For B it is deleted, and comes back. Once B reaches the calendar again, the move
 /// and the edit are both there, with one record, whoever syncs when.
@@ -6433,6 +6467,62 @@ fn an_edit_stays_when_the_event_was_moved_out_of_reach() {
                 let r = d.sync(&w, NOW);
                 assert_eq!((r.pushed, r.received, r.merged), (0, 0, 0), "{case}: at rest");
             }
+        }
+    }
+}
+
+/// The moved record is there, but damaged: B cannot tell that it is the same event, and
+/// brings it back in the old calendar. After A has repaired it, the move and the edit are
+/// both there, and nothing is readable at any time.
+#[test]
+fn an_edit_and_a_move_stay_when_the_moved_record_was_damaged() {
+    let (private, work) = (Account::PRIVATE, Account::WORK);
+    for (between, a_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("between pull and push: {between}, A first: {a_first}");
+        let w = World::new("moved-damaged");
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let [mut a, mut b] = ["a", "b"].map(|name| {
+            let d = w.device(name);
+            let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, work, &key).unwrap();
+            d.vault.set_group_key(work, Some(sealed)).unwrap();
+            d
+        });
+        a.add(Item::Event(party()));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+        b.vault.save_user_item(&Item::Event(e), true).unwrap();
+        let mut report = Report::default();
+        if between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        fs::create_dir_all(a.file("calendars/work")).unwrap();
+        fs::rename(a.file("calendars/private/party.ics"), a.file("calendars/work/party.ics")).unwrap();
+        a.vault.approve(&["party".into()], true).unwrap();
+        a.sync(&w, NOW);
+        let mut g = w.google();
+        let group = Cal::Primary(work);
+        let live = g.events(group).into_iter().filter(|e| !e.cancelled);
+        let mut rec = live.into_iter().find(|e| e.marker() == Some("record")).expect("the moved record");
+        let etag = rec.etag.clone();
+        rec.description.truncate(rec.description.len() - 8);
+        g.update(group, &rec, &etag).unwrap();
+        drop(g);
+        if !between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        half_sync(&mut b, &mut w.google(), &mut report, true);
+        for _ in 0..4 {
+            for d in if a_first { [&mut a, &mut b] } else { [&mut b, &mut a] } {
+                d.sync(&w, NOW);
+                assert_eq!(readable_in(&w), vec![], "{case}");
+            }
+        }
+        for d in [&mut a, &mut b] {
+            let e = stored(d, "party");
+            assert_eq!((e.account, e.location.as_str()), (work, "Cellar"), "{case}, not in {private}");
+            let r = d.sync(&w, NOW);
+            assert_eq!((r.pushed, r.received, r.merged), (0, 0, 0), "{case}: at rest");
         }
     }
 }
