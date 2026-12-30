@@ -131,7 +131,7 @@ def has_task(s, when):
 
 def rings():
     """Whether the alarm is there: its notification (2) goes together with the sound."""
-    return f"|{APP}|2|" in shell("cmd", "notification", "list")
+    return f"|{APP}|2|" in shell("cmd", "notification", "list", check=True)
 
 
 def start_task(s):
