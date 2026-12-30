@@ -206,6 +206,9 @@ in a single data calendar, at fake dates.
     go when the event is over or the calendar is removed (removing it also takes it out of `X-KABOOME-ALSO`).
     A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
     copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
+- **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
+  in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
+  calendar, ends the sync.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.
