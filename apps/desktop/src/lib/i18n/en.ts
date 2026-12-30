@@ -208,6 +208,7 @@ export const en = {
   "toast.signInFailed": "Sign-in failed: {error}",
   "toast.signedOut": "{account} signed out",
   "toast.cleanupFailed": "Kaboome's entries in that calendar could not be removed: {error}",
+  "toast.entriesLeft": "Kaboome's entries in the previous calendar could not be removed, details included. Delete them there yourself if they should go. ({error})",
   "toast.calendarChosen": "{account} now uses “{calendar}”",
   "toast.approved_one": "{n} change approved",
   "toast.approved_other": "{n} changes approved",

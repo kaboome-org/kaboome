@@ -5,6 +5,11 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- If Google or Outlook refuses access to a calendar, you can now choose another one for it. Before, that failed as long as
+  Kaboome's entries in the old one could not be removed. Kaboome now says that they are left there. (#162)
+
 ## [0.2.0] - 2026-12-30
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for

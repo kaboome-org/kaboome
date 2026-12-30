@@ -3932,3 +3932,33 @@ fn a_confirmation_releases_only_the_calendars_it_named() {
     assert_eq!(readable_in(&w), vec![Cal::Primary(Account::PRIVATE), Cal::Primary(office())]);
     assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "now it is asked about");
 }
+
+/// The way out of a calendar whose owner took the access away (#162) is another one.
+/// Kaboome says that entries are left there. Being offline is no reason to leave any.
+#[test]
+fn a_calendar_that_refuses_can_be_exchanged_for_another() {
+    use kaboome_core::google::ApiError;
+    for (reading, keep_plain) in [(false, false), (true, false), (false, true), (true, true)] {
+        let w = World::new("exchange");
+        let mut a = w.device("a");
+        a.add(event("dentist"));
+        w.invite(Account::WORK, "standup", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        a.sync(&w, NOW);
+        let count = |cal: Cal, kind: &str| live(&w, cal).iter().filter(|e| e.marker() == Some(kind)).count();
+        assert_eq!((count(Cal::Primary(Account::WORK), "blocker"), count(Cal::Data, "mirror")), (1, 1));
+        let mut forget =
+            |answer: ApiError| {
+                let mut api = Refusing { google: w.google(), account: Account::WORK, reading, answer };
+                Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+                    .forget_account(Account::WORK, true, keep_plain)
+            };
+
+        assert!(forget(ApiError::Other("offline".into())).is_err(), "tried again later");
+        assert_eq!(count(Cal::Data, "mirror"), 1, "nothing is forgotten until then");
+        let left = forget(ApiError::Refused("403 no access".into())).unwrap();
+        assert!(left.is_some_and(|e| e.contains("403")), "the user hears that entries are left");
+        assert_eq!(count(Cal::Primary(Account::WORK), "blocker"), 1);
+        assert_eq!(count(Cal::Data, "mirror"), 0, "the copies of its events for other devices are gone");
+        assert!(!a.vault.snapshot().unwrap().values().any(|i| i.summary() == "Standup"), "and its events here");
+    }
+}

@@ -956,7 +956,7 @@
   async function finishGroup(account: AccountName, choice: CalendarChoice) {
     picking = null;
     try {
-      await api.setCalendar(account, choice);
+      toastLeft(await api.setCalendar(account, choice));
       await api.makeGroup(account);
       toast(t("group.made", { account: accountName(account) }), "ok");
       await refresh();
@@ -980,9 +980,10 @@
   async function joinGroup() {
     if (!groupDialog) return;
     try {
-      const check = await api.groupJoin(groupDialog.account, groupDialog.code);
+      const { check, left } = await api.groupJoin(groupDialog.account, groupDialog.code);
       groupDialog = { ...groupDialog, check };
       toast(t("group.joined", { check }), "ok");
+      toastLeft(left);
       await refresh();
     } catch (e) {
       toast(String(e), "error");
@@ -1243,11 +1244,17 @@
     }
   }
 
+  /** The provider refused access to the calendar used before: Kaboome's entries stay there. */
+  function toastLeft(error: string | null) {
+    if (error) toast(t("toast.entriesLeft", { error }), "error");
+  }
+
   async function chooseCalendar(account: AccountName, choice: CalendarChoice) {
     picking = null;
     try {
-      await api.setCalendar(account, choice);
+      const left = await api.setCalendar(account, choice);
       toast(t("toast.calendarChosen", { account: accountName(account), calendar: choice.name }), "ok");
+      toastLeft(left);
       await refresh();
       await sync(true);
     } catch (e) {

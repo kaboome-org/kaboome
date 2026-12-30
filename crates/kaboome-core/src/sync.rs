@@ -653,23 +653,17 @@ impl Syncer<'_> {
     /// `keep_plain` (signing out): only the "Blocked" entries go, found by listing
     /// the whole calendar, so also those other devices wrote. Plaintext copies stay:
     /// Google could read them anyway, and they are taken over again on the next login.
-    pub fn forget_account(&mut self, account: Account, remote: bool, keep_plain: bool) -> Result<()> {
+    ///
+    /// A calendar the provider refuses is forgotten all the same: waiting would not help,
+    /// and leaving it is just what the user needs then. Entries may be left there; the
+    /// answer says why. Any other error, like being offline, ends it before that.
+    pub fn forget_account(&mut self, account: Account, remote: bool, keep_plain: bool) -> Result<Option<String>> {
         let cal = Cal::Primary(account);
+        let mut left = None;
         if remote && self.api.connected(account) {
-            if keep_plain {
-                let page = self.api.list(cal, None)?;
-                let tag = self.member_tag();
-                for ev in page.events.iter().filter(|e| {
-                    !e.cancelled && e.marker() == Some(BLOCKER) && e.private.get(OWNER).is_none_or(|t| *t == tag)
-                }) {
-                    self.delete_remote(cal, &ev.id, &ev.etag)?;
-                }
-            } else {
-                for ((c, id), (etag, _)) in self.owned()? {
-                    if c == cal {
-                        self.delete_remote(c, &id, &etag)?;
-                    }
-                }
+            match self.clear_calendar(cal, keep_plain) {
+                Err(e) if e.refused => left = Some(e.to_string()),
+                done => done?,
             }
             if self.api.connected(Cal::Data.account()) {
                 for (id, (etag, _)) in self.owned_by(&mirror_key(account))? {
@@ -698,7 +692,30 @@ impl Syncer<'_> {
             self.vault.remove_synced(&uid)?;
             self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
         }
-        Ok(())
+        Ok(left)
+    }
+
+    /// Removes Kaboome's entries from a calendar, see `forget_account`. One it may not
+    /// remove does not spare the others.
+    fn clear_calendar(&mut self, cal: Cal, keep_plain: bool) -> Result<()> {
+        let entries: Vec<(String, String)> = if keep_plain {
+            let tag = self.member_tag();
+            let blockers = self.api.list(cal, None)?.events.into_iter().filter(|e| {
+                !e.cancelled && e.marker() == Some(BLOCKER) && e.private.get(OWNER).is_none_or(|t| *t == tag)
+            });
+            blockers.map(|e| (e.id, e.etag)).collect()
+        } else {
+            let owned = self.owned()?.into_iter().filter(|((c, _), _)| *c == cal);
+            owned.map(|((_, id), (etag, _))| (id, etag)).collect()
+        };
+        let mut refused = Ok(());
+        for (id, etag) in entries {
+            match self.delete_remote(cal, &id, &etag) {
+                Err(e) if e.refused => refused = Err(e),
+                done => done?,
+            }
+        }
+        refused
     }
 
     /// After a rotation of the own key, which was `old` before: see `reseal`.
