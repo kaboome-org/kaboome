@@ -145,7 +145,7 @@ def touch(what, x, y, pause):
     time.sleep(pause)
 
 
-def add_widget(s, label, page):
+def add_widget(s, label, shows, page):
     """Through the launcher's own list of widgets, like a user, each to a page of its own."""
     name = label.split()[-1].lower()
     shell("input", "keyevent", "HOME")
@@ -177,8 +177,14 @@ def add_widget(s, label, page):
     touch("MOVE", 1075, 900, 3)
     touch("MOVE", 540, 900, 2)
     touch("UP", 540, 900, 4)
+    # Away with the handles to change its size.
+    shell("input", "tap", "540", "1500")
+    at = s.find(shows, 60)
     s.shot(f"widget-{name}")
-    s.look()
+    if not at:
+        s.look()
+        raise Failed(f"the widget {label} does not show {shows}")
+    print("widget", label, "shows", shows, flush=True)
 
 
 def main(old, new, out):
@@ -211,15 +217,17 @@ def main(old, new, out):
         alive("after the update")
         has_task(s, "after the update")
         start_task(s)
-        for page, label in enumerate(["Kaboome", "Kaboome · Mail", "Kaboome · Today"]):
-            add_widget(s, label, page)
+        # The three widgets, and a text that shows that they are drawn.
+        widgets = [("Kaboome", f"^{TASK}$"), ("Kaboome · Mail", "^Connect a mailbox$"), ("Kaboome · Today", "^Today$")]
+        for page, (label, shows) in enumerate(widgets):
+            add_widget(s, label, shows, page)
     except Failed as e:
         problems.append(str(e))
     log = adb("logcat", "-d", "-b", "main,system,crash")
     (out / "logcat.txt").write_text(log)
     (out / "widgets.txt").write_text(shell("dumpsys", "appwidget"))
     (out / "exits.txt").write_text(shell("dumpsys", "activity", "exit-info", APP))
-    crashes = rf"Process: {APP}|Fatal signal|>>> {APP} <<<|ANR in {APP}|panicked at"
+    crashes = rf"Process: {APP}|Fatal signal|>>> {APP} <<<|ANR in {APP}|panicked at|rror inflating RemoteViews"
     problems += [line for line in log.splitlines() if re.search(crashes, line)][:40]
     for p in problems:
         print("PROBLEM:", p)
