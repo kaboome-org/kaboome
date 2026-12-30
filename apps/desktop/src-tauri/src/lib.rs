@@ -1020,9 +1020,20 @@ struct TaskDto {
     window: Option<(String, String)>,
     #[serde(default, skip_deserializing)]
     moved: bool,
+    /// Read-only, habits with a goal per week: how the week of this occurrence stands.
+    #[serde(default, skip_deserializing)]
+    goal: Option<GoalDto>,
     /// Read-only: the checklist in the notes, for the current occurrence.
     #[serde(default, skip_deserializing)]
     checklist: habits::ChecklistDto,
+}
+
+/// "2 of 3 this week" (or in the week the occurrence falls into).
+#[derive(Serialize, Clone, Copy)]
+struct GoalDto {
+    #[serde(flatten)]
+    progress: kaboome_core::goal::Progress,
+    this_week: bool,
 }
 
 /// One row of the task list: a task, or one occurrence of a routine.
@@ -1076,9 +1087,23 @@ fn task_dto(
         repeat: t.rrule.clone(),
         window: window.map(|(s, e)| (s.to_string(), e.to_string())),
         moved: occurrence.is_some_and(|o| t.moved_to(o).is_some()),
+        goal: None,
         work_uid,
         checklist: habits::checklist_of(t, occurrence),
     }
+}
+
+fn goal_dto(
+    t: &Task,
+    occurrence: Timestamp,
+    snap: &std::collections::BTreeMap<String, Item>,
+    tz: &jiff::tz::TimeZone,
+    today: jiff::civil::Date,
+) -> Option<GoalDto> {
+    use kaboome_core::goal;
+    let progress = goal::progress(&t.uid, occurrence, snap, tz)?;
+    let week = goal::week_of(kaboome_core::schedule::day_of(occurrence, tz));
+    Some(GoalDto { progress, this_week: week == goal::week_of(today) })
 }
 
 #[tauri::command]
@@ -1101,8 +1126,9 @@ fn task_rows(v: &Vault, now: Timestamp) -> Res<Vec<TaskDto>> {
     let today = kaboome_core::schedule::day_of(now, &tz);
     let mut out: Vec<TaskDto> = snap
         .values()
-        .filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None })
+        .filter_map(|i| if let Item::Task(t) = i { Some(kaboome_core::goal::settled(t, &snap, &tz)) } else { None })
         .flat_map(|t| {
+            let t = &t;
             // A routine is listed once per occurrence that is open now or
             // falls on today or tomorrow (so tomorrow's can be planned and
             // checked off already); with none of those, its next one.
@@ -1134,7 +1160,10 @@ fn task_rows(v: &Vault, now: Timestamp) -> Res<Vec<TaskDto>> {
             };
             occurrences
                 .into_iter()
-                .map(|occurrence| task_dto(t, occurrence, &blocks, &notices, &groups, me.as_deref(), &tz, now))
+                .map(|occurrence| TaskDto {
+                    goal: occurrence.and_then(|o| goal_dto(t, o, &snap, &tz, today)),
+                    ..task_dto(t, occurrence, &blocks, &notices, &groups, me.as_deref(), &tz, now)
+                })
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -1181,6 +1210,7 @@ fn task_from_dto(task: TaskDto) -> Res<Task> {
         done: task.done,
         encrypt: task.encrypt,
         rrule: repeat_rule(task.repeat.as_deref()),
+        goal: None,
         done_at: vec![],
         moved: vec![],
         ticks: vec![],
@@ -1208,7 +1238,9 @@ fn store_task(v: &mut Vault, t: Task, allow_plaintext: bool) -> Res<String> {
     if let Some(Item::Task(old)) = v.snapshot_shared().map_err(err)?.get(&t.uid) {
         (t.done_at, t.ticks, t.moved) = (old.done_at.clone(), old.ticks.clone(), old.moved.clone());
         (t.day, t.block, t.by) = (old.day, old.block.clone(), old.by.clone());
+        t.goal = old.goal;
         if t.rrule.is_none() {
+            t.goal = None;
             t.done_at.clear();
             t.moved.clear();
         }

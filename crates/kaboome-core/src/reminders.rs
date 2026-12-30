@@ -592,6 +592,7 @@ mod tests {
             done: false,
             encrypt: true,
             rrule: Some("FREQ=DAILY".into()),
+            goal: None,
             done_at: vec![],
             moved: vec![],
             ticks: vec![],

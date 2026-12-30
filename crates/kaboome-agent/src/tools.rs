@@ -408,6 +408,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 done: false,
                 encrypt: true,
                 rrule: repeat_rule(args)?,
+                goal: None,
                 done_at: vec![],
                 moved: vec![],
                 ticks: vec![],
@@ -425,6 +426,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
             if args["repeat"].is_string() {
                 t.rrule = repeat_rule(args)?;
                 if t.rrule.is_none() {
+                    t.goal = None;
                     t.done_at.clear();
                     t.moved.clear();
                 }
@@ -1007,6 +1009,7 @@ fn list_tasks(v: &Vault, args: &Value, now: Timestamp) -> Result<String, String>
     let tz = v.tz().clone();
     let include_done = args["include_done"].as_bool().unwrap_or(false);
     let items = all_current(v)?;
+    let by_uid = items.iter().map(|i| (i.uid().to_owned(), i.clone())).collect();
     let mut lines = Vec::new();
     for item in &items {
         let Item::Task(t) = item else { continue };
@@ -1035,8 +1038,12 @@ fn list_tasks(v: &Vault, args: &Value, now: Timestamp) -> Result<String, String>
             .sum();
         let when = match (&t.rrule, t.earliest, t.due) {
             (Some(r), Some(s), Some(d)) => format!(
-                "recurring {} | window {}–{} each time | this time: {}",
+                "recurring {}{} | window {}–{} each time | this time: {}",
                 repeat_label(r),
+                occurrence
+                    .and_then(|o| kaboome_core::goal::progress(&t.uid, o, &by_uid, &tz))
+                    .map(|p| format!(", {} days a week are enough ({} done in that week)", p.target, p.done))
+                    .unwrap_or_default(),
                 s.to_zoned_datetime(tz.clone()).strftime("%H:%M"),
                 d.to_zoned_datetime(tz.clone()).strftime("%H:%M"),
                 occurrence.map_or("–".into(), |o| {
