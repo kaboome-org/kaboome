@@ -95,23 +95,55 @@ fn proposals_only_create_pending_changes() {
     assert_eq!((t.priority, t.due), (1, None));
 }
 
-/// "Sport is done" about a routine means a day: no proposal may end all of it (#246).
+/// "Sport is done" about a routine means a day: the proposal checks off that one, the
+/// review names it, and the routine goes on (#246, #250).
 #[test]
-fn a_routine_cannot_be_ended_by_mistake() {
+fn done_about_a_routine_checks_off_one_day() {
     let (_d, mut v) = vault("routine-done");
     let new = json!({ "title": "Sport", "duration_minutes": 45, "repeat": "daily",
                       "earliest": "2026-11-02T07:00", "due": "2026-11-02T21:00" });
     execute(&mut v, "propose_new_task", &new, now()).unwrap();
     let uid = v.review().unwrap()[0].key().to_owned();
     v.approve(std::slice::from_ref(&uid), false).unwrap();
-    for given in [uid.clone(), format!("{uid}~20261102T060000Z")] {
-        let e = execute(&mut v, "propose_task_change", &json!({ "uid": given, "done": true }), now()).err().unwrap();
-        assert!(e.contains("repeating") && e.contains("propose_log_work"), "{e}");
+    let (mon, tue) = (ts("2026-11-02T07:00:00"), ts("2026-11-03T07:00:00"));
+    let approve = |v: &mut Vault, says: &[&str]| {
+        let changes = v.review().unwrap();
+        for c in &changes {
+            if let kaboome_core::vault::Change::Modified { before, after } = c {
+                let shown = kaboome_core::diff::changes(before, after, v.tz());
+                assert_eq!(shown.len(), 1, "{shown:?}");
+                assert!(says.iter().all(|d| format!("{shown:?}").contains(d)), "{shown:?}");
+            }
+        }
+        let keys: Vec<String> = changes.iter().map(|c| c.key().to_owned()).collect();
+        v.approve(&keys, false).unwrap();
+        let Some(Item::Task(t)) = v.current(&uid).unwrap() else { panic!("the routine is gone") };
+        assert!(!t.done, "the routine goes on");
+        t.done_at
+    };
+    // Today, by the UID of the routine.
+    let out = execute(&mut v, "propose_task_change", &json!({ "uid": uid, "done": true }), now()).unwrap().text;
+    assert!(out.contains("2026-11-02") && out.contains("done"), "{out}");
+    assert_eq!(approve(&mut v, &["2026-11-02"]), [mon]);
+    // Another day, by its own.
+    let day = format!("{uid}~{}", kaboome_core::model::fmt_utc(tue));
+    execute(&mut v, "propose_task_change", &json!({ "uid": day, "done": true }), now()).unwrap();
+    // While it waits, the app changes nothing about the task: no edit can get lost here.
+    let monday = format!("{uid}~{}", kaboome_core::model::fmt_utc(mon));
+    assert!(v.set_task_done(&monday, false).is_err());
+    assert_eq!(approve(&mut v, &["2026-11-02", "2026-11-03"]), [mon, tue]);
+    for day in [day, monday] {
+        execute(&mut v, "propose_task_change", &json!({ "uid": day, "done": false }), now()).unwrap();
+        approve(&mut v, &["2026-11-0"]);
     }
-    assert!(v.review().unwrap().is_empty());
+    // With the time worked.
     let log = json!({ "uid": uid, "start": "2026-11-02T07:00", "end": "2026-11-02T07:30", "done": true });
-    let out = execute(&mut v, "propose_log_work", &log, now()).unwrap().text;
-    assert!(out.contains("not checked off"), "{out}");
+    let out = execute(&mut v, "propose_log_work", &log, now()).unwrap();
+    assert!(out.text.contains("then done") && v.review().unwrap().len() == 2, "{}", out.text);
+    assert_eq!(approve(&mut v, &["2026-11-02"]), [mon]);
+    // No such day: said.
+    let e = execute(&mut v, "propose_task_change", &json!({ "uid": uid, "done": true }), ts("2026-10-01T08:00:00"));
+    assert!(e.err().unwrap().contains("2026-10-01"));
 }
 
 /// A file with a mistake in it is the user's edit: no tool overwrites or deletes it, and
