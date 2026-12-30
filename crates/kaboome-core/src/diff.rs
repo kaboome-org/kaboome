@@ -87,6 +87,7 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
             push(t!("field.focusBlock"), task.block.clone().unwrap_or_default());
             push(t!("field.earliest"), task.earliest.map(|s| local(s, tz)).unwrap_or_default());
             push(t!("field.deadline"), task.due.map(|d| local(d, tz)).unwrap_or_default());
+            push(t!("field.repeat"), repeat(task.rrule.as_deref(), task.earliest.or(task.due), tz));
             push(t!("field.status"), if task.done { t!("value.done") } else { t!("value.open") });
             push(t!("field.description"), task.description.clone());
             push(t!("field.atGoogle"), if task.encrypt { t!("value.encrypted") } else { t!("value.plaintext") });
@@ -118,10 +119,15 @@ pub fn fields(item: &Item, tz: &TimeZone) -> Vec<Field> {
                 },
             );
             push(t!("field.description"), st.description.clone());
+            push(t!("field.repeat"), repeat(st.rrule.as_deref(), Some(st.start), tz));
             push(t!("field.rules"), st.rules.iter().map(|r| r.encode()).collect::<Vec<_>>().join(", "));
         }
     }
     out
+}
+
+fn repeat(rule: Option<&str>, start: Option<Timestamp>, tz: &TimeZone) -> String {
+    rule.map(|r| crate::recur::describe(r, start.unwrap_or(Timestamp::UNIX_EPOCH), tz)).unwrap_or_default()
 }
 
 /// Fields whose displayed value differs; a field missing on one side shows as "–".
@@ -209,6 +215,30 @@ pub fn dur(d: SignedDuration) -> String {
 mod tests {
     use super::*;
     use crate::model::Attendee;
+
+    /// A change must not look like none (#169).
+    #[test]
+    fn another_repetition_of_a_task_or_state_is_shown() {
+        let tz = TimeZone::UTC;
+        let read = |kind: &str, rule: &str| {
+            let (c, more) = if kind == "task" {
+                ("VTODO", "DUE:20261102T200000Z\r\nX-KABOOME-DURATION:PT30M\r\n")
+            } else {
+                ("VEVENT", "DTEND:20261102T200000Z\r\nX-KABOOME-KIND:state\r\n")
+            };
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{c}\r\nUID:u\r\nSUMMARY:Sport\r\nDTSTART:20261102T070000Z\r\n{more}RRULE:{rule}\r\nEND:{c}\r\nEND:VCALENDAR\r\n"
+            );
+            let path = if kind == "task" { "tasks/u.ics" } else { "states/u.ics" };
+            Item::from_ics(&ics, path, &tz).unwrap()
+        };
+        for kind in ["task", "state"] {
+            let changed = changes(&read(kind, "FREQ=DAILY"), &read(kind, "FREQ=WEEKLY"), &tz);
+            assert_eq!(changed.len(), 1, "{kind}: {changed:?}");
+            assert_eq!(changed[0].label, t!("field.repeat"));
+            assert_ne!(changed[0].before, changed[0].after);
+        }
+    }
 
     #[test]
     fn attendees_show_address_and_answer() {

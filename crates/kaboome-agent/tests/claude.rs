@@ -99,7 +99,7 @@ echo '{DONE}'"#
     let roles: Vec<_> = r.messages.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
     assert_eq!(r.messages[3].content, "Proposed.");
-    assert_eq!(r.proposals, 1);
+    assert_eq!(r.proposals.len(), 1);
     let guard = vault.lock().unwrap();
     let v = guard.as_ref().unwrap();
     assert_eq!(v.review().unwrap().len(), 1, "it waits in the review");
@@ -353,7 +353,7 @@ fn live_claude_turn() {
         turn(&d, &cli, &[Message::new("user", "My codeword is Heron."), Message::new("assistant", "Noted.")], &text);
     let r = r.unwrap();
     println!("{:#?}", r.messages);
-    assert!(r.proposals >= 1);
+    assert!(!r.proposals.is_empty());
     let guard = vault.lock().unwrap();
     let v = guard.as_ref().unwrap();
     assert!(!v.review().unwrap().is_empty() && v.snapshot().unwrap().is_empty());

@@ -166,6 +166,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Verschieben zwischen Ordnern geht nur über den Ordner selbst",
     ),
     ("vault.notFound", "{uid} does not exist", "{uid} gibt es nicht"),
+    (
+        "vault.changedSinceShown",
+        "A change was edited or decided in the meantime. Nothing was done; please look at it again.",
+        "Eine Änderung wurde inzwischen bearbeitet oder entschieden. Es ist nichts passiert; bitte sieh sie dir noch einmal an.",
+    ),
     ("vault.noPendingChange", "no pending change {key}", "keine offene Änderung {key}"),
     (
         "vault.notRegularFile",
