@@ -453,9 +453,6 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
                 }
             };
             last = now;
-            if std::mem::take(&mut first) {
-                forget_left(&app);
-            }
             let changed = current != state;
             // A device set to quiet only shows the banner.
             let ring = bell().ring(current.any() && loud, last_ack, now);
@@ -473,6 +470,12 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
                     }
                     shown = None;
                 }
+            }
+            // What was left behind is in the new alarm now, or answered. In the calm after an
+            // answer it is not yet: the app may end before that rings.
+            if first && !matches!(ring, reminders::Ring::Wait(_)) {
+                first = false;
+                forget_left(&app);
             }
             if changed {
                 let _ = app.emit("alarms", &current);
@@ -591,7 +594,7 @@ fn take_over_alarm(app: &tauri::AppHandle) {
     }
 }
 
-/// Out of the phone's sight, but kept until the first round is over (`forget_left`): the
+/// Out of the phone's sight, but kept until it rings anew or is answered (`forget_left`): the
 /// app may end again before that. Returns the reminders in it and in one set aside earlier.
 fn set_aside(dir: &std::path::Path) -> Vec<(String, String)> {
     let (alarm, aside) = (dir.join("alarm.json"), dir.join(LEFT));

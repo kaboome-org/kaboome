@@ -178,7 +178,7 @@ fn event_alerts(e: &crate::model::Event, tz: &TimeZone, after: Timestamp, now: T
 pub const PENDING_FOR: SignedDuration = SignedDuration::from_hours(24);
 
 /// How far back the loop looks at the start for reminders of native events that came due
-/// while the app was not running. Not longer: a laptop that is opened in the middle of a
+/// while the app was not running. Not longer: a computer that is started in the middle of a
 /// meeting should not ring.
 pub const MISSED_FOR: SignedDuration = SignedDuration::from_mins(15);
 
