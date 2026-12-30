@@ -531,7 +531,7 @@ struct Row {
 
 impl Row {
     fn last_known(&self) -> Option<&Item> {
-        self.base.as_ref().or(self.over.as_ref()?.as_ref())
+        self.base.as_ref().or(self.over.as_ref().and_then(Option::as_ref))
     }
 }
 

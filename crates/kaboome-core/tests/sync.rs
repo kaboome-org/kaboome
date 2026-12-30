@@ -1662,11 +1662,13 @@ fn a_dropped_block_with_a_damaged_record_goes_away() {
     damage(&w, &record_id(&a, &block));
     fs::remove_file(a.file("tasks/t1.ics")).unwrap();
     a.approve_all();
+    a.vault.replan(ts(NOW)).unwrap();
     for n in 0..2 {
         let r = a.sync(&w, NOW);
         let q = b.sync(&w, NOW);
         let has = [&a, &b].map(|d| d.vault.snapshot().unwrap().contains_key(&block));
         assert_eq!(has, [false; 2], "round {n}: {r:?} {q:?}");
+        assert_eq!((r.unreadable, q.unreadable), (0, 0), "round {n}: known, and removed: {r:?} {q:?}");
         // The damage is reported once, by the device that found it.
         assert!((n == 0 || r.skipped.is_empty()) && q.skipped.is_empty(), "round {n}: {r:?} {q:?}");
     }
