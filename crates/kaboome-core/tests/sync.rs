@@ -487,6 +487,39 @@ fn a_day_taken_back_opens_the_goal_again() {
     }
 }
 
+/// A day is taken back on one device while the other, offline, adds an amount to it.
+/// Neither the amount nor the entry it went into is lost, and both devices agree.
+#[test]
+fn an_amount_added_offline_to_a_day_taken_back_is_kept() {
+    let w = World::new("taken-back-offline");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add_from_later(sport());
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let (day, now) = ("sport~20261104T060000Z", "2026-11-04T08:00:00");
+    let key = kaboome_core::checklist::parse("- [0/40] Lengths").unwrap()[0].key.clone();
+    a.vault.set_task_done(day, true).unwrap();
+    a.sync(&w, now);
+    b.sync(&w, now);
+
+    a.vault.set_task_done(day, false).unwrap();
+    a.sync(&w, now);
+    b.vault.check_line(day, &key, kaboome_core::checklist::Op::Add(25), ts(now)).unwrap();
+    b.vault.replan(ts(now)).unwrap();
+    for _ in 0..2 {
+        b.sync(&w, now);
+        a.sync(&w, now);
+    }
+    for d in [&a, &b] {
+        let snap = d.vault.snapshot().unwrap();
+        let Some(Item::Task(series)) = snap.get("sport") else { panic!("the series is gone") };
+        assert_eq!((series.done_at.len(), series.ticks.len()), (0, 1), "open again, with the amount");
+        let Some(Item::Event(entry)) = snap.get("sport-20261104t060000z") else { panic!("the entry is gone") };
+        assert_eq!(entry.ticks.len(), 1);
+    }
+    assert_eq!(a.sync(&w, now).pushed + b.sync(&w, now).pushed, 0, "nothing to correct");
+}
+
 /// A goal set later is kept when an older field changes elsewhere at the same time.
 #[test]
 fn a_goal_is_merged_like_any_other_field() {
