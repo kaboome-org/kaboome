@@ -248,6 +248,12 @@ export interface Shown {
   stamp: string;
 }
 
+/** A change the assistant proposed. */
+export interface Proposal extends Shown {
+  /** Stamp of a change that already waited on the same item and is now part of this one. */
+  waited?: string;
+}
+
 export interface ReviewItem extends Shown {
   change: "added" | "modified" | "deleted" | "invalid";
   item_kind: "event" | "task" | "block" | "state";
@@ -342,7 +348,7 @@ export interface AgentTurn {
   messages: AgentMessage[];
   steps: AgentStep[];
   /** The changes proposed in this turn. */
-  proposals: Shown[];
+  proposals: Proposal[];
   /** The chat it was saved in (data/chats/<id>.json). */
   chat_id: string;
 }
@@ -374,7 +380,7 @@ export interface Chat {
   updated: string;
   messages: AgentMessage[];
   /** What an answer proposed: index of the message → the changes. */
-  proposals?: Record<string, Shown[]>;
+  proposals?: Record<string, Proposal[]>;
 }
 
 /** The hours focus time is kept to; days: 0 is Monday, times `HH:MM` up to `24:00`. */

@@ -3,6 +3,7 @@
   // so that neither can leave one out.
   import { t } from "./i18n/index.svelte";
   import type { ReviewItem } from "./api";
+  import { visible } from "./proposals";
 
   let { item }: { item: ReviewItem } = $props();
 </script>
@@ -12,6 +13,9 @@
 {/if}
 {#if item.error}
   <div class="warn">{item.error}</div>
+{/if}
+{#if !visible(item)}
+  <div class="warn strong" role="note">{t("review.noDiff")}</div>
 {/if}
 {#if item.exposes_plaintext}
   <div class="warn strong">{t("review.plainWarn")}</div>

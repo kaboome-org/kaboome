@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
-use kaboome_core::vault::{Shown, Vault};
+use kaboome_core::vault::Vault;
 use serde::{Deserialize, Serialize};
 
-use crate::Message;
+use crate::{Message, Proposal};
 
 /// Folder below `data/`.
 pub const DIR: &str = "chats";
@@ -26,7 +26,7 @@ pub struct Chat {
     /// What an answer proposed: index of the message → the changes. Kept beside the
     /// messages, which go to the model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub proposals: BTreeMap<usize, Vec<Shown>>,
+    pub proposals: BTreeMap<usize, Vec<Proposal>>,
 }
 
 /// One entry of a list or search.
@@ -76,7 +76,7 @@ pub fn save(
     v: &Vault,
     id: Option<&str>,
     messages: &[Message],
-    proposed: &[Shown],
+    proposed: &[Proposal],
     now: Timestamp,
 ) -> Result<String, String> {
     let messages: Vec<Message> = messages.iter().filter(|m| m.role != "system").cloned().collect();

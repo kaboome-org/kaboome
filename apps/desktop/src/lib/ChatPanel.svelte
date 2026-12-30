@@ -3,7 +3,7 @@
   import { en, type Key } from "./i18n/en";
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeCli, type ClaudeStatus, type DeviceModelStatus, type OllamaState, type ReviewItem, type Shown } from "./api";
+  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeCli, type ClaudeStatus, type DeviceModelStatus, type OllamaState, type ReviewItem, type Proposal } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
   import ClaudeSetup from "./ClaudeSetup.svelte";
   import DeviceSetup from "./DeviceSetup.svelte";
@@ -69,7 +69,7 @@
   }
 
   /** What is shown for a saved conversation: bubbles and the tool steps between them. */
-  function feedOf(messages: AgentMessage[], proposals: Record<string, Shown[]> = {}): typeof feed {
+  function feedOf(messages: AgentMessage[], proposals: Record<string, Proposal[]> = {}): typeof feed {
     const out: typeof feed = [];
     for (const [i, m] of messages.entries()) {
       if (m.role === "user") out.push({ kind: "user", text: m.content });
@@ -87,7 +87,8 @@
     try {
       const chat = await api.openChat(id);
       // First what is still open, or the cards would call everything decided.
-      if (Object.keys(chat.proposals ?? {}).length) await onProposals();
+      if (Object.keys(chat.proposals ?? {}).length) await onProposals().catch((e) => (error = String(e)));
+      shownChat++;
       history = chat.messages;
       feed = feedOf(chat.messages, chat.proposals);
       chatId = chat.id;
@@ -117,7 +118,9 @@
   /** What the model sees (user, assistant, tool messages). */
   let history = $state<AgentMessage[]>([]);
   /** What is shown: user/assistant bubbles and the tool steps in between. */
-  let feed = $state<({ kind: "user" | "assistant"; text: string; proposals?: Shown[] } | { kind: "step"; step: AgentStep })[]>([]);
+  let feed = $state<({ kind: "user" | "assistant"; text: string; proposals?: Proposal[] } | { kind: "step"; step: AgentStep })[]>([]);
+  /** Another conversation gets new cards: what was decided in one must not show in the next. */
+  let shownChat = $state(0);
   /** The card under each answer: what it proposed and no later one changed again. */
   const cards = $derived(latest(feed.map((f) => (f.kind === "assistant" ? f.proposals : undefined))));
   let input = $state("");
@@ -259,7 +262,8 @@
       history = [...history, ...turn.messages];
       chatId = turn.chat_id;
       const answer = turn.messages.at(-1)?.content ?? "";
-      if (turn.proposals.length) await onProposals();
+      // First what is open, or the card would call everything decided. The answer counts more.
+      if (turn.proposals.length) await onProposals().catch((e) => (error = String(e)));
       feed = [...feed, { kind: "assistant", text: answer, proposals: turn.proposals }];
     } catch (e) {
       if (e === CLAUDE_SIGNED_OUT) {
@@ -292,6 +296,7 @@
   }
 
   function reset() {
+    shownChat++;
     chatId = null;
     showHistory = false;
     history = [];
@@ -369,7 +374,7 @@
         {/if}
       </div>
     {/if}
-    {#each feed as f, i (i)}
+    {#each feed as f, i (`${shownChat} ${i}`)}
       {#if f.kind === "step"}
         <div class="step" class:fail={!f.step.ok} title={f.step.summary}>
           <Icon name={f.step.ok ? "check" : "close"} size={12} stroke={2.6} />{toolLabel(f.step.tool)}

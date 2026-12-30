@@ -2,10 +2,10 @@
   // What an answer of the assistant proposed, to be decided right there (#169). Only a
   // click decides, and it goes the same way as in the review (App: `approveChanges`).
   // Titles and values may come from other people: text, no Markdown and no links.
-  import type { ReviewItem, Shown } from "./api";
+  import type { ReviewItem } from "./api";
   import { t, tn } from "./i18n/index.svelte";
   import Icon from "./Icon.svelte";
-  import { decidable, details, rowsOf, type Outcome } from "./proposals";
+  import { decidable, details, rowsOf, type Outcome, type Own } from "./proposals";
   import ReviewWarnings from "./ReviewWarnings.svelte";
 
   let {
@@ -15,7 +15,7 @@
     onReject,
     onReview,
   }: {
-    proposed: Shown[];
+    proposed: Own[];
     /** Everything that waits in the review. */
     pending: ReviewItem[];
     /** Whether it was done: the user may have said no to a question. */
@@ -77,7 +77,7 @@
             <span class="kind">{t(kinds[r.item.item_kind])}</span>
           </div>
           <strong class="title">{name(r.item.title)}</strong>
-          {#if r.edited}<div class="edited" role="note">{t("chat.card.edited")}</div>{/if}
+          {#if r.foreign}<div class="edited" role="note">{t(r.foreign === "edited" ? "chat.card.edited" : "chat.card.waited")}</div>{/if}
           <ReviewWarnings item={r.item} />
           {#if d.fields.length}
             <dl>

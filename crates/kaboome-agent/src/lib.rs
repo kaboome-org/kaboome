@@ -15,10 +15,10 @@ pub mod tools;
 use std::sync::Mutex;
 
 use jiff::Timestamp;
-use kaboome_core::vault::{Shown, Vault};
+use kaboome_core::vault::Vault;
 use serde::Serialize;
 
-pub use backend::{Backend, BackendKind, Request, Toolbox};
+pub use backend::{Backend, BackendKind, Proposal, Request, Toolbox};
 pub use launch::OllamaState;
 pub use ollama::{DEFAULT_MODEL, DEFAULT_URL, Message, Models, Ollama, OllamaBackend, is_cloud_name};
 
@@ -46,8 +46,8 @@ pub struct Turn {
     /// Messages to append to the conversation (user, assistant, tool, assistant …).
     pub messages: Vec<Message>,
     pub steps: Vec<Step>,
-    /// The changes proposed in this turn, as they wait in the review at its end.
-    pub proposals: Vec<Shown>,
+    /// The changes proposed in this turn.
+    pub proposals: Vec<Proposal>,
 }
 
 /// Runs one user turn on `backend`, whichever model that is.
@@ -66,19 +66,10 @@ pub fn run_turn(
     let history: Vec<Message> = history.iter().filter(|m| m.role != "system").cloned().collect();
     let mut toolbox = Toolbox::new(vault, on_step);
     let answer = backend.turn(&Request { system: &system, history: &history, user }, &mut toolbox)?;
-    let (steps, keys) = toolbox.finish();
-    let proposals = if keys.is_empty() { vec![] } else { pending(vault, &keys) };
+    let (steps, proposals) = toolbox.finish();
     let mut messages = vec![Message::new("user", user)];
     messages.extend(answer);
     Ok(Turn { messages, steps, proposals })
-}
-
-/// Those of `keys` that are pending now. A proposal the model took back is not.
-fn pending(vault: &Mutex<Option<Vault>>, keys: &[String]) -> Vec<Shown> {
-    let Ok(guard) = vault.lock() else { return vec![] };
-    let Some(v) = guard.as_ref() else { return vec![] };
-    let all = v.review().unwrap_or_default();
-    keys.iter().filter_map(|k| all.iter().find(|c| c.key() == k)).map(|c| c.shown(v.tz())).collect()
 }
 
 fn system_prompt(v: &Vault, now: Timestamp) -> String {

@@ -1,42 +1,52 @@
 // The card under an answer of the assistant: which of its proposals are still open.
-import type { ReviewItem, Shown } from "./api";
+import type { Proposal, ReviewItem } from "./api";
 
 export type Outcome = "approved" | "rejected";
 
 export type Row =
-  /** Waits for a decision. `edited`: not as the answer proposed it, so somebody else may have written it. */
-  | { state: "open"; key: string; item: ReviewItem; edited: boolean }
+  /** Waits for a decision. `foreign`: somebody else may have written part of it. "edited" after
+   *  the answer, or "waited" on the same item before it. */
+  | { state: "open"; key: string; item: ReviewItem; foreign: "edited" | "waited" | null }
   /** Decided here, or no longer open for another reason. */
   | { state: Outcome | "gone"; key: string; title: string };
 
+/** What the card of one answer gets. `mixed`: it took in a change that was not from this chat. */
+export type Own = Proposal & { mixed?: boolean };
+
 /** `seen`: titles of the rows shown so far; `outcomes`: what was decided in this card.
  *  Proposals of a chat opened later that are no longer open have no title and are left out. */
-export function rowsOf(proposed: Shown[], pending: ReviewItem[], outcomes: Record<string, Outcome>, seen: Record<string, string>): Row[] {
+export function rowsOf(proposed: Own[], pending: ReviewItem[], outcomes: Record<string, Outcome>, seen: Record<string, string>): Row[] {
   return proposed.flatMap((p): Row[] => {
     const done = outcomes[p.key];
     if (done) return [{ state: done, key: p.key, title: seen[p.key] ?? "" }];
     const item = pending.find((i) => i.key === p.key);
-    if (item) return [{ state: "open", key: p.key, item, edited: item.stamp !== p.stamp }];
+    if (item) return [{ state: "open", key: p.key, item, foreign: item.stamp !== p.stamp ? "edited" : p.mixed ? "waited" : null }];
     return p.key in seen ? [{ state: "gone", key: p.key, title: seen[p.key] }] : [];
   });
 }
 
-/** What "Approve all" and "Discard all" take: only what the answer proposed, as it proposed it. */
+/** Whether anything of the change can be seen. */
+export const visible = (item: ReviewItem) => item.change !== "modified" || item.fields.length > 0;
+
+/** What "Approve all" and "Discard all" take: only what the answer proposed, as it proposed it,
+ *  and nothing that cannot be shown. */
 export function decidable(rows: Row[]): { approve: ReviewItem[]; reject: ReviewItem[] } {
-  const own = rows.flatMap((r) => (r.state === "open" && !r.edited ? [r.item] : []));
+  const own = rows.flatMap((r) => (r.state === "open" && !r.foreign && visible(r.item) ? [r.item] : []));
   return { approve: own.filter((i) => i.change !== "invalid"), reject: own };
 }
 
-/** For each answer its proposals without those a later answer changed again: they are shown there. */
-export function latest(answers: (Shown[] | undefined)[]): Shown[][] {
-  const later = new Set<string>();
-  const out: Shown[][] = [];
-  for (let i = answers.length - 1; i >= 0; i--) {
-    const mine = (answers[i] ?? []).filter((p) => !later.has(p.key));
-    for (const p of mine) later.add(p.key);
-    out[i] = mine;
-  }
-  return out;
+/** For each answer its proposals, without those a later answer changed again: they are shown
+ *  there. A change that waited before is fine if an earlier answer of this chat made it. */
+export function latest(answers: (Proposal[] | undefined)[]): Own[][] {
+  const clean = new Set<string>();
+  const all = answers.map((a) =>
+    (a ?? []).map((p): Own => {
+      const mixed = !!p.waited && !clean.has(`${p.key} ${p.waited}`);
+      if (!mixed) clean.add(`${p.key} ${p.stamp}`);
+      return { ...p, mixed };
+    }),
+  );
+  return all.map((mine, i) => mine.filter((p) => !all.slice(i + 1).some((later) => later.some((l) => l.key === p.key))));
 }
 
 const SHOWN_FIELDS = 5;

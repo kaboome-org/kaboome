@@ -7,11 +7,12 @@
 //! A model that answers one request at a time (Ollama, a model on the device)
 //! uses [`tool_loop`]; a backend that runs the loop itself only calls the toolbox.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use jiff::Timestamp;
 use kaboome_core::t;
-use kaboome_core::vault::Vault;
+use kaboome_core::vault::{Shown, Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -99,14 +100,31 @@ pub trait Backend: Send + Sync {
     fn turn(&self, request: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, String>;
 }
 
+/// A change the assistant proposed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    /// As it waited in the review right after the tool that proposed it.
+    #[serde(flatten)]
+    pub shown: Shown,
+    /// The stamp of a change that was already waiting on the same item. It is part of this
+    /// one now, and somebody else may have made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited: Option<String>,
+}
+
+/// Key → stamp of everything that waits in the review.
+fn waiting(v: &Vault) -> HashMap<String, String> {
+    v.review().unwrap_or_default().iter().map(|c| c.shown(v.tz())).map(|s| (s.key, s.stamp)).collect()
+}
+
 /// Kaboome's assistant tools for one turn. The vault is locked per call only, not
 /// while the model is thinking.
 pub struct Toolbox<'a> {
     vault: &'a Mutex<Option<Vault>>,
     on_step: &'a dyn Fn(&Step),
     steps: Vec<Step>,
-    /// What was proposed, by key and in order, each once.
-    proposals: Vec<String>,
+    /// What was proposed, in order, each item once.
+    proposals: Vec<Proposal>,
     /// Only these, for a model that cannot cope with all of them.
     only: Option<&'a [&'a str]>,
     /// Whether `read_context` includes what the assistant noted from the chats.
@@ -142,8 +160,29 @@ impl<'a> Toolbox<'a> {
         &self.steps
     }
 
-    pub(crate) fn finish(self) -> (Vec<Step>, Vec<String>) {
+    pub(crate) fn finish(self) -> (Vec<Step>, Vec<Proposal>) {
         (self.steps, self.proposals)
+    }
+
+    /// Notes what a tool proposed, between the review `before` and `after` it.
+    fn note(&mut self, keys: Vec<String>, before: &HashMap<String, String>, after: &HashMap<String, String>) {
+        for key in keys {
+            let known = self.proposals.iter().position(|p| p.shown.key == key);
+            let old = before.get(&key);
+            let waited = match known.map(|i| &self.proposals[i]) {
+                // Nobody touched it since our own change.
+                Some(p) if old == Some(&p.shown.stamp) => p.waited.clone(),
+                _ => old.cloned(),
+            };
+            let new = after.get(&key).map(|stamp| Proposal { shown: Shown { key, stamp: stamp.clone() }, waited });
+            match (known, new) {
+                (Some(i), Some(p)) => self.proposals[i] = p,
+                (None, Some(p)) => self.proposals.push(p),
+                // The model took its proposal back.
+                (Some(i), None) => drop(self.proposals.remove(i)),
+                (None, None) => {}
+            }
+        }
     }
 
     /// Runs one tool and returns what the model gets to see. `false`: it failed,
@@ -152,24 +191,29 @@ impl<'a> Toolbox<'a> {
         if self.steps.len() >= MAX_TOOL_CALLS {
             return Err(TOO_MANY_STEPS.into());
         }
+        let (mut before, mut after) = (HashMap::new(), HashMap::new());
         let result = if self.only.is_some_and(|only| !only.contains(&name)) {
             Err(format!("unknown tool {name}"))
         } else {
             let mut guard = self.vault.lock().map_err(|_| "internal error")?;
             let v = guard.as_mut().ok_or("No Kaboome folder open")?;
-            if name == "read_context" && !self.learned {
+            let proposing = tools::PROPOSING.contains(&name);
+            if proposing {
+                before = waiting(v);
+            }
+            let result = if name == "read_context" && !self.learned {
                 Ok(tools::Outcome { text: tools::read_context(v, usize::MAX, false), proposals: vec![] })
             } else {
                 tools::execute(v, name, args, Timestamp::now())
+            };
+            if proposing {
+                after = waiting(v);
             }
+            result
         };
         let (text, ok) = match result {
             Ok(o) => {
-                for key in o.proposals {
-                    if !self.proposals.contains(&key) {
-                        self.proposals.push(key);
-                    }
-                }
+                self.note(o.proposals, &before, &after);
                 (o.text, true)
             }
             Err(e) => (format!("Error: {e}"), false),
