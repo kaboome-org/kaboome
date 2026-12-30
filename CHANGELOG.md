@@ -86,6 +86,7 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
     although you took that back, set it to "Blocked" once more. That removes the copy. What others have already read cannot
     be taken back.
   - *With 0.2.0:* after setting an event back to "Blocked", sync all your devices soon.
+- PENDING: one more fix, required for 0.3.0.
 - **A finished day of a repeating task could disappear from the calendar**, with its amounts, if you made the task's time
   longer that evening and then checked off another line. (#179)
   - *With 0.2.0:* change the time of a task before you check off the day, or the next day.
