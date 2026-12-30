@@ -206,15 +206,14 @@ impl GoogleCalendar {
                 409 => return Err(ApiError::Conflict),
                 410 => return Err(ApiError::Gone),
                 412 => return Err(ApiError::PreconditionFailed),
-                403 | 429 | 500..=599
-                    if attempt < 5 && (status != 403 || reason.contains("ateLimit") || reason == "quotaExceeded") =>
-                {
+                403 | 429 | 500..=599 if attempt < 5 && !refused(status, &reason) => {
                     std::thread::sleep(delay);
                     delay *= 2;
                 }
                 _ => {
                     let msg = json["error"]["message"].as_str().map_or_else(|| t!("google.noMessage"), str::to_owned);
-                    return Err(ApiError::Other(t!("google.error", status = status, reason = reason, message = msg)));
+                    let msg = t!("google.error", status = status, reason = reason, message = msg);
+                    return Err(if refused(status, &reason) { ApiError::Refused(msg) } else { ApiError::Other(msg) });
                 }
             }
         }
@@ -579,6 +578,11 @@ impl CalendarApi for GoogleCalendar {
     }
 }
 
+/// Whether the answer is a refusal, not a limit that passes (Google uses 403 for both).
+fn refused(status: u16, reason: &str) -> bool {
+    status == 403 && !reason.contains("ateLimit") && reason != "quotaExceeded"
+}
+
 /// `sendUpdates`: guests are told only about Kaboome's own invitations.
 fn notify(invite: bool) -> String {
     (if invite { "all" } else { "none" }).to_owned()
@@ -618,6 +622,17 @@ fn decline_patch(ev: &Value) -> Result<Value, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rate_limit_is_no_refusal() {
+        for reason in ["forbidden", "forbiddenForNonOrganizer", "requiredAccessLevel", ""] {
+            assert!(refused(403, reason), "{reason}");
+        }
+        for reason in ["rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"] {
+            assert!(!refused(403, reason), "{reason}");
+        }
+        assert!(!refused(429, "") && !refused(500, "") && !refused(401, ""));
+    }
 
     #[test]
     fn contacts_are_read_one_per_address() {
