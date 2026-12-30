@@ -55,6 +55,15 @@ class UpdateLogicTest {
   }
 
   @Test
+  fun a_technical_error_is_not_taken_for_a_block() {
+    // All of these are STATUS_FAILURE in Android 14.
+    for (name in listOf("INSTALL_FAILED_INTERNAL_ERROR", "INSTALL_FAILED_SESSION_INVALID", "INSTALL_FAILED_WRONG_INSTALLED_VERSION")) {
+      assertEquals("failed", UpdateLogic.failure(PackageInstaller.STATUS_FAILURE, "$name: details"))
+    }
+    assertEquals("blocked", UpdateLogic.failure(PackageInstaller.STATUS_FAILURE, ""))
+  }
+
+  @Test
   fun a_block_by_play_protect_is_not_taken_for_a_no_of_the_user() {
     // Statuses and names as PackageManager.installStatusToPublicStatus and installStatusToString give them (Android 14).
     val aborted = { message: String -> UpdateLogic.failure(PackageInstaller.STATUS_FAILURE_ABORTED, message) }
