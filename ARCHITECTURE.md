@@ -400,8 +400,9 @@ the widget shows only the one worked on now, with its checklist.
   otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
-- **Task list**: what is committed to today, today's occurrences of recurring tasks that are still open (with the goal
-  per week, if there is one), then the other tasks by category.
+- **Task list** (`tasks` in `widget.json`, which no widget shows at the moment): what is committed to today, today's
+  occurrences of recurring tasks that are still open (with the goal per week, if there is one), then the other tasks by
+  category.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
 **Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
