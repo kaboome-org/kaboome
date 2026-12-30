@@ -16,6 +16,9 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
+    # Temporary, for one full run on this pull request: report unchanged lines, too.
+    env:
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
     permissions:
       actions: read
       contents: read
