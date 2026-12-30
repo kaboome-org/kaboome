@@ -42,7 +42,8 @@ all your devices.** This section sums up everything since 0.1.0; the details are
     If it has been signed out of that calendar since, or you no longer use the device, delete them there by hand. What
     others have already read cannot be taken back.
   - **Every event you showed with details before the update appears as "Blocked" until you confirm it again**, also if
-    you were not affected. Kaboome lists them. As long as one device has an older version, the details may come and go.
+    you were not affected. Kaboome lists them. Invitations and events in a group's calendar stay as they are. As long as
+    one device has an older version, the details may come and go.
 
 ### Added
 
