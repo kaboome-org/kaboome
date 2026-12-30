@@ -80,7 +80,35 @@ pub enum Change {
     },
 }
 
+/// A change as the user saw it: its key and its `Change::stamp`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Shown {
+    pub key: String,
+    pub stamp: String,
+}
+
 impl Change {
+    pub fn shown(&self, tz: &TimeZone) -> Shown {
+        Shown { key: self.key().to_owned(), stamp: self.stamp(tz) }
+    }
+
+    /// Stands for exactly this change, from what to what: another one if either side
+    /// is edited afterwards.
+    pub fn stamp(&self, tz: &TimeZone) -> String {
+        let side = |i: &Item| [i.rel_path(), i.to_ics(tz)];
+        let parts: Vec<String> = match self {
+            Change::Added(i) => [vec!["added".into()], side(i).into()].concat(),
+            Change::Modified { before, after } => {
+                [vec!["modified".into()], side(before).into(), side(after).into()].concat()
+            }
+            Change::Deleted(i) => [vec!["deleted".into()], side(i).into()].concat(),
+            Change::Invalid { path, error, .. } => vec!["invalid".into(), path.clone(), error.clone()],
+        };
+        // With lengths, so that no text can move from one part into the next.
+        let joined: String = parts.iter().map(|p| format!("{}:{p}", p.len())).collect();
+        data_encoding::HEXLOWER.encode(&AwsLc.sha256(joined.as_bytes()))
+    }
+
     /// What `approve` / `reject` are addressed with: the UID, or the path for invalid files.
     pub fn key(&self) -> &str {
         match self {
@@ -949,7 +977,24 @@ impl Vault {
         allow_plaintext: bool,
         released: Option<&[(Account, String)]>,
     ) -> Result<Vec<String>> {
-        let mut changes = self.select(keys)?;
+        let changes = self.select(keys)?;
+        self.take_over(changes, allow_plaintext, released)
+    }
+
+    /// Like `approve`, for changes as the user saw them. If one has been edited or
+    /// decided since, nothing is approved: a yes counts only for what was shown.
+    pub fn approve_shown(&mut self, shown: &[Shown], allow_plaintext: bool) -> Result<Vec<String>> {
+        let changes = self.select_shown(shown)?;
+        self.take_over(changes, allow_plaintext, None)
+    }
+
+    fn take_over(
+        &mut self,
+        mut changes: Vec<Change>,
+        allow_plaintext: bool,
+        released: Option<&[(Account, String)]>,
+    ) -> Result<Vec<String>> {
+        let keys = changes.iter().map(|c| c.key().to_owned()).collect();
         if let Some(c) = changes.iter().find(|c| matches!(c, Change::Invalid { .. })) {
             return Err(VaultError::Invalid(t!("vault.invalidOnlyReject", key = c.key())));
         }
@@ -1003,12 +1048,24 @@ impl Vault {
         for item in rewrites {
             self.write_item(&item)?;
         }
-        Ok(keys.to_vec())
+        Ok(keys)
     }
 
     /// Restores the snapshot state in `data/` for the given changes.
     pub fn reject(&mut self, keys: &[String]) -> Result<Vec<String>> {
-        for c in self.select(keys)? {
+        let changes = self.select(keys)?;
+        self.discard(changes)
+    }
+
+    /// Like `reject`, for changes as the user saw them (see `approve_shown`).
+    pub fn reject_shown(&mut self, shown: &[Shown]) -> Result<Vec<String>> {
+        let changes = self.select_shown(shown)?;
+        self.discard(changes)
+    }
+
+    fn discard(&mut self, changes: Vec<Change>) -> Result<Vec<String>> {
+        let keys = changes.iter().map(|c| c.key().to_owned()).collect();
+        for c in changes {
             match c {
                 Change::Added(item) => self.remove_file(&item.rel_path())?,
                 Change::Modified { before, after } => {
@@ -1026,7 +1083,7 @@ impl Vault {
                 }
             }
         }
-        Ok(keys.to_vec())
+        Ok(keys)
     }
 
     /// The approved states, whose rules bound the plan.
@@ -1385,6 +1442,18 @@ impl Vault {
         b[8] = (b[8] & 0x3f) | 0x80;
         let h = data_encoding::HEXLOWER.encode(&b);
         Ok(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
+    }
+
+    fn select_shown(&self, shown: &[Shown]) -> Result<Vec<Change>> {
+        let mut all = self.review()?;
+        shown
+            .iter()
+            .map(|s| {
+                let same = |c: &Change| c.key() == s.key && c.stamp(&self.tz) == s.stamp;
+                let i = all.iter().position(same).ok_or_else(|| VaultError::Invalid(t!("vault.changedSinceShown")))?;
+                Ok(all.swap_remove(i))
+            })
+            .collect()
     }
 
     fn select(&self, keys: &[String]) -> Result<Vec<Change>> {
@@ -1789,6 +1858,76 @@ mod tests {
         sync.put_synced(&other, &sync.tick().unwrap()).unwrap();
         assert!(app.snapshot_shared().unwrap().contains_key("from-sync"));
         assert!(app.review().unwrap().is_empty(), "file and snapshot written together");
+    }
+
+    /// Everything pending, as a review shows it.
+    fn shown(v: &Vault) -> Vec<Shown> {
+        v.review().unwrap().iter().map(|c| c.shown(v.tz())).collect()
+    }
+
+    fn titled(uid: &str, title: &str) -> Item {
+        let mut item = task(uid);
+        if let Item::Task(t) = &mut item {
+            t.summary = title.into();
+        }
+        item
+    }
+
+    #[test]
+    fn a_decision_counts_only_for_what_was_shown() {
+        let dir = TempDir::new("shown");
+        let mut v = Vault::init(&dir.0).unwrap();
+        v.save_user_item(&titled("t1", "Before"), false).unwrap();
+        v.propose_update(&titled("t1", "Shown")).unwrap();
+        v.propose(&titled("t2", "Also shown")).unwrap();
+        let seen = shown(&v);
+        assert_eq!(seen, shown(&v), "stable while nothing changes");
+
+        // Edited after it was shown: neither it nor the one approved along with it.
+        v.propose_update(&titled("t1", "Slipped in")).unwrap();
+        assert!(v.approve_shown(&seen, false).is_err());
+        assert!(v.reject_shown(&seen).is_err());
+        assert_eq!(v.snapshot().unwrap()["t1"].summary(), "Before");
+        assert!(!v.snapshot().unwrap().contains_key("t2"));
+        assert_eq!(v.review().unwrap().len(), 2, "both still wait");
+
+        // Shown again, it can be decided, once.
+        let seen = shown(&v);
+        assert_eq!(v.approve_shown(&seen, false).unwrap(), ["t1", "t2"]);
+        assert_eq!(v.snapshot().unwrap()["t1"].summary(), "Slipped in");
+        assert!(v.approve_shown(&seen, false).is_err());
+    }
+
+    #[test]
+    fn a_decision_notices_a_new_start_and_a_deletion() {
+        let dir = TempDir::new("shown-base");
+        let mut v = Vault::init(&dir.0).unwrap();
+        v.save_user_item(&titled("t1", "A"), false).unwrap();
+        v.propose_update(&titled("t1", "B")).unwrap();
+        let seen = shown(&v);
+        // The same result, but instead of a deletion of something else.
+        v.propose_delete("t1").unwrap();
+        assert!(v.approve_shown(&seen, false).is_err());
+        assert!(v.snapshot().unwrap().contains_key("t1"));
+        let seen = shown(&v);
+        assert_eq!(v.reject_shown(&seen).unwrap(), ["t1"]);
+        assert!(v.review().unwrap().is_empty());
+    }
+
+    #[test]
+    fn plain_text_still_needs_its_own_yes() {
+        let dir = TempDir::new("shown-plain");
+        let mut v = Vault::init(&dir.0).unwrap();
+        let mut open = task("open");
+        if let Item::Task(t) = &mut open {
+            t.encrypt = false;
+        }
+        v.propose(&open).unwrap();
+        v.propose(&titled("closed", "Closed")).unwrap();
+        let seen = shown(&v);
+        assert!(v.approve_shown(&seen, false).is_err());
+        assert!(v.snapshot().unwrap().is_empty(), "nothing, also not the harmless one");
+        assert_eq!(v.approve_shown(&seen, true).unwrap().len(), 2);
     }
 
     #[test]

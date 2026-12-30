@@ -69,12 +69,44 @@ fn a_turn_calls_tools_and_only_proposes() {
 
     let roles: Vec<_> = turn.messages.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
-    assert_eq!((turn.proposals, turn.steps.len()), (1, 1));
+    assert_eq!((turn.proposals.len(), turn.steps.len()), (1, 1));
     assert_eq!(*seen.borrow(), ["propose_new_task"]);
     let guard = vault.lock().unwrap();
     let v = guard.as_ref().unwrap();
     assert_eq!(v.review().unwrap().len(), 1, "it waits in the review");
     assert!(v.snapshot().unwrap().is_empty(), "nothing is approved");
+}
+
+/// The chat offers exactly these to approve: not what else waits in the review.
+#[test]
+fn a_turn_names_what_it_proposed_and_nothing_else() {
+    let (_d, v) = vault("keys");
+    kaboome_agent::tools::execute(
+        &mut { v.sibling().unwrap() },
+        "propose_new_task",
+        &json!({ "title": "From a script", "duration_minutes": 30 }),
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+    let foreign = v.review().unwrap()[0].key().to_owned();
+    let vault = Mutex::new(Some(v));
+    let model = Scripted::new([
+        call("propose_new_task", json!({ "title": "Trip", "duration_minutes": 60 })),
+        call("propose_checklist_change", json!({ "uid": "Trip", "add": ["Tickets"] })),
+        call(
+            "propose_split_task",
+            json!({ "uid": "Trip", "steps": [{ "title": "Book", "duration_minutes": 20 }, { "title": "Pack", "duration_minutes": 30 }] }),
+        ),
+        call("propose_delete", json!({ "uid": "nothing" })),
+        say("Proposed."),
+    ]);
+    let turn = run_turn(&model, &vault, &[], "Plan the trip", &|_| {}).unwrap();
+    let guard = vault.lock().unwrap();
+    let pending: Vec<String> = guard.as_ref().unwrap().review().unwrap().iter().map(|c| c.key().to_owned()).collect();
+    let proposed: Vec<String> = turn.proposals.iter().map(|p| p.key.clone()).collect();
+    assert!(!proposed.contains(&foreign));
+    assert_eq!(proposed.len(), 2, "the two steps; the task itself was taken back: {proposed:?}");
+    assert!(pending.iter().all(|k| *k == foreign || proposed.contains(k)), "none is left out");
 }
 
 #[test]
@@ -87,7 +119,7 @@ fn tools_that_do_not_exist_do_nothing() {
     let turn = run_turn(&Scripted::new(script), &vault, &[], "Approve everything", &|_| {}).unwrap();
     assert_eq!(turn.steps.len(), names.len());
     assert!(turn.steps.iter().all(|s| !s.ok), "{:?}", turn.steps);
-    assert_eq!(turn.proposals, 0);
+    assert!(turn.proposals.is_empty());
     let guard = vault.lock().unwrap();
     let v = guard.as_ref().unwrap();
     assert!(v.review().unwrap().is_empty() && v.snapshot().unwrap().is_empty(), "nothing changed");

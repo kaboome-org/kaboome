@@ -105,7 +105,8 @@ pub struct Toolbox<'a> {
     vault: &'a Mutex<Option<Vault>>,
     on_step: &'a dyn Fn(&Step),
     steps: Vec<Step>,
-    proposals: usize,
+    /// What was proposed, by key and in order, each once.
+    proposals: Vec<String>,
     /// Only these, for a model that cannot cope with all of them.
     only: Option<&'a [&'a str]>,
     /// Whether `read_context` includes what the assistant noted from the chats.
@@ -114,7 +115,7 @@ pub struct Toolbox<'a> {
 
 impl<'a> Toolbox<'a> {
     pub fn new(vault: &'a Mutex<Option<Vault>>, on_step: &'a dyn Fn(&Step)) -> Self {
-        Toolbox { vault, on_step, steps: vec![], proposals: 0, only: None, learned: true }
+        Toolbox { vault, on_step, steps: vec![], proposals: vec![], only: None, learned: true }
     }
 
     /// The tools there are, in Ollama's format. There are no others.
@@ -141,7 +142,7 @@ impl<'a> Toolbox<'a> {
         &self.steps
     }
 
-    pub(crate) fn finish(self) -> (Vec<Step>, usize) {
+    pub(crate) fn finish(self) -> (Vec<Step>, Vec<String>) {
         (self.steps, self.proposals)
     }
 
@@ -157,15 +158,17 @@ impl<'a> Toolbox<'a> {
             let mut guard = self.vault.lock().map_err(|_| "internal error")?;
             let v = guard.as_mut().ok_or("No Kaboome folder open")?;
             if name == "read_context" && !self.learned {
-                Ok(tools::Outcome { text: tools::read_context(v, usize::MAX, false), proposed: false })
+                Ok(tools::Outcome { text: tools::read_context(v, usize::MAX, false), proposals: vec![] })
             } else {
                 tools::execute(v, name, args, Timestamp::now())
             }
         };
         let (text, ok) = match result {
             Ok(o) => {
-                if o.proposed {
-                    self.proposals += 1;
+                for key in o.proposals {
+                    if !self.proposals.contains(&key) {
+                        self.proposals.push(key);
+                    }
                 }
                 (o.text, true)
             }
