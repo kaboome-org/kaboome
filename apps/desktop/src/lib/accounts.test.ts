@@ -29,6 +29,7 @@ const info = (account: string, name: string): AccountInfo => ({
   email: null,
   calendar: null,
   needs_calendar: false,
+  bound: true,
   expired: false,
   group: false,
   contacts: false,

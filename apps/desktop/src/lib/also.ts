@@ -22,7 +22,7 @@ export function plaintextTargets(e: Pick<EventDto, "account" | "encrypt" | "also
   return out;
 }
 
-type Exposure = Pick<EventDto, "account" | "encrypt" | "also" | "invite" | "attendees">;
+type Exposure = Pick<EventDto, "account" | "encrypt" | "also" | "invite" | "attendees" | "unconfirmed">;
 
 /** Whether the provider would invite someone who was not a guest before. */
 export function invitesMore(before: Exposure, after: Exposure): boolean {
@@ -44,7 +44,8 @@ export function newInvitation(before: Exposure | null, after: Exposure): boolean
 /** Calendars that would get plaintext from saving `after` and did not before:
  *  these need an explicit confirmation naming what the provider sees. */
 export function newPlaintextTargets(before: Exposure | null, after: Exposure): string[] {
-  const had = before ? plaintextTargets(before) : [];
+  // Confirmed on another device, for another calendar: this one shows "Blocked" so far.
+  const had = before ? plaintextTargets(before).filter((a) => !before.unconfirmed?.includes(a)) : [];
   const out = plaintextTargets(after).filter((a) => !had.includes(a));
   // Same calendar, but an invitation that shows more (neutral → open …) or has new guests.
   if (newInvitation(before, after) && !out.includes(after.account)) out.unshift(after.account);

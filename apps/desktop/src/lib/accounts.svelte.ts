@@ -21,6 +21,12 @@ export function accountLabel(id: string): string {
   return list.find((a) => a.account === id)?.name || id;
 }
 
+/** "Work (Google)": the calendar and who can read what is in it. */
+export function accountWithProvider(id: string): string {
+  const p = list.find((a) => a.account === id)?.provider;
+  return p ? `${accountLabel(id)} (${t(p === "outlook" ? "side.outlook" : "side.google")})` : accountLabel(id);
+}
+
 /** Colour slots (app.css `--cal-0` … `--cal-7`). Stable per id: private and work
  *  keep their old blue and green, others are hashed, so adding one moves none. */
 const SLOTS = 8;
