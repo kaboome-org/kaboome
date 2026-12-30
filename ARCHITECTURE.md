@@ -599,7 +599,8 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - Deleted events (`cancelled`) serve as tombstones.
    - A record moved to another calendar (into a group, say) is deleted in one and new in the other, listed in any
      order. If it was edited here meanwhile, the deletion leaves the base for the rest of the pull, so that the move
-     and the edit are merged. A device that does not reach the new calendar just then takes it for a deletion, and
+     and the edit are merged. If the push finds the record gone, the move came after the pull: the other calendars are
+     listed again before the edit revives the record. A device that does not reach the new calendar just then takes it for a deletion, and
      its edit brings the event back in the old one.
 2. **Local changes** (from the app UI or review approval) go into the outbox and remember their base version.
 3. **Push of the records** to the Kaboome calendar with `If-Match: <etag>`. On `412`:

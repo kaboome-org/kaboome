@@ -1504,6 +1504,11 @@ impl Syncer<'_> {
                     report.retries += 1;
                     let current = self.api.get(cal, &id)?;
                     if current.cancelled {
+                        // Perhaps moved to another calendar since the pull: then it is new
+                        // there, and is merged against the base this row still has.
+                        if !native && self.moved_since(uid, cal, &id, report)? {
+                            continue;
+                        }
                         // Deleted elsewhere: keep the tombstone's etag so the update revives it.
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
                     } else {
@@ -1553,6 +1558,21 @@ impl Syncer<'_> {
         // Only this item waits, everything else goes on.
         report.skip(t!("sync.tooManyEdits", uid = uid));
         Ok(())
+    }
+
+    /// Whether the record of `uid`, gone from `cal` since the pull, turns up in another
+    /// calendar. They are listed now: waiting for the next pull could be for good, as a
+    /// full listing need not name a deletion.
+    fn moved_since(&mut self, uid: &str, cal: Cal, id: &str, report: &mut Report) -> Result<bool> {
+        let others = self.accounts()?.into_iter().map(Cal::Primary);
+        for other in std::iter::once(Cal::Data).chain(others).filter(|c| *c != cal) {
+            let pulled = self.pull_calendar(other, report);
+            match other {
+                Cal::Primary(a) => self.unless_refused(a, pulled, report)?,
+                Cal::Data => pulled?,
+            }
+        }
+        Ok(self.row(uid)?.is_some_and(|r| (r.cal, r.event_id.as_str()) != (cal, id)))
     }
 
     /// The entry ID of an item's record: in the data calendar, or in its group's.

@@ -5776,8 +5776,9 @@ fn a_move_and_an_edit_on_another_device_both_stay() {
         (work, private, vec![private, work]),
         (private, work, vec![]),
     ] {
-        for moved_first in [true, false] {
-            let case = format!("{from} to {to}, groups {groups:?}, moved first: {moved_first}");
+        // `Some(true)`: the move is there first, `None`: it arrives between B's pull and push.
+        for moved_first in [Some(true), Some(false), None] {
+            let case = format!("{from} to {to}, groups {groups:?}, moved first: {moved_first:?}");
             let w = World::new("moved-and-edited");
             let key = MasterKeys::generate(&AwsLc).unwrap();
             let [mut a, mut b] = ["a", "b"].map(|name| {
@@ -5791,21 +5792,42 @@ fn a_move_and_an_edit_on_another_device_both_stay() {
             a.add(Item::Event(Event { account: from, encrypt: false, ..party() }));
             a.sync(&w, NOW);
             b.sync(&w, NOW);
-            let [old, new] = [from, to].map(|g| a.file(&format!("calendars/{g}/party.ics")));
-            fs::create_dir_all(new.parent().unwrap()).unwrap();
-            let text = fs::read_to_string(&old).unwrap().replace("X-KABOOME-ENCRYPT:FALSE", "X-KABOOME-ENCRYPT:TRUE");
-            fs::remove_file(old).unwrap();
-            fs::write(new, text).unwrap();
-            a.vault.approve(&["party".into()], true).unwrap();
-            if moved_first {
+            let shift = |a: &mut Device| {
+                let [old, new] = [from, to].map(|g| a.file(&format!("calendars/{g}/party.ics")));
+                fs::create_dir_all(new.parent().unwrap()).unwrap();
+                let text =
+                    fs::read_to_string(&old).unwrap().replace("X-KABOOME-ENCRYPT:FALSE", "X-KABOOME-ENCRYPT:TRUE");
+                fs::remove_file(old).unwrap();
+                fs::write(new, text).unwrap();
+                a.vault.approve(&["party".into()], true).unwrap();
+            };
+            if moved_first == Some(true) {
+                shift(&mut a);
                 a.sync(&w, NOW);
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
             let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
             b.vault.save_user_item(&Item::Event(e), true).unwrap();
-            if !moved_first {
-                b.sync(&w, NOW);
-                a.sync(&w, NOW);
+            match moved_first {
+                Some(true) => {}
+                Some(false) => {
+                    shift(&mut a);
+                    b.sync(&w, NOW);
+                    a.sync(&w, NOW);
+                }
+                None => {
+                    let mut api = w.google();
+                    let mut report = Report::default();
+                    let mut s =
+                        Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                    s.pull(&mut report).unwrap();
+                    shift(&mut a);
+                    a.sync(&w, NOW);
+                    let mut api = w.google();
+                    let mut s =
+                        Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                    s.push(ts(NOW), &mut report).unwrap();
+                }
             }
             let readable = || {
                 let text = [private, work].map(|c| format!("{:?}", live(&w, Cal::Primary(c)))).concat();
