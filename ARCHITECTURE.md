@@ -206,6 +206,10 @@ in a single data calendar, at fake dates.
     go when the event is over or the calendar is removed (removing it also takes it out of `X-KABOOME-ALSO`).
     A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
     copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
+  - **Entries another person's Kaboome wrote** into a calendar of this user (`kb` = `plain`, another person's tag) are
+    shown and planned around like native events, but not editable: their author's Kaboome would overwrite changes. In a
+    group they are ignored, because its encrypted records show them. No "Blocked" elsewhere and no encrypted copy for
+    the user's other devices yet: versions up to 0.2.0 ignore the entry and would delete both at every sync.
   - **A release counts for one calendar at the provider** (`X-KABOOME-RELEASED`, `<account>/<calendar tag>`), because
     another device may use another calendar for the same account. The tag is
     `BASE32HEX(SHA-384("kaboome/calendar" ‖ 0 ‖ binding)[..20])`, the binding being provider, login (Outlook only)
@@ -260,6 +264,8 @@ in a single data calendar, at fake dates.
 After calendar sync the app reads new Inbox messages over IMAP with implicit TLS
 or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in grants
 no mailbox access. Kaboome parses MIME locally and discards the raw messages.
+The `imap` crate panics on some unusual but allowed answers, which would end the app. `mail/tidy.rs` sits between it and
+the TLS connection and lets only the kinds of answers through that were asked for; message contents pass unchanged.
 It seals the app password or refresh token, connection time, cursors and undated
 meeting suggestions in the local `.kaboome/state.db` with the vault keys. None of
 that state syncs. The development keystore still keeps those keys on disk.
