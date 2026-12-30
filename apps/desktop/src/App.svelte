@@ -302,6 +302,12 @@
     asking?.resolve(yes);
     asking = null;
   }
+  /** A link in the chat may carry calendar text to a stranger who got the model to write
+   *  it (rule 5), so the whole address is shown before anything is opened. */
+  async function openChatLink(url: string) {
+    if (!(await ask(t("chat.linkTitle"), `${t("chat.linkText")}\n\n${url}`, t("chat.linkOpen")))) return;
+    api.openUrl(url).catch((e) => toast(String(e), "error"));
+  }
   /** Counts the "Plan my day" requests to the assistant. */
   let planChat = $state(0);
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
@@ -1769,6 +1775,7 @@
               reviewItems = await api.review();
             }}
             fill={!show.calendar}
+            onLink={openChatLink}
           />
         {/if}
       </section>
@@ -2768,6 +2775,8 @@
   }
   .lead {
     margin: 0;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
     color: var(--text-soft);
     line-height: 1.5;
   }
