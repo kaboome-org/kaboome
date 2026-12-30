@@ -63,6 +63,7 @@ fn meeting(v: &mut Vault) {
         also: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
+        fixed: false,
     });
     v.put_synced(&e, "0").unwrap();
 }
@@ -98,7 +99,7 @@ fn google_events_and_blocks_cannot_be_deleted_by_the_agent() {
     let (_d, mut v) = vault("protect");
     meeting(&mut v);
     let err = execute(&mut v, "propose_delete", &json!({ "uid": "work-meeting1" }), now()).err().unwrap();
-    assert!(err.contains("Google"), "{err}");
+    assert!(err.contains("Google"), "says where to cancel it");
     assert!(v.review().unwrap().is_empty());
 }
 
@@ -327,6 +328,9 @@ fn states_carry_rules_for_recurring_tasks() {
         .is_err(),
         "pause is for recurring tasks"
     );
+    let night = json!({ "title": "Nights", "start": "2026-11-02T00:00", "rules": ["focushours=MO/22:00-06:00"] });
+    let refused = execute(&mut v, "propose_state", &night, now()).err().expect("cannot be set yet");
+    assert_eq!(refused, kaboome_core::t!("vault.nightHours"));
     execute(
         &mut v,
         "propose_state",
@@ -417,6 +421,7 @@ fn invitations_are_declined_in_bulk_only_as_proposals() {
             also: vec![],
             invite: kaboome_core::model::Invite::Private,
             host: None,
+            fixed: false,
         })
     };
     for e in [
@@ -457,4 +462,78 @@ fn earlier_chats_are_kept_and_searchable() {
     let out = execute(&mut v, "read_chat", &json!({ "id": id }), now()).unwrap();
     assert!(out.text.contains("book the hotel"));
     assert!(execute(&mut v, "read_chat", &json!({ "id": "../../etc/passwd" }), now()).is_err());
+}
+
+/// The tools do not move an event whose time is fixed, and say why.
+#[test]
+fn a_fixed_event_is_not_moved() {
+    let (_d, mut v) = vault("fixed");
+    let event = json!({ "title": "Dentist", "start": "2026-11-03T14:00", "end": "2026-11-03T15:00" });
+    execute(&mut v, "propose_new_event", &event, now()).unwrap();
+    approve_all(&mut v);
+    let Some(Item::Event(mut e)) = v.snapshot().unwrap().into_values().find(|i| i.summary() == "Dentist") else {
+        panic!()
+    };
+    let range = json!({ "from": "2026-11-03", "to": "2026-11-04" });
+    let list = |v: &mut Vault| execute(v, "list_calendar", &range, now()).unwrap().text;
+    assert!(!list(&mut v).contains("time fixed"));
+    let to = json!({ "uid": e.uid, "start": "2026-11-03T16:00", "end": "2026-11-03T17:00" });
+    let other = execute(&mut v, "propose_move_block", &to, now()).err().unwrap();
+    assert!(!other.contains("is fixed"), "another reason");
+
+    e.fixed = true;
+    v.save_user_item(&Item::Event(e), false).unwrap();
+    assert!(list(&mut v).contains("Dentist | time fixed, do not move"), "marked in the list");
+    let refused = execute(&mut v, "propose_move_block", &to, now()).err().unwrap();
+    assert!(
+        refused.contains("The time of “Dentist” is fixed") && refused.contains("does not want it moved"),
+        "says why"
+    );
+    assert!(v.review().unwrap().is_empty(), "nothing is proposed");
+}
+
+/// Neither deleting a fixed event (to create it anew elsewhere) nor leaving out one
+/// of its occurrences gets past the review unnoticed.
+#[test]
+fn the_ways_around_a_fixed_time_are_pointed_out() {
+    let (_d, mut v) = vault("fixed-around");
+    let event =
+        json!({ "title": "Dentist", "start": "2026-11-03T14:00", "end": "2026-11-03T15:00", "repeat": "weekly" });
+    execute(&mut v, "propose_new_event", &event, now()).unwrap();
+    approve_all(&mut v);
+    let Some(Item::Event(mut e)) = v.snapshot().unwrap().into_values().find(|i| i.summary() == "Dentist") else {
+        panic!()
+    };
+    e.fixed = true;
+    let item = Item::Event(e.clone());
+    v.save_user_item(&item, false).unwrap();
+
+    let path = v.data_dir().join(item.rel_path());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let start = text.lines().find(|l| l.starts_with("DTSTART")).unwrap().to_owned();
+    let left_out = start.replace("DTSTART", "EXDATE").replace("20261103", "20261110");
+    std::fs::write(&path, text.replace(&start, &format!("{start}\r\n{left_out}"))).unwrap();
+    let changes = v.review().unwrap();
+    assert!(matches!(&changes[..], [c @ Change::Modified { .. }] if c.moves_fixed()), "pointed out");
+    std::fs::write(&path, &text).unwrap();
+    assert!(v.review().unwrap().is_empty());
+
+    let told = execute(&mut v, "propose_delete", &json!({ "uid": e.uid }), now()).unwrap().text;
+    assert!(told.contains("time of this event is fixed"), "the assistant is told");
+    let changes = v.review().unwrap();
+    assert!(matches!(&changes[..], [c @ Change::Deleted(_)] if c.moves_fixed()), "pointed out");
+}
+
+/// A new tool must not reach MCP clients by accident, and none may be forgotten.
+#[test]
+fn every_tool_is_sorted_for_mcp_clients() {
+    let definitions = kaboome_agent::tools::definitions();
+    let mut all: Vec<&str> =
+        definitions.as_array().unwrap().iter().map(|d| d["function"]["name"].as_str().unwrap()).collect();
+    let withheld = ["remember", "search_chats", "read_chat"];
+    let mut sorted: Vec<&str> =
+        [kaboome_agent::tools::READING, kaboome_agent::tools::PROPOSING, &withheld].concat().to_vec();
+    all.sort_unstable();
+    sorted.sort_unstable();
+    assert_eq!(sorted, all);
 }

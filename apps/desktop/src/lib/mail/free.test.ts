@@ -22,3 +22,13 @@ test("evening availability on Saturday is honored without weekday defaults", () 
   expect(freeSlots(now, [], {...hours,days:[]})).toEqual([]);
   expect(freeSlots(now, [], {...hours,from:""})).toEqual([]);
 });
+
+test("a night shift offers times after midnight, also of the night that has begun", () => {
+  // Friday night, one o'clock on Saturday; hours of Friday only.
+  const hours = {days:[4], from:"22:00", to:"06:00"};
+  expect(freeSlots(new Date(2026, 2, 21, 1), [], hours).slice(0,2)).toEqual([new Date(2026,2,21,1,30), new Date(2026,2,21,2)]);
+  const busy = [{start:new Date(2026,2,20,22).toISOString(), end:new Date(2026,2,21,0,30).toISOString(), busy:true, kind:"event" as const, status:"" as const}];
+  expect(freeSlots(new Date(2026, 2, 20, 12), busy, hours)).toEqual([new Date(2026,2,21,0,30), new Date(2026,2,21,1)]);
+  expect(freeSlots(new Date(2026, 2, 21, 7), [], hours)[0]).toEqual(new Date(2026,2,27,22));
+  expect(freeSlots(new Date(2026, 2, 20, 12), [], {...hours, to:"22:00"})).toEqual([]);
+});

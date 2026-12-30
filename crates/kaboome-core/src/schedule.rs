@@ -154,8 +154,10 @@ pub fn schedule(input: &Input, block_id: &dyn Fn(&str, u32) -> String) -> Result
     let tz = s.tz()?;
     let now = input.now;
     let start = ceil_to(now, GRANULARITY);
-    let today = day_of(now, &tz);
-    let last_day = today.checked_add(jiff::ToSpan::days(s.horizon_days as i64)).map_err(|e| e.to_string())?;
+    // At two in the night, hours that began yesterday still belong to yesterday.
+    let today = work_day(input.states, now, &tz);
+    let last_day =
+        day_of(now, &tz).checked_add(jiff::ToSpan::days(s.horizon_days as i64)).map_err(|e| e.to_string())?;
     let (min, max, gap) =
         (Settings::mins(s.focus_min_mins), Settings::mins(s.focus_max_mins), Settings::mins(s.focus_break_mins));
 
@@ -192,7 +194,7 @@ pub fn schedule(input: &Input, block_id: &dyn Fn(&str, u32) -> String) -> Result
             out.push(b.clone());
             continue;
         }
-        let key = (day_of(b.start, &tz), b.account);
+        let key = (work_day(input.states, b.start, &tz), b.account);
         if b.end <= now {
             // Missed focus time stays for the record, unless real work covers it.
             if !actual.iter().any(|(s, e)| *s < b.end && b.start < *e) {
@@ -231,8 +233,9 @@ pub fn schedule(input: &Input, block_id: &dyn Fn(&str, u32) -> String) -> Result
     let mut at_risk = Vec::new();
     for (&(day, account), &needed) in &need {
         let mut want = round_up(round_up(needed) - have.get(&(day, account)).copied().unwrap_or_default());
-        let from = day_start(day, &tz).max(start);
         let to = day_start(day.tomorrow().map_err(|e| e.to_string())?, &tz);
+        // After midnight, in hours that began on `day`, what held at its end still does.
+        let from = day_start(day, &tz).max(start).min(to - SignedDuration::from_secs(1));
         let rules: Vec<&Rule> =
             input.states.iter().filter(|st| st.overlaps(from, to, &tz)).flat_map(|st| &st.rules).collect();
         if rules.iter().any(|r| matches!(r, Rule::NoFocus)) {
@@ -251,9 +254,15 @@ pub fn schedule(input: &Input, block_id: &dyn Fn(&str, u32) -> String) -> Result
                 want = allowed;
             }
         }
-        // Outside the user's hours the day counts as taken.
-        let closed = closed_hours(input.states, day, &tz);
-        let mut free = subtract(&subtract(&[(from, to)], &occupied), &closed);
+        // Outside the user's hours the day counts as taken; hours that cross midnight
+        // reach into the next day, up to a state that rules out focus time there.
+        let hours = work_time(input.states, day, &tz);
+        let mut free = subtract(&subtract(&hours, &[(Timestamp::MIN, start)]), &occupied);
+        if let Some(&(_, end)) = hours.last().filter(|(_, e)| *e > to) {
+            let quiet = input.states.iter().filter(|st| st.rules.contains(&Rule::NoFocus));
+            let quiet = quiet.flat_map(|st| st.occurrences(&tz, to, end));
+            free = subtract(&free, &normalize(quiet.map(|(s, e)| (s.max(to), e.unwrap_or(end))).collect()));
+        }
         let pressured = deadline.get(&(day, account)).is_some_and(|due| {
             let before: SignedDuration = subtract(&free, &[(*due, Timestamp::MAX)])
                 .iter()
@@ -425,8 +434,8 @@ pub enum NoticeKind {
     Overdue,
 }
 
-pub fn notices(tasks: &[Task], me: Option<&str>, tz: &TimeZone, now: Timestamp) -> Vec<Notice> {
-    let today = day_of(now, tz);
+pub fn notices(tasks: &[Task], states: &[State], me: Option<&str>, tz: &TimeZone, now: Timestamp) -> Vec<Notice> {
+    let today = work_day(states, now, tz);
     let mut out = Vec::new();
     for t in tasks.iter().filter(|t| !t.done && !t.is_recurring() && t.by.as_deref().is_none_or(|b| Some(b) == me)) {
         let kind = match (t.day, t.due) {
@@ -442,33 +451,80 @@ pub fn notices(tasks: &[Task], me: Option<&str>, tz: &TimeZone, now: Timestamp) 
     out
 }
 
-/// The part of a day the user's hours leave out (`focushours` of the states of
-/// that day). Empty without such a rule: then any free time will do.
+/// The hours a state sets for one day (`focushours`), as they are: those that
+/// cross midnight end on the next day. `None` if it sets none, or does not hold then.
+fn hours_from(st: &State, day: Date, tz: &TimeZone) -> Option<Vec<Interval>> {
+    let next = day.tomorrow().ok()?;
+    if !st.overlaps(day_start(day, tz), day_start(next, tz), tz) {
+        return None;
+    }
+    let hours: Vec<_> =
+        st.rules.iter().filter_map(|r| if let Rule::FocusHours(h) = r { Some(h) } else { None }).collect();
+    if hours.is_empty() {
+        return None;
+    }
+    let weekday = day.weekday().to_monday_zero_offset() as u8;
+    // In local time, so nine o'clock stays nine o'clock when the clocks change.
+    let at = |d: Date, min: u16| match min {
+        1440 => day_start(next, tz),
+        m => d
+            .at((m / 60) as i8, (m % 60) as i8, 0, 0)
+            .to_zoned_datetime(tz.clone())
+            .map_or(day_start(next, tz), |z| z.timestamp()),
+    };
+    Some(
+        hours
+            .iter()
+            .filter(|h| h.days().any(|d| d == weekday))
+            .map(|h| (at(day, h.span().0), at(if h.over_midnight() { next } else { day }, h.span().1)))
+            .collect(),
+    )
+}
+
+/// The part of a calendar day the user's hours leave out (`focushours` of the
+/// states of that day). Empty without such a rule: then any free time will do.
 pub fn closed_hours(states: &[State], day: Date, tz: &TimeZone) -> Vec<Interval> {
     let Ok(next) = day.tomorrow() else { return vec![] };
     let whole = (day_start(day, tz), day_start(next, tz));
-    let weekday = day.weekday().to_monday_zero_offset() as u8;
-    // In local time, so nine o'clock stays nine o'clock when the clocks change.
-    let at = |min: u16| match min {
-        1440 => whole.1,
-        m => day
-            .at((m / 60) as i8, (m % 60) as i8, 0, 0)
-            .to_zoned_datetime(tz.clone())
-            .map_or(whole.1, |z| z.timestamp()),
-    };
     let mut closed = Vec::new();
-    for st in states.iter().filter(|st| st.overlaps(whole.0, whole.1, tz)) {
-        let hours: Vec<_> =
-            st.rules.iter().filter_map(|r| if let Rule::FocusHours(h) = r { Some(h) } else { None }).collect();
-        if hours.is_empty() {
-            continue;
-        }
-        // The hours of one state add up; those of two states both have to hold.
-        let open: Vec<Interval> =
-            hours.iter().filter(|h| h.days().any(|d| d == weekday)).map(|h| (at(h.span().0), at(h.span().1))).collect();
-        closed.extend(subtract(&[whole], &open));
+    for st in states {
+        // The hours of one state add up, with those that began the evening before;
+        // those of two states both have to hold.
+        let Some(mut open) = hours_from(st, day, tz) else { continue };
+        open.extend(day.yesterday().ok().and_then(|d| hours_from(st, d, tz)).unwrap_or_default());
+        closed.extend(subtract(&[whole], &normalize(open)));
     }
     normalize(closed)
+}
+
+/// The part of the day after `day` that hours crossing midnight count to `day`.
+fn after_midnight(states: &[State], day: Date, tz: &TimeZone) -> Vec<Interval> {
+    let Ok(next) = day.tomorrow() else { return vec![] };
+    let midnight = day_start(next, tz);
+    let hours = states.iter().filter_map(|st| hours_from(st, day, tz)).flatten();
+    normalize(hours.map(|(s, e)| (s.max(midnight), e)).collect())
+}
+
+/// The day focus time at `t` counts to: the one `t` falls on, or the one before
+/// if the user's hours began there and crossed midnight.
+pub fn work_day(states: &[State], t: Timestamp, tz: &TimeZone) -> Date {
+    let day = day_of(t, tz);
+    match day.yesterday() {
+        Ok(y) if after_midnight(states, y, tz).iter().any(|(s, e)| *s <= t && t < *e) => y,
+        _ => day,
+    }
+}
+
+/// When focus time that counts to `day` may lie. Every moment counts to one day only.
+fn work_time(states: &[State], day: Date, tz: &TimeZone) -> Vec<Interval> {
+    let Ok(next) = day.tomorrow() else { return vec![] };
+    let mut own = vec![(day_start(day, tz), day_start(next, tz))];
+    if let Ok(y) = day.yesterday() {
+        own = subtract(&own, &after_midnight(states, y, tz));
+    }
+    own = subtract(&own, &closed_hours(states, day, tz));
+    own.extend(subtract(&after_midnight(states, day, tz), &closed_hours(states, next, tz)));
+    normalize(own)
 }
 
 /// A free window: no busy event, nothing running, and the gap is long enough.
@@ -695,6 +751,13 @@ mod tests {
         let settings = Settings::default();
         let busy = [busy.to_vec(), nights()].concat();
         schedule(&Input { now: ts(now), settings: &settings, tasks, busy: &busy, blocks, states, me: Some("me") }, &id)
+            .unwrap()
+    }
+
+    /// Without the nights as busy events.
+    fn run_free(now: &str, tasks: &[Task], blocks: &[Block], states: &[State]) -> Plan {
+        let settings = Settings::default();
+        schedule(&Input { now: ts(now), settings: &settings, tasks, busy: &[], blocks, states, me: Some("me") }, &id)
             .unwrap()
     }
 
@@ -941,6 +1004,71 @@ mod tests {
         assert_eq!(closed_hours(&sunday, date("2027-03-28"), &tz)[0].1, "2027-03-28T07:00:00Z".parse().unwrap());
     }
 
+    /// 2 November 2026 is a Monday.
+    const NIGHTS: &str = "focushours=MO,TU,WE,TH,FR/22:00-06:00";
+
+    #[test]
+    fn hours_over_midnight_count_to_the_day_they_began() {
+        let st = [hours(&[NIGHTS])];
+        // Six hours do not fit before midnight: the rest follows in the same night.
+        let tasks = [task("a", 6, Some("2026-11-02"), None), task("b", 1, Some("2026-11-03"), None)];
+        let now = "2026-11-02T12:00:00";
+        let plan = run_free(now, &tasks, &[], &st);
+        assert_eq!(plan.at_risk, []);
+        let (monday, tuesday): (Vec<&Block>, Vec<&Block>) =
+            plan.blocks.iter().partition(|b| b.start < ts("2026-11-03T06:00:00"));
+        assert_eq!(monday[0].start, ts("2026-11-02T22:00:00"));
+        assert!(monday.iter().all(|b| b.end <= ts("2026-11-03T06:00:00")));
+        let total: SignedDuration = monday.iter().map(|b| b.end.duration_since(b.start)).sum();
+        assert_eq!(total, SignedDuration::from_hours(6));
+        assert_eq!(tuesday.len(), 1);
+        assert_eq!(tuesday[0].start, ts("2026-11-03T22:00:00"), "Tuesday begins in the evening");
+        assert_eq!(run_free(now, &tasks, &plan.blocks, &st), plan, "stable");
+
+        // At two in the night Monday is not over, and what is left of it stays put.
+        let night = run_free("2026-11-03T02:00:00", &tasks, &plan.blocks, &st);
+        for b in monday.iter().filter(|b| b.start >= ts("2026-11-03T02:00:00")) {
+            assert!(night.blocks.contains(b), "{b:?} in {:?}", night.blocks);
+        }
+        assert!(night.blocks.contains(tuesday[0]));
+        let tz = Settings::default().tz().unwrap();
+        assert_eq!(notices(&tasks, &st, None, &tz, ts("2026-11-03T02:00:00")), []);
+        assert_eq!(notices(&tasks, &st, None, &tz, ts("2026-11-03T06:00:00"))[0].kind, NoticeKind::Overdue);
+    }
+
+    #[test]
+    fn nights_open_the_morning_after_and_only_that() {
+        let tz = Settings::default().tz().unwrap();
+        let st = [hours(&[NIGHTS])];
+        let day = |d: &str| closed_hours(&st, date(d), &tz);
+        // Monday morning belongs to Sunday, which has no hours; Saturday morning to Friday.
+        assert_eq!(day("2026-11-02"), [(ts("2026-11-02T00:00:00"), ts("2026-11-02T22:00:00"))]);
+        assert_eq!(day("2026-11-03"), [(ts("2026-11-03T06:00:00"), ts("2026-11-03T22:00:00"))]);
+        assert_eq!(day("2026-11-07"), [(ts("2026-11-07T06:00:00"), ts("2026-11-08T00:00:00"))]);
+        assert_eq!(work_day(&st, ts("2026-11-07T05:59:00"), &tz), date("2026-11-06"));
+        assert_eq!(work_day(&st, ts("2026-11-07T06:00:00"), &tz), date("2026-11-07"));
+        assert_eq!(work_day(&[], ts("2026-11-07T02:00:00"), &tz), date("2026-11-07"));
+        // Hours of the next day that overlap: every moment counts to one day only.
+        let both = [hours(&["focushours=MO/22:00-06:00", "focushours=TU/05:00-10:00"])];
+        assert_eq!(work_time(&both, date("2026-11-03"), &tz), [(ts("2026-11-03T06:00:00"), ts("2026-11-03T10:00:00"))]);
+        // The night the clocks go forward is an hour shorter, but still ends at six.
+        let sat = [hours(&["focushours=SA/22:00-06:00"])];
+        let night = work_time(&sat, date("2027-03-27"), &tz);
+        assert_eq!(night[0].1, "2027-03-28T04:00:00Z".parse().unwrap());
+        assert_eq!(night[0].1.duration_since(night[0].0), SignedDuration::from_hours(7));
+    }
+
+    #[test]
+    fn a_state_without_focus_time_also_holds_after_midnight() {
+        let mut sick = hours(&["nofocus"]);
+        (sick.uid, sick.start) = ("sick".into(), ts("2026-11-03T00:00:00"));
+        let tasks = [task("a", 6, Some("2026-11-02"), None)];
+        let plan = run_free("2026-11-02T12:00:00", &tasks, &[], &[hours(&[NIGHTS]), sick]);
+        assert!(!plan.blocks.is_empty());
+        assert!(plan.blocks.iter().all(|b| b.end <= ts("2026-11-03T00:00:00")), "{:?}", plan.blocks);
+        assert_eq!(plan.at_risk.len(), 1);
+    }
+
     #[test]
     fn repeating_states_hold_on_each_occurrence() {
         let tz = TimeZone::get("Europe/Berlin").unwrap();
@@ -1003,7 +1131,7 @@ mod tests {
             task("over", 1, Some("2026-11-01"), None),
             task("fine", 1, Some("2026-11-03"), Some("2026-11-05T12:00:00")),
         ];
-        let n = notices(&tasks, None, &tz, ts("2026-11-02T08:00:00"));
+        let n = notices(&tasks, &[], None, &tz, ts("2026-11-02T08:00:00"));
         let kinds: Vec<_> = n.iter().map(|n| (n.task_uid.as_str(), n.kind)).collect();
         assert_eq!(
             kinds,

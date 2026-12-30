@@ -91,9 +91,44 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("vault.accountStillSignedIn", "Sign this calendar out first", "Diesen Kalender zuerst abmelden"),
     (
+        "vault.otherVersion",
+        "This folder belongs to another version of Kaboome. Open Kaboome once, then restart the program that wanted to use it.",
+        "Dieser Ordner gehört zu einer anderen Version von Kaboome. Öffne Kaboome einmal und starte dann das Programm neu, das ihn verwenden wollte.",
+    ),
+    (
         "vault.missing",
         "not a Kaboome folder: {path} is missing (run `kb init` first)",
         "kein Kaboome-Ordner: {path} fehlt (erst `kb init`)",
+    ),
+    (
+        "vault.badPlanner",
+        "Please choose times in steps of 15 minutes, the longest focus block at least as long as the shortest",
+        "Bitte Zeiten in Schritten von 15 Minuten wählen, den längsten Fokusblock mindestens so lang wie den kürzesten",
+    ),
+    (
+        "vault.nightHours",
+        "Working hours that end on the next morning cannot be set yet. A later version will offer them, once all your devices can read them",
+        "Arbeitszeiten, die erst am nächsten Morgen enden, lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",
+    ),
+    (
+        "vault.focusLength",
+        "Focus time takes at least 15 minutes and at most a day",
+        "Fokuszeit dauert mindestens 15 Minuten und höchstens einen Tag",
+    ),
+    (
+        "vault.focusPast",
+        "This time is over. Log what you worked on instead",
+        "Diese Zeit ist vorbei. Trag stattdessen nach, woran du gearbeitet hast",
+    ),
+    (
+        "vault.focusOverlap",
+        "There is focus time of your own at that time already. Move that one, or choose another time",
+        "Zu dieser Zeit liegt schon eigene Fokuszeit. Verschiebe sie oder wähle eine andere Zeit",
+    ),
+    (
+        "vault.focusNotHeld",
+        "Only focus time you created or moved yourself can be removed. The rest follows your tasks",
+        "Nur Fokuszeit, die du selbst angelegt oder verschoben hast, lässt sich entfernen. Die übrige richtet sich nach deinen Aufgaben",
     ),
     ("vault.settings", "Settings: {error}", "Einstellungen: {error}"),
     ("vault.snapshotBroken", "Snapshot {path} is damaged: {error}", "Snapshot {path} beschädigt: {error}"),
@@ -378,8 +413,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     // Sync
     (
         "sync.notHost",
-        "only the host changes this group event; answer it instead",
-        "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte stattdessen antworten",
+        "only the host changes this group event; answer it, or suggest another title, time, location or notes",
+        "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte antworten oder Titel, Zeit, Ort oder Notizen vorschlagen",
     ),
     (
         "sync.inviteCancelled",
@@ -417,6 +452,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{uid}: you may not change this Google event (only the organizer can)",
         "{uid}: Diesen Google-Termin darfst du nicht ändern (nur der Organisator)",
     ),
+    ("field.fixed", "Time fixed", "Zeit fixiert"),
     ("field.conference", "Video call", "Videokonferenz"),
     (
         "sync.googleAccount",
@@ -498,6 +534,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("crypto.keyIdMissing", "key ID missing", "Schlüssel-ID fehlt"),
     ("crypto.base64", "Base64", "Base64"),
     ("crypto.tooShort", "too short", "zu kurz"),
+    ("crypto.otherId", "belongs to another entry", "gehört zu einem anderen Eintrag"),
     ("crypto.padding", "padding", "Padding"),
     ("crypto.inflate", "compressed content", "komprimierter Inhalt"),
     (
@@ -526,14 +563,14 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "der Datensatz im Kalender war beschädigt und enthielt vielleicht eine neuere Änderung; der Eintrag ist deshalb wieder da und lässt sich erneut löschen",
     ),
     (
-        "sync.newerVersion",
-        "{entry} was written by a newer version of Kaboome and is skipped; please update this device",
-        "{entry} stammt von einer neueren Kaboome-Version und wird übersprungen; bitte dieses Gerät aktualisieren",
-    ),
-    (
         "sync.waits",
         "{entry} cannot be read on this device; the change made here waits until it can",
         "{entry} ist auf diesem Gerät nicht lesbar; die Änderung von hier wartet, bis das möglich ist",
+    ),
+    (
+        "sync.newer",
+        "{entry} was written by a newer version of Kaboome and is skipped. Update Kaboome on this device",
+        "{entry} stammt von einer neueren Kaboome-Version und wird übersprungen. Aktualisiere Kaboome auf diesem Gerät",
     ),
     ("keys.notFound", "Key not found ({path}): {error}", "Schlüssel nicht gefunden ({path}): {error}"),
     // Calendar API
@@ -617,6 +654,16 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("device.noMock", "no mock configured ({cfg})", "kein Mock konfiguriert ({cfg})"),
     ("device.mockNoLogin", "The mock Google needs no sign-in", "Mock-Google braucht keine Anmeldung"),
     ("device.unknownConfig", "unknown Google configuration {cfg}", "unbekannte Google-Konfiguration {cfg}"),
+    (
+        "device.pairingBroken",
+        "This QR code is damaged or incomplete. Show it again on the other device, or enter the recovery code.",
+        "Dieser QR-Code ist beschädigt oder unvollständig. Zeige ihn auf dem anderen Gerät noch einmal an oder gib den Recovery-Code ein.",
+    ),
+    (
+        "device.pairingNewer",
+        "This QR code comes from a newer version of Kaboome. Update Kaboome on this device, or enter the recovery code.",
+        "Dieser QR-Code stammt von einer neueren Version von Kaboome. Aktualisiere Kaboome auf diesem Gerät oder gib den Recovery-Code ein.",
+    ),
     (
         "device.noClient",
         "No Google client found. Put the client_secret_….json of your Google Cloud project into one of these folders: {dirs} (guide: docs/GOOGLE_SETUP.md; CLI: kb google setup <client-file>)",
@@ -832,6 +879,97 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "agent.modelMissing",
         "The selected model is not installed in Ollama ({error}). Choose another model above, or download it in the Ollama app.",
         "Das gewählte Modell ist in Ollama nicht installiert ({error}). Wähle oben ein anderes Modell oder lade es in der Ollama-App herunter.",
+    ),
+    (
+        "agent.cloudModel",
+        "“{model}” does not run on this computer but in Ollama's cloud. Your chat and what is in your calendar would go to ollama.com, so Kaboome does not use such models. Nothing was sent. Choose another model above.",
+        "„{model}“ läuft nicht auf diesem Computer, sondern in der Cloud von Ollama. Dein Chat und Inhalte deines Kalenders gingen an ollama.com, deshalb verwendet Kaboome solche Modelle nicht. Es wurde nichts gesendet. Wähle oben ein anderes Modell.",
+    ),
+    (
+        "agent.deviceSpace",
+        "There is not enough free space for the model (3 GB).",
+        "Für das Modell ist nicht genug Speicher frei (3 GB).",
+    ),
+    (
+        "agent.deviceAbsent",
+        "The model is not on this phone yet.",
+        "Das Modell ist noch nicht auf diesem Handy.",
+    ),
+    (
+        "agent.deviceMemory",
+        "There is not enough free memory for the model. Close other apps and try again.",
+        "Für das Modell ist nicht genug Arbeitsspeicher frei. Schließe andere Apps und versuche es erneut.",
+    ),
+    ("agent.deviceStopped", "Stopped.", "Angehalten."),
+    (
+        "agent.deviceFailed",
+        "The model could not answer. Please try again, or start a new conversation.",
+        "Das Modell konnte nicht antworten. Bitte versuche es erneut oder beginne eine neue Unterhaltung.",
+    ),
+    (
+        "app.mcpConsent",
+        "Allowing other AI programs needs your confirmation",
+        "Andere KI-Programme zuzulassen braucht deine Bestätigung",
+    ),
+    (
+        "agent.claudeConsent",
+        "Claude is only used after you have agreed to what is sent to Anthropic.",
+        "Claude wird erst verwendet, wenn du zugestimmt hast, was an Anthropic gesendet wird.",
+    ),
+    (
+        "agent.claudeMissing",
+        "Claude Code was not found on this computer.",
+        "Claude Code wurde auf diesem Computer nicht gefunden.",
+    ),
+    (
+        "agent.claudeStart",
+        "Claude Code could not be started ({error}).",
+        "Claude Code ließ sich nicht starten ({error}).",
+    ),
+    (
+        "agent.claudeOutdated",
+        "Claude Code is too old for Kaboome: {path} is version {version}, and Kaboome needs {required} or newer. Update it with “claude update”, then try again.",
+        "Claude Code ist zu alt für Kaboome: {path} hat Version {version}, Kaboome braucht {required} oder neuer. Aktualisiere es mit „claude update“ und versuche es dann erneut.",
+    ),
+    (
+        "agent.claudeUnknown",
+        "{path} does not say which version of Claude Code it is. Kaboome needs {required} or newer and did not start it. Update it with “claude update”, then try again.",
+        "{path} sagt nicht, welche Version von Claude Code es ist. Kaboome braucht {required} oder neuer und hat es nicht gestartet. Aktualisiere es mit „claude update“ und versuche es dann erneut.",
+    ),
+    (
+        "agent.claudeOption",
+        "Claude Code did not accept the option {option}. Kaboome used {path}, version {version}, and needs {required} or newer. If updating Claude Code does not help, please report this.",
+        "Claude Code hat die Option {option} nicht angenommen. Kaboome hat {path} in Version {version} verwendet und braucht {required} oder neuer. Hilft eine Aktualisierung von Claude Code nicht, melde das bitte.",
+    ),
+    (
+        "agent.claudeEnded",
+        "Claude Code ended without an answer. Please try again.",
+        "Claude Code hat sich ohne Antwort beendet. Bitte versuche es erneut.",
+    ),
+    (
+        "agent.claudeTimeout",
+        "Claude did not answer within 10 minutes and was stopped.",
+        "Claude hat 10 Minuten lang nicht geantwortet und wurde beendet.",
+    ),
+    (
+        "agent.claudeTools",
+        "Claude Code offered tools that are not Kaboome's. For your safety nothing was run.",
+        "Claude Code hat Werkzeuge angeboten, die nicht von Kaboome sind. Zu deiner Sicherheit wurde nichts ausgeführt.",
+    ),
+    (
+        "agent.claudeFailed",
+        "Claude: {error}",
+        "Claude: {error}",
+    ),
+    (
+        "agent.claudeLogin",
+        "The sign-in to Claude could not be started. Please try again.",
+        "Die Anmeldung bei Claude ließ sich nicht starten. Bitte versuche es erneut.",
+    ),
+    (
+        "agent.claudeCode",
+        "The sign-in did not work. The code may be incomplete or expired; please sign in again.",
+        "Die Anmeldung hat nicht geklappt. Der Code ist vielleicht unvollständig oder abgelaufen; bitte melde dich erneut an.",
     ),
 ];
 

@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type SettingsTab = "general" | "calendars" | "assistant" | "devices";
+  export type SettingsTab = "general" | "calendars" | "assistant" | "planning" | "devices";
 </script>
 
 <script lang="ts">

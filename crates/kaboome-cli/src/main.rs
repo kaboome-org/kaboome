@@ -69,6 +69,14 @@ For AI harnesses (read-only, see data/AGENTS.md):
   plan                         Show scheduled blocks
   blockers [--now <time>]      Compute the busy blockers Google would see
 
+For MCP clients (Claude Desktop, Claude Code, Cursor …):
+  mcp [--allow-proposals]      MCP server over stdin and stdout, started by the client.
+                               Reads only; with --allow-proposals the client can also
+                               suggest changes, which wait in the review
+  mcp allow                    Allow it on this device: shows what a client and the
+                               model behind it get to see, and asks (interactive only)
+  mcp deny                     Take that back
+
 Accounts (calendars): `private` is required and holds the data calendar, plus any
 number of others, each Google or Outlook. <account> is the ID from `kb account list`.
   account list                 Show accounts with provider and sign-in status
@@ -222,6 +230,7 @@ fn run() -> Res<()> {
             }
             agent_cmds::find(&Vault::open(&dir)?, &words.join(" "))
         }
+        "mcp" => mcp(&mut parser, dir),
         "approve" => {
             let (keys, all, allow_plaintext) = keys_args(&mut parser, true)?;
             approve(&mut Vault::open(&dir)?, keys, all, allow_plaintext)
@@ -544,7 +553,8 @@ fn account_arg(p: &mut lexopt::Parser) -> Res<Account> {
 }
 
 fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
-    if !v.review()?.is_empty() {
+    // Guests' suggestions may wait, see `device::sync`.
+    if !v.own_review()?.is_empty() {
         status(v)?;
         return Err("approve or discard the pending changes first, then run kb sync again".into());
     }
@@ -664,8 +674,14 @@ fn status(v: &Vault) -> Res<()> {
             Change::Deleted(item) => println!("- DELETED  {}  {}", c.key(), item.summary()),
             Change::Invalid { path, error, .. } => println!("! INVALID  {path}: {error}"),
         }
+        if let Some(who) = v.suggested_by(c)? {
+            println!("      Suggested by {who}, a guest of this event");
+        }
         if c.exposes_plaintext() {
             println!("      ⚠ Approving sends the content to Google in PLAIN TEXT (--allow-plaintext required)");
+        }
+        if c.moves_fixed() {
+            println!("      ⚠ The time of this event is fixed (moved, deleted or an occurrence left out)");
         }
         println!();
     }
@@ -692,6 +708,51 @@ fn approve(v: &mut Vault, keys: Vec<String>, all: bool, allow_plaintext: bool) -
     v.approve(&keys, allow_plaintext)?;
     println!("{} change(s) approved.", keys.len());
     Ok(())
+}
+
+fn mcp(p: &mut lexopt::Parser, dir: PathBuf) -> Res<()> {
+    use kaboome_agent::mcp;
+    let (mut proposals, mut action) = (false, None);
+    while let Some(arg) = p.next()? {
+        match arg {
+            Long("allow-proposals") if action.is_none() => proposals = true,
+            Value(v) if action.is_none() && !proposals => action = Some(v.string()?),
+            other => return Err(other.unexpected().into()),
+        }
+    }
+    match action.as_deref() {
+        None => {
+            // The client decides where it starts us, so the folder has to be an absolute one.
+            let server = mcp::Server::new(std::path::absolute(dir)?, proposals)?;
+            Ok(server.serve(std::io::stdin().lock(), std::io::stdout().lock())?)
+        }
+        Some("allow") => {
+            let v = Vault::open(&dir)?;
+            // Consent is a human decision, like an approval.
+            if !std::io::stdin().is_terminal() {
+                return Err("This only works interactively in a terminal".into());
+            }
+            println!("{}", mcp::CONSENT);
+            print!("Allow MCP clients on this device to read this folder? [y/N] ");
+            std::io::stdout().flush()?;
+            let mut answer = String::new();
+            std::io::stdin().lock().read_line(&mut answer)?;
+            if !matches!(answer.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes") {
+                println!("Cancelled.");
+                return Ok(());
+            }
+            mcp::set_allowed(&v, true)?;
+            let dir = std::path::absolute(&dir)?;
+            println!("Allowed. For example: claude mcp add --scope user kaboome -- kb --dir \"{}\" mcp", dir.display());
+            Ok(())
+        }
+        Some("deny") => {
+            mcp::set_allowed(&Vault::open(&dir)?, false)?;
+            println!("MCP clients can no longer read this folder.");
+            Ok(())
+        }
+        Some(other) => Err(format!("unknown command: mcp {other}").into()),
+    }
 }
 
 fn resolve_keys(v: &Vault, keys: Vec<String>, all: bool) -> Res<Vec<String>> {
@@ -822,7 +883,7 @@ fn run_schedule(v: &mut Vault, now: Timestamp) -> Res<()> {
     let tasks: Vec<Task> =
         v.snapshot()?.into_values().filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None }).collect();
     let me = v.member()?;
-    for n in kaboome_core::schedule::notices(&tasks, me.as_deref(), v.tz(), now) {
+    for n in kaboome_core::schedule::notices(&tasks, &v.states()?, me.as_deref(), v.tz(), now) {
         let Some(t) = tasks.iter().find(|t| t.uid == n.task_uid) else { continue };
         let what = match n.kind {
             kaboome_core::schedule::NoticeKind::NoDay => "has a deadline but no day: no focus time is reserved",

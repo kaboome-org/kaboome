@@ -221,6 +221,8 @@ pub struct Alarms {
     pub reminders: Vec<AlertDto>,
     /// Start and end of the free window that has begun, if one has.
     pub free_window: Option<(String, String)>,
+    /// The day whose tasks it is for (at night possibly the day before).
+    pub free_day: Option<String>,
     /// The running task, past its estimate and still not done.
     pub overrun: Option<OverrunDto>,
 }
@@ -294,7 +296,11 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option
     });
     // Something runs: no free window then anyway.
     let free_window = v.free_window(now).map_err(err)?.map(|(s, e)| (s.to_string(), e.to_string()));
-    Ok((Alarms { reminders, free_window, overrun }, reminders::last_ack(snap.values())))
+    let free_day = match free_window {
+        Some(_) => Some(kaboome_core::schedule::work_day(&v.states().map_err(err)?, now, v.tz()).to_string()),
+        None => None,
+    };
+    Ok((Alarms { reminders, free_window, free_day, overrun }, reminders::last_ack(snap.values())))
 }
 
 /// What is alerting now, for the banner in the app.
@@ -1175,6 +1181,7 @@ mod tests {
             also: vec![],
             invite: kaboome_core::model::Invite::Private,
             host: None,
+            fixed: false,
         }
     }
 
@@ -1303,6 +1310,7 @@ mod tests {
                 at: "2026-12-02T07:30:00Z".into(),
             }],
             free_window: None,
+            free_day: None,
             overrun: None,
         };
         let ring = Ring {

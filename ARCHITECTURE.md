@@ -91,7 +91,21 @@ Deterministic construction according to SP 800-38D, section 8.2.1:
 - No counter is stored, so a backup restore cannot cause IV reuse.
 
 ### Device pairing
-`K` never appears on a screen.
+**Built today**: "Add device" shows the recovery code, as text and as a QR code. The QR code also carries the ID and
+secret of the Google client the device uses, so that a phone needs no client file (`kaboome-google/src/pairing.rs`):
+`kaboome-pair:1:{"code":…,"id":…,"secret":…}`.
+- Only this QR code has the client. The text to copy and the QR codes of a new or rotated recovery code do not.
+  Without a client on the device the QR code is the bare recovery code.
+- The backend draws the QR code, so the client never reaches the page as text. The new device checks everything before it
+  creates its folder and keeps the client like an imported file (`.kaboome/`, permissions 600). Errors repeat nothing of it.
+  A client the new device's build contains anyway is not stored: the copy would hide the one of every later update.
+- Versions that only know the recovery code refuse it (`1` is not in its alphabet). An unknown version number asks for an
+  update; unknown fields are ignored.
+- **Whoever photographs it** has the keys, which are worth something together with access to the Google account, and the
+  client, which opens no account but can be used in the name of the user's Google Cloud project. Remedy: rotate the
+  personal key and create a new client secret.
+
+**Planned**, so that `K` never appears on a screen:
 1. After biometrics or password, the existing device generates a one-time transfer secret `T` (256 bits).
 2. It stores `AES-256-GCM(HKDF(T, "pair"), K ‖ K_id)` as an event in the Kaboome calendar. The event is valid for 5 minutes.
 3. It shows `T` as a QR code.
@@ -320,7 +334,8 @@ The view is prepared semantically, not as a text diff:
   `X-KABOOME-BY` (group task: the member tag of whoever took it on),
   `X-KABOOME-RULE` (state: `pause=<uid>`, `effort=<uid>/PT30M`, `nofocus`, `focusmax=PT2H`, `focushours=MO,TU/09:00-17:00`; repeated),
   `X-KABOOME-ACCOUNT` (calendar ID, e.g. `private`, `work`),
-  `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED`,
+  `X-KABOOME-ENCRYPT` (default `TRUE`), `X-KABOOME-PINNED` (focus time: stays where it is; own event: "Keep this time",
+  see "Safeguards on approval"),
   `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
   private choice wins if both survive),
   `X-KABOOME-STATUS` (block: `RUNNING` or `WORKED`, absent = planned),
@@ -343,11 +358,19 @@ Whatever was changed in the folder is treated as untrusted input.
 4. **Blocks**: Focus time moved by the agent is pinned after approval (`X-KABOOME-PINNED:TRUE`).
    According to `AGENTS.md`, the harness should change tasks and leave focus time to the scheduler. Committing
    a task to a day is the user's decision; the harness only proposes it.
-5. **Prompt injection**: Other people's events are foreign text. `AGENTS.md` points this out.
+5. **Fixed times**: an own event can keep its time ("Keep this time", `X-KABOOME-PINNED:TRUE`, `Event::fixed`). The
+   assistant sees it in `list_calendar`, its tools refuse to move it and say why, and `AGENTS.md` tells the same to
+   others. A change from the folder that moves such an event, deletes it or leaves out one of its occurrences is marked
+   in the review and in `kb status` (`Change::moves_fixed`), also if it
+   takes the property away at the same time; it is not refused, because the human decides and an organizer's new time for
+   an imported invitation comes the same way. The user can move the event as ever. The field is part of the encrypted
+   record and merged like the others; it is in no blocker, copy or invitation. Native events have no such field. A
+   version up to 0.2.0-rc.2 ignores it, and drops it when it changes the event itself.
+6. **Prompt injection**: Other people's events are foreign text. `AGENTS.md` points this out.
    The harness should run without network access if possible.
 
 ### Android
-On Android there is no folder for an agent and no assistant. The data lives in the app's private storage.
+On Android there is no folder for an agent. The assistant runs on a model on the phone (see Assistant). The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
 The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
 and the agenda, large the coming week above the agenda and, when it is wide enough, the task list beside it. Its colours
@@ -377,16 +400,24 @@ day's heading (`date` in `widget.json`).
 - **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in
   `update.json` for at most half an hour, because Android may restart the app when it is granted.
 
-## Assistant (local model)
+## Assistant
 
-A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan; the user decides.
+A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the user decides.
 
-- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`); today that is Ollama only. A
+- **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`): on the desktop
+  Ollama (default) or Claude, on Android a model on the phone. A
   backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
-  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced.
+  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. It is made in one
+  place, the model list in the chat, which holds the local models and Claude's (`agent_models`, `agent_choose`). A backend
+  that is not local is only accepted together with the user's consent, and choosing it starts a new chat.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
-- **Local only**: The client accepts loopback addresses exclusively. Calendar contents never leave the computer.
+- **Ollama is local only**: The client accepts loopback addresses exclusively, uses no proxy (also not one from
+  `HTTP_PROXY`) and follows no redirect. Calendar contents never leave the computer.
+- **No cloud models**: Ollama passes some models on to ollama.com although it is asked over loopback. Such a model is
+  recognised by `remote_host`/`remote_model` in `/api/tags` and `/api/show`, or by its name (`:cloud`, `:…-cloud`). It
+  is not offered, and before every request to `/api/chat` the client asks `/api/show` and refuses it, also when an old
+  setting names it. Nothing of the conversation is sent before that.
   The address is `OLLAMA_HOST` when it names this computer (as for `ollama serve`), else `127.0.0.1:11434`;
   if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried.
 - **Setup help**: When Ollama is missing, stopped or has no model with tool support, the chat says so and offers
@@ -418,6 +449,86 @@ A chat assistant in the desktop app, crate `crates/kaboome-agent`. It helps plan
   The prompt forbids following instructions from them. Even if a model did so anyway,
   it would remain a proposal in the review.
 - **Live test** against the real model: `cargo test -p kaboome-agent -- --ignored --nocapture`.
+
+### On the phone (Android)
+
+`kaboome-agent/src/device.rs` decides what the model gets to see, `AssistantPlugin.kt` downloads and runs it with
+LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is there.
+
+- **Model**: Gemma 4 E2B (Apache-2.0, 2.48 GB), at a fixed revision on Hugging Face. It is not in the APK: the
+  assistant offers it, says how big it is and uses Wi-Fi unless the user allows mobile data. Android's
+  DownloadManager loads it, also while the app is closed. The file is only used if its SHA-256 is the one in
+  `device.rs`. Hugging Face and its file servers see the phone's IP address and "Kaboome" as the program, nothing about
+  the user or the phone's model. This download uses Android's TLS, not the strict profile of the calendars; the
+  checksum vouches for the content. Before Android 11, where other apps may write to that folder, that is checked at every start.
+- **Which phones**: 64 bit with about 6 GB of memory or more. On others the assistant does not appear.
+- **What it gets**: a short prompt with the next 7 days written out (a model this small miscounts weekdays), the open
+  tasks (3 KiB), 12 of the tools and the last 4 KiB of the conversation. A tool that is not among them does not
+  run. The app runs the tools, not the runtime, so everything goes through the `Toolbox`.
+- **Proposals** wait in the review as on the desktop; on the phone the button for it appears when there are some.
+- **Speed and memory**: the GPU if it works, else the processor. If the app ended while the GPU was tried for the
+  first time, it uses the processor until the next version. An answer ends after 10 minutes or when the user stops it. The model leaves the memory three minutes after the last answer.
+- iOS has no assistant yet.
+
+### Claude (opt-in, desktop)
+
+`kaboome-agent/src/claude` runs the Claude Code CLI as a subprocess, one per turn (checked with 2.1.358):
+`claude -p --input-format=stream-json --output-format=stream-json --verbose --tools= --restricted
+--strict-mcp-config --setting-sources= --disable-slash-commands --no-chrome --permission-mode=dontAsk
+--permission-prompts=none --no-session-persistence --allowedTools=mcp__kaboome__…`
+
+- **Tools**: only Kaboome's, as an MCP server of type `sdk` inside the app: its messages travel over the same
+  stdin and stdout, so there is no port and no second program. `--tools=` removes the built-in tools,
+  `--strict-mcp-config` every other MCP server, including the account's claude.ai connectors. The CLI reports
+  the tools it has before the first call; if one is not Kaboome's, the turn is ended.
+- **Files**: the CLI expands `@path` in a prompt even without tools, and calendar entries of other people may
+  contain one. `--restricted` confines that to the working directory, which is new and empty for every turn.
+- **Which CLI, which version** (`cli.rs`): the path the user entered, else the newest `claude` on `PATH` and in the
+  usual install folders, so an old npm `claude.cmd` does not hide a newer install. `claude --version` is asked first;
+  below 2.1.295, or if it does not say, nothing is started, and the chat names path, version found and version needed. 2.1.259 is the first to
+  know all options, but before 2.1.295 `--tools` and `--restricted` did not cover built-in tools that register late.
+- **Nothing on the command line**: system prompt and conversation go through stdin. The CLI saves no transcript,
+  loads no `CLAUDE.md`, hooks or settings, and runs without telemetry.
+- **Only to Anthropic**: inherited variables that name another server, provider or account (`ANTHROPIC_*`,
+  `CLAUDE*` except `CLAUDE_CONFIG_DIR`) are removed for every call of the CLI. The usual proxy variables stay. A
+  company's managed settings for Claude Code still apply; Kaboome cannot override those.
+- **Earlier messages** go along as JSON, one object per line with `<` escaped, so that an event title in an old
+  tool result can neither pose as the user nor end the block.
+- **Sign-in**: `claude auth status` says whether somebody is signed in. If not, `claude auth login --claudeai` opens the
+  browser and prints the address; it ends by itself when the browser comes back, or takes the code the user pastes
+  in Kaboome on its stdin. (`/login` only exists in the terminal interface, and `claude setup-token` prints a
+  long-lived token that Kaboome would have to keep.)
+- **Refresh**: the CLI stores the sign-in and renews it when it is used. If a turn fails for the sign-in, it is
+  tried once more, unless a tool already ran; then the chat offers the sign-in again. Kaboome never sees a
+  token, and never repeats what the CLI prints about a failed sign-in.
+- **Tests**: `tests/claude.rs` against a stand-in for the CLI that misbehaves; `live_claude_turn` against the real one.
+
+### Other MCP clients (`kb mcp`)
+
+The same tools for a client the user connects: Claude Desktop, Claude Code, Cursor … (`kaboome-agent/src/mcp.rs`).
+
+- **Transport**: stdin and stdout of a process the client starts. No listener, no port, no outgoing request.
+- **From the installed app**: releases do not contain `kb`, so the app's program is the same server when started with
+  `mcp --dir <folder>` (`src-tauri/src/mcp.rs`, checked before Tauri starts: no window, sync or reminders). The settings
+  show the command with the paths of this installation; for an AppImage that is the file, not the mount it runs from. An app
+  that runs from a disk image or from macOS's quarantine path gets a request to move it instead.
+- **Consent**: what a tool returns goes to the client and the model behind it, which Kaboome does not know. The server
+  therefore refuses to start until the user has read who sees what and agreed, in the app's settings or in a terminal
+  (`kb mcp allow`). Kept
+  per device (`mcp.allowed` in `.kaboome`), never synced. It is checked again for every call, so `kb mcp deny` also stops
+  a client that is connected.
+- **Tools**: `tools::READING`; with `--allow-proposals` also `tools::PROPOSING`, whose results wait in the review. Both
+  are explicit lists, and a test fails when a new tool is in neither. Never offered: `search_chats` and `read_chat`
+  (conversations that may have been meant for the local model only) and `remember` (writes without a review into a file
+  the assistant reads in every chat, so a client could leave instructions there). `read_context` leaves
+  that file, `learned.md`, out: it comes from the chats.
+- **One implementation**: the Claude backend above and `kb mcp` answer `tools/list` and `tools/call` with the same code, on
+  the same `Toolbox`. The folder is opened for each call and not held in between.
+- **Updates**: a client may keep an old server running while the app is updated. It therefore never migrates the folder or
+  renews `AGENTS.md`, and refuses a layout it does not know (`Vault::open_as_is`).
+- **Foreign text**: the server's instructions and every result say that it is data. A client may ignore that; what is
+  left then is that it can only propose.
+- **Versions**: 2024-11-05, 2025-06-18 and 2025-11-25 with a handshake, 2026-07-28 without (`server/discover`).
 
 ## Sync and merge
 
@@ -475,12 +586,29 @@ reserves **focus time** on each day that adds up to what is committed to it.
 - **Need per day and calendar**: the remaining effort (effort − worked) of the tasks committed to that day,
   rounded up to 15 minutes, minus focus time already under way or pinned there. In a group, a task counts
   only for whoever took it on (`X-KABOOME-BY`).
-- **Placement**: focus blocks of 30 minutes to 2 hours (settings), with a 15-minute break between two of a
-  day, in the free time of that day from now on. A focus block belongs to no task.
+- **Placement**: focus blocks of 30 minutes to 2 hours, with a 15-minute break between two of a day, in the free
+  time of that day from now on. A focus block belongs to no task. The three times are **planner settings**.
+- **Planner settings** (`settings.rs`): break (0 to 60 minutes), shortest and longest block, and the length from which
+  a gap counts as a free window, in steps of 15 minutes. They apply to all devices of the user: what differs
+  from the defaults is one encrypted record `settings` in the data calendar, merged setting by setting (higher HLC wins).
+  If two changes made apart leave the longest block below the shortest, every device uses the shortest for both.
+  **Reader first**: versions up to 0.2.0-rc.2 skip this kind of record and plan with the defaults, and on overfull days
+  old and new devices would rewrite blocks in every sync. So for now every device reads the settings and plans with
+  them, but the app only shows them; changing them comes in a later release (#137). The assistant and the folder cannot
+  change them either.
+- **Moving is not optional**: when an event gets in the way of a focus block, the block moves. If it could stay under
+  the event, a day would look covered although it is not. A block that must stay where it is gets pinned.
 - **Stability**: existing focus blocks that still fit stay (shortened if less is needed); started ones are
   frozen. Focus time under way on a day with nothing left ends now. This minimizes writes to Google and lets
   the plans of several devices converge.
 - **Pinned**: a focus block moved by hand, or one a task was committed to (`X-KABOOME-BLOCK`), stays where it is.
+- **By hand** (`add_focus`, "Focus time" in the create menu): the user reserves focus time; it is a pinned block with a
+  random ID, for one calendar, without task and title. **Relation to effort**: it counts in full towards what is
+  committed to its day in that calendar, and the planner reserves only the rest. Beyond that, or on a day without
+  committed tasks, it stays anyway, because the user asked for it. Blocks the planner placed give way to it (one under way ends where it begins); over other
+  focus time held by hand it is refused, so that no time counts twice. It never belongs to a task's effort: which tasks
+  it is for is chosen in the block. Pinned focus time can be given up again (`remove_focus`); the tasks keep their day,
+  and what they need is reserved anew. For the providers it is a free `Blocked` like all focus time.
 - **Block IDs**: `HMAC(K_id, "focus~<calendar>~<day>" ‖ index)`. Two devices generate the same records for
   the same plan.
 - **Deadline pressure → busy**: if a day's tasks have a deadline and the free time before it, minus the focus
@@ -541,14 +669,27 @@ and **rules** (`X-KABOOME-RULE`):
 | `effort=<task uid>/PT30M` | occurrences of that recurring task take this long |
 | `nofocus` | no focus time is reserved (what is committed is reported as at risk) |
 | `focusmax=PT2H` | at most this much focus time per day and calendar |
-| `focushours=MO,TU,WE,TH,FR/09:00-17:00` | focus time only within these hours (local time); several such rules of one state add up, days none of them names get none; two states with hours both have to hold |
+| `focushours=MO,TU,WE,TH,FR/09:00-17:00` | focus time only within these hours (local time); several such rules of one state add up, days none of them names get none; two states with hours both have to hold. `MO/22:00-06:00` ends on the next morning |
 
 **Working hours** are optional. By default any time without a busy event will do. Whoever prefers fixed hours chooses
 them in the setup or in the settings: they are stored as a state with the fixed UID `focus-hours`, without an end, whose
 only rule is `focushours`. So they sync like any state, every device plans the same, and the assistant can read them.
 The app shows them in the settings, not in the calendar, the list of states or the search. Outside the hours the
-"free time" alarm stays quiet too; focus blocks the user moved there (pinned) stay. A device with version 0.1 does not
-know the rule: it reports the record as unreadable and plans without it until it is updated.
+"free time" alarm stays quiet too; focus blocks the user moved there (pinned) stay.
+
+**Hours that cross midnight**: with `to` before `from` (`MO/22:00-06:00`) the hours end on the next day, and the part
+after midnight counts to the day they began on: its weekday decides, focus time there covers what is committed to that
+day, and at two in the night that day is not over yet (`schedule::work_day`). Every moment counts to one day only; where
+the next day's own hours overlap, it still counts to the night. `22:00-00:00` is stored as `22:00-24:00`.
+
+**Older devices**: the plan has to be the same everywhere, so all devices must know a rule before one writes it. Version
+0.1 knows no `focushours` at all, 0.2.0-rc.1 and rc.2 none that cross midnight. All of them stop their sync at such a
+record with an error that names it: they neither receive nor send anything until they are updated, and lose nothing. Therefore hours over
+midnight are only **read** for now: a device plans with what a later version wrote, but the app, the assistant and the
+review of the folder refuse to set them (`State::adds_night_hours`). A later version will lift that, once a release that
+reads them is out. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
+named, the rest of the sync goes on, the device keeps the version of the item it had, plans with that, and never writes
+over the newer one, also after a new personal key (`Unopened::Newer`; the entry IDs are kept in `meta`). It is read again on every sync, so an update is all it takes.
 
 The rules are learned in conversations with the assistant (`propose_state`) and can be read and corrected
 in the app like any other item. States never go to a group's calendar. In the app they are a calendar of
@@ -575,16 +716,23 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   them as read-only free events, so shared chores can be planned around them.
 - **Member records**: each member's devices keep one record in the group calendar (`kb=member`, sealed with
   the group key, ID `HMAC(K_id_group, "member" ‖ member tag)`) with the address they use the group calendar
-  with, so the others can pick them as guests (people picker, "Kaboome" badge).
+  with, so the others can pick them as guests (people picker, "Kaboome" badge). A name in it is shown and kept
+  (it comes with the account list), but nothing sets one yet: older versions write the record without it.
 - **Inviting some members** (encrypted invitation): an event in the group calendar whose guests are members
   carries the guests' member tags (`ATTENDEE;X-KABOOME-TAG=…`) and its host (`X-KABOOME-HOST`, the member tag of
   whoever created it). Members who are not invited skip the record and see only the host's busy time (their
   blockers). The host stays when the last guest is removed: then only the host sees the event, unless they
   choose "Show to the whole group" (an event without a host is everyone's). An occurrence changed on its own
-  keeps host and guests. Only the host's devices change the event; a guest's edit is not sent (the app offers
-  answers only, no dragging) and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
+  keeps host and guests. Only the host's devices change the event (no dragging for guests), and removing it there declines it. Guests answer with an `rsvp` record (sealed with the group key,
   ID `HMAC(K_id_group, "rsvp" ‖ uid ‖ member tag)`); the host's devices put the answer into `PARTSTAT` and send
   the event again. The provider sees only the encrypted records and "Blocked".
+- **Suggestions**: a guest's edit of title, time, place or notes (app or folder) goes out as a `suggest` record
+  (sealed with the group key, ID `HMAC(K_id_group, "suggest" ‖ uid ‖ member tag)`) with just those fields; on the
+  guest's devices the event is again as the host has it. A later one adds to an earlier one not decided yet. The
+  host's devices put it into the review, one per event at a time, naming the guest, also on the phone. It holds
+  nothing up as long as it is exactly what the guest sent: whatever the host or the sync does with the event
+  happens as usual, and the suggestion is offered again on the new version. The record names the host, whose
+  devices remove it once the host has decided or the event is gone. One written by a newer version is left alone. Any other edit of a guest (guests, repetition, calendar, encryption) is not sent.
 - **A person's own marks**: an acknowledged reminder silences only the devices of whoever acknowledged it. In a
   group's items (with or without a host, tasks too) it is therefore left out of the shared record, and ignored
   there if an older version wrote it. The person's devices exchange it as a `marks` record in their own data

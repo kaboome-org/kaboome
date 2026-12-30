@@ -27,6 +27,8 @@ use crate::group;
 use crate::merge::merge;
 use crate::model::{Account, BlockStatus, Event, Invite, Item, Origin, Transp};
 use crate::schedule::{Interval, subtract};
+use crate::settings::Shared;
+use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
 
 #[derive(Debug)]
@@ -63,14 +65,6 @@ struct Record {
     over: Option<Option<Item>>,
 }
 
-/// Why a sealed entry could not be taken over.
-enum Unopened {
-    /// Damaged at the provider: a device that has the item writes over it.
-    Damaged(String),
-    /// Whole, but not understood: a newer version wrote it. Never written over.
-    Newer,
-}
-
 /// What became of an entry that was received.
 #[derive(PartialEq)]
 enum Taken {
@@ -78,6 +72,18 @@ enum Taken {
     Damaged,
     /// Whole, but this device lacks the key or does not understand it.
     Foreign,
+}
+
+/// An opened suggestion, if it is one this device can read and trust.
+type OpenedSuggestion = std::result::Result<Option<SuggestPayload>, Unopened>;
+
+/// Why a sealed entry was not opened, without stopping the sync.
+enum Unopened {
+    /// Damaged at the provider (see `is_damaged`).
+    Damaged(CryptoError),
+    /// Intact, but this version does not understand what it says: a newer one
+    /// wrote it. Never written over; read again until this device is updated.
+    Newer,
 }
 
 /// What Google keeps of a description: it cuts longer ones without a word.
@@ -159,9 +165,57 @@ pub struct Report {
     pub owned_deleted: usize,
     /// Changes that cannot be sent, with the reason.
     pub skipped: Vec<String>,
-    /// Records sealed with a key this device does not have (rotated elsewhere):
-    /// the calendar is listed again in full next time.
+    /// Records sealed with a key this device does not have (rotated elsewhere) or
+    /// written by a newer version: the calendar is listed again next time.
     pub unreadable: usize,
+    /// Entry IDs of the records a newer version wrote (see `Unopened::Newer`).
+    pub newer: BTreeSet<String>,
+}
+
+/// One record of the data calendar that all devices share as a whole, merged
+/// entry by entry instead of against a base: the account list and the settings.
+trait SharedRecord: Serialize + serde::de::DeserializeOwned + Default + PartialEq {
+    const MARKER: &str;
+    /// Key in `meta` of what is at the provider.
+    const BASE: &str;
+    fn load(v: &Vault) -> std::result::Result<Self, VaultError>;
+    fn save(&self, v: &Vault) -> std::result::Result<(), VaultError>;
+    fn merge_with(&mut self, other: &Self);
+    fn clocks(&self) -> impl Iterator<Item = &str>;
+}
+
+impl SharedRecord for AccountList {
+    const MARKER: &str = ACCOUNTS;
+    const BASE: &str = "accounts.remote";
+    fn load(v: &Vault) -> std::result::Result<Self, VaultError> {
+        v.account_list()
+    }
+    fn save(&self, v: &Vault) -> std::result::Result<(), VaultError> {
+        v.save_account_list(self)
+    }
+    fn merge_with(&mut self, other: &Self) {
+        self.merge(other);
+    }
+    fn clocks(&self) -> impl Iterator<Item = &str> {
+        self.0.values().map(|i| i.hlc.as_str())
+    }
+}
+
+impl SharedRecord for Shared {
+    const MARKER: &str = SETTINGS;
+    const BASE: &str = "settings.remote";
+    fn load(v: &Vault) -> std::result::Result<Self, VaultError> {
+        v.shared_settings()
+    }
+    fn save(&self, v: &Vault) -> std::result::Result<(), VaultError> {
+        v.save_shared_settings(self)
+    }
+    fn merge_with(&mut self, other: &Self) {
+        self.merge(other);
+    }
+    fn clocks(&self) -> impl Iterator<Item = &str> {
+        self.0.values().map(|e| e.hlc.as_str())
+    }
 }
 
 impl Report {
@@ -234,6 +288,10 @@ const UNREADABLE_TAG: &str = "?";
 const MEMBER: &str = "member";
 /// A guest's answer to a group event someone else hosts (sealed with the group key).
 const RSVP: &str = "rsvp";
+/// What a guest would change in a group event someone else hosts (sealed with the
+/// group key). The host's devices put it into their review and remove the record
+/// once the host has decided.
+const SUGGEST: &str = "suggest";
 
 /// What this person acknowledged in a group's items, and what they checked off
 /// in a group event someone else hosts: only for their own devices, so sealed
@@ -250,6 +308,9 @@ const LOCKED: &str = "locked";
 const RESEAL: &str = "reseal";
 /// Own keys given up in a rotation (their IDs, one per line; table `meta`).
 const RETIRED_KEYS: &str = "retired-keys";
+/// Entries a newer version wrote (their IDs, one per line; table `meta`). Kept
+/// until this device can read them, also while a rotated key hides them.
+const NEWER: &str = "newer-records";
 /// Marks of a series are exchanged this long. Checked-off occurrences stay on
 /// the devices that have them, the log of ticks goes.
 const KEEP_MARKS: SignedDuration = SignedDuration::from_hours(24 * 90);
@@ -409,8 +470,22 @@ struct RsvpPayload {
     tag: String,
     status: String,
 }
+
+/// What a suggestion record holds.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuggestPayload {
+    uid: String,
+    tag: String,
+    /// Whose devices take care of it.
+    host: String,
+    edit: Edit,
+}
+
 /// The account list (names, providers), one record for all devices.
 const ACCOUNTS: &str = "accounts";
+/// The planner settings changed in the app (`settings::Shared`).
+const SETTINGS: &str = "settings";
 /// Mirrors reach this far back, so the recent past also shows on other devices.
 const MIRROR_PAST_DAYS: i64 = 30;
 
@@ -481,7 +556,7 @@ impl Syncer<'_> {
         for account in self.accounts()? {
             self.pull_calendar(Cal::Primary(account), report)?;
         }
-        Ok(())
+        self.offer_suggestions(report)
     }
 
     fn pull_calendar(&mut self, cal: Cal, report: &mut Report) -> Result<()> {
@@ -521,7 +596,8 @@ impl Syncer<'_> {
 
     /// Sends local changes, then reconciles blockers and plaintext copies.
     pub fn push(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
-        self.push_accounts(report)?;
+        self.push_shared::<AccountList>(report)?;
+        self.push_shared::<Shared>(report)?;
         let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
         let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
         for uid in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -638,14 +714,9 @@ impl Syncer<'_> {
                      WHERE calendar = ?1 AND fingerprint <> ?3 AND fingerprint NOT LIKE ?2 || '%'",
                     params![CLAIM, RESEAL_TAG, UNREADABLE_TAG],
                 )?;
-                // The account list: overwrite what is there, whatever key sealed it.
                 if self.api.connected(Cal::Data.account()) {
-                    let id = self.accounts_id();
-                    match self.api.get(Cal::Data, &id) {
-                        Ok(cur) => self.set_accounts_base(&cur.etag, &AccountList::default())?,
-                        Err(ApiError::NotFound) => {}
-                        Err(e) => return Err(e.into()),
-                    }
+                    self.reseal_shared::<AccountList>()?;
+                    self.reseal_shared::<Shared>()?;
                 }
             }
             Cal::Primary(a) => {
@@ -707,6 +778,9 @@ impl Syncer<'_> {
     }
 
     fn receive_entry(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<Taken> {
+        if ev.cancelled {
+            self.set_newer(&ev.id, false)?;
+        }
         // A deleted invitation, even if the provider only says which ID is gone.
         if ev.cancelled
             && let Cal::Primary(account) = cal
@@ -727,7 +801,7 @@ impl Syncer<'_> {
                 }
                 let record = match self.try_open_with(self.keys, RECORD, &ev)? {
                     Ok(x) => x,
-                    Err(e) => return self.unopened_record(cal, &ev, e, report),
+                    Err(e) => return self.unopened_record(cal, &ev, &e, report),
                 };
                 self.apply_record(record, cal, &ev, report)?;
             }
@@ -736,11 +810,13 @@ impl Syncer<'_> {
                 self.receive_marks(&ev, report)?;
             }
             (Cal::Data, Some(CLAIM)) => self.receive_claim(&ev, report)?,
-            (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_accounts(&ev, report)?,
+            (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_shared::<AccountList>(&ev, report)?,
+            (Cal::Data, Some(SETTINGS)) if !ev.cancelled => self.receive_shared::<Shared>(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
             (Cal::Primary(g), Some(MEMBER)) if self.is_group(g)? => self.receive_member(g, &ev, report)?,
             (Cal::Primary(g), Some(RSVP)) if self.is_group(g)? => self.receive_rsvp(g, &ev, report)?,
+            (Cal::Primary(g), Some(SUGGEST)) if self.is_group(g)? => self.receive_suggestion(g, &ev, report)?,
             // A group's records, written by any member.
             (Cal::Primary(g), Some(RECORD)) if self.is_group(g)? => {
                 if ev.cancelled {
@@ -754,7 +830,7 @@ impl Syncer<'_> {
                 }
                 let record = match self.open_group_record(g, &ev)? {
                     Ok(x) => x,
-                    Err(e) => return self.unopened_record(cal, &ev, e, report),
+                    Err(e) => return self.unopened_record(cal, &ev, &e, report),
                 };
                 // An event some members are invited to: the others only see the
                 // host's busy time (their blockers), not the event.
@@ -811,12 +887,20 @@ impl Syncer<'_> {
     /// next push). If it deleted the item, the item comes back: what cannot be read
     /// any more may have been an edit, and an edit beats a deletion. Otherwise the
     /// entry is skipped and listed again next time.
-    fn unopened_record(&mut self, cal: Cal, ev: &RemoteEvent, e: Unopened, report: &mut Report) -> Result<Taken> {
+    ///
+    /// One written by a newer version is left alone: this device keeps what it has.
+    fn unopened_record(&mut self, cal: Cal, ev: &RemoteEvent, why: &Unopened, report: &mut Report) -> Result<Taken> {
         let entry = entry_context(cal, ev);
-        let Unopened::Damaged(error) = e else {
-            report.unreadable += 1;
-            report.skip(t!("sync.newerVersion", entry = entry));
-            return Ok(Taken::Foreign);
+        let error = match why {
+            Unopened::Damaged(e) => e,
+            Unopened::Newer => {
+                self.set_newer(&ev.id, true)?;
+                if report.newer.insert(ev.id.clone()) {
+                    report.unreadable += 1;
+                    report.skip(t!("sync.newer", entry = entry));
+                }
+                return Ok(Taken::Foreign);
+            }
         };
         let uid = self.uid_for(cal, &ev.id)?.filter(|uid| !report.protected.contains(uid));
         if let Some(uid) = uid {
@@ -843,6 +927,25 @@ impl Syncer<'_> {
         let _gate = self.vault.exclusive();
         self.vault.put_synced(&item, &row.hlc)?;
         Ok(true)
+    }
+
+    /// An entry other than an item's record that a newer version wrote.
+    fn leave_newer(&mut self, cal: Cal, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        self.unopened_record(cal, ev, &Unopened::Newer, report).map(|_| ())
+    }
+
+    fn newer_records(&self) -> Result<BTreeSet<String>> {
+        let list = self.vault.meta(NEWER)?.unwrap_or_default();
+        Ok(String::from_utf8_lossy(&list).lines().map(str::to_owned).collect())
+    }
+
+    fn set_newer(&self, id: &str, newer: bool) -> Result<()> {
+        let mut ids = self.newer_records()?;
+        let changed = if newer { ids.insert(id.to_owned()) } else { ids.remove(id) };
+        if changed {
+            self.vault.set_meta(NEWER, ids.into_iter().collect::<Vec<_>>().join("\n").as_bytes())?;
+        }
+        Ok(())
     }
 
     /// Whether the entry was sealed with a key this device does not have (the
@@ -940,11 +1043,7 @@ impl Syncer<'_> {
         }
         let (item, hlc) = match self.try_open_with(self.keys, MIRROR, ev)? {
             Ok(Record { item, hlc, .. }) => (item, hlc),
-            Err(Unopened::Newer) => {
-                report.unreadable += 1;
-                report.skip(t!("sync.newerVersion", entry = entry_context(Cal::Data, ev)));
-                return Ok(());
-            }
+            Err(Unopened::Newer) => return self.leave_newer(Cal::Data, ev, report),
             Err(Unopened::Damaged(e)) => {
                 // Whoever reaches that calendar writes the copy again (see `reconcile_mirrors`).
                 self.vault
@@ -1073,6 +1172,7 @@ impl Syncer<'_> {
 
     fn push_item(&mut self, uid: &str, report: &mut Report) -> Result<()> {
         for _ in 0..4 {
+            let newer = self.newer_records()?;
             let local = self.vault.item_with_clock(uid)?;
             let row = self.row(uid)?;
             let in_sync = match (&local, &row) {
@@ -1082,6 +1182,20 @@ impl Syncer<'_> {
             };
             if in_sync {
                 return Ok(());
+            }
+            // What this version cannot read it must not write over (nor delete).
+            if !newer.is_empty() {
+                let id = match (&row, &local) {
+                    (Some(r), _) => r.event_id.clone(),
+                    (None, Some((item, _))) => self.record_id(item)?,
+                    (None, None) => return Ok(()),
+                };
+                if newer.contains(&id) {
+                    if report.newer.insert(id) {
+                        report.skipped.push(t!("sync.newer", entry = uid));
+                    }
+                    return Ok(());
+                }
             }
             // A copy of a calendar this device does not reach: read-only here.
             if matches!(&row, Some(r) if r.cal == Cal::Data && matches!(&r.base, Some(Item::Event(e)) if e.origin == Origin::Google))
@@ -1111,6 +1225,11 @@ impl Syncer<'_> {
                         let record = current.marker() == Some(RECORD);
                         let retired = cal == Cal::Data && self.retired_key(&current)?;
                         let taken = self.receive(cal, current, report)?;
+                        // From a newer version: it stays, and so does the base to merge
+                        // this device's change with once it can be read.
+                        if self.newer_records()?.contains(&id) {
+                            return Ok(());
+                        }
                         let here = self.vault.item_with_clock(uid)?.is_some();
                         match taken {
                             // Where this device's own item belongs (one it made itself,
@@ -1141,6 +1260,15 @@ impl Syncer<'_> {
         Ok(())
     }
 
+    /// The entry ID of an item's record: in the data calendar, or in its group's.
+    fn record_id(&self, item: &Item) -> Result<String> {
+        let keys = match self.group_of(item)? {
+            Some(g) => self.group_keys(g)?,
+            None => None,
+        };
+        Ok(keys.as_ref().unwrap_or(self.keys).opaque_id(self.provider, RECORD, &[item.uid()]))
+    }
+
     fn push_record(&mut self, uid: &str, local: Option<(Item, String)>, mut row: Option<Row>) -> Result<Outcome> {
         // A group event someone else hosts: only the host's devices change it.
         // This person answers with an RSVP record instead; a removal here only
@@ -1156,9 +1284,15 @@ impl Syncer<'_> {
             }
             if let (Some((Item::Event(l), _)), Some(Item::Event(b))) =
                 (&local, row.as_ref().and_then(|r| r.base.as_ref()))
-                && same_but_marks(l, b)
             {
-                return Ok(Outcome::Unchanged);
+                if same_but_marks(l, b) {
+                    return Ok(Outcome::Unchanged);
+                }
+                // Only if the suggestion says all of it: nothing of the edit gets lost.
+                let edit = Edit::between(b, l);
+                if edit.apply(b).is_some_and(|a| same_but_marks(&a, l)) {
+                    return self.send_suggestion(l, b, edit);
+                }
             }
             return Ok(Outcome::Skipped(t!("sync.notHost")));
         }
@@ -1493,20 +1627,21 @@ impl Syncer<'_> {
         let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
         let bytes = match sealer.open(marker, &ev.id, &joined_envelope(ev)) {
             Ok(b) => b,
-            Err(e) if is_damaged(&e) => return Ok(Err(Unopened::Damaged(e.to_string()))),
+            Err(e) if is_damaged(&e) => return Ok(Err(Unopened::Damaged(e))),
             Err(e) => return Err(e.into()),
         };
-        // Authentic from here on, so what does not parse was written by a newer version.
+        // Authentic, so a Kaboome wrote it: if it does not parse, one that knows more than this one.
         let Ok(p) = ciborium::from_reader::<Payload, _>(bytes.as_slice()) else { return Ok(Err(Unopened::Newer)) };
-        let parse = |path: &str, ics: &str| Item::from_ics(ics, path, self.vault.tz()).map(Item::modernize);
-        // Copies written by older versions carry German account names in native UIDs.
-        let Ok(raw) = Item::from_ics(&p.ics, &p.path, self.vault.tz()) else { return Ok(Err(Unopened::Newer)) };
+        let parse = |path: &str, ics: &str| Item::from_ics(ics, path, self.vault.tz());
+        let Ok(item) = parse(&p.path, &p.ics) else { return Ok(Err(Unopened::Newer)) };
         // The ID is bound to the UID; an entry moved under another ID is rejected.
-        if keys.opaque_id(self.provider, marker, &[raw.uid()]) != ev.id {
-            return Ok(Err(Unopened::Damaged(t!("sync.recordId", id = ev.id))));
+        if keys.opaque_id(self.provider, marker, &[item.uid()]) != ev.id {
+            return Ok(Err(Unopened::Damaged(CryptoError::Malformed("crypto.otherId"))));
         }
-        let over = p.over.map(|o| o.base.and_then(|(path, ics)| parse(&path, &ics).ok()));
-        Ok(Ok(Record { item: raw.modernize(), hlc: p.hlc, over }))
+        self.set_newer(&ev.id, false)?;
+        let over = p.over.map(|o| o.base.and_then(|(path, ics)| parse(&path, &ics).ok()).map(Item::modernize));
+        // Copies written by older versions carry German account names in native UIDs.
+        Ok(Ok(Record { item: item.modernize(), hlc: p.hlc, over }))
     }
 
     /// Keeps the encrypted copies of every reachable calendar's events (except the
@@ -1519,6 +1654,8 @@ impl Syncer<'_> {
         let (lo, hi) =
             (now - SignedDuration::from_hours(24 * MIRROR_PAST_DAYS), now + SignedDuration::from_hours(24 * horizon));
         let snapshot = self.vault.snapshot_with_clock()?;
+        // Another device reaches the calendar with a newer version: its copy stays.
+        let newer = self.newer_records()?;
         let reachable: Vec<Account> =
             self.accounts()?.into_iter().filter(|a| *a != Cal::Data.account() && self.api.connected(*a)).collect();
         for account in reachable {
@@ -1531,7 +1668,7 @@ impl Syncer<'_> {
                 .map(|(uid, (i, h))| (self.keys.opaque_id(self.provider, MIRROR, &[uid]), (i, h)))
                 .collect();
             let owned = self.owned_by(&key)?;
-            for (id, (item, hlc)) in &desired {
+            for (id, (item, hlc)) in desired.iter().filter(|(id, _)| !newer.contains(*id)) {
                 let fp = self.item_fingerprint(item);
                 let ev = match owned.get(id) {
                     Some((_, f)) if *f == fp => continue,
@@ -1948,7 +2085,7 @@ impl Syncer<'_> {
         let found = self.invited_event(account, id)?.filter(|e| e.invite.is_native());
         if let Some(mut e) = found {
             // Edits wait for review: not over them, but remembered for the next sync.
-            if self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+            if self.vault.is_pending(&e.uid)? {
                 return self.set_owned_key(&key, id, etag, CANCELLED);
             }
             e.invite = Invite::Private;
@@ -2015,7 +2152,7 @@ impl Syncer<'_> {
             }
         }
         // Not over edits waiting for review: the answers come again with the next change.
-        if changed && !self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+        if changed && !self.vault.is_pending(&e.uid)? {
             let hlc = self.vault.tick()?;
             self.vault.put_synced(&Item::Event(e), &hlc)?;
         }
@@ -2100,7 +2237,7 @@ impl Syncer<'_> {
                 let Some((mut item, _)) = self.vault.item_with_clock(&uid)? else { continue };
                 // The shared version: only what differs from it is this person's.
                 let Some(shared) = self.row(&uid)?.and_then(|r| r.base) else { continue };
-                if self.vault.review()?.iter().any(|c| c.key() == uid) {
+                if self.vault.is_pending(&uid)? {
                     continue;
                 }
                 let acks_only = acks_only(&item);
@@ -2201,7 +2338,8 @@ impl Syncer<'_> {
             let mut desired: Vec<(String, String, String, Vec<u8>)> = Vec::new();
             let email = self.vault.meta(&format!("login.email.{g}"))?.map(|v| String::from_utf8_lossy(&v).into_owned());
             if let Some(email) = email.filter(|e| !e.is_empty()) {
-                let m = MemberPayload { tag: me.clone(), email, name: String::new() };
+                let name = self.vault.account_list()?.get(g).map(|i| i.member_name.clone()).unwrap_or_default();
+                let m = MemberPayload { tag: me.clone(), email, name };
                 let mut bytes = Vec::new();
                 ciborium::into_writer(&m, &mut bytes).map_err(|e| SyncError(e.to_string()))?;
                 let id = keys.opaque_id(self.provider, MEMBER, &[&me]);
@@ -2276,9 +2414,7 @@ impl Syncer<'_> {
         }
         let Some(bytes) = self.open_group_bytes(g, MEMBER, ev, report)? else { return Ok(()) };
         let Ok(m) = ciborium::from_reader::<MemberPayload, _>(bytes.as_slice()) else {
-            report.unreadable += 1;
-            report.skip(t!("sync.newerVersion", entry = entry_context(Cal::Primary(g), ev)));
-            return Ok(());
+            return self.leave_newer(Cal::Primary(g), ev, report);
         };
         let keys = self.group_keys(g)?.expect("opened with it");
         // The ID is bound to the tag: nobody files a record under someone else's.
@@ -2290,7 +2426,9 @@ impl Syncer<'_> {
             return self.set_owned_key(&key, &ev.id, &ev.etag, &format!("{}\0{}", m.email, m.name));
         }
         let email = crate::people::normalize_email(&m.email).unwrap_or_default();
-        self.vault.set_member(g, &ev.id, &crate::vault::Member { tag: m.tag, email, name: m.name })?;
+        // Members choose their names themselves: one short line.
+        let name: String = m.name.chars().filter(|c| !c.is_control()).take(80).collect();
+        self.vault.set_member(g, &ev.id, &crate::vault::Member { tag: m.tag, email, name })?;
         Ok(())
     }
 
@@ -2302,9 +2440,7 @@ impl Syncer<'_> {
         }
         let Some(bytes) = self.open_group_bytes(g, RSVP, ev, report)? else { return Ok(()) };
         let Ok(r) = ciborium::from_reader::<RsvpPayload, _>(bytes.as_slice()) else {
-            report.unreadable += 1;
-            report.skip(t!("sync.newerVersion", entry = entry_context(Cal::Primary(g), ev)));
-            return Ok(());
+            return self.leave_newer(Cal::Primary(g), ev, report);
         };
         let keys = self.group_keys(g)?.expect("opened with it");
         if keys.opaque_id(self.provider, RSVP, &[&r.uid, &r.tag]) != ev.id {
@@ -2329,9 +2465,173 @@ impl Syncer<'_> {
             a.status.clone_from(&status);
             changed = true;
         }
-        if changed && !self.vault.review()?.iter().any(|c| c.key() == e.uid) {
+        if !changed {
+            return Ok(());
+        }
+        if self.vault.is_pending(&e.uid)? {
+            // A change of the event waits for review: the answer is read again after it.
+            report.deferred += 1;
+            return Ok(());
+        }
+        let hlc = self.vault.tick()?;
+        Ok(self.vault.put_synced(&Item::Event(e), &hlc)?)
+    }
+
+    /// A guest's edit of an event someone else hosts (`wanted`; `base`: as the host
+    /// has it) goes to the host as a suggestion. Here the event is again what the
+    /// host says, until they take the suggestion over.
+    fn send_suggestion(&mut self, wanted: &Event, base: &Event, edit: Edit) -> Result<Outcome> {
+        let g = base.account;
+        let keys = self.group_keys(g)?.ok_or_else(|| SyncError(t!("sync.noGroupKey", account = g.as_str())))?;
+        if !self.api.connected(g) {
+            return Ok(Outcome::Skipped(t!("sync.groupOffline", account = g.as_str())));
+        }
+        let (cal, me) = (Cal::Primary(g), self.member_tag());
+        let id = keys.opaque_id(self.provider, SUGGEST, &[&base.uid, &me]);
+        // An earlier suggestion the host has not decided on yet stays part of it.
+        let earlier = match self.api.get(cal, &id) {
+            Ok(cur) => Some(cur),
+            Err(ApiError::NotFound) => None,
+            Err(e) => return Err(e.into()),
+        };
+        let edit = match earlier.as_ref().filter(|e| !e.cancelled) {
+            Some(ev) => match self.open_suggestion(&keys, ev)? {
+                Ok(Some(p)) => edit.over(p.edit),
+                Ok(None) => edit,
+                // Another device of this person is newer: not over it, the edit waits here.
+                Err(_) => return Ok(Outcome::Skipped(t!("sync.newer", entry = entry_context(cal, ev)))),
+            },
+            None => edit,
+        };
+        let mut bytes = Vec::new();
+        ciborium::into_writer(
+            &SuggestPayload { uid: base.uid.clone(), tag: me, host: base.host.clone().unwrap_or_default(), edit },
+            &mut bytes,
+        )
+        .map_err(|e| SyncError(e.to_string()))?;
+        let ev = self.seal_bytes_with(&keys, SUGGEST, &id, &bytes)?;
+        let sent = match &earlier {
+            Some(cur) => self.api.update(cal, &ev, &cur.etag),
+            None => self.api.insert(cal, &ev),
+        };
+        match sent {
+            Ok(_) => {}
+            // Another device of this person, or the host, was faster: the next sync.
+            Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => {
+                return Ok(Outcome::Unchanged);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let _gate = self.vault.exclusive();
+        // Edited again meanwhile: that is suggested with the next sync.
+        let now = self.vault.item_with_clock(&base.uid)?.map(|(i, _)| i);
+        if now.as_ref() == Some(&Item::Event(wanted.clone())) {
+            // This person's own marks move back along with the event.
+            let mut mine = wanted.clone();
+            mine.shift(base.start.duration_since(wanted.start));
+            let mut e = base.clone();
+            (e.ticks, e.done) = (mine.ticks, mine.done);
             let hlc = self.vault.tick()?;
             self.vault.put_synced(&Item::Event(e), &hlc)?;
+        }
+        Ok(Outcome::Pushed)
+    }
+
+    /// `None`: it cannot be read (another key, damaged) or is filed under an ID
+    /// that is not its own.
+    fn open_suggestion(&self, keys: &WorkingKeys, ev: &RemoteEvent) -> Result<OpenedSuggestion> {
+        let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
+        let Ok(bytes) = sealer.open(SUGGEST, &ev.id, &joined_envelope(ev)) else { return Ok(Ok(None)) };
+        let Ok(p) = ciborium::from_reader::<SuggestPayload, _>(bytes.as_slice()) else {
+            return Ok(Err(Unopened::Newer));
+        };
+        Ok(Ok((keys.opaque_id(self.provider, SUGGEST, &[&p.uid, &p.tag]) == ev.id).then_some(p)))
+    }
+
+    /// A guest's suggestion: remembered here, offered once everything is pulled
+    /// (the event may only come after it).
+    fn receive_suggestion(&mut self, g: Account, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        let known = self.vault.suggestions()?.into_iter().find(|s| s.group == g && s.event_id == ev.id);
+        if known.as_ref().is_some_and(|k| !ev.cancelled && k.etag == ev.etag) {
+            return Ok(());
+        }
+        let payload = if ev.cancelled || self.unknown_key(ev, Some(g), report)? {
+            None
+        } else {
+            match self.group_keys(g)?.map(|keys| self.open_suggestion(&keys, ev)).transpose()? {
+                Some(Err(why)) => {
+                    self.unopened_record(Cal::Primary(g), ev, &why, report)?;
+                    None
+                }
+                Some(Ok(p)) => {
+                    self.set_newer(&ev.id, false)?;
+                    p
+                }
+                None => None,
+            }
+        };
+        // Decided on another device of the host, or replaced by a newer one.
+        if let Some(k) = &known {
+            self.withdraw_suggestion(k)?;
+        }
+        if let Some(p) = payload.filter(|p| p.host == self.member_tag()) {
+            let (event_id, etag) = (ev.id.clone(), ev.etag.clone());
+            let s = Suggestion { group: g, event_id, etag, uid: p.uid, tag: p.tag, edit: p.edit, offered: false };
+            self.vault.save_suggestion(&s)?;
+        }
+        Ok(())
+    }
+
+    /// Takes a suggestion out of the review again, unless the host changed it there.
+    fn withdraw_suggestion(&mut self, s: &Suggestion) -> Result<()> {
+        let _gate = self.vault.exclusive();
+        for c in self.vault.review()?.iter().filter(|c| c.key() == s.uid) {
+            if self.vault.suggestion_of(c)?.is_some_and(|x| x.event_id == s.event_id) {
+                self.vault.reject(std::slice::from_ref(&s.uid))?;
+            }
+        }
+        Ok(self.vault.forget_suggestion(s.group, &s.event_id)?)
+    }
+
+    /// Suggestions go into the host's review, one per event at a time. Those the
+    /// host has decided on, or that have no event any more, are removed.
+    fn offer_suggestions(&mut self, report: &Report) -> Result<()> {
+        // Something could not be read or taken over: an event may only be missing here for now.
+        let complete = report.unreadable == 0 && report.deferred == 0;
+        let me = self.member_tag();
+        for mut s in self.vault.suggestions()? {
+            let done = {
+                let _gate = self.vault.exclusive();
+                let waiting = self.vault.review()?.into_iter().find(|c| c.key() == s.uid);
+                match (waiting, self.vault.item_with_clock(&s.uid)?) {
+                    // In the review already (also if the app stopped while putting it there).
+                    (Some(c), _) => {
+                        if !s.offered && self.vault.suggestion_of(&c)?.is_some_and(|x| x.event_id == s.event_id) {
+                            s.offered = true;
+                            self.vault.save_suggestion(&s)?;
+                        }
+                        false
+                    }
+                    (None, None) => complete,
+                    (None, Some((Item::Event(e), _))) if !s.offered => {
+                        // Only from someone who is a guest (still), for an event of the group this
+                        // person hosts: the record merely claims it.
+                        let guest = e.account == s.group
+                            && e.host.as_deref() == Some(me.as_str())
+                            && e.attendees.iter().any(|a| a.tag == s.tag);
+                        !(guest && self.vault.offer_suggestion(&mut s, &e)?)
+                    }
+                    (None, Some(_)) => true,
+                }
+            };
+            if done && self.api.connected(s.group) {
+                match self.api.delete(Cal::Primary(s.group), &s.event_id, &s.etag) {
+                    // Changed since it was offered: that version comes with the next listing.
+                    Ok(()) | Err(ApiError::NotFound | ApiError::PreconditionFailed) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                self.vault.forget_suggestion(s.group, &s.event_id)?;
+            }
         }
         Ok(())
     }
@@ -2341,78 +2641,93 @@ impl Syncer<'_> {
         Ok(self.vault.accounts()?.into_iter().map(|a| a.id).collect())
     }
 
-    fn accounts_id(&self) -> String {
-        self.keys.opaque_id(self.provider, ACCOUNTS, &["list"])
+    fn shared_id<T: SharedRecord>(&self) -> String {
+        self.keys.opaque_id(self.provider, T::MARKER, &["list"])
     }
 
-    /// The account list another device wrote: merged entry by entry.
-    fn receive_accounts(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
-        // Another list than this key's: the wrong recovery code, not a damaged entry.
-        if ev.id != self.accounts_id() {
+    /// A shared record another device wrote: merged entry by entry.
+    fn receive_shared<T: SharedRecord>(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        // Another one than this key's: the wrong recovery code, not a damaged entry.
+        if ev.id != self.shared_id::<T>() {
             return Err(SyncError(t!("sync.recordId", id = ev.id)));
         }
-        // Of a device that did not know of the rotation: this one's list goes over it,
+        // Of a device that did not know of the rotation: this one's version goes over it,
         // and that device adds its changes once it has the key.
         if self.retired_key(ev)? {
-            return self.set_accounts_base(&ev.etag, &AccountList::default());
+            return self.set_shared_base(&ev.etag, &T::default());
         }
         if self.unknown_key(ev, None, report)? {
             return Ok(());
         }
         let sealer = Sealer { provider: self.provider, keys: self.keys, ivs: self.ivs };
-        let bytes = match sealer.open(ACCOUNTS, &ev.id, &joined_envelope(ev)) {
+        let bytes = match sealer.open(T::MARKER, &ev.id, &joined_envelope(ev)) {
             Ok(b) => b,
-            // Written again by the next push of the list (see `push_accounts`).
+            // Written again by the next push (see `push_shared`).
             Err(e) if is_damaged(&e) => {
-                self.set_accounts_base(&ev.etag, &AccountList::default())?;
+                self.set_shared_base(&ev.etag, &T::default())?;
                 report.skipped.push(t!("sync.damaged", entry = entry_context(Cal::Data, ev), error = e));
                 return Ok(());
             }
             Err(e) => return Err(e.into()),
         };
-        let Ok(theirs) = ciborium::from_reader::<AccountList, _>(bytes.as_slice()) else {
-            report.unreadable += 1;
-            report.skip(t!("sync.newerVersion", entry = entry_context(Cal::Data, ev)));
-            return Ok(());
+        let Ok(theirs) = ciborium::from_reader::<T, _>(bytes.as_slice()) else {
+            return self.leave_newer(Cal::Data, ev, report);
         };
-        for info in theirs.0.values() {
-            self.vault.observe(&info.hlc)?;
+        self.set_newer(&ev.id, false)?;
+        for hlc in theirs.clocks() {
+            self.vault.observe(hlc)?;
         }
         let _gate = self.vault.exclusive();
-        let mut mine = self.vault.account_list()?;
-        mine.merge(&theirs);
-        self.vault.save_account_list(&mine)?;
-        self.set_accounts_base(&ev.etag, &theirs)
+        let mut mine = T::load(self.vault)?;
+        mine.merge_with(&theirs);
+        mine.save(self.vault)?;
+        self.set_shared_base(&ev.etag, &theirs)
     }
 
-    fn accounts_base(&self) -> Result<Option<(String, AccountList)>> {
-        match self.vault.meta("accounts.remote")? {
+    /// What is at the provider, as this device last saw it, with its etag.
+    fn shared_base<T: SharedRecord>(&self) -> Result<Option<(String, T)>> {
+        match self.vault.meta(T::BASE)? {
             Some(raw) => Ok(ciborium::from_reader(raw.as_slice()).ok()),
             None => Ok(None),
         }
     }
 
-    fn set_accounts_base(&self, etag: &str, list: &AccountList) -> Result<()> {
+    fn set_shared_base<T: SharedRecord>(&self, etag: &str, value: &T) -> Result<()> {
         let mut buf = Vec::new();
-        ciborium::into_writer(&(etag, list), &mut buf).map_err(|e| SyncError(e.to_string()))?;
-        Ok(self.vault.set_meta("accounts.remote", &buf)?)
+        ciborium::into_writer(&(etag, value), &mut buf).map_err(|e| SyncError(e.to_string()))?;
+        Ok(self.vault.set_meta(T::BASE, &buf)?)
     }
 
-    /// Sends the account list if it changed here.
-    fn push_accounts(&mut self, report: &mut Report) -> Result<()> {
+    /// Before sealing everything anew: overwrite what is there, whatever key sealed it.
+    fn reseal_shared<T: SharedRecord>(&mut self) -> Result<()> {
+        match self.api.get(Cal::Data, &self.shared_id::<T>()) {
+            Ok(cur) => self.set_shared_base(&cur.etag, &T::default()),
+            Err(ApiError::NotFound) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Sends a shared record if it changed here.
+    fn push_shared<T: SharedRecord>(&mut self, report: &mut Report) -> Result<()> {
         if !self.api.connected(Cal::Data.account()) {
             return Ok(());
         }
-        let id = self.accounts_id();
+        let id = self.shared_id::<T>();
         for _ in 0..4 {
-            let local = self.vault.account_list()?;
-            let base = self.accounts_base()?;
-            if base.as_ref().is_some_and(|(_, l)| *l == local) {
+            let local = T::load(self.vault)?;
+            let base = self.shared_base::<T>()?;
+            // Nothing there and nothing to say is in sync, too.
+            if base.as_ref().map_or(local == T::default(), |(_, l)| *l == local) {
+                return Ok(());
+            }
+            // Written by a newer version, or sealed with a key this device lacks: not
+            // over it, sent once this device can read it.
+            if self.newer_records()?.contains(&id) {
                 return Ok(());
             }
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
             ciborium::into_writer(&local, &mut *bytes).map_err(|e| SyncError(e.to_string()))?;
-            let ev = self.seal_bytes(ACCOUNTS, &id, &bytes)?;
+            let ev = self.seal_bytes(T::MARKER, &id, &bytes)?;
             let res = match &base {
                 Some((etag, _)) => self.api.update(Cal::Data, &ev, etag),
                 None => self.api.insert(Cal::Data, &ev),
@@ -2420,17 +2735,16 @@ impl Syncer<'_> {
             match res {
                 Ok(saved) => {
                     report.pushed += 1;
-                    return self.set_accounts_base(&saved.etag, &local);
+                    return self.set_shared_base(&saved.etag, &local);
                 }
                 Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => {
                     report.retries += 1;
                     let cur = self.api.get(Cal::Data, &id)?;
                     if cur.cancelled {
-                        self.set_accounts_base(&cur.etag, &AccountList::default())?;
+                        self.set_shared_base(&cur.etag, &T::default())?;
                     } else {
                         let unreadable = report.unreadable;
-                        self.receive_accounts(&cur, report)?;
-                        // Sealed with a newer key: not over it, sent once the key is here.
+                        self.receive_shared::<T>(&cur, report)?;
                         if report.unreadable > unreadable {
                             return Ok(());
                         }
@@ -2439,7 +2753,7 @@ impl Syncer<'_> {
                 Err(e) => return Err(e.into()),
             }
         }
-        Err(SyncError(t!("sync.tooManyEdits", uid = ACCOUNTS)))
+        Err(SyncError(t!("sync.tooManyEdits", uid = T::MARKER)))
     }
 
     /// Insert, or take over an entry that exists already (another device, a deleted one).
@@ -2672,6 +2986,7 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         also: vec![],
         invite: crate::model::Invite::Private,
         host: None,
+        fixed: false,
     }
 }
 

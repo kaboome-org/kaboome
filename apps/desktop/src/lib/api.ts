@@ -38,6 +38,17 @@ export interface Status {
   ready: boolean;
 }
 
+/** Other AI programs (MCP clients), see `mcp.rs`. */
+export interface McpInfo {
+  allowed: boolean;
+  /** Terminal command for Claude Code. */
+  claude: string;
+  /** Configuration for Claude Desktop and others (JSON). */
+  config: string;
+  /** Kaboome runs from a temporary place: neither would keep working. */
+  temporary: boolean;
+}
+
 export interface CalendarChoice {
   id: string;
   name: string;
@@ -57,6 +68,8 @@ export interface CalItem {
   origin: "google" | "local";
   encrypted: boolean;
   pinned: boolean;
+  /** An own event whose time is to stay: the assistant does not move it. */
+  fixed: boolean;
   recurring: boolean;
   editable: boolean;
   /** An invitation from someone else: removing it declines it. */
@@ -71,6 +84,8 @@ export interface CalItem {
   lines_done: number;
   lines_total: number;
   next_line: string | null;
+  /** Focus time: the day it counts to (after midnight possibly the one before). Null otherwise. */
+  day: string | null;
 }
 
 /** One line of a task's checklist (`- [ ]`, `- [0/8]`, `- [0/6h]` in the notes). */
@@ -147,6 +162,8 @@ export interface EventDto {
   repeat: string;
   busy: boolean;
   encrypt: boolean;
+  /** The assistant does not move it (own events). */
+  fixed: boolean;
   /** Whole days: start/end are local midnights, end exclusive. */
   all_day: boolean;
   origin?: string;
@@ -217,8 +234,12 @@ export interface ReviewItem {
   fields: { label: string; before: string; after: string }[];
   error: string | null;
   exposes_plaintext: boolean;
+  /** Moves an event whose time the user fixed. */
+  moves_fixed: boolean;
   /** Removing a native event: what happens at the provider. */
   native: "decline" | "delete" | null;
+  /** A guest of a group event suggests this change: address (name). */
+  suggested_by: string | null;
   time_before: [string, string] | null;
   time_after: [string, string] | null;
 }
@@ -276,6 +297,8 @@ export interface Alert {
 export interface Alarms {
   reminders: Alert[];
   free_window: [string, string] | null;
+  /** The day whose tasks it is for. */
+  free_day: string | null;
   /** The running task, past its estimate and not done yet. */
   overrun: { task_uid: string; task: string; estimate_min: number; since: string } | null;
 }
@@ -337,6 +360,14 @@ export interface FocusHours {
   to: string;
 }
 
+/** How focus time is planned, in minutes (steps of 15). */
+export interface Planner {
+  focus_break_mins: number;
+  focus_min_mins: number;
+  focus_max_mins: number;
+  free_window_mins: number;
+}
+
 export type MailSource = "imap" | "gmail" | "outlook";
 
 /** A meeting link from a mail that names no time. */
@@ -363,6 +394,47 @@ export interface MailStatus {
 
 /** Whether the local Ollama answers, is installed but stopped, or is missing. */
 export type OllamaState = "running" | "stopped" | "missing";
+/** Who answers in the assistant on this device. */
+export type AgentBackend = "ollama" | "device" | "claude";
+/** The model on the phone: not there, on its way, being checked, ready. */
+export interface DeviceModelStatus {
+  supported: boolean;
+  stage: "absent" | "downloading" | "waiting" | "verifying" | "ready" | "failed";
+  /** Bytes loaded or checked so far, and in total. */
+  done: number;
+  bytes: number;
+}
+export type ClaudeStatus = "signed-in" | "signed-out" | "outdated" | "unknown" | "missing";
+/** The Claude Code in use; `version` is null when it does not say. */
+export interface ClaudeCli {
+  path: string;
+  version: string | null;
+  required: string;
+  /** The user entered the path. */
+  chosen: boolean;
+}
+/** The error of a turn when Claude needs a (new) sign-in. */
+export const CLAUDE_SIGNED_OUT = "claude-signed-out";
+
+export interface AgentModels {
+  backend: AgentBackend;
+  /** Nothing the assistant sees leaves this device. */
+  local: boolean;
+  /** Empty if the one stored is a cloud model of Ollama. */
+  current: string;
+  /** The local models that are there. */
+  models: string[];
+  /** The local model used last, also when nothing answers for it now. */
+  local_model: string;
+  /** Empty where Claude cannot be chosen (phones). */
+  claude_models: string[];
+  /** Ollama has cloud models; they are not offered. */
+  cloud_hidden: boolean;
+  ollama: OllamaState | null;
+  /** Only while Claude is chosen. */
+  claude: ClaudeStatus | null;
+  claude_cli: ClaudeCli | null;
+}
 
 /** A newer version of Kaboome, with its release notes (Markdown, shown as text only). */
 export interface Release {
@@ -433,10 +505,27 @@ export const api = {
   removeContextCalendar: (id: string) => invoke<void>("remove_context_calendar", { id }),
   /** The app came to the front: sync now if one is due. */
   syncIfDue: () => invoke<void>("sync_if_due"),
-  agentModels: () => invoke<{ models: string[]; current: string; ollama: OllamaState }>("agent_models"),
+  agentModels: () => invoke<AgentModels>("agent_models"),
+  agentBackend: () => invoke<AgentBackend>("agent_backend"),
+  /** Who answers from now on. `consent`: the user has just confirmed what goes to Anthropic. */
+  agentChoose: (backend: AgentBackend, model: string, consent: boolean) => invoke<void>("agent_choose", { backend, model, consent }),
+  deviceModel: () => invoke<DeviceModelStatus>("device_model"),
+  /** `metered`: also over mobile data. */
+  deviceModelDownload: (metered: boolean) => invoke<void>("device_model_download", { metered }),
+  /** Stops the download, or deletes the model. */
+  deviceModelRemove: () => invoke<void>("device_model_remove"),
+  /** Ends the answer under way. */
+  deviceModelStop: () => invoke<void>("device_model_stop"),
+  /** Where Claude Code is; empty: look for it. */
+  claudeSetPath: (path: string) => invoke<void>("claude_set_path", { path }),
+  /** Starts the sign-in and returns its address. */
+  claudeLogin: () => invoke<string>("claude_login"),
+  claudeLoginCode: (code: string) => invoke<void>("claude_login_code", { code }),
+  /** False while it waits; an error when it did not work. */
+  claudeLoginDone: () => invoke<boolean>("claude_login_done"),
+  claudeLoginCancel: () => invoke<void>("claude_login_cancel"),
   /** Starts the installed Ollama and waits until it answers. */
   agentStartOllama: () => invoke<OllamaState>("agent_start_ollama"),
-  agentSetModel: (model: string) => invoke<void>("agent_set_model", { model }),
   agentChat: (history: AgentMessage[], text: string, chatId: string | null) =>
     invoke<AgentTurn>("agent_chat", { history, text, chatId }),
   searchEvents: (query: string) => invoke<EventHit[]>("search_events", { query }),
@@ -459,6 +548,10 @@ export const api = {
   /** `occurrence`: of a series, move just the occurrence starting there. */
   reschedule: (uid: string, start: Date, end: Date, occurrence: string | null = null) =>
     change(() => invoke<void>("reschedule", { uid, start: start.toISOString(), end: end.toISOString(), occurrence })),
+  /** Focus time by hand: pinned, for no task in particular. */
+  addFocus: (account: AccountName, start: Date, end: Date) =>
+    change(() => invoke<string>("add_focus", { account, start: start.toISOString(), end: end.toISOString() })),
+  removeFocus: (uid: string) => change(() => invoke<void>("remove_focus", { uid })),
   startTask: (uid: string) => change(() => invoke<void>("start_task", { uid })),
   /** Minutes just worked (0: nothing kept). */
   stopTask: () => change(() => invoke<number>("stop_task")),
@@ -479,6 +572,7 @@ export const api = {
   /** Null: any free time will do (the default). */
   focusHours: () => invoke<FocusHours | null>("focus_hours"),
   setFocusHours: (hours: FocusHours | null) => change(() => invoke<void>("set_focus_hours", { hours })),
+  planner: () => invoke<Planner>("planner_settings"),
   alarms: () => invoke<Alarms>("alarms"),
   ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
   extendOverrun: (uid: string, minutes: number) => change(() => invoke<void>("extend_overrun", { uid, minutes })),
@@ -517,6 +611,10 @@ export const api = {
   qrSvg: (text: string) => invoke<string>("qr_svg", { text }),
   setupCreate: () => invoke<string>("setup_create"),
   setupJoin: (code: string) => invoke<void>("setup_join", { code }),
+  mcpInfo: (proposals: boolean) => invoke<McpInfo>("mcp_info", { proposals }),
+  mcpAllow: (allow: boolean, consent = false) => invoke<void>("mcp_allow", { allow, consent }),
+  /** The QR code of "Add device": the recovery code and this device's Google client. */
+  deviceQr: () => invoke<string>("device_qr"),
   recoveryCode: () => invoke<string>("recovery_code"),
   login: (account: AccountName) => invoke<string>("login", { account }),
   /** Suggest people from this account's address book: signs in again asking for that
@@ -566,6 +664,7 @@ export function emptyEvent(start: Date, allDay = false): EventDto {
     repeat: "",
     busy: !allDay,
     encrypt: true,
+    fixed: false,
     all_day: allDay,
   };
 }

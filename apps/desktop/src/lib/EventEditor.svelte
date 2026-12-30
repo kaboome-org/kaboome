@@ -112,7 +112,7 @@
   }
   /** A Google event the user may change: title, time, availability and location here; the rest stays Google's. */
   const google = initial.origin === "google";
-  /** A group event someone else hosts: shown, answered, not changed. */
+  /** A group event someone else hosts: answered. Another title, time, place or notes go to the host as a suggestion. */
   const guestOnly = !!initial.host_other;
   let answer = $state(initial.my_answer ?? "");
   async function reply(status: "ACCEPTED" | "TENTATIVE" | "DECLINED") {
@@ -198,12 +198,13 @@
     // In a group, guests are invited encrypted (no native invitation).
     if (!out.attendees?.length || out.repeat || inGroup) out.invite = "private";
     // A changed repetition always concerns the whole series.
-    if (isOccurrence && onlyThis === null && out.repeat === initial.repeat) {
+    // A guest suggests a change to the event as the host has it: the whole series.
+    if (isOccurrence && !guestOnly && onlyThis === null && out.repeat === initial.repeat) {
       scopeAsk = "save";
       return;
     }
     // Plaintext for a calendar that had none from this event: confirm, naming who reads it.
-    const newTargets = google ? [] : newPlaintextTargets(isNew ? null : initial, out);
+    const newTargets = google || guestOnly ? [] : newPlaintextTargets(isNew ? null : initial, out);
     const newlyPlain = newTargets.length > 0;
     if (newlyPlain && !confirmPlain) {
       plainTargets = newTargets;
@@ -273,7 +274,7 @@
     {#if google}<NativeRemove event={initial} {busy} onRemove={remove} />{/if}
     <span class="spacer"></span>
     <button class="btn text" onclick={onClose}>{t("common.cancel")}</button>
-    <button class="btn primary" onclick={save} disabled={busy || !e.title.trim() || guestOnly}>{t("common.save")}</button>
+    <button class="btn primary" onclick={save} disabled={busy || !e.title.trim()}>{t(guestOnly ? "event.suggest" : "common.save")}</button>
   {/if}
 {/snippet}
 
@@ -284,7 +285,7 @@
   full
   {onClose}
   onBack={ruleDraft ? () => (ruleDraft = null) : undefined}
-  onSubmit={() => !ruleDraft && !guestOnly && e.title.trim() && save()}
+  onSubmit={() => !ruleDraft && e.title.trim() && save()}
   {footer}
 >
   {#if ruleDraft}
@@ -310,7 +311,7 @@
       <div class="col">
         <SpanField {span} {allDay} onChange={(next) => (span = next)} />
         <label class="toggle"><input type="checkbox" checked={allDay} onchange={toggleAllDay} /> {t("event.allDay")}</label>
-        {#if !google}
+        {#if !google && !guestOnly}
           <div class="line" role="radiogroup" aria-label={t("event.repeat")}>
             {#each REPEATS as [id, label] (id)}
               <button class="option" role="radio" aria-checked={chosen === id} class:on={chosen === id} onclick={() => setRepeat(id)}>{t(label)}</button>
@@ -322,7 +323,7 @@
       </div>
     </div>
 
-    {#if !google}
+    {#if !google && !guestOnly}
       <div class="row">
         <span class="ic"><Icon name="calendar" size={22} /></span>
         <div class="col">
@@ -359,7 +360,7 @@
       <input class="grow" placeholder={t("event.location")} aria-label={t("event.location")} bind:value={e.location} />
     </div>
 
-    {#if !google}
+    {#if !google && !guestOnly}
       <div class="row">
         <span class="ic"><Icon name="people" size={22} /></span>
         <div class="col">
@@ -400,6 +401,9 @@
         </div>
       </div>
 
+    {/if}
+
+    {#if !google}
       <div class="row">
         <span class="ic"><Icon name="text" size={22} /></span>
         <div class="col">
@@ -424,6 +428,7 @@
       </div>
     {/if}
 
+    {#if !guestOnly}
     <div class="row">
       <span class="ic"><Icon name="focus" size={22} /></span>
       <div class="col">
@@ -434,10 +439,21 @@
         {#if e.busy}<span class="hint" id="ev-busy-hint">{t("event.busyHint")}</span>{/if}
       </div>
     </div>
+    {/if}
 
-    {#if !google}
+    {#if !google && !guestOnly}
       <div class="row">
-        <span class="ic"><Icon name={e.encrypt ? "lock" : "unlock"} size={22} /></span>
+        <span class="ic"><Icon name="lock" size={22} /></span>
+        <label class="switchrow">
+          <span><strong>{t("event.fixed")}</strong><small>{t("event.fixedHint")}</small></span>
+          <input type="checkbox" class="switch" bind:checked={e.fixed} />
+        </label>
+      </div>
+    {/if}
+
+    {#if !google && !guestOnly}
+      <div class="row">
+        <span class="ic"><Icon name={e.encrypt ? "hidden" : "eye"} size={22} /></span>
         <label class="switchrow">
           <span><strong>{t("event.encrypt")}</strong><small class:warn={!e.encrypt} role={e.encrypt ? undefined : "alert"}>{t(e.encrypt ? "event.encryptHint" : "event.plainWarn")}</small></span>
           <input type="checkbox" class="switch" bind:checked={e.encrypt} />

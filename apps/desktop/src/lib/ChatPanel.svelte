@@ -3,8 +3,10 @@
   import { en, type Key } from "./i18n/en";
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api, type AgentMessage, type AgentStep, type ChatSummary, type OllamaState } from "./api";
+  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeCli, type ClaudeStatus, type DeviceModelStatus, type OllamaState } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
+  import ClaudeSetup from "./ClaudeSetup.svelte";
+  import DeviceSetup from "./DeviceSetup.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -12,6 +14,9 @@
     plan = 0,
     shown = true,
     fill = false,
+    backend,
+    chosen = "",
+    onChoose,
   }: {
     onProposals: (n: number) => void;
     /** Counts up with every "Plan my day": the planning routine starts right away. */
@@ -20,6 +25,12 @@
     shown?: boolean;
     /** Takes the free width (the calendar is hidden) instead of a fixed column. */
     fill?: boolean;
+    /** Who answers on this device. */
+    backend: AgentBackend;
+    /** The model chosen last, known before the list has been asked for. */
+    chosen?: string;
+    /** Another model was picked. Whether it answers from now on shows in `backend` and `chosen`. */
+    onChoose: (backend: AgentBackend, model: string) => void | Promise<void>;
   } = $props();
 
   /** The saved chat this conversation continues (data/chats/<id>.json). */
@@ -92,29 +103,78 @@
   let input = $state("");
   let busy = $state(false);
   let error = $state("");
+  /** The local models that are there, and Claude's. */
   let models = $state<string[]>([]);
+  let claudeModels = $state<string[]>([]);
+  let localModel = $state("");
   let model = $state("");
+  /** Always one local entry, so there is a way back when Ollama does not run. */
+  const local = $derived.by(() => {
+    const known = backend === "claude" ? localModel : model;
+    return known && !models.includes(known) && (backend !== "claude" || models.length === 0) ? [...models, known] : models;
+  });
+  /** Ollama has models that run in its cloud: left out, and said so. */
+  let cloudHidden = $state(false);
   /** Unknown until the first check; then the help card shows what is missing. */
   let ollama = $state<OllamaState | null>(null);
+  let claude = $state<ClaudeStatus | null>(null);
+  let claudeCli = $state<ClaudeCli | null>(null);
+  let device = $state<DeviceModelStatus | null>(null);
   let checking = $state(false);
   let starting = $state(false);
   let startFailed = $state(false);
-  const help = $derived(ollama === null ? null : ollama !== "running" ? ollama : models.length === 0 ? "noModels" : null);
+  const help = $derived(backend !== "ollama" || ollama === null ? null : ollama !== "running" ? ollama : models.length === 0 ? "noModels" : null);
 
   /** Asks whether Ollama answers and which models it has. */
+  let checks = 0;
   async function check() {
+    const mine = ++checks;
+    // Asked before another check or another choice: its answer is out of date.
+    const late = () => mine !== checks;
     checking = true;
     try {
       const r = await api.agentModels();
+      if (late() || r.backend !== backend) return;
       models = r.models;
+      localModel = r.local_model;
+      claudeModels = r.claude_models;
       model = r.current;
+      cloudHidden = r.cloud_hidden;
       ollama = r.ollama;
+      claude = r.claude;
+      claudeCli = r.claude_cli;
+      device = r.backend === "device" ? await api.deviceModel() : null;
       if (help) error = ""; // the card says it better than the raw error
     } catch (e) {
-      error = String(e);
+      if (!late()) error = String(e);
     } finally {
-      checking = false;
+      if (!late()) checking = false;
     }
+  }
+
+  // Another model does not get to see this conversation unasked: it starts a new one.
+  let asked = untrack(() => backend);
+  $effect(() => {
+    if (backend === asked) return;
+    asked = backend;
+    untrack(() => {
+      reset();
+      model = chosen;
+      ollama = null;
+      claude = null;
+      void check();
+    });
+  });
+
+  /** What Claude needs before it can answer. */
+  const claudeSetup = $derived(backend === "claude" && claude !== null && claude !== "signed-in" ? claude : null);
+
+  const deviceSetup = $derived(backend === "device" && device && device.stage !== "ready" ? device : null);
+
+  /** Claude's models have names of their own, Ollama's are shown as they are. */
+  function claudeLabel(m: string): string {
+    const key = `chat.model.${m}` as Key;
+    return key in en ? t(key) : m;
   }
 
   async function startOllama() {
@@ -168,7 +228,7 @@
 
   async function send(text = input) {
     text = text.trim();
-    if (!text || busy) return;
+    if (!text || busy || deviceSetup) return;
     input = "";
     error = "";
     busy = true;
@@ -182,8 +242,16 @@
       feed = [...feed, { kind: "assistant", text: answer, proposals: turn.proposals }];
       if (turn.proposals > 0) onProposals(turn.proposals);
     } catch (e) {
-      error = String(e);
-      void check();
+      if (e === CLAUDE_SIGNED_OUT) {
+        // Back into the field, to send it again after the sign-in.
+        claude = "signed-out";
+        input = text;
+        feed = feed.slice(0, -1);
+      }
+      else {
+        error = String(e);
+        void check();
+      }
     } finally {
       busy = false;
       scrollDown();
@@ -191,8 +259,16 @@
     }
   }
 
-  async function changeModel() {
-    await api.agentSetModel(model);
+  /** The list shows the model in use until the new one is: going to Claude asks first. */
+  async function changeModel(e: Event & { currentTarget: HTMLSelectElement }) {
+    const list = e.currentTarget;
+    const at = list.value.indexOf(":");
+    const [b, m] = [list.value.slice(0, at) as AgentBackend, list.value.slice(at + 1)];
+    list.value = `${backend}:${model}`;
+    await onChoose(b, m);
+    if (b !== backend || m !== chosen) return;
+    model = m;
+    void check();
   }
 
   function reset() {
@@ -237,13 +313,26 @@
 <aside class="chat" hidden={!shown} class:fill aria-labelledby="chat-title">
   <header>
     <strong id="chat-title">{t("chat.title")}</strong>
-    <select bind:value={model} onchange={changeModel} title={t("chat.model")} aria-label={t("chat.model")}>
-      {#each models as m (m)}<option value={m}>{m}</option>{/each}
-      {#if !models.includes(model) && model}<option value={model}>{model}</option>{/if}
+    {#if backend === "device"}<span class="name">{model}</span>{:else}
+    <select value={`${backend}:${model}`} onchange={changeModel} disabled={busy} title={t("chat.model")} aria-label={t("chat.model")}>
+      {#if local.length}
+        <optgroup label={t("chat.group.local")}>
+          {#each local as m (m)}<option value={`ollama:${m}`}>{m}</option>{/each}
+        </optgroup>
+      {/if}
+      {#if claudeModels.length || backend === "claude"}
+        <optgroup label={t("chat.group.claude")}>
+          {#each claudeModels.length ? claudeModels : [model] as m (m)}<option value={`claude:${m}`}>{claudeLabel(m)}</option>{/each}
+        </optgroup>
+      {/if}
     </select>
+    {/if}
     <button class="icon-btn" class:on={showHistory} onclick={toggleHistory} aria-pressed={showHistory} title={t("chat.history")} aria-label={t("chat.history")}><Icon name="history" /></button>
     <button class="icon-btn" onclick={reset} title={t("chat.new")} aria-label={t("chat.new")}><Icon name="plus" /></button>
   </header>
+  <div class="backend" class:cloud={backend === "claude"}>
+    <span>{t(backend === "claude" ? "chat.backend.claude" : backend === "device" ? "chat.backend.device" : "chat.backend.local")}</span>
+  </div>
 
   {#if showHistory}
     <div class="past">
@@ -273,12 +362,14 @@
   <div class="feed" class:gone={showHistory} bind:this={scroller} role="log" aria-live="polite" aria-label={t("chat.log")}>
     {#if feed.length === 0}
       <div class="intro">
-        <p>{t("chat.intro1")}</p>
+        <p>{t(backend === "claude" ? "chat.introClaude" : backend === "device" ? "chat.introDevice" : "chat.intro1")}</p>
         <p>{t("chat.intro2")}</p>
-        <button class="example" onclick={() => send(t("chat.planPrompt"))}>{t("chat.plan")}</button>
-        {#each examples as ex (ex)}
-          <button class="example" onclick={() => send(t(ex))}>{t(ex)}</button>
-        {/each}
+        {#if !claudeSetup && !deviceSetup}
+          <button class="example" onclick={() => send(t("chat.planPrompt"))}>{t("chat.plan")}</button>
+          {#each examples as ex (ex)}
+            <button class="example" onclick={() => send(t(ex))}>{t(ex)}</button>
+          {/each}
+        {/if}
       </div>
     {/if}
     {#each feed as f, i (i)}
@@ -296,6 +387,11 @@
       {/if}
     {/each}
     {#if busy}<div class="thinking" role="status" aria-label={t("chat.thinking")}><span></span><span></span><span></span></div>{/if}
+    {#if claudeSetup}
+      <ClaudeSetup status={claudeSetup} cli={claudeCli} onReady={check} />
+    {/if}
+    {#if deviceSetup}<DeviceSetup model={deviceSetup} onChange={check} />{/if}
+    {#if cloudHidden && backend === "ollama"}<p class="note">{t(model ? "chat.ollama.cloudHidden" : "chat.ollama.cloudChosen")}</p>{/if}
     {#if help}
       <div class="setup" role="status">
         {#if help === "missing"}
@@ -332,15 +428,19 @@
       onkeydown={onKey}
       disabled={busy}
     ></textarea>
+    {#if busy && backend === "device"}
+      <button class="send" onclick={() => api.deviceModelStop()} title={t("chat.stop")} aria-label={t("chat.stop")}><Icon name="close" /></button>
+    {:else}
     <button
       class="send"
       onclick={() => send()}
-      disabled={busy || !input.trim()}
+      disabled={busy || !input.trim() || !!deviceSetup}
       title={t("chat.send")}
       aria-label={t("chat.send")}
     >
       <Icon name="up" />
     </button>
+    {/if}
   </div>
 </aside>
 
@@ -413,6 +513,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .note {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-soft);
+  }
   .feed.gone {
     display: none;
   }
@@ -434,6 +540,29 @@
     min-width: 0;
     font-size: 13px;
     padding: 6px 10px;
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+  }
+  .backend {
+    min-height: 32px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 8px 0 18px;
+    font-size: 13px;
+    color: var(--text-soft);
+  }
+  .backend span {
+    flex: 1;
+    min-width: 0;
+  }
+  .backend.cloud {
+    background: var(--warn-soft);
+    color: var(--text);
+    font-weight: 500;
   }
   .feed {
     flex: 1;

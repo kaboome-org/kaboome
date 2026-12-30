@@ -109,12 +109,19 @@
           <strong class="title">{item.title || t("common.untitled")}</strong>
         </div>
 
+        {#if item.suggested_by}
+          <p class="from">{t("review.suggestedBy", { who: item.suggested_by })}</p>
+        {/if}
         {#if item.error}
           <div class="err">{item.error}</div>
         {/if}
 
         {#if item.exposes_plaintext}
           <div class="plainwarn">{t("review.plainWarn")}</div>
+        {/if}
+
+        {#if item.moves_fixed}
+          <div class="plainwarn" role="note">{t("review.movesFixed")}</div>
         {/if}
 
         {#if item.native}
@@ -172,6 +179,12 @@
 </div>
 
 <style>
+  .from {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-soft);
+    overflow-wrap: anywhere;
+  }
   .backdrop {
     position: fixed;
     inset: 0;

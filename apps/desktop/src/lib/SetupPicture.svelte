@@ -19,12 +19,18 @@
   ] as const;
   const FOCUS = [[0, 11, 2], [2, 9, 2], [4, 9.5, 2]] as const;
   const clock = (time: string) => Number(time.slice(0, 2)) + Number(time.slice(3)) / 60;
+  /** The hours as the picture shows them, from 7 to 22: over midnight they go on the next morning. */
+  const open = $derived.by((): [number, number, number][] => {
+    if (!hours) return [];
+    const [from, to] = [clock(hours.from), clock(hours.to)];
+    const spans = hours.days.flatMap((d): [number, number, number][] => (to < from ? [[d, from, 24], [(d + 1) % 7, 0, to]] : [[d, from, to]]));
+    return spans.map(([d, a, b]): [number, number, number] => [d, Math.max(7, a), Math.min(22, b)]).filter(([, a, b]) => a < b);
+  });
   /** Focus time for the picture: where it is, or the first free place in the hours. */
   const focus = $derived.by((): [number, number, number][] => {
     if (!hours) return FOCUS.map(([d, h, l]) => [d, h, l]);
-    const [from, to] = [Math.max(7, clock(hours.from)), Math.min(22, clock(hours.to))];
     const out: [number, number, number][] = [];
-    for (const d of hours.days.filter((x) => x % 2 === 0)) {
+    for (const [d, from, to] of open.filter(([x]) => x % 2 === 0)) {
       for (let h = from; h + 2 <= to; h += 0.5) {
         if (ENTRIES.some(([day, at, len]) => day === d && at < h + 2 && at + len > h)) continue;
         out.push([d, h, 2]);
@@ -40,11 +46,11 @@
   <div class="card">
     <div class="heads">{#each [0, 1, 2, 3, 4, 5, 6] as d (d)}<span>{weekdayName(d, "short").replace(".", "").slice(0, 2)}</span>{/each}</div>
     <div class="grid">
-      {#if hours}{#each hours.days as d (d)}<i style="left: {(d / 7) * 100}%; width: {100 / 7}%; top: {((Math.max(7, clock(hours.from)) - 7) / 15) * 100}%; bottom: {((22 - Math.min(22, clock(hours.to))) / 15) * 100}%"></i>{/each}{/if}
+      {#each open as [d, from, to], i (i)}<i style="left: {(d / 7) * 100}%; width: {100 / 7}%; top: {((from - 7) / 15) * 100}%; bottom: {((22 - to) / 15) * 100}%"></i>{/each}
       {#each ENTRIES as [d, h, l, kind, key, x, y, turn], i (i)}
         <span class={kind} style="{box(d, h, l)} --x: {x}; --y: {y}; --turn: {turn}deg">{t(`setup.pic.${key}`)}</span>
       {/each}
-      {#each focus as [d, h, l] (d)}<span class="focus" class:there={connected} style={box(d, h, l)}>{t("strip.focus")}</span>{/each}
+      {#each focus as [d, h, l], i (i)}<span class="focus" class:there={connected} style={box(d, h, l)}>{t("strip.focus")}</span>{/each}
     </div>
   </div>
 </div>

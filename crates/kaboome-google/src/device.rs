@@ -211,13 +211,28 @@ pub fn create(dir: &Path) -> Res<(Vault, Zeroizing<String>)> {
     Ok((v, code))
 }
 
-/// A new folder for another device, with the key from an existing one.
-pub fn join(dir: &Path, recovery_code: &str) -> Res<Vault> {
+/// A new folder for another device, with the key from an existing one. `code`: the
+/// recovery code, or the content of the QR code (see `pairing`).
+pub fn join(dir: &Path, code: &str) -> Res<Vault> {
+    join_with(dir, code, BUILTIN_CLIENT.get().copied())
+}
+
+/// `builtin`: the Google client built into this app, if any.
+pub(crate) fn join_with(dir: &Path, code: &str, builtin: Option<&str>) -> Res<Vault> {
     // Check the code first, so a typo does not leave a half-initialized folder.
-    let keys = MasterKeys::from_recovery_code(&AwsLc, recovery_code)?;
+    let pairing = crate::pairing::parse(code)?;
+    let keys = MasterKeys::from_recovery_code(&AwsLc, &pairing.code)?;
     let v = Vault::init(dir)?;
     v.set_meta("google", BUILTIN.as_bytes())?;
     keystore(&v).store(&AwsLc, &keys)?;
+    // The client this app has anyway is not stored: the copy would hide the one of
+    // every later update.
+    let id = |json: &str| Client::from_json(json).ok().map(|c| c.client_id);
+    let known = builtin.and_then(id);
+    if let Some(json) = pairing.client.filter(|json| known.is_none() || id(json) != known) {
+        // The device is set up already. If this fails, signing in asks for the file.
+        let _ = import_client(&v, Provider::Google, &json);
+    }
     Ok(v)
 }
 
@@ -572,7 +587,7 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Removed> {
     if account.is_private() {
         return Err(t!("vault.privateRequired").into());
     }
-    if !v.review()?.is_empty() {
+    if !v.own_review()?.is_empty() {
         return Err(t!("device.pendingReview").into());
     }
     // Remove the blockers too, not just as on sign-out: nothing will replace them.
@@ -690,8 +705,8 @@ fn backend_with(v: &Vault, extra: Option<Account>) -> Res<Box<dyn CalendarApi>> 
 }
 
 /// Syncs with what waits in the review left alone, in both directions, until the user
-/// decides. On a computer only authenticated mail proposals may wait: other changes
-/// come from the data folder, where anything can have happened. A phone has no such
+/// decides. On a computer only authenticated mail proposals and what guests of a group
+/// event suggest may wait: other changes come from the data folder, where anything can have happened. A phone has no such
 /// folder; there it is what the assistant proposed.
 pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
     sync_past(v, now, cfg!(target_os = "android"))
@@ -702,6 +717,10 @@ fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Pla
     let mut report = Report::default();
     for change in v.review()? {
         let readable = !matches!(change, Change::Invalid { .. });
+        // A guest's suggestion holds nothing up, its event keeps syncing (see `suggest`).
+        if v.suggestion_of(&change)?.is_some() {
+            continue;
+        }
         if !(proposals && readable) && !crate::mail::widget::is_proposal(v, &change)? {
             return Err(t!("device.pendingReview").into());
         }
@@ -709,10 +728,11 @@ fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Pla
     }
     v.reload_settings()?;
     // Event details (attendees, video link …) came with schema 2, invitations
-    // (declined ones left out) with schema 3, iCalendar identities with schema 4: list everything once more.
-    if v.meta("sync.schema")?.as_deref() != Some(b"4") {
+    // (declined ones left out) with schema 3, iCalendar identities with schema 4, guests'
+    // suggestions with schema 5: list everything once more.
+    if v.meta("sync.schema")?.as_deref() != Some(b"5") {
         v.reset_sync_tokens()?;
-        v.set_meta("sync.schema", b"4")?;
+        v.set_meta("sync.schema", b"5")?;
     }
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
@@ -1032,6 +1052,68 @@ mod tests {
         sync_past(&mut desktop, now, false).unwrap();
         assert_eq!(titles(&desktop), ["Changed by the assistant", "From the desktop", "Kept", "Proposed"]);
         for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn a_guests_suggestion_waits_without_stopping_the_hosts_sync() {
+        use kaboome_core::model::Attendee;
+        let now = Timestamp::now();
+        // Two people, each with keys and calendars of their own, except the group's.
+        let (dirs, mut both): (Vec<PathBuf>, Vec<Vault>) = [vault("host"), vault("guest")].into_iter().unzip();
+        let g = Account::new("family").unwrap();
+        let group_key = MasterKeys::generate(&AwsLc).unwrap();
+        // What one of them sees in the group's calendar, the other does too.
+        let carry = |from: &Vault, to: &Vault| {
+            let (cal, mut to) = (Cal::Primary(g), mock(to).unwrap());
+            for ev in mock(from).unwrap().events(cal) {
+                match to.get(cal, &ev.id) {
+                    Err(_) => drop(to.insert(cal, &ev).unwrap()),
+                    Ok(cur) if ev.cancelled => to.delete(cal, &ev.id, &cur.etag).unwrap(),
+                    Ok(cur) => drop(to.update(cal, &ev, &cur.etag).unwrap()),
+                }
+            }
+        };
+        for (v, dir) in both.iter().zip(&dirs) {
+            v.set_meta("google", format!("mock:{}", dir.join("mock.json").display()).as_bytes()).unwrap();
+            let own = MasterKeys::generate(&AwsLc).unwrap();
+            keystore(v).store(&AwsLc, &own).unwrap();
+            v.update_account(g, Some("Family"), None).unwrap();
+            let (own, ivs) = (own.derive(&AwsLc).unwrap(), IvSequence::new(&AwsLc).unwrap());
+            let sealed = kaboome_core::group::seal_key(&AwsLc, &own, &ivs, g, &group_key).unwrap();
+            v.set_group_key(g, Some(sealed)).unwrap();
+        }
+        for v in &mut both {
+            sync_past(v, now, false).unwrap();
+        }
+        let tags: Vec<String> = both.iter().map(|v| v.member().unwrap().unwrap()).collect();
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:cinema\r\nDTSTART:20310107T180000Z\r\n\
+                   DTEND:20310107T200000Z\r\nSUMMARY:Cinema\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let Item::Event(mut e) = Item::from_ics(ics, "calendars/family/cinema.ics", both[0].tz()).unwrap() else {
+            unreachable!()
+        };
+        e.host = Some(tags[0].clone());
+        let (address, tag) = ("mailto:sam@y.org".to_owned(), tags[1].clone());
+        e.attendees = vec![Attendee { address, tag, ..Default::default() }];
+        both[0].save_user_item(&Item::Event(e.clone()), false).unwrap();
+        sync_past(&mut both[0], now, false).unwrap();
+        carry(&both[0], &both[1]);
+        sync_past(&mut both[1], now, false).unwrap();
+
+        e.summary = "Bowling".into();
+        both[1].save_user_item(&Item::Event(e), false).unwrap();
+        sync_past(&mut both[1], now, false).unwrap();
+        carry(&both[1], &both[0]);
+        sync_past(&mut both[0], now, false).unwrap();
+        assert_eq!(both[0].review().unwrap().len(), 1);
+        // The host has not decided: everything else keeps syncing.
+        add(&mut both[0], &task("Meanwhile"));
+        assert_eq!(sync_past(&mut both[0], now, false).unwrap().0.pushed, 1);
+        // Any other edit in the folder still stops it.
+        both[0].propose(&task("From a script")).unwrap();
+        assert!(sync_past(&mut both[0], now, false).is_err());
+        for d in dirs {
             let _ = std::fs::remove_dir_all(d);
         }
     }

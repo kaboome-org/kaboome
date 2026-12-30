@@ -5,6 +5,9 @@
   import { jsonAccept } from "./lib/files";
   import { LOCALES, i18n, t, tn } from "./lib/i18n/index.svelte";
   import ChatPanel from "./lib/ChatPanel.svelte";
+  import ClaudeConsent from "./lib/ClaudeConsent.svelte";
+  import McpConsent from "./lib/McpConsent.svelte";
+  import McpSettings from "./lib/McpSettings.svelte";
   import EventEditor from "./lib/EventEditor.svelte";
   import ReviewDrawer from "./lib/ReviewDrawer.svelte";
   import Setup from "./lib/Setup.svelte";
@@ -14,8 +17,9 @@
   import Tour, { tourSeen } from "./lib/Tour.svelte";
   import EventCard from "./lib/EventCard.svelte";
   import FocusHours from "./lib/FocusHours.svelte";
+  import PlannerSettings from "./lib/PlannerSettings.svelte";
   import ArchivePreview from "./lib/mail/ArchivePreview.svelte";
-  import { mailInvitations } from "./lib/mail/found";
+  import { mailInvitations, reviewButton } from "./lib/mail/found";
   import MailView from "./lib/MailView.svelte";
   import { mailLayers } from "./lib/mail/layers.svelte";
   import MomentField from "./lib/MomentField.svelte";
@@ -41,7 +45,9 @@
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
+  import type { Planner } from "./lib/api";
+  import { gigabytes } from "./lib/size";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
 
@@ -94,11 +100,10 @@
   let tight = $state(window.matchMedia("(max-width: 1000px)").matches);
   $effect(() => savePanel($state.snapshot(panel)));
   const show = $derived.by(() => {
-    // The assistant exists on the desktop only.
-    const tab = hasEditor ? panel.tab : "tasks";
+    const tab = hasAssistant ? panel.tab : "tasks";
     if (hasMail && (narrow ? solo === "mail" : mail)) return { tasks: false, calendar: false, chat: false, mail: true };
     if (narrow) {
-      const only = (solo === "chat" && !hasEditor) || solo === "mail" ? "calendar" : solo;
+      const only = (solo === "chat" && !hasAssistant) || solo === "mail" ? "calendar" : solo;
       return { tasks: only === "tasks", calendar: only === "calendar", chat: only === "chat", mail: false };
     }
     return { tasks: panel.open && tab === "tasks", calendar: !(panel.open && panel.wide), chat: panel.open && tab === "chat", mail: false };
@@ -123,7 +128,7 @@
     solo = "calendar";
   }
   function toggleChat() {
-    if (!hasEditor) return;
+    if (!hasAssistant) return;
     if (show.chat) closePanel();
     else openPanel("chat");
   }
@@ -179,6 +184,61 @@
   const android = /Android/i.test(navigator.userAgent);
   /** Mailboxes exist on the desktop and on Android. */
   const hasMail = $derived(hasEditor || android);
+  /** The assistant: on the desktop, and on phones that can run its model. */
+  let hasAssistant = $state(false);
+  let deviceModel = $state<DeviceModelStatus | null>(null);
+  /** Who answers in the assistant on this device. */
+  let agentBackend = $state<AgentBackend>("ollama");
+  /** The model of the assistant last chosen; the chat shows it before it has asked. */
+  let agentModel = $state("");
+  /** The Claude model waiting for the answer whether what the assistant sees may go to Anthropic. */
+  let askingClaude = $state<string | null>(null);
+  /** Other AI programs: the question before, and a counter that makes the settings look again. */
+  let askingMcp = $state(false);
+  let mcpVersion = $state(0);
+  async function allowMcp(allow: boolean) {
+    askingMcp = false;
+    try {
+      // Allowing comes from the dialog only, which is the consent.
+      await api.mcpAllow(allow, allow);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    mcpVersion++;
+  }
+
+  $effect(() => {
+    if (hasAssistant && status?.open) void api.agentBackend().then((b) => (agentBackend = b), () => {});
+  });
+
+  // The settings show whether the phone has its model; the chat downloads it.
+  $effect(() => {
+    if (settings === "assistant" && !hasEditor) void api.deviceModel().then((m) => (deviceModel = m), () => {});
+  });
+  async function deleteModel() {
+    try {
+      await api.deviceModelRemove();
+      deviceModel = await api.deviceModel();
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  /** The one way to choose who answers: from the list in the chat. */
+  async function chooseModel(backend: AgentBackend, model: string, consent = false) {
+    if (backend === "claude" && agentBackend !== "claude" && !consent) {
+      askingClaude = model;
+      return;
+    }
+    askingClaude = null;
+    try {
+      await api.agentChoose(backend, model, consent);
+      agentModel = model;
+      agentBackend = backend;
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
   let editorHint = $state(false);
   let loggingIn = $state<AccountName | null>(null);
   /** Sign-in was asked for, but the app has no OAuth client for the provider yet. */
@@ -224,7 +284,7 @@
   const categories = $derived([...new Set(tasks.filter((t) => !t.group && t.category).map((t) => t.category))].sort((a, b) => a.localeCompare(b)));
   let states = $state<StateDto[]>([]);
   const activeStates = $derived(states.filter((s) => s.active).map((s) => s.title));
-  let alarms = $state<Alarms>({ reminders: [], free_window: null, overrun: null });
+  let alarms = $state<Alarms>({ reminders: [], free_window: null, free_day: null, overrun: null });
   let logging = $state<{ task: TaskDto; from: string; to: string; done: boolean } | null>(null);
   let splitting = $state<{ task: TaskDto; steps: { title: string; min: number }[] } | null>(null);
   let stateEdit = $state<StateDto | null>(null);
@@ -295,6 +355,8 @@
       setTasks(nextTasks);
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
+      // The open settings follow what a sync brings.
+      if (settings && planner) planner = await api.planner();
       if (showReview || status.pending > 0) reviewItems = await api.review();
       else reviewItems = [];
     } catch (e) {
@@ -394,8 +456,8 @@
     if (s.result) {
       lastAutoError = "";
       report(s.result, true);
-    } else if (s.error && s.error !== lastAutoError && pending === 0 && status?.ready !== false) {
-      // (With changes waiting for review it cannot sync; the badge says so.)
+    } else if (s.error && s.error !== lastAutoError && (android || pending === 0) && status?.ready !== false) {
+      // (On a computer it cannot sync while changes wait for the review; the badge says so.)
       lastAutoError = s.error;
       toast(t("toast.syncFailed", { error: s.error }), "error");
     }
@@ -527,6 +589,23 @@
     quick = { type: "event", start: at, end: end ?? null, allDay, at: { x: pointer.x + 24, y: pointer.y - 60 } };
   }
 
+  async function saveFocus(account: string, from: Date, to: Date) {
+    const uid = await api.addFocus(account, from, to);
+    toast(t("toast.focusCreated"), "ok", () => void removeFocus(uid));
+    await refresh();
+  }
+  async function removeFocus(uid: string) {
+    selected = null;
+    try {
+      await api.removeFocus(uid);
+      toast(t("toast.focusRemoved"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
   /** Drag and drop in a view. */
   async function reschedule(item: CalItem, s: Date, e: Date, undoable = true) {
     try {
@@ -544,7 +623,7 @@
 
   async function saveEvent(e: EventDto, allowPlaintext: boolean, onlyThis = false) {
     await api.saveEvent(e, allowPlaintext, onlyThis);
-    toast(t(e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok");
+    toast(t(e.host_other ? "toast.suggested" : e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok");
     await refresh();
   }
 
@@ -752,13 +831,13 @@
   // ---- Committing, following up, states, groups, alarms ----------------------
 
   /** The tasks committed to the day of `d` (for a focus block). */
+  const blockDay = (item: CalItem) => (item.day ? parseDay(item.day) : startOfDay(new Date(item.start)));
   const tasksOn = (d: Date) => openTasks.filter((x) => x.day === dayKey(d));
   /** In the focus block's dialog: also the tasks not meant for its day. */
   let focusAll = $state(false);
   /** Picks a task for a focus block (commits it to the block's day and the block), or takes it out again. */
   async function pickForBlock(item: CalItem, task: TaskDto, on: boolean) {
-    const day = startOfDay(new Date(item.start));
-    await commit(task, day, on ? item.uid : null);
+    await commit(task, blockDay(item), on ? item.uid : null);
   }
 
   async function commit(task: TaskDto, day: Date | null, block: string | null = null, undoable = true) {
@@ -1208,7 +1287,10 @@
       toast(String(e), "error");
     }
   }
+  let planner = $state<Planner | null>(null);
+  const loadPlanner = () => api.planner().then((p) => (planner = p)).catch((e) => toast(String(e), "error"));
   function openSettings(tab: SettingsTab = "general") {
+    if (status?.open) void loadPlanner();
     if (status?.open) api.focusHours().then((h) => (hours = h)).catch((e) => toast(String(e), "error"));
     accountMenu = false;
     showSide = false;
@@ -1279,7 +1361,7 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!archiveToken, !!asking, updates.asking, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, askingClaude !== null, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1302,6 +1384,8 @@
     if (archiveToken) archiveToken = "";
     else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
+    else if (askingClaude !== null) askingClaude = null;
+    else if (askingMcp) askingMcp = false;
     else if (searching) searching = null;
     else if (editingEvent) closeEditor();
     else if (editing) editing = null;
@@ -1346,7 +1430,11 @@
       if (!tight) showSide = false;
     };
     mqTight.addEventListener("change", onTight);
-    api.hasEditor().then((h) => (hasEditor = h));
+    api.hasEditor().then(async (h) => {
+      hasEditor = h;
+      if (!h) deviceModel = await api.deviceModel();
+      hasAssistant = h || !!deviceModel?.supported;
+    }).catch(() => {});
     void loadContext();
     api.deviceAlerts().then((r) => (deviceRings = r)).catch(() => {});
     // Deep links: one that started the app, and those arriving while it runs.
@@ -1448,8 +1536,8 @@
     <span class="spacer"></span>
 
     <button class="icon-btn" class:on={!!searching} onclick={() => (searching ? (searching = null) : void openSearch())} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
-    {#if hasEditor}
-      <!-- Review is for changes in the data folder (agents, VS Code): desktop only. -->
+    {#if reviewButton(hasEditor, pending, fromMail)}
+      <!-- Changes in the data folder (agents, VS Code) on the desktop, what the assistant proposed on a phone. -->
       <button
         class="btn review"
         class:attention={pending > 0}
@@ -1484,7 +1572,7 @@
         </div>
       {/if}
       {#if alarms.free_window}
-        {@const today = tasksOn(new Date(clock))}
+        {@const today = tasksOn(alarms.free_day ? parseDay(alarms.free_day) : new Date(clock))}
         <div class="alarm free">
           <strong><Icon name="clock" />{t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
           <span>{t("alarm.freeBody")}</span>
@@ -1669,8 +1757,11 @@
             <div class="panel-foot"><button class="btn primary" onclick={() => (planning = true)}>{t("plan.title")}</button><button class="btn text" onclick={() => (weekReview = true)}>{t("week.open")}</button></div>
           {/if}
         {/if}
-        {#if hasEditor && chatUsed}
+        {#if hasAssistant && chatUsed}
           <ChatPanel
+            backend={agentBackend}
+            chosen={agentModel}
+            onChoose={chooseModel}
             plan={planChat}
             shown={show.chat}
             onProposals={async () => {
@@ -1686,7 +1777,7 @@
 
   {#if narrow && status?.open}
     <nav class="tabs" aria-label={t("nav.label")}>
-      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasEditor ? [["chat", "chat", "header.assistant"]] : []), ...(hasMail ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
+      {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasAssistant ? [["chat", "chat", "header.assistant"]] : []), ...(hasMail ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
         <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} aria-label={id === "mail" ? mailLabel : undefined} onclick={() => (solo = id as typeof solo)}>
           <span><Icon name={icon as "task"} size={22} />{#if id === "mail" && fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</span>{t(label as "panels.tasks")}
         </button>
@@ -1701,7 +1792,7 @@
 
   {#if selected && selected.item.kind === "block" && !selected.item.task_uid}
     {@const item = selected.item}
-    {@const day = new Date(item.start)}
+    {@const day = blockDay(item)}
     {@const onDay = tasksOn(day)}
     <div class="pop-backdrop" role="presentation" onclick={() => (selected = null)}></div>
     <div class="popover" role="dialog" aria-label={t("focus.title", { range: fmtRange(new Date(item.start), new Date(item.end)) })} style="left: {selected.x}px; top: {selected.y}px">
@@ -1748,6 +1839,9 @@
           <div class="muted">{t("focus.none")}</div>
         {/each}
         <button class="link small" onclick={() => (focusAll = !focusAll)}>{focusAll ? t("focus.onlyDay") : t("focus.allTasks")}</button>
+        {#if item.pinned}
+          <div class="muted">{t("focus.pinned")} <button class="link small danger" onclick={() => removeFocus(item.uid)}>{t("focus.remove")}</button></div>
+        {/if}
       {/if}
       <button class="btn close" onclick={() => (selected = null)}>{t("common.close")}</button>
     </div>
@@ -1785,7 +1879,7 @@
   {/if}
 
   {#if settings}
-    <Settings tab={settings} tabs={hasEditor ? ["general", "calendars", "assistant", "devices"] : ["general", "calendars", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
+    <Settings tab={settings} tabs={["general", "calendars", hasAssistant ? "assistant" : "planning", "devices"]} content={settingsPage} onTab={(x) => (settings = x)} onClose={() => (settings = null)} />
   {/if}
 
   {#if adding}
@@ -1819,7 +1913,7 @@
   {#if creating}
     <div class="pop-backdrop dim" role="presentation" onclick={() => (creating = false)}></div>
     <div class="createmenu" role="menu" aria-label={t("create.open")}>
-      {#each [["event", "calendar", "side.newEvent", "create.event"], ["task", "task", "side.newTask", "create.task"], ["state", "home", "strip.state", "create.state"]] as [type, icon, name, hint], i (type)}
+      {#each [["event", "calendar", "side.newEvent", "create.event"], ["task", "task", "side.newTask", "create.task"], ["focus", "focus", "strip.focus", "create.focus"], ["state", "home", "strip.state", "create.state"]] as [type, icon, name, hint], i (type)}
         <!-- svelte-ignore a11y_autofocus -->
         <button role="menuitem" class={type} autofocus={i === 0} onclick={() => add(type as QuickType)}>
           <span class="ic"><Icon name={icon as "task"} /></span>
@@ -1847,6 +1941,7 @@
       {...quick}
       onSaveEvent={(e) => saveEvent(e, false)}
       onSaveTask={(x) => saveTask(x, false)}
+      onSaveFocus={saveFocus}
       onSaveState={saveState}
       onMoreEvent={(e) => { quick = null; editEvent(e); }}
       onMoreTask={(x) => { quick = null; editing = x; }}
@@ -1857,7 +1952,7 @@
   {/if}
 
   {#if planning}
-    <PlanDay tasks={openTasks} onApply={applyPlan} onAssistant={hasEditor ? planWithAssistant : undefined} onClose={() => (planning = false)} />
+    <PlanDay tasks={openTasks} onApply={applyPlan} onAssistant={hasAssistant ? planWithAssistant : undefined} onClose={() => (planning = false)} />
   {/if}
 
   {#if weekReview}
@@ -1875,7 +1970,8 @@
       <h2 id="device-title">{t("device.title")}</h2>
       <p>{t("device.how")}</p>
       <p><strong>{t("device.warnStrong")}</strong> {t("device.warn")}</p>
-      <Qr text={deviceCode} />
+      <Qr device />
+      <p class="muted">{t("device.qrClient")}</p>
       <output class="code" aria-label={t("common.recoveryCode")}>{deviceCode}</output>
       <div class="row">
         <button class="btn" onclick={() => navigator.clipboard.writeText(deviceCode ?? "").catch(() => {})}>{t("common.copy")}</button>
@@ -2094,7 +2190,7 @@
 
   {#if showReview}
     <ReviewDrawer
-      items={android ? invitations : reviewItems}
+      items={reviewItems}
       onApprove={async (keys, plain) => {
         await api.approve(keys, plain);
         toast(tn("toast.approved", keys.length), "ok");
@@ -2118,6 +2214,9 @@
     {/each}
   </div>
 </div>
+
+{#if askingClaude !== null}<ClaudeConsent onYes={() => chooseModel("claude", askingClaude ?? "default", true)} onClose={() => (askingClaude = null)} />{/if}
+{#if askingMcp}<McpConsent onYes={() => allowMcp(true)} onClose={() => (askingMcp = false)} />{/if}
 
 {#snippet settingsPage(tab: SettingsTab)}
   {#if tab === "general"}
@@ -2329,7 +2428,19 @@
         <button class="link small" onclick={() => pickContextAccount(contextAccounts[0].account)}>+ {t("ctx.add")}</button>
       {/if}
     {/if}
+  {:else if tab === "planning"}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
+  {:else if tab === "assistant" && !hasEditor}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
+    <SettingRow title={t("settings.deviceModel")} hint={deviceModel?.stage === "ready" ? t("settings.deviceModelHint", { size: gigabytes(deviceModel.bytes) }) : t("settings.deviceModelAbsent")}>
+      {#if deviceModel?.stage === "ready"}<button class="btn text" onclick={deleteModel}>{t("settings.deviceDelete")}</button>{/if}
+    </SettingRow>
   {:else if tab === "assistant"}
+    {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
+    <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")}>
+      <button class="btn text" onclick={() => { settings = null; openPanel("chat"); }} disabled={!status?.open}>{t("settings.chooseModel")}</button>
+    </SettingRow>
+    {#if status?.open}<McpSettings version={mcpVersion} onAsk={() => (askingMcp = true)} onDeny={() => allowMcp(false)} />{/if}
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
       <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>
     </SettingRow>
@@ -2490,6 +2601,10 @@
   .createmenu .task .ic {
     background: color-mix(in srgb, var(--cal-1) var(--tint), var(--surface));
     color: color-mix(in srgb, var(--cal-1) var(--ink), var(--text));
+  }
+  .createmenu .focus .ic {
+    background: var(--task-free-bg);
+    color: var(--task-free-text);
   }
   .createmenu .state .ic {
     background: var(--state-bg);

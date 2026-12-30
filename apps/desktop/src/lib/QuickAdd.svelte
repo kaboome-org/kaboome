@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A new event, task or state in a few seconds. Day and time in the title are
+  // A new event, task, focus time or state in a few seconds. Day and time in the title are
   // recognized and offered. Everything else is behind "More options".
   import { onMount, untrack } from "svelte";
   import { accountLabel, accountStyle, accounts } from "./accounts.svelte";
@@ -13,7 +13,7 @@
   import SpanField from "./SpanField.svelte";
   import { dateOf, minuteOfDay, minutesBetween, momentOf, type Span } from "./when";
 
-  export type QuickType = "event" | "task" | "state";
+  export type QuickType = "event" | "task" | "focus" | "state";
 
   let {
     type: firstType,
@@ -23,6 +23,7 @@
     at,
     onSaveEvent,
     onSaveTask,
+    onSaveFocus,
     onSaveState,
     onMoreEvent,
     onMoreTask,
@@ -37,6 +38,7 @@
     at: { x: number; y: number };
     onSaveEvent: (e: EventDto) => Promise<void>;
     onSaveTask: (t: TaskDto) => Promise<void>;
+    onSaveFocus: (account: string, start: Date, end: Date) => Promise<void>;
     onSaveState: (s: StateDto) => Promise<void>;
     onMoreEvent: (e: EventDto) => void;
     onMoreTask: (t: TaskDto) => void;
@@ -62,10 +64,10 @@
     return () => onDraft(null);
   });
 
-  const TYPES = [["event", "side.newEvent"], ["task", "side.newTask"], ["state", "strip.state"]] as const;
+  const TYPES = [["event", "side.newEvent"], ["task", "side.newTask"], ["focus", "quick.focusShort"], ["state", "strip.state"]] as const;
   const DURATIONS = [15, 30, 60, 120];
   const KINDS = ["quick.sick", "quick.away", "quick.kids"] as const;
-  const placeholder = $derived(t(type === "event" ? "quick.event" : type === "task" ? "quick.task" : "quick.state"));
+  const placeholder = $derived(t(type === "event" ? "quick.event" : type === "task" ? "quick.task" : type === "focus" ? "quick.focus" : "quick.state"));
 
   /** A day or time that is meant as text ("Monday review"): not offered again. */
   let declined = $state("");
@@ -94,7 +96,8 @@
   }
 
   $effect(() => {
-    if (type !== "event" || allDay) onDraft(null);
+    if (type === "focus") onDraft({ start: new Date(span.start), end: new Date(span.end), title: t("strip.focus") });
+    else if (type !== "event" || allDay) onDraft(null);
     else onDraft({ start: new Date(span.start), end: new Date(span.end), title: title.trim() });
   });
 
@@ -113,15 +116,19 @@
     rules: [],
   });
 
+  /** Focus time has no title: what it is for, is chosen among the tasks. */
+  const ready = $derived(type === "focus" ? !title.trim() : !!title.trim());
+
   async function save() {
     // Enter first takes over what was recognized, so it is never lost by accident.
     if (found) return useFound();
-    if (!title.trim() || busy) return;
+    if (!ready || busy) return;
     busy = true;
     error = "";
     try {
       if (type === "event") await onSaveEvent(asEvent());
       else if (type === "task") await onSaveTask(asTask());
+      else if (type === "focus") await onSaveFocus(account, new Date(span.start), new Date(span.end));
       else await onSaveState(asState());
       onClose();
     } catch (e) {
@@ -145,7 +152,7 @@
 </script>
 
 {#snippet heading()}
-  <input class="headline" {placeholder} aria-label={type === "state" ? t("state.name") : t("event.title")} bind:value={title} bind:this={input} autocomplete="off" onkeydown={onEnter} />
+  <input class="headline" {placeholder} aria-label={type === "state" ? t("state.name") : type === "focus" ? t("quick.when") : t("event.title")} bind:value={title} bind:this={input} autocomplete="off" onkeydown={onEnter} />
 {/snippet}
 
 <Dialog label={t("quick.title")} {at} width={400} {onClose} onSubmit={save} {heading}>
@@ -167,13 +174,16 @@
       {/each}
     </div>
 
-    {#if type === "event"}
-      <SpanField {span} {allDay} onChange={(next) => (span = next)} />
+    {#if type === "event" || type === "focus"}
+      <SpanField {span} allDay={allDay && type === "event"} onChange={(next) => (span = next)} />
       <div class="line" role="radiogroup" aria-label={t("event.calendar")}>
         {#each accounts.list as a (a.account)}
           <button type="button" class="option" role="radio" aria-checked={account === a.account} class:on={account === a.account} onclick={() => (account = a.account)}><i style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}</button>
         {/each}
       </div>
+      {#if type === "focus"}
+        <p class="hint" role="status">{t(title.trim() && !found ? "quick.focusNoTitle" : "quick.focusHint")}</p>
+      {/if}
     {:else if type === "task"}
       <div class="line even" role="radiogroup" aria-label={t("task.effort")}>
         {#each DURATIONS as d (d)}
@@ -191,8 +201,8 @@
     {/if}
     {#if error}<div class="error" role="alert">{error}</div>{/if}
     <div class="actions">
-      <button type="button" class="btn text" onclick={more}>{t("quick.more")}</button>
-      <button class="btn primary" disabled={busy || !title.trim()}>{#if found}<Icon name="check" size={16} stroke={2.6} />{/if}{t(found ? "rrule.apply" : "common.save")}</button>
+      {#if type !== "focus"}<button type="button" class="btn text" onclick={more}>{t("quick.more")}</button>{/if}
+      <button class="btn primary" disabled={busy || !(ready || found)}>{#if found}<Icon name="check" size={16} stroke={2.6} />{/if}{t(found ? "rrule.apply" : "common.save")}</button>
     </div>
   </form>
 </Dialog>
@@ -248,6 +258,12 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+  }
+  .hint {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-soft);
   }
   .error {
     background: var(--danger-soft);

@@ -284,6 +284,7 @@ pub(crate) fn english_layout(root: &Path, db: &mut Connection, tz: &TimeZone) ->
                     provider: Provider::Google,
                     removed: false,
                     group_key: None,
+                    member_name: String::new(),
                     hlc: "0".into(),
                 },
             );
