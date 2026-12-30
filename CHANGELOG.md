@@ -37,7 +37,8 @@ update.** This section sums up everything since 0.1.0; the details are in the se
   details ("Also in calendar", or encryption off) and another of your devices used a different Google or Outlook calendar
   for the same Kaboome calendar, that device wrote title, time, place and notes there too. The provider and everyone that
   calendar is shared with could read them. Once updated and synced, that device replaces its copies with "Blocked"; what
-  others have already read cannot be taken back. **Every event you showed with details before the update appears as
+  others have already read cannot be taken back. If you have signed that device out of the calendar since, or no longer use
+  it, delete the copies there by hand: the update does not reach them. **Every event you showed with details before the update appears as
   "Blocked" until you confirm it again**, also if you have only one device. Kaboome lists them. (#156)
 
 ### Added
@@ -54,7 +55,6 @@ update.** This section sums up everything since 0.1.0; the details are in the se
 - "Keep this time" for your own events: the assistant does not move them, and the review warns if a change from the folder
   does. (#99)
 - The settings show how focus time is planned. Changing it comes later. (#100)
-- IF MERGED #165: counters in repeating tasks, amounts at once, today's habits in the Android widget. (#144)
 
 **Assistant**
 - On Android, with a model that runs on the phone and needs no internet (2.5 GB, for 64-bit phones with about 6 GB of
@@ -105,9 +105,10 @@ update.** This section sums up everything since 0.1.0; the details are in the se
 
 ### Known limitations
 
-- **Not tried on real devices or accounts yet**, only automatically or with simulated data. CHECK BEFORE RELEASE what the
-  owner has tried: the assistant on a phone; a complete sign-in to Claude, and Claude on macOS; real Gmail, Outlook, IMAP
-  and SMTP accounts; the mail widget; updating from within the app on Android.
+- **Hardly tried on real devices or accounts yet.** On a real phone, installing 0.2.0-rc.3 on Android has worked.
+  Everything else that is new was tested automatically or with simulated data only. This includes the assistant on a
+  phone; a complete sign-in to Claude, and Claude on macOS; real Gmail, Outlook, IMAP and SMTP accounts; the mail widget;
+  and updating from within the app on Android. Your reports help.
 - **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
   shows a warning.
 - **iOS:** the file is unsigned and has to be signed again with your own Apple ID. It has no mail client and no assistant,
@@ -387,7 +388,8 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
-[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.3...HEAD
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0
 [0.2.0-rc.3]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.2...v0.2.0-rc.3
 [0.2.0-rc.2]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.1...v0.2.0-rc.2
 [0.2.0-rc.1]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0-rc.1
