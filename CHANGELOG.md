@@ -21,6 +21,9 @@ in some rare cases, and one that could make withdrawn event details readable aga
 - On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
   So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
   again.
+- **Android says "App not installed"?** Then you probably have a test build from before 27 December 2026, signed with
+  another key. Sync, uninstall the app once, install 0.3.0 and add the phone again with "Add device" on another device, or
+  with your recovery code.
 
 ### Added
 
@@ -140,7 +143,8 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
 ### Known limitations
 
 - **Hardly tried on real devices or accounts yet.** What is new was tested automatically, with simulated calendars and in a
-  browser. The update from 0.2.0 and the widgets were tried in an Android emulator only. Not tried for real: updating from
+  browser. The updates from 0.1.0 and 0.2.0 and the widgets were tried in an Android emulator only, without a connected
+  calendar. Not tried for real: updating from
   within the app, inviting a guest whose calendar is connected, the assistant on a phone, a complete sign-in to Claude, and
   real Gmail, Outlook, IMAP and SMTP accounts. Your reports help.
 - After an entry in Kaboome's own calendar was damaged, withdrawn details can be readable until the device that withdrew
