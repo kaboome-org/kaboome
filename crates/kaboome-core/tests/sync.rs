@@ -328,46 +328,29 @@ fn hours_over_midnight_give_every_device_the_same_plan() {
     }
 }
 
-/// Until every device can read them, nobody sets hours over midnight: not the app,
-/// not the folder. What a later version set may be kept, but not extended.
+/// Set in the app, changed in the folder after the review, and the same on both devices.
 #[test]
-fn hours_over_midnight_cannot_be_set_yet() {
-    let w = World::new("night-refused");
-    let mut a = w.device("a");
-    let hours = |rule: &str| {
-        Item::State(kaboome_core::model::State {
-            uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
-            summary: "Working hours".into(),
-            description: String::new(),
-            start: ts("2026-11-02T00:00:00"),
-            end: None,
-            rrule: None,
-            rules: vec![kaboome_core::model::Rule::decode(rule).unwrap()],
-        })
-    };
-    let night = hours("focushours=MO/22:00-06:00");
-    assert!(a.vault.save_user_item(&night, false).is_err());
-    assert!(a.vault.review().unwrap().is_empty(), "nothing is left behind");
-
-    let refused = |a: &mut Device| {
-        let changes = a.vault.review().unwrap();
-        assert!(matches!(&changes[..], [kaboome_core::vault::Change::Invalid { .. }]), "{changes:?}");
-        let keys = vec![changes[0].key().to_owned()];
-        assert!(a.vault.approve(&keys, true).is_err());
-        a.vault.reject(&keys).unwrap();
-        assert!(a.vault.review().unwrap().is_empty());
-    };
-    a.vault.propose(&night).unwrap();
-    refused(&mut a);
-    a.add(hours("focushours=MO/09:00-17:00"));
-    let path = a.file("states/focus-hours.ics");
-    let text = fs::read_to_string(&path).unwrap();
-    fs::write(&path, text.replace("09:00-17:00", "22:00-06:00")).unwrap();
-    refused(&mut a);
-
-    a.add_from_later(night);
-    a.edit("states/focus-hours.ics", |t| t.replace("Working hours", "Night shift"));
-    assert_eq!(a.vault.snapshot().unwrap()["focus-hours"].summary(), "Night shift");
+fn hours_over_midnight_can_be_set_and_changed() {
+    let w = World::new("night-set");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let hours = Item::State(kaboome_core::model::State {
+        uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
+        summary: "Working hours".into(),
+        description: String::new(),
+        start: ts("2026-11-02T00:00:00"),
+        end: None,
+        rrule: None,
+        rules: vec![kaboome_core::model::Rule::decode("focushours=MO/22:00-06:00").unwrap()],
+    });
+    a.vault.save_user_item(&hours, false).unwrap();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("states/focus-hours.ics", |t| t.replace("22:00-06:00", "23:00-07:00"));
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    let of = |d: &Device| d.vault.snapshot().unwrap()["focus-hours"].clone();
+    assert_eq!(of(&a), of(&b));
+    assert!(of(&a).to_ics(a.vault.tz()).contains("23:00-07:00"));
 }
 
 /// Sport every day, three days a week are enough.
@@ -5511,6 +5494,143 @@ fn a_damaged_record_does_not_bring_a_release_back() {
     }
 }
 
+/// Two devices, both ways to show details, whoever syncs first: after no single sync is
+/// anything to read again. Then the user confirms it once, and that stays.
+#[test]
+fn a_damaged_record_shows_no_details_even_for_a_while() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for (b_first, withdrawn) in [(true, true), (false, true), (true, false), (false, false)] {
+            let case = format!("way {way}, B first: {b_first}, withdrawn: {withdrawn}");
+            let w = World::new(&format!("released-window-{way}-{b_first}-{withdrawn}"));
+            let [mut a, mut b, mut late] = ["a", "b", "late"].map(|n| device_at(&w, n, office()));
+            a.add(Item::Event(ev.clone()));
+            for d in [&mut a, &mut b, &mut late] {
+                sync_bound(d, &w, office());
+            }
+            if withdrawn {
+                let mut e = Event { also: vec![], encrypt: true, ..stored(&a, "party") };
+                e.normalize_released();
+                a.vault.save_user_item(&Item::Event(e), false).unwrap();
+                sync_bound(&mut a, &w, office());
+            }
+            damage(&w, &record_id(&a, "party"));
+            for round in 0..3 {
+                for d in if b_first { [&mut b, &mut a] } else { [&mut a, &mut b] } {
+                    sync_bound(d, &w, office());
+                    assert_eq!(readable_in(&w), vec![], "{case}, round {round}");
+                }
+            }
+            if withdrawn {
+                sync_bound(&mut late, &w, office());
+                assert_eq!(readable_in(&w), vec![], "{case}, the late one");
+                assert_eq!(late.vault.to_confirm(ts(NOW)).unwrap(), vec![], "{case}: it was taken back");
+                continue;
+            }
+            // Nobody took it back: "Blocked", and every device asks. One answer is enough,
+            // also for a device that hears of the damage only now.
+            assert_eq!(blocked_in(&w, office()), 1, "{case}");
+            for d in [&a, &b] {
+                assert_eq!(d.vault.to_confirm(ts(NOW)).unwrap().len(), 1, "{case}");
+            }
+            let before = stored(&b, "party");
+            let mut e = before.clone();
+            b.vault.release(&mut e, Some(&before), true).unwrap();
+            b.vault.save_user_item(&Item::Event(e), true).unwrap();
+            for _ in 0..2 {
+                for d in [&mut b, &mut late, &mut a] {
+                    sync_bound(d, &w, office());
+                    assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "{case}: confirmed");
+                    assert_eq!(d.vault.to_confirm(ts(NOW)).unwrap(), vec![], "{case}: asked once");
+                }
+            }
+            for d in [&mut a, &mut b, &mut late] {
+                let r = sync_bound(d, &w, office());
+                assert!(r.pushed == 0 && r.skipped.is_empty(), "{case}: at rest: {r:?}");
+            }
+        }
+    }
+}
+
+/// The record is damaged while a change of the event waits in B's review. B decides
+/// nothing about it until then, but shows no details either; the time stays busy. After
+/// the review the record is whole again, and nothing is to read.
+#[test]
+fn a_damaged_record_shows_no_details_while_a_change_waits_for_the_review() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for (withdrawn, approved) in [(true, true), (true, false), (false, true), (false, false)] {
+            let case = format!("way {way}, withdrawn: {withdrawn}, approved: {approved}");
+            let w = World::new("damaged-waits");
+            let [mut a, mut b] = ["a", "b"].map(|n| device_at(&w, n, office()));
+            a.add(Item::Event(ev.clone()));
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+            if withdrawn {
+                let mut e = Event { also: vec![], encrypt: true, ..stored(&a, "party") };
+                e.normalize_released();
+                a.vault.save_user_item(&Item::Event(e), false).unwrap();
+                sync_bound(&mut a, &w, office());
+            }
+            damage(&w, &record_id(&a, "party"));
+            let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+            b.vault.propose_update(&Item::Event(e)).unwrap();
+            for round in 0..3 {
+                let r = sync_waiting(&mut b, &mut Bound { google: w.google(), to: office() }, "party");
+                assert_eq!(readable_in(&w), vec![], "{case}, round {round}");
+                assert_eq!(blocked_in(&w, office()), 1, "{case}, round {round}: still busy");
+                assert!(r.deferred > 0, "{case}, round {round}: listed again");
+            }
+            if approved {
+                b.vault.approve(&["party".into()], true).unwrap();
+            } else {
+                b.vault.reject(&["party".into()]).unwrap();
+            }
+            for round in 0..3 {
+                for d in [&mut b, &mut a] {
+                    sync_bound(d, &w, office());
+                    assert_eq!(readable_in(&w), vec![], "{case}, round {round} after the review");
+                }
+            }
+            for d in [&mut a, &mut b] {
+                let r = sync_bound(d, &w, office());
+                assert!(r.pushed == 0 && r.skipped.is_empty(), "{case}: at rest: {r:?}");
+                assert_eq!(stored(d, "party").location == "Cellar", approved, "{case}");
+            }
+        }
+    }
+}
+
+/// B finds the damage, and the event is deleted there before B's version went over it. It
+/// comes back (see `bring_back`), but without the details.
+#[test]
+fn an_event_that_comes_back_over_a_damaged_record_shows_no_details() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        let w = World::new(&format!("damaged-back-{way}"));
+        let [mut a, mut b] = ["a", "b"].map(|n| device_at(&w, n, office()));
+        a.add(Item::Event(ev));
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+        let mut e = Event { also: vec![], encrypt: true, ..stored(&a, "party") };
+        e.normalize_released();
+        a.vault.save_user_item(&Item::Event(e), false).unwrap();
+        sync_bound(&mut a, &w, office());
+        damage(&w, &record_id(&a, "party"));
+        let mut api = Bound { google: w.google(), to: office() };
+        let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+        s.pull(&mut Report::default()).unwrap();
+        drop(api);
+        b.vault.delete_user_item("party").unwrap();
+        for round in 0..3 {
+            for d in [&mut b, &mut a] {
+                sync_bound(d, &w, office());
+                assert_eq!(readable_in(&w), vec![], "way {way}, round {round}");
+            }
+        }
+        for d in [&a, &b] {
+            assert!(stored(d, "party").released.is_empty(), "way {way}: it is back, without details");
+        }
+    }
+}
+
 /// The same with three devices: Z released the details and took that back, but only the
 /// release reached Y. X knows neither, and writes over the damaged record.
 #[test]
@@ -5544,12 +5664,14 @@ fn a_release_taken_back_stays_so_among_three_devices_and_a_damaged_record() {
                 x.vault.save_user_item(&Item::Event(e), false).unwrap();
             }
             sync_bound(&mut x, &w, office());
+            assert_eq!(readable_in(&w), vec![], "{case}, after x");
             if z_first {
                 sync_bound(&mut z, &w, office());
             }
-            for _ in 0..3 {
+            for round in 0..3 {
                 for d in [&mut y, &mut z, &mut x] {
                     sync_bound(d, &w, office());
+                    assert_eq!(readable_in(&w), vec![], "{case}, round {round}");
                 }
             }
             assert_eq!(readable_in(&w), vec![], "{case}");
@@ -5557,6 +5679,61 @@ fn a_release_taken_back_stays_so_among_three_devices_and_a_damaged_record() {
                 let e = stored(d, "party");
                 assert!(e.released.is_empty() && e.location == if x_edits { "Cellar" } else { DETAILS[1] }, "{case}");
             }
+        }
+    }
+}
+
+/// The same for an event the user showed in a group's calendar and encrypted again. There
+/// is no list of events to confirm for groups, so the sync says it.
+#[test]
+fn a_damaged_group_record_shows_no_details_even_for_a_while() {
+    for withdrawn in [true, false] {
+        let shared_dir = World::new("group-window-circle");
+        let shared = shared_dir.root.join("shared.cbor");
+        let w = World::new("group-window");
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let local = shared_id();
+        let [mut a, mut b] = ["a", "b"].map(|name| {
+            let d = w.device(name);
+            d.vault.update_account(local, Some("family"), None).unwrap();
+            let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, local, &key).unwrap();
+            d.vault.set_group_key(local, Some(sealed)).unwrap();
+            d
+        });
+        // Whether the group's calendar has something of the event to read afterwards.
+        let sync = |d: &mut Device| {
+            let mut api = Person { own: w.google(), shared: MockGoogle::open(&shared).unwrap(), local };
+            let report = sync_with(d, &mut api);
+            let events = MockGoogle::open(&shared).unwrap().events(Cal::Primary(shared_id()));
+            let text = format!("{:?}", events.iter().filter(|e| !e.cancelled).collect::<Vec<_>>());
+            (DETAILS.iter().any(|s| text.contains(s)), report)
+        };
+        a.add(Item::Event(Event { account: local, encrypt: false, ..party() }));
+        assert!(sync(&mut a).0 && sync(&mut b).0);
+        if withdrawn {
+            let e = Event { encrypt: true, ..stored(&a, "party") };
+            a.vault.save_user_item(&Item::Event(e), false).unwrap();
+            assert!(!sync(&mut a).0);
+        }
+        let mut g = MockGoogle::open(&shared).unwrap();
+        let group = Cal::Primary(shared_id());
+        let mut rec = g.events(group).into_iter().find(|e| e.marker() == Some("record")).expect("the record");
+        let etag = rec.etag.clone();
+        rec.description.truncate(rec.description.len() - 8);
+        g.update(group, &rec, &etag).unwrap();
+        drop(g);
+
+        let (readable, report) = sync(&mut b);
+        assert!(!readable, "withdrawn: {withdrawn}");
+        assert!(report.skipped.iter().any(|s| s.contains(DETAILS[0])), "said: {report:?}");
+        for _ in 0..2 {
+            assert!(!sync(&mut a).0 && !sync(&mut b).0, "withdrawn: {withdrawn}");
+        }
+        // Shown again by the user, it stays so.
+        let e = Event { encrypt: false, ..stored(&b, "party") };
+        b.vault.save_user_item(&Item::Event(e), true).unwrap();
+        for _ in 0..2 {
+            assert!(sync(&mut b).0 && sync(&mut a).0, "withdrawn: {withdrawn}");
         }
     }
 }

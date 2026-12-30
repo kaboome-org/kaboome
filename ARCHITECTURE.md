@@ -623,6 +623,10 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      heard; whoever knew a newer version puts that one in and sends the record again, even if nothing else changed.
      A deletion does not go over a damaged record: the item comes back,
      is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.
+     Perhaps the damaged record said that the user took details back. So a device that finds or first hears of the
+     damage takes its own releases back (in a group: encrypts the event) and asks again; what was confirmed after the
+     damage counts. If a change to the record waits in the review, nothing is written over it until then, and only
+     the busy time shows.
    - A record that is **whole but not readable here** is never written over: sealed with a key this device does not
      have (rotated elsewhere), or written by a newer version. It is skipped, and a change made here waits.
      Exception: an own key this device has given up itself; its version goes over that record, marked in the same way.
@@ -686,10 +690,9 @@ reserves **focus time** on each day that adds up to what is committed to it.
   a gap counts as a free window, in steps of 15 minutes. They apply to all devices of the user: what differs
   from the defaults is one encrypted record `settings` in the data calendar, merged setting by setting (higher HLC wins).
   If two changes made apart leave the longest block below the shortest, every device uses the shortest for both.
-  **Reader first**: versions up to 0.2.0-rc.2 skip this kind of record and plan with the defaults, and on overfull days
-  old and new devices would rewrite blocks in every sync. So for now every device reads the settings and plans with
-  them, but the app only shows them; changing them comes in a later release (#137). The assistant and the folder cannot
-  change them either.
+  **Devices**: every version since 0.2.0 plans with them (tried with the real 0.2.0 and 0.3.0). Up to 0.2.0-rc.2 they
+  skip this kind of record and plan with the defaults, so on overfull days old and new devices rewrite blocks in every
+  sync; the settings page says so. The assistant and the folder cannot change them.
 - **Moving is not optional**: when an event gets in the way of a focus block, the block moves. If it could stay under
   the event, a day would look covered although it is not. A block that must stay where it is gets pinned.
 - **Stability**: existing focus blocks that still fit stay (shortened if less is needed); started ones are
@@ -778,10 +781,8 @@ the next day's own hours overlap, it still counts to the night. `22:00-00:00` is
 
 **Older devices**: the plan has to be the same everywhere, so all devices must know a rule before one writes it. Version
 0.1 knows no `focushours` at all, 0.2.0-rc.1 and rc.2 none that cross midnight. All of them stop their sync at such a
-record with an error that names it: they neither receive nor send anything until they are updated, and lose nothing. Therefore hours over
-midnight are only **read** for now: a device plans with what a later version wrote, but the app, the assistant and the
-review of the folder refuse to set them (`State::adds_night_hours`). A later version will lift that, once a release that
-reads them is out. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
+record with an error that names it: they neither receive nor send anything until they are updated, and lose nothing. Every version since 0.2.0
+plans with hours over midnight, so the version after 0.3.0 lets the user set them. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
 named, the rest of the sync goes on, the device keeps the version of the item it had, plans with that, and never writes
 over the newer one, also after a new personal key (`Unopened::Newer`; the entry IDs are kept in `meta`). It is read again on every sync, so an update is all it takes.
 
@@ -984,8 +985,9 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   most; what begins after the next busy time is a new one. The person's devices exchange it as a `marks` record of its
   own (`FREE_WINDOW` in place of an item's UID; the latest counts, but none more than ten minutes ahead of now, as from
   a wrong clock). 0.2.0 leaves that record alone and goes on alerting.
-- The app checks every 30 seconds. On macOS, closing the window keeps the app running so alarms still come;
-  ⌘Q quits. On other systems they come while the app runs.
+- The app checks every 30 seconds, and every second while it rings, so that any answer ends it at once (the phone's alarm
+  service looks at `alarm.json` every 2 seconds). On macOS, closing the window keeps the app running so alarms still
+  come; ⌘Q quits. On other systems they come while the app runs.
 
 ## Milestones
 

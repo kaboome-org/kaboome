@@ -70,8 +70,8 @@ The file name must be `<UID>.ics` (UIDs longer than 240 characters: shortened wi
 `X-KABOOME-KIND:state`, `SUMMARY` (e.g. `Sick`), `DTSTART`, optional `DTEND` (none: until further notice), optional
 `RRULE` like an event (e.g. kids at home every Wednesday afternoon; needs `DTEND`, which ends the first time), and
 any number of `X-KABOOME-RULE`: `pause=<uid of a recurring task>`, `effort=<uid>/PT30M`, `nofocus`,
-`focusmax=PT2H`, `focushours=MO,TU,WE,TH,FR/09:00-17:00` (focus time only within these hours; the end must be after
-the start, hours over midnight cannot be set yet; the state with the UID
+`focusmax=PT2H`, `focushours=MO,TU,WE,TH,FR/09:00-17:00` (focus time only within these hours; an end before
+the start, `MO/22:00-06:00`, is on the next morning and counts to the day it began; the state with the UID
 `focus-hours` holds the working hours the user set in the app).
 
 ## Tasks (`VTODO`)
