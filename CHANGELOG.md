@@ -23,6 +23,12 @@ the versions follow [SemVer](https://semver.org).
 - The list at the top of the assistant's chat now holds everything that can answer on this computer: your local models and
   Claude. The separate switch in the settings is gone. Kaboome still asks before it goes from a local model to Claude. (#140)
 
+### Fixed
+
+- If Google or Outlook refuses access to one calendar, for example because its owner stopped sharing it, the others still
+  get their "Blocked" entries, copies and invitations. The sync names the calendar and tries it again. What you delete or
+  move there meanwhile waits until the calendar is back. (#157)
+
 ### Security
 
 - **Details of an event could reach a calendar you had not confirmed.** This concerns 0.1.0 and all release candidates of

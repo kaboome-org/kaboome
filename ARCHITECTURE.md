@@ -216,6 +216,9 @@ in a single data calendar, at fake dates.
     group carry none (the group's calendar is one for all its members).
     Versions before 0.2.0 do not know the property and drop it with their next change to the event: then it is
     "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
+- **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
+  in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
+  calendar, ends the sync.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.
