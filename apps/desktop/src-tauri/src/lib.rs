@@ -1410,19 +1410,15 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
     }
     let checklist = habits::event_checklist(&e, e.start);
     use kaboome_core::meeting;
-    let conference = e
-        .conference
-        .clone()
-        .filter(|s| s.to_ascii_lowercase().starts_with("https://"))
+    let conference = e.conference.clone().filter(|s| s.to_ascii_lowercase().starts_with("https://"))
         .or_else(|| meeting::find(&e.location))
         .or_else(|| meeting::find(&e.description))
         .or_else(|| meeting::find(&e.summary));
     let unconfirmed = v.unconfirmed(&e).map_err(err)?.iter().map(|a| a.to_string()).collect();
     let (host_other, my_answer) = (e.hosted_by_other(&me), v.rsvp(&e.uid).map_err(err)?);
-    let mut meeting = conference
-        .as_deref()
-        .map(|link| meeting::details(link, &format!("{}\n{}", e.location, e.description)))
-        .unwrap_or_default();
+    let mut meeting = conference.as_deref().map(|link| {
+        meeting::details(link, &format!("{}\n{}", e.location, e.description))
+    }).unwrap_or_default();
     meeting.id = meeting.id.or(e.dial_in.id);
     for phone in e.dial_in.phones {
         if !meeting.phones.contains(&phone) {
@@ -2219,10 +2215,7 @@ fn import_invitation(state: State<AppState>, raw: Vec<u8>) -> Res<kaboome_google
 
 #[tauri::command(async)]
 fn schedule_invitation(
-    state: State<AppState>,
-    draft: kaboome_google::invitations::Draft,
-    start: String,
-    end: String,
+    state: State<AppState>, draft: kaboome_google::invitations::Draft, start: String, end: String,
 ) -> Res<bool> {
     with_vault_wait(&state, |v| {
         kaboome_google::invitations::schedule(v, draft, start.parse().map_err(err)?, end.parse().map_err(err)?)
@@ -2404,10 +2397,7 @@ fn context_calendars(state: State<AppState>) -> Res<Vec<kaboome_google::context:
 
 /// Calendars an account can read that could become context calendars.
 #[tauri::command]
-async fn context_choices(
-    state: State<'_, AppState>,
-    account: String,
-) -> Res<Vec<kaboome_core::google::CalendarChoice>> {
+async fn context_choices(state: State<'_, AppState>, account: String) -> Res<Vec<kaboome_core::google::CalendarChoice>> {
     on_vault(&state, move |v| kaboome_google::context::choices(v, &account).map_err(err)).await
 }
 
@@ -2834,9 +2824,11 @@ fn parse_share(url: &tauri::Url) -> Option<Shared> {
     let q = query(url);
     let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     match url.host_str() {
-        Some("mail") => {
-            Some(Shared { kind: "mail", title: get("archive").chars().take(33).collect(), ..Default::default() })
-        }
+        Some("mail") => Some(Shared {
+            kind: "mail",
+            title: get("archive").chars().take(33).collect(),
+            ..Default::default()
+        }),
         Some("share") => shared_task(get("title"), get("text")),
         Some("event") => {
             let start = get("begin").parse::<i64>().ok().filter(|&ms| ms > 0);

@@ -965,12 +965,18 @@ impl Vault {
     /// Takes over the given changes into the snapshot. Returns the keys approved.
     /// Plaintext exposure needs `allow_plaintext`; invalid files cannot be approved.
     pub fn approve(&mut self, keys: &[String], allow_plaintext: bool) -> Result<Vec<String>> {
+        let changes = self.select(keys)?;
+        self.approve_reviewed(changes, allow_plaintext)
+    }
+
+    /// What the user approves in a review, whichever way it was selected.
+    fn approve_reviewed(&mut self, changes: Vec<Change>, allow_plaintext: bool) -> Result<Vec<String>> {
         let back = |c: &Change| match c {
             Change::Modified { before, after } => crate::history::taken_back(before, after),
             _ => vec![],
         };
-        let back = self.select(keys)?.iter().flat_map(back).collect();
-        let approved = self.approve_as(keys, allow_plaintext, None)?;
+        let back = changes.iter().flat_map(back).collect();
+        let approved = self.take_over(changes, allow_plaintext, None)?;
         self.forget_days(back)?;
         Ok(approved)
     }
@@ -992,7 +998,7 @@ impl Vault {
     /// decided since, nothing is approved: a yes counts only for what was shown.
     pub fn approve_shown(&mut self, shown: &[Shown], allow_plaintext: bool) -> Result<Vec<String>> {
         let changes = self.select_shown(shown)?;
-        self.take_over(changes, allow_plaintext, None)
+        self.approve_reviewed(changes, allow_plaintext)
     }
 
     fn take_over(

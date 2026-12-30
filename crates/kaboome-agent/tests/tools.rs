@@ -534,11 +534,11 @@ fn the_ways_around_a_fixed_time_are_pointed_out() {
 /// Kept with the chat, but never in the messages, which go to the model.
 #[test]
 fn a_chat_keeps_what_its_answers_proposed() {
-    use kaboome_agent::{Message, chats};
+    use kaboome_agent::{Message, Proposal, chats};
     use kaboome_core::vault::Shown;
     let (_d, v) = vault("chat-keys");
     let mut all = vec![Message::new("user", "Plan"), Message::new("assistant", "Proposed.")];
-    let proposed = ["a", "b"].map(|k| Shown { key: k.into(), stamp: "s".into() });
+    let proposed = ["a", "b"].map(|k| Proposal { shown: Shown { key: k.into(), stamp: "s".into() }, waited: None });
     let id = chats::save(&v, None, &all, &proposed, now()).unwrap();
     all.extend([Message::new("user", "Thanks"), Message::new("assistant", "Welcome.")]);
     chats::save(&v, Some(&id), &all, &[], now()).unwrap();

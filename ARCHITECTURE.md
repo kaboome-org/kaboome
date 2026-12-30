@@ -463,8 +463,9 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   - **Card under the answer** (`ProposalCard.svelte`): the changes this answer proposed, with the same warnings as the
     review, to approve or discard right there. Only a click decides. It calls the same function as the review, which asks
     before anything goes out in plain text, also for one among many. The tools report which items they proposed something
-    for, so other pending changes stay out of the card; one that was edited after the answer is marked and not part of
-    "Approve all". Keys and stamps are kept beside the messages of the chat (`proposals`), so no model sees them.
+    for, so other pending changes stay out of the card. A row is marked and not part of "Approve all" if somebody else may
+    have written part of it: it was edited after the answer, or a change that is not from this chat already waited on the
+    same item. Keys and stamps are kept beside the messages of the chat (`proposals`), so no model sees them.
   - There is **no** tool for approving, for switching off encryption or for network access.
     The assistant cannot delete Google events or blocks.
 - **Chat history**: every conversation is saved as `data/chats/<id>.json` (the messages the model saw, without

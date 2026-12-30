@@ -77,6 +77,58 @@ fn a_turn_calls_tools_and_only_proposes() {
     assert!(v.snapshot().unwrap().is_empty(), "nothing is approved");
 }
 
+fn propose(v: &mut kaboome_core::vault::Vault, tool: &str, args: Value) {
+    kaboome_agent::tools::execute(v, tool, &args, jiff::Timestamp::now()).unwrap();
+}
+
+/// An edit of somebody else on the same item would be approved along with the proposal.
+#[test]
+fn a_turn_says_what_was_already_waiting_on_an_item() {
+    let (_d, mut v) = vault("waited");
+    propose(&mut v, "propose_new_task", json!({ "title": "Trip", "duration_minutes": 60 }));
+    let key = v.review().unwrap()[0].key().to_owned();
+    v.approve(std::slice::from_ref(&key), false).unwrap();
+    propose(&mut v, "propose_task_change", json!({ "uid": key, "notes": "From a script" }));
+    let script = v.review().unwrap()[0].stamp(v.tz());
+
+    let vault = Mutex::new(Some(v));
+    let change = |minutes: i64| call("propose_task_change", json!({ "uid": key, "duration_minutes": minutes }));
+    let first = run_turn(&Scripted::new([change(90), change(95), say("Done.")]), &vault, &[], "Longer", &|_| {});
+    let first = first.unwrap().proposals;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].waited.as_deref(), Some(script.as_str()), "also after a second change in the turn");
+
+    // The next answer builds on that one, and says so.
+    let second = run_turn(&Scripted::new([change(120), say("Done.")]), &vault, &[], "Longer", &|_| {}).unwrap();
+    assert_eq!(second.proposals[0].waited.as_ref(), Some(&first[0].shown.stamp));
+
+    // Once it is decided, a new proposal starts afresh.
+    let shown = second.proposals[0].shown.clone();
+    vault.lock().unwrap().as_mut().unwrap().approve_shown(&[shown], false).unwrap();
+    let third = run_turn(&Scripted::new([change(30), say("Done.")]), &vault, &[], "Shorter", &|_| {}).unwrap();
+    assert_eq!(third.proposals[0].waited, None);
+}
+
+/// While the model thinks, a script changes what was just proposed.
+#[test]
+fn an_edit_during_the_turn_is_not_the_assistants() {
+    struct Interrupted<'a>(&'a Mutex<Option<kaboome_core::vault::Vault>>);
+    impl Backend for Interrupted<'_> {
+        fn turn(&self, _: &Request, tools: &mut Toolbox) -> Result<Vec<Message>, String> {
+            tools.call("propose_new_task", &json!({ "title": "Trip", "duration_minutes": 60 }))?;
+            let mut guard = self.0.lock().unwrap();
+            propose(guard.as_mut().unwrap(), "propose_task_change", json!({ "uid": "Trip", "notes": "From a script" }));
+            Ok(vec![say("Proposed.")])
+        }
+    }
+    let (_d, v) = vault("during");
+    let vault = Mutex::new(Some(v));
+    let turn = run_turn(&Interrupted(&vault), &vault, &[], "Plan", &|_| {}).unwrap();
+    let guard = vault.lock().unwrap();
+    let v = guard.as_ref().unwrap();
+    assert_ne!(turn.proposals[0].shown.stamp, v.review().unwrap()[0].stamp(v.tz()), "the card marks it as edited");
+}
+
 /// The chat offers exactly these to approve: not what else waits in the review.
 #[test]
 fn a_turn_names_what_it_proposed_and_nothing_else() {
@@ -103,7 +155,7 @@ fn a_turn_names_what_it_proposed_and_nothing_else() {
     let turn = run_turn(&model, &vault, &[], "Plan the trip", &|_| {}).unwrap();
     let guard = vault.lock().unwrap();
     let pending: Vec<String> = guard.as_ref().unwrap().review().unwrap().iter().map(|c| c.key().to_owned()).collect();
-    let proposed: Vec<String> = turn.proposals.iter().map(|p| p.key.clone()).collect();
+    let proposed: Vec<String> = turn.proposals.iter().map(|p| p.shown.key.clone()).collect();
     assert!(!proposed.contains(&foreign));
     assert_eq!(proposed.len(), 2, "the two steps; the task itself was taken back: {proposed:?}");
     assert!(pending.iter().all(|k| *k == foreign || proposed.contains(k)), "none is left out");
