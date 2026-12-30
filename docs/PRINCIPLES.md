@@ -63,7 +63,8 @@ until the architecture document is rewritten.
 ## 6. Loud until acted on
 
 - When Kaboome notices that a **free window** has begun (no event, nothing running), it keeps making
-  noise until a task has been **chosen and started**.
+  noise until a task has been **chosen and started**, or the user says **"not now"**. That is an answer like any
+  other: this free window stays quiet on all their devices, the next one alerts again. *(Changed 2026-12-30.)*
 - Reminders (e.g. drinking water) are likewise loud until they are **acknowledged**.
 - Not "nag once and forget": the state "unacknowledged" is kept, repeated and synced, so acknowledging on
   one device silences the others.
@@ -95,7 +96,8 @@ until the architecture document is rewritten.
 Settled 2026-12-05.
 
 1. **Free window**: every gap of at least 15 minutes between busy events while awake (sleep is a busy event,
-   see "No fixed working hours"). Whoever wants quiet creates a "free time" event.
+   see "No fixed working hours"). Whoever wants quiet creates a "free time" event,
+   or answers "not now" (added 2026-12-30), which enters nothing in the calendar.
    *Changed 2026-12-29*: fixed working hours are **optional**. The default stays as above: any time without a busy
    event is available. Whoever prefers fixed hours chooses weekdays and hours in the setup or in the settings; focus
    time is then planned, and free windows are announced, only within them.

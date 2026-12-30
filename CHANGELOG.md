@@ -23,6 +23,9 @@ the versions follow [SemVer](https://semver.org).
   and shows "Update to …" beside the version at the bottom of the sidebar. A click shows what is new and leads to the
   release page; on Android it brings the update banner back after "Later". GitHub sees your IP address and the version of
   the app. You can turn the check off in the settings under "General". (#214)
+- "Not now" for free time: the reminder "Free time until …" can be dismissed, in the app and on the phone's alarm screen.
+  It then stays quiet until after your next appointment, on all your devices with this version. Before, only starting a
+  task or entering a break ended it. (#211)
 
 ### Changed
 

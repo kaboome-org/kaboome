@@ -634,6 +634,7 @@ export const api = {
   ackReminder: (uid: string, key: string) => change(() => invoke<void>("ack_reminder", { uid, key })),
   extendOverrun: (uid: string, minutes: number) => change(() => invoke<void>("extend_overrun", { uid, minutes })),
   muteOverrun: () => change(() => invoke<void>("mute_overrun")),
+  dismissFreeWindow: () => change(() => invoke<void>("dismiss_free_window")),
   makeGroup: (account: AccountName) => invoke<void>("make_group", { account }),
   groupInvite: (account: AccountName) => invoke<{ code: string; check: string }>("group_invite", { account }),
   groupJoin: (account: AccountName, code: string) => invoke<{ check: string; left: string | null }>("group_join", { account, code }),

@@ -53,6 +53,7 @@ class KaboomeService : Service() {
     const val ACTION_MORE_15 = "dev.kaboome.desktop.OVERRUN_MORE_15"
     const val ACTION_FINISH = "dev.kaboome.desktop.OVERRUN_FINISH"
     const val ACTION_MUTE = "dev.kaboome.desktop.OVERRUN_MUTE"
+    const val ACTION_NOT_NOW = "dev.kaboome.desktop.FREE_NOT_NOW"
     private const val CHANNEL_RUNNING = "kaboome_running"
     private const val CHANNEL_ALARM = "kaboome_alarm"
     private const val ID_RUNNING = 1
@@ -111,6 +112,7 @@ class KaboomeService : Service() {
       ACTION_MORE_15 -> overrun("extend", 15)
       ACTION_FINISH -> overrun("task", 0)
       ACTION_MUTE -> overrun("mute", 0)
+      ACTION_NOT_NOW -> notNow()
       ACTION_OPEN -> {
         stopSound()
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -305,6 +307,8 @@ class KaboomeService : Service() {
       b.addAction(Notification.Action.Builder(null, if (de()) "Stumm" else "Mute", action(ACTION_MUTE, 9)).build())
     } else if ((data.optJSONArray("acks")?.length() ?: 0) > 0) {
       b.addAction(Notification.Action.Builder(null, if (de()) "Erledigt" else "Done", action(ACTION_DONE, 6)).build())
+    } else if (data.optBoolean("free")) {
+      b.addAction(Notification.Action.Builder(null, if (de()) "Nicht jetzt" else "Not now", action(ACTION_NOT_NOW, 10)).build())
     }
     return b.build()
   }
@@ -381,6 +385,15 @@ class KaboomeService : Service() {
         JSONObject().put("op", op).put("uid", o.optString("task_uid")).put("done", true).put("delta", minutes)
           .put("at", System.currentTimeMillis()).toString() + "\n",
       )
+    }
+    quiet()
+  }
+
+  /** "Not now": this free window stays quiet, on the person's other devices as well. */
+  private fun notNow() {
+    synchronized(KaboomeWidget) {
+      File(dataDir, "widget-actions.jsonl")
+        .appendText(JSONObject().put("op", "free").put("uid", "").put("at", System.currentTimeMillis()).toString() + "\n")
     }
     quiet()
   }

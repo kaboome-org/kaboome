@@ -25,6 +25,7 @@ class AlarmActivity : Activity() {
   private lateinit var body: TextView
   private lateinit var done: Button
   private lateinit var overrun: LinearLayout
+  private lateinit var notNow: Button
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -92,6 +93,8 @@ class AlarmActivity : Activity() {
     row.addView(overrun)
     done = button(if (de) "Erledigt" else "Done", "#2e9d5b", KaboomeService.ACTION_DONE)
     row.addView(done)
+    notNow = button(if (de) "Nicht jetzt" else "Not now", "#6d6f7d", KaboomeService.ACTION_NOT_NOW)
+    row.addView(notNow)
     row.addView(button(if (de) "Öffnen" else "Open", "#3d5afe", KaboomeService.ACTION_OPEN))
     row.addView(button(if (de) "Ruhe" else "Silence", "#b23b3b", KaboomeService.ACTION_SILENCE))
     root.addView(row)
@@ -106,6 +109,7 @@ class AlarmActivity : Activity() {
       val lines = data.optJSONArray("lines")
       body.text = (0 until (lines?.length() ?: 0)).mapNotNull { lines!!.optJSONArray(it)?.optString(1) }.joinToString("\n")
       done.visibility = if ((data.optJSONArray("acks")?.length() ?: 0) > 0) Button.VISIBLE else Button.GONE
+      notNow.visibility = if (data.optBoolean("free")) Button.VISIBLE else Button.GONE
       val over = data.optJSONObject("overrun") != null
       overrun.visibility = if (over) LinearLayout.VISIBLE else LinearLayout.GONE
     }
