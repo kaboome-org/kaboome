@@ -613,6 +613,9 @@ impl Syncer<'_> {
     /// Nothing is sent about a record whose last change can still be undone, and
     /// nothing derived from the records (which cannot be told apart by record).
     pub fn push(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        // Holds end by the clock, and a sync can take longer than one lasts.
+        let began = std::time::Instant::now();
+        let clock = || now + SignedDuration::try_from(began.elapsed()).unwrap_or_default();
         self.push_shared::<AccountList>(report)?;
         self.push_shared::<Shared>(report)?;
         let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
@@ -623,14 +626,14 @@ impl Syncer<'_> {
         drop(stmt);
         for uid in uids {
             if !report.protected.contains(&uid) {
-                self.push_item(&uid, now, report)?;
+                self.push_item(&uid, clock(), report)?;
             }
         }
-        self.reconcile_owned(now, report)?;
-        self.reconcile_mirrors(now, report)?;
-        self.reconcile_invites(now, report)?;
-        self.reconcile_group_records(now, report)?;
-        self.reconcile_marks(now, report)
+        self.reconcile_owned(clock(), report)?;
+        self.reconcile_mirrors(clock(), report)?;
+        self.reconcile_invites(clock(), report)?;
+        self.reconcile_group_records(clock(), report)?;
+        self.reconcile_marks(clock(), report)
     }
 
     /// The items to derive entries at the provider from; `None` while the last change
@@ -1226,7 +1229,8 @@ impl Syncer<'_> {
         for _ in 0..4 {
             // The app holds a record in the same step that changes it.
             let gate = self.vault.exclusive();
-            if self.vault.held(now)?.contains(uid) {
+            let held = self.vault.held(now)?;
+            if held.contains(uid) {
                 report.held = true;
                 return Ok(());
             }
@@ -1234,6 +1238,15 @@ impl Syncer<'_> {
             let local = self.vault.item_with_clock(uid)?;
             let row = self.row(uid)?;
             drop(gate);
+            // Focus time follows from the rest: another device would see it change without
+            // the reason, and plan it anew.
+            let block = |i: Option<&Item>| matches!(i, Some(Item::Block(_)));
+            if !held.is_empty()
+                && (block(local.as_ref().map(|(i, _)| i)) || block(row.as_ref().and_then(|r| r.last_known())))
+            {
+                report.held = true;
+                return Ok(());
+            }
             let in_sync = match (&local, &row) {
                 (None, None) => true,
                 (Some((l, _)), Some(r)) => r.base.as_ref() == Some(&without_acks(r.cal, l.clone())),

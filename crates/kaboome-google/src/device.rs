@@ -714,6 +714,7 @@ pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
 
 /// `proposals`: every readable change may wait. A broken file always ends the sync.
 fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Plan)> {
+    let began = std::time::Instant::now();
     let mut report = Report::default();
     for change in v.review()? {
         let readable = !matches!(change, Change::Invalid { .. });
@@ -742,7 +743,8 @@ fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Pla
         let _gate = v.exclusive();
         v.replan(now)?
     };
-    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.push(now, &mut report)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }
+        .push(now + SignedDuration::try_from(began.elapsed()).unwrap_or_default(), &mut report)?;
     report.skipped.extend(clean_up_removed(v)?);
     // Address books for suggestions (opt-in), about once a day. A failure here
     // never fails the sync.

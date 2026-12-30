@@ -579,12 +579,14 @@ guests get a mail, or a text a provider has read cannot be taken back.
   planner moved is no change of the user's.
 - A sync, also `kb sync` in another process, fetches as usual and sends other records, but none that is held. While
   anything is held, all that is derived from the records waits: "Blocked" entries, readable copies, mirrors,
-  invitations, group answers and marks. The result says so (`held`), and the app syncs again soon after. An end more than an
-  hour away counts as none (the clock was set back), so nothing is held back for good.
+  invitations, group answers and marks, and focus time and the entries of finished
+  days, so that no other device sees a consequence without its reason. The result says so (`held`), and the app syncs again soon after. An end more than 15
+  seconds away counts as none (the clock was set back), so nothing is held back for good.
 - Undoing is a new edit with a new clock against what is there now, all or nothing. A deleted record comes back, unless
   an edit from another device already brought it back; then it stays with that edit. A changed one is merged field by
   field: only what the action changed goes back, and only where nobody changed it since. If a record was deleted since, if one the action
-  created was changed since, or if a change to one waits in the review, undo is refused with the reason.
+  created was changed since, or if a change to one waits in the review, or if another device
+  touched the record and undo would show it to more people again, undo is refused with the reason.
 - After the 10 seconds the core refuses, too. The Sync button means "send now" and ends the offers.
 - No undo: creating something (delete it), answers to group events someone else hosts (answer again), approvals in the review, mails.
 

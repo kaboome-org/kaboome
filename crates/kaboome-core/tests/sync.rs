@@ -3876,7 +3876,10 @@ fn undo_is_refused_once_the_change_may_have_been_sent() {
     // A clock set back does not hold a change for ever.
     a.add(task("t3"));
     let _ = delete(&mut a, "t3");
-    assert!(a.vault.held(ts("2026-11-02T06:00:00")).unwrap().is_empty());
+    let undo = act(&mut a, |v| v.save_user_item(&task("t4"), false).unwrap());
+    let earlier = ts("2026-11-02T07:59:00");
+    assert!(a.vault.held(earlier).unwrap().is_empty());
+    assert!(a.vault.undo(&undo, earlier).is_err(), "it may have been sent");
 }
 
 /// "Done" pressed by mistake: the task is back and its work runs on.
@@ -3966,4 +3969,64 @@ fn undoing_a_move_gives_focus_time_back_to_the_planner() {
     assert_ne!(a.vault.snapshot().unwrap(), before);
     a.vault.undo(&undo, ts(WITHIN)).unwrap();
     assert_eq!(a.vault.snapshot().unwrap(), before);
+}
+
+/// What follows from a held change waits with it: another device must not see focus
+/// time vanish while the finished task is still there.
+#[test]
+fn focus_time_dropped_by_a_held_change_waits_with_it() {
+    let w = World::new("undo-derived");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(t) = task("t1") else { unreachable!() };
+    a.add(Item::Task(Task { day: Some("2026-11-03".parse().unwrap()), ..t }));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let records = |w: &World| live(w, Cal::Data).into_iter().map(|e| (e.id, e.etag)).collect::<Vec<_>>();
+    let (sent, before) = (records(&w), b.vault.snapshot().unwrap());
+    assert!(before.values().any(|i| matches!(i, Item::Block(_))));
+
+    let undo = act(&mut a, |v| {
+        let _ = v.finish_task("t1", None, ts(NOW)).unwrap();
+        v.replan(ts(NOW)).unwrap();
+    });
+    assert!(a.vault.snapshot().unwrap().values().all(|i| !matches!(i, Item::Block(_))));
+    assert!(a.sync(&w, WITHIN).held);
+    b.sync(&w, WITHIN);
+    assert_eq!(records(&w), sent);
+    assert_eq!(b.vault.snapshot().unwrap(), before);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    b.sync(&w, AFTER);
+    assert_eq!(a.vault.snapshot().unwrap(), before);
+    assert_eq!(b.vault.snapshot().unwrap(), before);
+}
+
+/// Both devices withdraw an invitation. Undoing it here must not send it again, although
+/// the other device's version looks exactly like this one's.
+#[test]
+fn undo_does_not_reopen_what_another_device_closed_too() {
+    for delete in [false, true] {
+        let w = World::new("undo-consent");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(Item::Event(open_event("workshop", Account::PRIVATE)));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let close = |v: &mut Vault| {
+            if delete {
+                v.delete_user_item("workshop").unwrap();
+            } else {
+                let Some(Item::Event(e)) = v.snapshot().unwrap().remove("workshop") else { unreachable!() };
+                v.save_user_item(&Item::Event(Event { invite: Invite::Private, ..e }), false).unwrap();
+            }
+        };
+        let undo = act(&mut a, close);
+        close(&mut b.vault);
+        b.sync(&w, WITHIN);
+        a.sync(&w, WITHIN);
+        let before = a.vault.snapshot().unwrap();
+        assert!(a.vault.undo(&undo, ts(WITHIN)).is_err(), "delete: {delete}");
+        assert_eq!(a.vault.snapshot().unwrap(), before);
+        a.sync(&w, AFTER);
+        assert!(w.google().notices().last().unwrap().starts_with("cancel:"), "{:?}", w.google().notices());
+    }
 }

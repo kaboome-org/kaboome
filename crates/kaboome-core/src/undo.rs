@@ -13,9 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
+use rusqlite::OptionalExtension;
 
 use crate::merge::merge;
-use crate::model::{Block, BlockStatus, Item};
+use crate::model::{Block, BlockStatus, Invite, Item};
 use crate::vault::{Result, Vault, VaultError};
 
 /// How long an action can be undone, and nothing about it is sent.
@@ -24,7 +25,7 @@ pub const WINDOW: SignedDuration = SignedDuration::from_secs(10);
 /// `meta` key: the held records, a line each: end (ms since the epoch), UID.
 const HELD: &str = "undo.held";
 /// An end further away than this is none: the clock was set back.
-const FAR: SignedDuration = SignedDuration::from_hours(1);
+const FAR: SignedDuration = SignedDuration::from_secs(WINDOW.as_secs() + 5);
 
 /// The state an action starts from (see `Vault::undo_begin`).
 pub struct Before(Arc<BTreeMap<String, Item>>);
@@ -33,6 +34,9 @@ pub struct Before(Arc<BTreeMap<String, Item>>);
 pub struct Undo {
     /// Per record, the version before and after; never both `None`.
     steps: Vec<(Option<Item>, Option<Item>)>,
+    /// Per step, the clock of the version last known at the provider. Held records are
+    /// not sent, so another one means that another device changed the record.
+    remote: Vec<Option<String>>,
     until: Timestamp,
 }
 
@@ -41,9 +45,22 @@ fn derived(i: Option<&Item>) -> bool {
     matches!(i, None | Some(Item::Block(Block { status: BlockStatus::Planned, pinned: false, .. })))
 }
 
+/// Who gets to see an item, and what of it.
+fn audience(i: &Item) -> impl PartialEq + use<> {
+    match i {
+        Item::Event(e) => {
+            let guests: Vec<String> = e.attendees.iter().map(|a| a.address.clone()).collect();
+            (Some(e.account), e.encrypt, e.also.clone(), e.invite, guests, e.host.clone())
+        }
+        Item::Task(t) => (Some(t.account), t.encrypt, vec![], Invite::Private, vec![], None),
+        Item::Block(b) => (Some(b.account), true, vec![], Invite::Private, vec![], None),
+        Item::State(_) => (None, true, vec![], Invite::Private, vec![], None),
+    }
+}
+
 impl Undo {
     pub fn is_over(&self, now: Timestamp) -> bool {
-        now >= self.until
+        now >= self.until || self.until > now + FAR
     }
 }
 
@@ -81,7 +98,9 @@ impl Vault {
         let mut lines: Vec<String> = self.holds(now)?.into_iter().map(|(ms, uid)| format!("{ms} {uid}")).collect();
         lines.extend(held.iter().map(|uid| format!("{} {uid}", until.as_millisecond())));
         self.set_meta(HELD, lines.join("\n").as_bytes())?;
-        Ok(Some(Undo { steps, until }))
+        let uid = |(b, a): &(Option<Item>, Option<Item>)| b.as_ref().or(a.as_ref()).map(|i| i.uid().to_owned());
+        let remote = steps.iter().filter_map(uid).map(|u| self.remote_clock(&u)).collect::<Result<_>>()?;
+        Ok(Some(Undo { steps, remote, until }))
     }
 
     /// Takes an action back, all of it or nothing: a record is as before, except for
@@ -95,7 +114,7 @@ impl Vault {
         let current = self.snapshot_shared()?;
         let mut writes = Vec::new();
         let mut removals = Vec::new();
-        for (before, after) in &undo.steps {
+        for ((before, after), seen) in undo.steps.iter().zip(&undo.remote) {
             let any = before.as_ref().or(after.as_ref()).expect("a step has a version");
             let uid = any.uid();
             if pending.iter().any(|p| p == uid) {
@@ -106,6 +125,7 @@ impl Vault {
             if running(before.as_ref()) && current.values().any(|i| i.uid() != uid && running(Some(i))) {
                 continue;
             }
+            let written = writes.len();
             match (before, after, now_there) {
                 (b, _, c) if b.as_ref() == c => {}
                 // Created: goes, unless there is more to lose by now.
@@ -123,6 +143,15 @@ impl Vault {
                     }
                 }
             }
+            // Another device touched the record, perhaps to keep it from the same people:
+            // nothing gets a wider audience again on the strength of an older consent.
+            if let Some(w) = writes.get(written)
+                && *seen != self.remote_clock(uid)?
+                && now_there.is_none_or(|c| audience(c) != audience(w))
+                && self.is_exposed(w)?
+            {
+                return Err(VaultError::Invalid(t!("undo.changed", what = any.summary())));
+            }
         }
         for uid in &removals {
             self.remove_synced(uid)?;
@@ -135,6 +164,21 @@ impl Vault {
         }
         self.replan(now)?;
         Ok(())
+    }
+
+    fn remote_clock(&self, uid: &str) -> Result<Option<String>> {
+        Ok(self.db().query_row("SELECT hlc FROM remote WHERE uid = ?1", [uid], |r| r.get(0)).optional()?)
+    }
+
+    /// Whether anyone but the user can read the item, or hears of it.
+    fn is_exposed(&self, i: &Item) -> Result<bool> {
+        let (account, open) = match i {
+            Item::Event(e) => (e.account, !e.encrypt || !e.also.is_empty() || e.invite != Invite::Private),
+            Item::Task(t) => (t.account, !t.encrypt),
+            Item::Block(b) => (b.account, false),
+            Item::State(_) => return Ok(false),
+        };
+        Ok(open || self.account_list()?.get(account).is_some_and(|a| a.group_key.is_some()))
     }
 
     fn holds(&self, now: Timestamp) -> Result<Vec<(i64, String)>> {
