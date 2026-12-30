@@ -1,0 +1,67 @@
+# Tries the real Android APKs in an emulator: the update from the last release, the start
+# and the widgets (see .github/scripts/android-smoke.py). No accounts and no secrets.
+#
+# By hand, for a version tag once its release is out (started by build.yml), and for pull
+# requests that change this test. Not on every push. Nothing waits for it.
+name: Android smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      new:
+        description: Release to install over the old one ("nightly" is the current main)
+        default: nightly
+      old:
+        description: Release to update from (empty for the latest one)
+        default: ""
+  pull_request:
+    paths:
+      - .github/workflows/android-smoke.yml
+      - .github/scripts/android-smoke.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-smoke-${{ github.ref }}-${{ inputs.new }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEW: ${{ inputs.new || 'nightly' }}
+          OLD: ${{ inputs.old }}
+        run: |
+          # The latest release, or the one before if that is what is tried here.
+          : "${OLD:=$(gh release list --exclude-pre-releases --exclude-drafts --json tagName --jq ".[].tagName" | grep -vxF "$NEW" | head -1)}"
+          for r in "old $OLD" "new $NEW"; do
+            read -r name tag <<<"$r"
+            gh release download "$tag" --pattern Kaboome-android.apk --output "$name.apk"
+            gh release view "$tag" --json name,targetCommitish,publishedAt --jq "\"$name: \" + .name + \", \" + .publishedAt" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Allow the emulator to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # The APKs are for ARM. These x86 images translate that.
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 .github/scripts/android-smoke.py old.apk new.apk out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: android-smoke
+          path: out/
