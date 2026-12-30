@@ -14,6 +14,7 @@ const change = (key: string, more: Partial<ReviewItem> = {}): ReviewItem => ({
   error: null,
   exposes_plaintext: false,
   moves_fixed: false,
+  comes_back: false,
   native: null,
   suggested_by: null,
   time_before: null,
@@ -104,6 +105,13 @@ describe("card", () => {
   it("shows every warning of the review", () => {
     const out = card([change("a", { exposes_plaintext: true, moves_fixed: true, native: "decline", suggested_by: "Kim", error: "Broken" })]);
     for (const text of ["plain text", "time is fixed", "invitation will be declined", "Suggested by Kim", "Broken"]) expect(out).toContain(text);
+  });
+
+  it("says that approving brings back what was deleted elsewhere", () => {
+    const back = { change: "modified", comes_back: true } as const;
+    expect(card([change("a", { ...back, item_kind: "event" })])).toContain("Approving brings it back, encrypted");
+    expect(card([change("a", back)])).toContain("Approving brings it back. To keep it deleted");
+    expect(card([change("a", { change: "modified" })])).not.toContain("brings it back");
   });
 
   it("says when nothing of the change can be seen", () => {

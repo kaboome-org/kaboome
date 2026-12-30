@@ -265,6 +265,8 @@ export interface ReviewItem extends Shown {
   exposes_plaintext: boolean;
   /** Moves an event whose time the user fixed. */
   moves_fixed: boolean;
+  /** It was deleted elsewhere while this change waited: approving brings it back. */
+  comes_back: boolean;
   /** Removing a native event: what happens at the provider. */
   native: "decline" | "delete" | null;
   /** A guest of a group event suggests this change: address (name). */
