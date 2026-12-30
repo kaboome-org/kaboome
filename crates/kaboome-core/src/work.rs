@@ -603,6 +603,7 @@ impl Vault {
             Some(Item::Block(b)) if b.is_missed(now) => b.clone(),
             _ => return Err(VaultError::Invalid(t!("vault.blockNotMissed"))),
         };
+        let task_uid = &self.day_of_routine(task_uid, b.start, b.end)?;
         let task = self.task(task_uid)?;
         (b.status, b.pinned, b.transp) = (BlockStatus::Worked, false, Transp::Busy);
         b.task_uid = Some(task.uid.clone());
@@ -1174,7 +1175,20 @@ mod tests {
         habit(&mut v);
         let (start, end, now) = (ts("2026-11-03T08:00:00"), ts("2026-11-03T08:30:00"), ts("2026-11-04T09:00:00"));
         assert_eq!(v.log_work("h", start, end, true, now).unwrap().task_uid, Some(of(3)));
+        assert_eq!((series(&v).done, done(&v)), (false, third.clone()));
+
+        // "I did work on this then", about focus time that has passed.
+        let (_d, mut v) = setup(1);
+        habit(&mut v);
+        v.replan(ts("2026-11-03T08:00:00")).unwrap();
+        let b = blocks(&v).into_iter().find(|b| b.is_focus() && b.start >= ts("2026-11-03T07:00:00")).unwrap();
+        v.confirm_block(&b.uid, "h", true, ts("2026-11-03T21:30:00")).unwrap();
         assert_eq!((series(&v).done, done(&v)), (false, third));
+
+        // Committing is for one of its days, too.
+        let before = series(&v);
+        assert!(v.commit_task("h", Some("2026-11-05".parse().unwrap()), None, ts("2026-11-03T21:30:00")).is_err());
+        assert_eq!(series(&v), before);
 
         // No day of the routine: said, and nothing is changed.
         let (_d, mut v) = setup(1);
