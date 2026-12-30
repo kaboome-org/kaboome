@@ -152,8 +152,7 @@ function parseList(lines: string[], from: number, depth: number): [Block, number
     while (next < lines.length && blank(lines[next])) next++;
     if (next < lines.length && ITEM.test(lines[next])) i = next;
   }
-  // "1. 1. 1." means counting; anything else is what the model wrote, e.g. a date.
-  if (ordered && items.every((x) => x.value === items[0].value)) items.forEach((x, n) => (x.value += n));
+  // The numbers stay as written, also equal ones: they may be dates.
   return [{ t: "list", ordered, items }, i];
 }
 
