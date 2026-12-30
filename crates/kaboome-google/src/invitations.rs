@@ -206,10 +206,7 @@ fn stage(v: &Vault, s: &str, mime_method: Option<&str>, sender: &str) -> Res<boo
         Some(_) => return Ok(false),
         None => None,
     };
-    if v.review()?.iter().any(|change| {
-        change.key() == uid
-            || matches!(change, kaboome_core::vault::Change::Invalid {before:Some(item),..} if item.uid()==uid)
-    }) {
+    if v.review()?.iter().any(|change| change.is_of(&uid)) {
         return Err(PendingReview.into());
     }
     let mut changed = false;

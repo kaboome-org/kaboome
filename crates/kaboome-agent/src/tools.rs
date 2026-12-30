@@ -862,7 +862,7 @@ fn state_rule(v: &Vault, r: &str) -> Result<Rule, String> {
         return Err(kaboome_core::t!("vault.nightHours"));
     }
     if let Rule::Pause(uid) | Rule::Effort(uid, _) = &rule
-        && !matches!(v.current(uid), Ok(Some(Item::Task(t))) if t.is_recurring())
+        && !matches!(v.current(uid).map_err(|e| e.to_string())?, Some(Item::Task(t)) if t.is_recurring())
     {
         return Err(format!("rule {r:?}: pause and effort are for recurring tasks"));
     }

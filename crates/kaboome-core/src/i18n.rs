@@ -148,6 +148,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "“{what}” has unreviewed changes in the folder",
         "„{what}“ hat ungeprüfte Änderungen im Ordner",
     ),
+    (
+        "vault.fileMistake",
+        "The file {path} has a mistake in it ({error}). Correct it, or reject it in the review",
+        "Die Datei {path} enthält einen Fehler ({error}). Korrigiere sie oder lehne sie in der Prüfung ab",
+    ),
     ("vault.uidElsewhere", "UID {uid} already exists in {other}", "UID {uid} gibt es schon in {other}"),
     ("vault.uidTaken", "UID {uid} is already taken", "UID {uid} ist bereits vergeben"),
     (

@@ -362,6 +362,7 @@ fn close(a: &str, b: &str) -> bool {
 pub fn lines(v: &Vault, uid: &str, op: Option<&str>, args: &[String]) -> Res<()> {
     let uid = kaboome_core::model::split_occurrence(uid).map_or(uid, |(series, _)| series);
     let Some(item) = v.current(uid)? else {
+        // A new file, not approved yet: only its name says which item it is.
         let broken = v.review()?.into_iter().any(|c| matches!(&c, Change::Invalid { path, .. } if path.contains(uid)));
         return Err(if broken {
             format!("the file of {uid} is invalid: see `kb check`, repair it (or restore it as it was) first")
