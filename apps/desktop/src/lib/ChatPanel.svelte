@@ -3,15 +3,21 @@
   import { en, type Key } from "./i18n/en";
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeCli, type ClaudeStatus, type DeviceModelStatus, type OllamaState } from "./api";
+  import { api, CLAUDE_SIGNED_OUT, type AgentBackend, type AgentMessage, type AgentStep, type ChatSummary, type ClaudeCli, type ClaudeStatus, type DeviceModelStatus, type OllamaState, type ReviewItem, type Shown } from "./api";
   import { fmtDayMonth, fmtTime } from "./dates";
   import ClaudeSetup from "./ClaudeSetup.svelte";
   import DeviceSetup from "./DeviceSetup.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
+  import ProposalCard from "./ProposalCard.svelte";
+  import { latest } from "./proposals";
 
   let {
     onProposals,
+    pending,
+    onApprove,
+    onReject,
+    onReview,
     plan = 0,
     shown = true,
     fill = false,
@@ -20,7 +26,13 @@
     onChoose,
     onLink,
   }: {
-    onProposals: (n: number) => void;
+    /** Something was proposed: loads the review anew. */
+    onProposals: () => Promise<void>;
+    /** Everything that waits in the review. */
+    pending: ReviewItem[];
+    onApprove: (items: ReviewItem[]) => Promise<boolean>;
+    onReject: (items: ReviewItem[]) => Promise<boolean>;
+    onReview: () => void;
     /** Counts up with every "Plan my day": the planning routine starts right away. */
     plan?: number;
     /** The panel stays loaded behind the task list, so a chat goes on. */
@@ -57,11 +69,11 @@
   }
 
   /** What is shown for a saved conversation: bubbles and the tool steps between them. */
-  function feedOf(messages: AgentMessage[]): typeof feed {
+  function feedOf(messages: AgentMessage[], proposals: Record<string, Shown[]> = {}): typeof feed {
     const out: typeof feed = [];
-    for (const m of messages) {
+    for (const [i, m] of messages.entries()) {
       if (m.role === "user") out.push({ kind: "user", text: m.content });
-      else if (m.role === "assistant" && m.content.trim()) out.push({ kind: "assistant", text: m.content });
+      else if (m.role === "assistant" && m.content.trim()) out.push({ kind: "assistant", text: m.content, proposals: proposals[i] });
       else if (m.role === "tool")
         out.push({
           kind: "step",
@@ -74,8 +86,10 @@
   async function openPast(id: string) {
     try {
       const chat = await api.openChat(id);
+      // First what is still open, or the cards would call everything decided.
+      if (Object.keys(chat.proposals ?? {}).length) await onProposals();
       history = chat.messages;
-      feed = feedOf(chat.messages);
+      feed = feedOf(chat.messages, chat.proposals);
       chatId = chat.id;
       showHistory = false;
       error = "";
@@ -103,7 +117,9 @@
   /** What the model sees (user, assistant, tool messages). */
   let history = $state<AgentMessage[]>([]);
   /** What is shown: user/assistant bubbles and the tool steps in between. */
-  let feed = $state<({ kind: "user" | "assistant"; text: string; proposals?: number } | { kind: "step"; step: AgentStep })[]>([]);
+  let feed = $state<({ kind: "user" | "assistant"; text: string; proposals?: Shown[] } | { kind: "step"; step: AgentStep })[]>([]);
+  /** The card under each answer: what it proposed and no later one changed again. */
+  const cards = $derived(latest(feed.map((f) => (f.kind === "assistant" ? f.proposals : undefined))));
   let input = $state("");
   let busy = $state(false);
   let error = $state("");
@@ -243,8 +259,8 @@
       history = [...history, ...turn.messages];
       chatId = turn.chat_id;
       const answer = turn.messages.at(-1)?.content ?? "";
+      if (turn.proposals.length) await onProposals();
       feed = [...feed, { kind: "assistant", text: answer, proposals: turn.proposals }];
-      if (turn.proposals > 0) onProposals(turn.proposals);
     } catch (e) {
       if (e === CLAUDE_SIGNED_OUT) {
         // Back into the field, to send it again after the sign-in.
@@ -361,10 +377,8 @@
       {:else}
         <div class="bubble {f.kind}">
           {#if f.kind === "assistant"}<Markdown text={f.text} {onLink} />{:else}{f.text}{/if}
-          {#if f.kind === "assistant" && f.proposals}
-            <div class="proposals">{tn("chat.proposals", f.proposals)}</div>
-          {/if}
         </div>
+        {#if cards[i]?.length}<ProposalCard proposed={cards[i]} {pending} {onApprove} {onReject} {onReview} />{/if}
       {/if}
     {/each}
     {#if busy}<div class="thinking" role="status" aria-label={t("chat.thinking")}><span></span><span></span><span></span></div>{/if}
@@ -599,12 +613,6 @@
     background: var(--bg-hover);
     border-bottom-left-radius: 6px;
     white-space: normal;
-  }
-  .proposals {
-    margin-top: 8px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--warn);
   }
   .step {
     align-self: flex-start;

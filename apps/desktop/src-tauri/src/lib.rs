@@ -15,7 +15,7 @@ use kaboome_core::model::{
 };
 use kaboome_core::schedule::NoticeKind;
 use kaboome_core::settings::Planner;
-use kaboome_core::vault::{Change, Vault};
+use kaboome_core::vault::{Change, Shown, Vault};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -1410,15 +1410,19 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
     }
     let checklist = habits::event_checklist(&e, e.start);
     use kaboome_core::meeting;
-    let conference = e.conference.clone().filter(|s| s.to_ascii_lowercase().starts_with("https://"))
+    let conference = e
+        .conference
+        .clone()
+        .filter(|s| s.to_ascii_lowercase().starts_with("https://"))
         .or_else(|| meeting::find(&e.location))
         .or_else(|| meeting::find(&e.description))
         .or_else(|| meeting::find(&e.summary));
     let unconfirmed = v.unconfirmed(&e).map_err(err)?.iter().map(|a| a.to_string()).collect();
     let (host_other, my_answer) = (e.hosted_by_other(&me), v.rsvp(&e.uid).map_err(err)?);
-    let mut meeting = conference.as_deref().map(|link| {
-        meeting::details(link, &format!("{}\n{}", e.location, e.description))
-    }).unwrap_or_default();
+    let mut meeting = conference
+        .as_deref()
+        .map(|link| meeting::details(link, &format!("{}\n{}", e.location, e.description)))
+        .unwrap_or_default();
     meeting.id = meeting.id.or(e.dial_in.id);
     for phone in e.dial_in.phones {
         if !meeting.phones.contains(&phone) {
@@ -2127,6 +2131,8 @@ fn set_event_done(state: State<AppState>, uid: String, start: String, done: bool
 #[derive(Serialize)]
 struct ReviewItem {
     key: String,
+    /// Goes back with the decision, so that it counts for what was shown.
+    stamp: String,
     change: &'static str,
     item_kind: &'static str,
     title: String,
@@ -2213,7 +2219,10 @@ fn import_invitation(state: State<AppState>, raw: Vec<u8>) -> Res<kaboome_google
 
 #[tauri::command(async)]
 fn schedule_invitation(
-    state: State<AppState>, draft: kaboome_google::invitations::Draft, start: String, end: String,
+    state: State<AppState>,
+    draft: kaboome_google::invitations::Draft,
+    start: String,
+    end: String,
 ) -> Res<bool> {
     with_vault_wait(&state, |v| {
         kaboome_google::invitations::schedule(v, draft, start.parse().map_err(err)?, end.parse().map_err(err)?)
@@ -2246,9 +2255,11 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
             let exposes_plaintext = c.exposes_plaintext();
             let moves_fixed = c.moves_fixed();
             let key = c.key().to_owned();
+            let stamp = c.stamp(&tz);
             Ok(match c {
                 Change::Added(i) => ReviewItem {
                     key,
+                    stamp,
                     change: "added",
                     item_kind: i.kind().as_str(),
                     title: i.summary().into(),
@@ -2263,6 +2274,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                 },
                 Change::Modified { before, after } => ReviewItem {
                     key,
+                    stamp,
                     change: "modified",
                     item_kind: after.kind().as_str(),
                     title: after.summary().into(),
@@ -2280,6 +2292,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                 },
                 Change::Deleted(i) => ReviewItem {
                     key,
+                    stamp,
                     change: "deleted",
                     item_kind: i.kind().as_str(),
                     title: i.summary().into(),
@@ -2298,6 +2311,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                 },
                 Change::Invalid { path, error, before } => ReviewItem {
                     key,
+                    stamp,
                     change: "invalid",
                     item_kind: before.as_ref().map_or("event", |b| b.kind().as_str()),
                     title: path,
@@ -2315,10 +2329,11 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
         .collect()
 }
 
+/// `shown`: the changes as the user saw them, see `Vault::approve_shown`.
 #[tauri::command(async)]
-fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> Res<()> {
+fn approve(state: State<AppState>, shown: Vec<Shown>, allow_plaintext: bool) -> Res<()> {
     with_vault_wait(&state, |v| {
-        v.approve(&keys, allow_plaintext).map_err(err)?;
+        let keys = v.approve_shown(&shown, allow_plaintext).map_err(err)?;
         mail::widget::clear_review(v, &keys).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(())
@@ -2326,9 +2341,9 @@ fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> 
 }
 
 #[tauri::command(async)]
-fn reject(state: State<AppState>, keys: Vec<String>) -> Res<()> {
+fn reject(state: State<AppState>, shown: Vec<Shown>) -> Res<()> {
     with_vault_wait(&state, |v| {
-        v.reject(&keys).map_err(err)?;
+        let keys = v.reject_shown(&shown).map_err(err)?;
         mail::widget::clear_review(v, &keys).map_err(err)
     })
 }
@@ -2389,7 +2404,10 @@ fn context_calendars(state: State<AppState>) -> Res<Vec<kaboome_google::context:
 
 /// Calendars an account can read that could become context calendars.
 #[tauri::command]
-async fn context_choices(state: State<'_, AppState>, account: String) -> Res<Vec<kaboome_core::google::CalendarChoice>> {
+async fn context_choices(
+    state: State<'_, AppState>,
+    account: String,
+) -> Res<Vec<kaboome_core::google::CalendarChoice>> {
     on_vault(&state, move |v| kaboome_google::context::choices(v, &account).map_err(err)).await
 }
 
@@ -2756,8 +2774,9 @@ async fn agent_chat(
     .map_err(err)??;
     let (turn, mut all) = turn;
     all.extend(turn.messages.iter().cloned());
-    let chat_id =
-        with_vault(&state, |v| kaboome_agent::chats::save(v, chat_id.as_deref(), &all, Timestamp::now()))?;
+    let chat_id = with_vault(&state, |v| {
+        kaboome_agent::chats::save(v, chat_id.as_deref(), &all, &turn.proposals, Timestamp::now())
+    })?;
     Ok(ChatTurn { turn, chat_id })
 }
 
@@ -2815,11 +2834,9 @@ fn parse_share(url: &tauri::Url) -> Option<Shared> {
     let q = query(url);
     let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     match url.host_str() {
-        Some("mail") => Some(Shared {
-            kind: "mail",
-            title: get("archive").chars().take(33).collect(),
-            ..Default::default()
-        }),
+        Some("mail") => {
+            Some(Shared { kind: "mail", title: get("archive").chars().take(33).collect(), ..Default::default() })
+        }
         Some("share") => shared_task(get("title"), get("text")),
         Some("event") => {
             let start = get("begin").parse::<i64>().ok().filter(|&ms| ms > 0);
