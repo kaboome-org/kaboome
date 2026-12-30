@@ -707,6 +707,7 @@ export const en = {
   "task.countWhatLabel": "What is counted",
   "task.countAdd": "Add counter",
   "task.countHint": "Starts at 0 each time. Whole numbers only.",
+  "task.countIncomplete": "A counter needs a whole number from 1 to 100,000 and a name. Fill in both, or clear both.",
   "checklist.progress": "{done}/{total}",
   "checklist.next": "Next: {line}",
   "task.repeat": "Repeat",

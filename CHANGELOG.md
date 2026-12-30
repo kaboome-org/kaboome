@@ -30,6 +30,7 @@ the versions follow [SemVer](https://semver.org).
 ### Fixed
 
 - Two clicks on a counter within one second count twice. (#144)
+- A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
 
 ## [0.2.0-rc.3] - 2026-12-29
 

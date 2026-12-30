@@ -235,11 +235,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("item.rule", "invalid X-KABOOME-RULE {value}", "ungültige X-KABOOME-RULE {value}"),
     ("item.goal", "invalid X-KABOOME-GOAL {value}", "ungültiges X-KABOOME-GOAL {value}"),
-    (
-        "item.goalNeedsRecurring",
-        "X-KABOOME-GOAL is only for recurring tasks (RRULE)",
-        "X-KABOOME-GOAL gibt es nur bei wiederkehrenden Aufgaben (RRULE)",
-    ),
     ("item.also", "invalid X-KABOOME-ALSO {value}", "ungültiges X-KABOOME-ALSO {value}"),
     ("item.invite", "invalid X-KABOOME-INVITE {value}", "ungültiges X-KABOOME-INVITE {value}"),
     ("item.inviteNoGuests", "an invitation needs guests", "eine Einladung braucht Gäste"),

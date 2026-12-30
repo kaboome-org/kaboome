@@ -1076,7 +1076,7 @@ impl Item {
                 if let Some(r) = &t.rrule {
                     c.push(Prop::new("RRULE", r));
                 }
-                if let Some(n) = t.goal {
+                if let (Some(n), true) = (t.goal, t.rrule.is_some()) {
                     c.push(Prop::new("X-KABOOME-GOAL", crate::goal::encode(n)));
                 }
                 if !t.done_at.is_empty() {
@@ -1265,7 +1265,9 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 None => None,
             };
             let goal = match c.value("X-KABOOME-GOAL") {
-                Some(_) if rrule.is_none() => return Err(t!("item.goalNeedsRecurring")),
+                // Two devices can bring this about: one ends the repetition while the other sets a
+                // goal. Refusing it would make the merge drop everything else one of them changed.
+                _ if rrule.is_none() => None,
                 Some(g) => Some(crate::goal::decode(g).ok_or_else(|| t!("item.goal", value = format!("{g:?}")))?),
                 None => None,
             };

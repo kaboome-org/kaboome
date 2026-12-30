@@ -384,6 +384,16 @@ fn sport() -> Item {
     })
 }
 
+/// The days of November with focus time from `now` on.
+fn focus_days(d: &Device, now: &str) -> Vec<i8> {
+    let snap = d.vault.snapshot().unwrap();
+    let focus = snap.values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None });
+    let focus = focus.filter(|b| b.start >= ts(now));
+    let mut days: Vec<i8> = focus.map(|b| b.start.to_zoned_datetime(d.vault.tz().clone()).day()).collect();
+    days.sort();
+    days
+}
+
 /// Days checked off apart add up, both devices free the rest of the week, and the
 /// provider learns nothing about any of it.
 #[test]
@@ -394,16 +404,7 @@ fn a_goal_per_week_is_counted_from_all_devices_and_ends_the_week() {
     a.sync(&w, NOW);
     b.sync(&w, NOW);
     assert_eq!(b.task("sport").goal, Some(3));
-    // The days of November with focus time from `now` on.
-    let days = |d: &Device, now: &str| -> Vec<i8> {
-        let snap = d.vault.snapshot().unwrap();
-        let focus = snap.values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None });
-        let focus = focus.filter(|b| b.start >= ts(now));
-        let mut days: Vec<i8> = focus.map(|b| b.start.to_zoned_datetime(d.vault.tz().clone()).day()).collect();
-        days.sort();
-        days
-    };
-    assert_eq!(days(&a, NOW)[..8], [2, 3, 4, 5, 6, 7, 8, 9], "time is reserved every day until it is reached");
+    assert_eq!(focus_days(&a, NOW)[..8], [2, 3, 4, 5, 6, 7, 8, 9], "time is reserved every day until it is reached");
 
     // Monday on one device; Tuesday and Wednesday, with an amount, on the other.
     let of = |d: &str| format!("sport~{d}T060000Z");
@@ -417,7 +418,10 @@ fn a_goal_per_week_is_counted_from_all_devices_and_ends_the_week() {
     for d in [&mut a, &mut b] {
         d.vault.replan(ts(thursday)).unwrap();
     }
-    assert!(days(&a, thursday).contains(&6) && days(&b, thursday).contains(&6), "neither knows of three days yet");
+    assert!(
+        focus_days(&a, thursday).contains(&6) && focus_days(&b, thursday).contains(&6),
+        "neither knows of three days yet"
+    );
     for _ in 0..2 {
         a.sync(&w, thursday);
         b.sync(&w, thursday);
@@ -429,7 +433,7 @@ fn a_goal_per_week_is_counted_from_all_devices_and_ends_the_week() {
         let p = kaboome_core::goal::progress("sport", ts("2026-11-05T07:00:00"), &snap, d.vault.tz()).unwrap();
         assert_eq!((p.done, p.target), (3, 3), "also after the days have left the series");
         assert!(d.task("sport").done_at.is_empty());
-        assert_eq!(days(d, thursday)[0], 9, "free until Monday");
+        assert_eq!(focus_days(d, thursday)[0], 9, "free until Monday");
         // The amount stays with its day.
         let Some(Item::Event(day)) = snap.get("sport-20261103t060000z") else { panic!("{:?}", snap.keys()) };
         assert_eq!(day.ticks.iter().map(|t| t.op).collect::<Vec<_>>(), [kaboome_core::checklist::Op::Add(25)]);
@@ -439,6 +443,45 @@ fn a_goal_per_week_is_counted_from_all_devices_and_ends_the_week() {
     let seen = w.google_text();
     for word in ["Swimming", "Lengths", "GOAL:", "3/WEEK", "TICKS:", "sport~", "sport-"] {
         assert!(!seen.contains(word), "{word} in {seen}");
+    }
+}
+
+/// Three days checked off, the third taken back, with or without an amount on it: the
+/// goal is open again on both devices, and so is the rest of the week.
+#[test]
+fn a_day_taken_back_opens_the_goal_again() {
+    for with_amount in [false, true] {
+        let w = World::new(if with_amount { "goal-back-amount" } else { "goal-back" });
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add_from_later(sport());
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let of = |d: &str| format!("sport~{d}T060000Z");
+        let now = "2026-11-04T08:00:00";
+        if with_amount {
+            let key = kaboome_core::checklist::parse("- [0/40] Lengths").unwrap()[0].key.clone();
+            a.vault.check_line(&of("20261104"), &key, kaboome_core::checklist::Op::Add(25), ts(now)).unwrap();
+        }
+        for day in ["20261102", "20261103", "20261104"] {
+            a.vault.set_task_done(&of(day), true).unwrap();
+        }
+        a.sync(&w, now);
+        b.sync(&w, now);
+        for d in [&a, &b] {
+            assert_eq!(focus_days(d, now)[0], 9, "reached");
+        }
+        b.vault.set_task_done(&of("20261104"), false).unwrap();
+        b.vault.replan(ts(now)).unwrap();
+        assert_eq!(focus_days(&b, now)[..4], [4, 5, 6, 7], "on the device itself");
+        b.sync(&w, now);
+        a.sync(&w, now);
+        for d in [&a, &b] {
+            let snap = d.vault.snapshot().unwrap();
+            let p = kaboome_core::goal::progress("sport", ts("2026-11-04T07:00:00"), &snap, d.vault.tz()).unwrap();
+            assert_eq!((p.done, p.target), (2, 3));
+            assert_eq!(focus_days(d, now)[..4], [4, 5, 6, 7]);
+        }
+        assert_eq!(b.sync(&w, now).pushed, 0, "nothing to correct");
     }
 }
 

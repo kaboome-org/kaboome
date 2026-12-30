@@ -118,7 +118,11 @@
 
   async function save() {
     error = "";
-    // Filled in but not added: it is meant.
+    // Filled in but not added: it is meant. Half of it must not vanish unnoticed.
+    if (recurring && !countReady && (countTarget != null || countWhat.trim())) {
+      error = tr("task.countIncomplete");
+      return;
+    }
     if (recurring) addCounter();
     if (recurring && (!earliest || !due)) {
       error = tr("task.windowNeeded");

@@ -694,6 +694,7 @@ export const de: Partial<Record<Key, string>> = {
   "task.countWhatLabel": "Was gezählt wird",
   "task.countAdd": "Zähler hinzufügen",
   "task.countHint": "Beginnt jedes Mal bei 0. Nur ganze Zahlen.",
+  "task.countIncomplete": "Ein Zähler braucht eine ganze Zahl von 1 bis 100.000 und einen Namen. Fülle beides aus oder leere beides.",
   "checklist.progress": "{done}/{total}",
   "checklist.next": "Jetzt: {line}",
   "task.repeat": "Wiederholen",

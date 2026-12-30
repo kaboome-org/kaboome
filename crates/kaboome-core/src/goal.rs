@@ -16,7 +16,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 
-use crate::history::day_of_entry;
+use crate::history::day_entries;
 use crate::model::{Item, Task};
 use crate::schedule::{day_of, day_start};
 
@@ -41,12 +41,7 @@ pub fn week_of(day: Date) -> Date {
 /// The days on which `t` was done, by week. A day that was moved counts where the rule
 /// has it, so that nothing changes when it leaves the series.
 fn done_days(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone) -> BTreeMap<Date, BTreeSet<Date>> {
-    let prefix = format!("{}-", t.uid);
-    let kept = items
-        .range(prefix.clone()..)
-        .take_while(|(uid, _)| uid.starts_with(&prefix))
-        .filter(|(_, i)| matches!(i, Item::Event(e) if !e.done.is_empty()))
-        .filter_map(|(uid, _)| day_of_entry(&t.uid, uid));
+    let kept = day_entries(&t.uid, items).map(|(day, _)| day);
     let mut out: BTreeMap<Date, BTreeSet<Date>> = BTreeMap::new();
     for occurrence in kept.chain(t.done_at.iter().copied()) {
         let day = day_of(occurrence, tz);
@@ -155,8 +150,12 @@ mod tests {
         let text = item.to_ics(&tz);
         assert!(text.contains("X-KABOOME-GOAL:3/WEEK"), "{text}");
         assert_eq!(Item::from_ics(&text, &item.rel_path(), &tz).unwrap(), item);
-        let once = text.replace("RRULE:FREQ=DAILY\r\n", "");
-        assert!(Item::from_ics(&once, &item.rel_path(), &tz).unwrap_err().contains("X-KABOOME-GOAL"));
+        // Without a rule there is nothing to count; the task itself stays readable.
+        let once = text.replace("RRULE:FREQ=DAILY\r\n", "").replace("- [0/60] Push-ups ⏰18:00", "");
+        let Item::Task(t) = Item::from_ics(&once, &item.rel_path(), &tz).unwrap() else { panic!() };
+        assert_eq!((t.goal, t.rrule), (None, None));
+        let unruled = Item::Task(Task { rrule: None, ..sport() });
+        assert!(!unruled.to_ics(&tz).contains("GOAL"));
     }
 
     #[test]

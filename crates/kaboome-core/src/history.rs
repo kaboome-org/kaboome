@@ -16,7 +16,7 @@
 //! doing this at the same time write the same entry, and ticks arriving late
 //! (from a device that was offline) end up in it as well.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -36,6 +36,34 @@ pub fn day_of_entry(series: &str, uid: &str) -> Option<Timestamp> {
     let day = uid.strip_prefix(series)?.strip_prefix('-')?.to_ascii_uppercase();
     let dt = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", day).ok()?;
     dt.to_zoned_datetime(TimeZone::UTC).ok().map(|z| z.timestamp())
+}
+
+/// The checked-off entries that days of `series` left in the calendar, with their day.
+pub(crate) fn day_entries<'a>(
+    series: &'a str,
+    items: &'a BTreeMap<String, Item>,
+) -> impl Iterator<Item = (Timestamp, &'a Event)> {
+    let prefix = format!("{series}-");
+    items.range(prefix.clone()..).take_while(move |(uid, _)| uid.starts_with(&prefix)).filter_map(move |(uid, i)| {
+        match i {
+            Item::Event(e) if !e.done.is_empty() => day_of_entry(series, uid).map(|day| (day, e)),
+            _ => None,
+        }
+    })
+}
+
+/// How long before the end of its window a day may still be told from one that another
+/// device, whose clock is ahead, has already moved out of the series.
+const CLOCKS_APART: SignedDuration = SignedDuration::from_mins(5);
+
+/// Was the day `o` taken back, with nothing left in the series that says so? Its `entry`
+/// is then all there is. The same is true of a day that is over and has left the series,
+/// and that one must stay. So in doubt the entry is kept: when ticks went with it (they
+/// would still be in the series), when it is for another day than the occurrence has
+/// now (it was moved, which the series forgets too), and shortly before the end.
+fn was_taken_back(t: &Task, o: Timestamp, entry: &Event, tz: &TimeZone, now: Timestamp) -> bool {
+    let (start, end) = t.occurrence_window(o, tz);
+    now + CLOCKS_APART < end && entry.ticks.is_empty() && entry.start == day_start(day_of(start, tz), tz)
 }
 
 /// The calendar entry for a checked-off day of a recurring task.
@@ -88,12 +116,16 @@ struct Settled {
     delete: Vec<String>,
 }
 
-fn settle_task(t: &Task, existing: &dyn Fn(&str) -> Option<Event>, tz: &TimeZone, now: Timestamp) -> Settled {
+fn settle_task(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone, now: Timestamp) -> Settled {
+    let existing = |uid: &str| match items.get(uid) {
+        Some(Item::Event(e)) => Some(e.clone()),
+        _ => None,
+    };
     let mut out = Settled::default();
     let mut series = t.clone();
     let days: BTreeSet<Timestamp> =
         t.ticks.iter().filter_map(|x| x.occurrence).chain(t.done_at.iter().copied()).collect();
-    for o in days {
+    for &o in &days {
         let (window_start, window_end) = t.occurrence_window(o, tz);
         let over = window_end <= now;
         let done = t.done_at.binary_search(&o).is_ok();
@@ -114,6 +146,11 @@ fn settle_task(t: &Task, existing: &dyn Fn(&str) -> Option<Event>, tz: &TimeZone
             series.ticks.retain(|x| x.occurrence != Some(o));
             series.set_done_at(o, false);
             series.moved.retain(|(s, _)| *s != o);
+        }
+    }
+    for (o, entry) in day_entries(&t.uid, items) {
+        if !days.contains(&o) && was_taken_back(t, o, entry, tz, now) {
+            out.delete.push(entry.uid.clone());
         }
     }
     if series != *t {
@@ -171,7 +208,7 @@ impl Vault {
                 continue;
             }
             let settled = match item {
-                Item::Task(t) if t.is_recurring() => settle_task(t, &existing, &tz, now),
+                Item::Task(t) if t.is_recurring() => settle_task(t, &snap, &tz, now),
                 // A group's series is settled by its host; a guest cannot change it.
                 Item::Event(e) if e.hosted_by_other(&me) => continue,
                 Item::Event(e) if e.origin == Origin::Local && e.rrule.is_some() => settle_event(e, &existing, now),

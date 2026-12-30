@@ -1160,6 +1160,67 @@ mod tests {
     }
 
     #[test]
+    fn a_day_taken_back_without_any_tick_leaves_no_entry() {
+        let (_d, mut v) = setup(1);
+        habit(&mut v);
+        let day = ts("2026-11-02T07:00:00");
+        let today = format!("h~{}", crate::model::fmt_utc(day));
+        let entry = crate::history::day_entry_uid("h", day);
+        v.set_task_done(&today, true).unwrap();
+        v.replan(ts("2026-11-02T09:00:00")).unwrap();
+        assert!(snap_event(&v, &entry).is_some());
+        v.set_task_done(&today, false).unwrap();
+        v.replan(ts("2026-11-02T10:00:00")).unwrap();
+        assert!(snap_event(&v, &entry).is_none());
+    }
+
+    /// A day that has left the series looks almost like one that was taken back.
+    #[test]
+    fn a_finished_day_keeps_its_entry_whatever_happens_to_the_series() {
+        let done = |v: &mut Vault, day: Timestamp| {
+            v.set_task_done(&format!("h~{}", crate::model::fmt_utc(day)), true).unwrap();
+            crate::history::day_entry_uid("h", day)
+        };
+        let monday = ts("2026-11-02T07:00:00");
+
+        // Another device's clock is ahead: for it the day is over, here not quite.
+        let (_d, mut v) = setup(1);
+        habit(&mut v);
+        let entry = done(&mut v, monday);
+        v.replan(ts("2026-11-02T21:00:01")).unwrap();
+        assert!(snap_task(&v, "h").done_at.is_empty());
+        v.replan(ts("2026-11-02T20:59:00")).unwrap();
+        assert!(snap_event(&v, &entry).is_some());
+
+        // Thursday's was moved to Monday and done there. The series forgets the move as well.
+        let (_d, mut v) = setup(1);
+        habit(&mut v);
+        let thursday = ts("2026-11-05T07:00:00");
+        let mut t = snap_task(&v, "h");
+        t.set_moved(thursday, Some("2026-11-02".parse().unwrap()), v.tz());
+        v.save_user_item(&Item::Task(t), false).unwrap();
+        let entry = done(&mut v, thursday);
+        for now in ["2026-11-02T22:00:00", "2026-11-02T22:10:00", "2026-11-03T08:00:00"] {
+            v.replan(ts(now)).unwrap();
+            assert!(snap_event(&v, &entry).is_some(), "{now}");
+        }
+        assert!(snap_task(&v, "h").moved.is_empty());
+
+        // The window is made longer after the day has left with its amounts.
+        let (_d, mut v) = setup(1);
+        let h = habit(&mut v);
+        let water = checklist::parse(&h.description).unwrap()[0].key.clone();
+        let today = format!("h~{}", crate::model::fmt_utc(monday));
+        v.check_line(&today, &water, Op::Add(1), ts("2026-11-02T12:00:00")).unwrap();
+        let entry = done(&mut v, monday);
+        v.replan(ts("2026-11-02T21:10:00")).unwrap();
+        let longer = Task { due: Some(ts("2026-11-02T23:00:00")), ..snap_task(&v, "h") };
+        v.save_user_item(&Item::Task(longer), false).unwrap();
+        v.replan(ts("2026-11-02T21:20:00")).unwrap();
+        assert_eq!(snap_event(&v, &entry).unwrap().ticks.len(), 1);
+    }
+
+    #[test]
     fn ticks_arriving_late_for_a_finished_day_join_its_entry() {
         let (_d, mut v) = setup(1);
         let h = habit(&mut v);

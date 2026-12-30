@@ -126,6 +126,25 @@ mod tests {
         assert_eq!((m.priority, m.duration), (1, SignedDuration::from_hours(4)));
     }
 
+    /// The goal has nothing to count then; the other changes must not go with it.
+    #[test]
+    fn a_goal_for_a_task_that_no_longer_repeats_costs_no_other_change() {
+        let tz = TimeZone::UTC;
+        let habit = Task {
+            earliest: Some("2026-11-02T06:00:00Z".parse().unwrap()),
+            due: Some("2026-11-02T20:00:00Z".parse().unwrap()),
+            rrule: Some("FREQ=DAILY".into()),
+            ..task()
+        };
+        let base = Item::Task(habit.clone());
+        let once = Item::Task(Task { rrule: None, summary: "Once".into(), ..habit.clone() });
+        let goal = Item::Task(Task { goal: Some(3), priority: 1, ..habit });
+        for (once_at, goal_at) in [("1", "2"), ("2", "1")] {
+            let Item::Task(m) = merge(Some(&base), (&once, once_at), (&goal, goal_at), &tz) else { panic!() };
+            assert_eq!((m.summary.as_str(), m.priority, m.rrule, m.goal), ("Once", 1, None, None));
+        }
+    }
+
     #[test]
     fn checklist_ticks_from_both_sides_survive() {
         use crate::checklist::{Op, Tick};

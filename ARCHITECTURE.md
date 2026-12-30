@@ -776,6 +776,8 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
   - **Reader first**: versions up to 0.2.0-rc.3 plan without the goal and drop it when they change the task, also when
     they check off a day. So for now every device reads, keeps, shows and plans with a goal, but nothing can set one:
     `save_user_item` and the review refuse it. Setting it comes in a later release (#164).
+  - A goal on a task without a rule is ignored, not refused. A merge can bring that about, and refusing the result would
+    drop what one of the sides changed.
 
 ### Checklists in the notes
 
@@ -799,7 +801,10 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   day: all-day, free, checked off, with the task's title, checklist and that day's ticks (UID
   `<series uid>-<utc window start>`, so devices doing this at the same time write the same entry; ticks
   arriving late join it). Once the day's window is over the series forgets it. A day that was **not** checked
-  off leaves no entry; its ticks go when its window is over. An occurrence of one of Kaboome's own recurring
+  off leaves no entry; its ticks go when its window is over. If it is taken back before that, its entry goes again. A
+  day that has left the series looks almost the same, so the entry stays in doubt: when it has ticks the series does
+  not, when it is not on the day the occurrence is on (a move that was forgotten), and in the last 5 minutes of the
+  window (clocks that differ). An occurrence of one of Kaboome's own recurring
   **events** with ticks or a check mark is taken out of the series as an event of its own once it is over.
   A checked-off occurrence reminds of nothing from its checklist any more.
 - A line is identified by a hash of its text (plus a counter for repeated texts). Renaming a line starts its
