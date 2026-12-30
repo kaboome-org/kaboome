@@ -15,6 +15,8 @@ the versions follow [SemVer](https://semver.org).
 - "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
   code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
   code as text. (#149)
+- The assistant's answers show Markdown: tables, headings, numbered and nested lists, check boxes, quotes and code. A
+  link shows its whole address and asks before it opens. Images are not loaded. (#166)
 
 ### Changed
 
