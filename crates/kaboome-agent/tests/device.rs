@@ -64,7 +64,7 @@ fn it_proposes_and_is_only_sent_what_is_new() {
         Message::new("assistant", "Hi"),
     ];
     let turn = run_turn(&DeviceBackend(&model), &vault, &history, "A report, 4 hours", &|_| {}).unwrap();
-    assert_eq!(turn.proposals, 1);
+    assert_eq!(turn.proposals.len(), 1);
     let guard = vault.lock().unwrap();
     let v = guard.as_ref().unwrap();
     assert_eq!(v.review().unwrap().len(), 1, "it waits in the review");

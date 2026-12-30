@@ -294,10 +294,15 @@
   /** Re-encrypting after a new personal key: the dialog shows it is busy. */
   let rotating = $state(false);
   /** Our own "are you sure?": window.confirm() does not show in the app's web view. */
-  let asking = $state<{ title: string; text: string; ok: string; danger: boolean; resolve: (yes: boolean) => void } | null>(null);
-  function ask(title: string, text: string, ok: string, danger = false): Promise<boolean> {
+  let asking = $state<{ title: string; text: string; ok: string; danger: boolean; careful: boolean; resolve: (yes: boolean) => void } | null>(null);
+  /** `careful`: "Cancel" has the focus, so that a key held too long does not say yes. */
+  function ask(title: string, text: string, ok: string, danger = false, careful = false): Promise<boolean> {
     asking?.resolve(false);
-    return new Promise((resolve) => (asking = { title, text, ok, danger, resolve }));
+    return new Promise((resolve) => (asking = { title, text, ok, danger, careful, resolve }));
+  }
+  /** `autofocus` does nothing while something else has the focus, e.g. the link that was opened. */
+  function focusIf(button: HTMLButtonElement, yes: boolean | undefined) {
+    if (yes) button.focus();
   }
   function answer(yes: boolean) {
     asking?.resolve(yes);
@@ -306,7 +311,7 @@
   /** A link in the chat may carry calendar text to a stranger who got the model to write
    *  it (rule 5), so the whole address is shown before anything is opened. */
   async function openChatLink(url: string) {
-    if (!(await ask(t("chat.linkTitle"), `${t("chat.linkText")}\n\n${url}`, t("chat.linkOpen")))) return;
+    if (!(await ask(t("chat.linkTitle"), `${t("chat.linkText")}\n\n${url}`, t("chat.linkOpen"), false, true))) return;
     api.openUrl(url).catch((e) => toast(String(e), "error"));
   }
   /** Counts the "Plan my day" requests to the assistant. */
@@ -1138,6 +1143,31 @@
     }
   }
 
+  /** Approves changes exactly as they were shown. The only way there, from the review and
+   *  from the chat: what sends plain text asks first, also as one of many (rule 1), and the
+   *  core refuses what was edited since. Whether it was done. */
+  async function approveChanges(list: ReviewItem[]): Promise<boolean> {
+    const plain = list.filter((i) => i.exposes_plaintext);
+    if (plain.length) {
+      const titles = plain.map((i) => `• ${i.title || t("common.untitledPlain")}`).join("\n");
+      if (!(await ask(t("review.plainTitle"), `${t("review.plainText")}\n\n${titles}`, t("review.yesApprove"), true, true))) return false;
+    }
+    return decided(() => api.approve(list, plain.length > 0), "toast.approved", list.length);
+  }
+  const rejectChanges = (list: ReviewItem[]): Promise<boolean> => decided(() => api.reject(list), "toast.rejected", list.length);
+
+  async function decided(what: () => Promise<void>, done: "toast.approved" | "toast.rejected", n: number): Promise<boolean> {
+    try {
+      await what();
+      toast(tn(done, n), "ok");
+      return true;
+    } finally {
+      // Also after a refusal: then something else is pending than what was shown.
+      await refresh();
+      reviewItems = await api.review();
+    }
+  }
+
   async function openReview() {
     reviewItems = await api.review();
     showReview = true;
@@ -1788,6 +1818,10 @@
             }}
             fill={!show.calendar}
             onLink={openChatLink}
+            pending={reviewItems}
+            onApprove={approveChanges}
+            onReject={rejectChanges}
+            onReview={openReview}
           />
         {/if}
       </section>
@@ -2143,9 +2177,9 @@
 
   {#if asking}
     <Dialog role="alertdialog" label={asking.title} title={asking.title} width={480} above onClose={() => answer(false)}>
-      <p class="lead">{asking.text}</p>
+      <p class="lead asked">{asking.text}</p>
       {#snippet footer()}
-        <button class="btn text" onclick={() => answer(false)}>{t("common.cancel")}</button>
+        <button class="btn text" use:focusIf={asking?.careful} onclick={() => answer(false)}>{t("common.cancel")}</button>
         <!-- svelte-ignore a11y_autofocus -->
         <button class="btn primary" class:danger={asking?.danger} autofocus onclick={() => answer(true)}>{asking?.ok}</button>
       {/snippet}
@@ -2210,18 +2244,8 @@
   {#if showReview}
     <ReviewDrawer
       items={reviewItems}
-      onApprove={async (keys, plain) => {
-        await api.approve(keys, plain);
-        toast(tn("toast.approved", keys.length), "ok");
-        await refresh();
-        reviewItems = await api.review();
-      }}
-      onReject={async (keys) => {
-        await api.reject(keys);
-        toast(tn("toast.rejected", keys.length), "ok");
-        await refresh();
-        reviewItems = await api.review();
-      }}
+      onApprove={approveChanges}
+      onReject={rejectChanges}
       onClose={() => (showReview = false)}
     />
   {/if}
@@ -2787,10 +2811,13 @@
   }
   .lead {
     margin: 0;
-    white-space: pre-line;
-    overflow-wrap: anywhere;
     color: var(--text-soft);
     line-height: 1.5;
+  }
+  /* A question may show an address or a list. */
+  .asked {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
   }
   .checkline {
     display: flex;

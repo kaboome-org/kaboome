@@ -15,7 +15,7 @@ use kaboome_core::model::{
 };
 use kaboome_core::schedule::NoticeKind;
 use kaboome_core::settings::Planner;
-use kaboome_core::vault::{Change, Vault};
+use kaboome_core::vault::{Change, Shown, Vault};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -2131,6 +2131,8 @@ fn set_event_done(state: State<AppState>, uid: String, start: String, done: bool
 #[derive(Serialize)]
 struct ReviewItem {
     key: String,
+    /// Goes back with the decision, so that it counts for what was shown.
+    stamp: String,
     change: &'static str,
     item_kind: &'static str,
     title: String,
@@ -2250,9 +2252,11 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
             let exposes_plaintext = c.exposes_plaintext();
             let moves_fixed = c.moves_fixed();
             let key = c.key().to_owned();
+            let stamp = c.stamp(&tz);
             Ok(match c {
                 Change::Added(i) => ReviewItem {
                     key,
+                    stamp,
                     change: "added",
                     item_kind: i.kind().as_str(),
                     title: i.summary().into(),
@@ -2267,6 +2271,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                 },
                 Change::Modified { before, after } => ReviewItem {
                     key,
+                    stamp,
                     change: "modified",
                     item_kind: after.kind().as_str(),
                     title: after.summary().into(),
@@ -2284,6 +2289,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                 },
                 Change::Deleted(i) => ReviewItem {
                     key,
+                    stamp,
                     change: "deleted",
                     item_kind: i.kind().as_str(),
                     title: i.summary().into(),
@@ -2302,6 +2308,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                 },
                 Change::Invalid { path, error, before } => ReviewItem {
                     key,
+                    stamp,
                     change: "invalid",
                     item_kind: before.as_ref().map_or("event", |b| b.kind().as_str()),
                     title: path,
@@ -2319,10 +2326,11 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
         .collect()
 }
 
+/// `shown`: the changes as the user saw them, see `Vault::approve_shown`.
 #[tauri::command(async)]
-fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> Res<()> {
+fn approve(state: State<AppState>, shown: Vec<Shown>, allow_plaintext: bool) -> Res<()> {
     with_vault_wait(&state, |v| {
-        v.approve(&keys, allow_plaintext).map_err(err)?;
+        let keys = v.approve_shown(&shown, allow_plaintext).map_err(err)?;
         mail::widget::clear_review(v, &keys).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(())
@@ -2330,9 +2338,9 @@ fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> 
 }
 
 #[tauri::command(async)]
-fn reject(state: State<AppState>, keys: Vec<String>) -> Res<()> {
+fn reject(state: State<AppState>, shown: Vec<Shown>) -> Res<()> {
     with_vault_wait(&state, |v| {
-        v.reject(&keys).map_err(err)?;
+        let keys = v.reject_shown(&shown).map_err(err)?;
         mail::widget::clear_review(v, &keys).map_err(err)
     })
 }
@@ -2760,8 +2768,9 @@ async fn agent_chat(
     .map_err(err)??;
     let (turn, mut all) = turn;
     all.extend(turn.messages.iter().cloned());
-    let chat_id =
-        with_vault(&state, |v| kaboome_agent::chats::save(v, chat_id.as_deref(), &all, Timestamp::now()))?;
+    let chat_id = with_vault(&state, |v| {
+        kaboome_agent::chats::save(v, chat_id.as_deref(), &all, &turn.proposals, Timestamp::now())
+    })?;
     Ok(ChatTurn { turn, chat_id })
 }
 

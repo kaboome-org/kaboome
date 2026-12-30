@@ -540,7 +540,7 @@ struct WidgetData {
     /// When this was written (local time), shown next to the refresh button.
     updated: String,
     rows: Vec<WidgetRow>,
-    /// The task list, shown beside the agenda when the widget is wide enough:
+    /// The task list, which no widget shows at the moment (the app does):
     /// what is committed to today, then the other open tasks by category.
     tasks: Vec<WidgetRow>,
 }
@@ -551,7 +551,7 @@ struct WidgetRow {
     /// "day" (a heading) or "item"
     kind: &'static str,
     text: String,
-    /// Headings of the agenda: their day, `YYYY-MM-DD` (the week strip scrolls there).
+    /// Headings of the agenda: their day, `YYYY-MM-DD` (the small widget leaves out today's).
     #[serde(skip_serializing_if = "Option::is_none")]
     date: Option<String>,
     time: String,
@@ -1433,7 +1433,7 @@ mod tests {
             "own events can be checked off"
         );
         let heading = w.rows.iter().find(|r| r.kind == "day").expect("under a day heading");
-        assert_eq!(heading.date.as_deref().map(str::len), Some("2027-01-01".len()), "the week strip finds the day");
+        assert_eq!(heading.date.as_deref().map(str::len), Some("2027-01-01".len()), "the small widget knows today by it");
         let tasks: Vec<_> = w.tasks.iter().map(|r| (r.kind, r.text.as_str())).collect();
         assert!(tasks.contains(&("item", "Buy milk")), "{tasks:?}");
         assert!(tasks.iter().any(|(k, t)| *k == "day" && *t == "Errands"), "grouped by category: {tasks:?}");
