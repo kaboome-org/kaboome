@@ -21,6 +21,12 @@ const KEEP_TICKS: SignedDuration = SignedDuration::from_hours(24 * 62);
 /// block uid> <until>` or `<running block uid> run`.
 const OVERRUN_QUIET: &str = "overrun.quiet";
 
+/// When a free window was last dismissed on any of the person's devices (table
+/// `meta`; synced, see `Syncer::reconcile_dismissed`).
+const FREE_DISMISSED: &str = "free-window.dismissed";
+/// How long that counts in a window that does not end.
+const DISMISSED_FOR: SignedDuration = SignedDuration::from_hours(24);
+
 /// A running task past its estimate (see `Vault::overrun`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Overrun {
@@ -246,7 +252,21 @@ impl Vault {
         }
         let running = snap.values().any(|i| matches!(i, Item::Block(b) if b.status == BlockStatus::Running));
         let min = SignedDuration::from_mins(self.planner()?.free_window_mins as i64);
-        Ok(crate::schedule::free_window(&busy, running, now, min))
+        let window = crate::schedule::free_window(&busy, running, now, min);
+        // Dismissed since it began: quiet until the next one.
+        let dismissed = self.free_window_dismissed()?.filter(|t| now.duration_since(*t) < DISMISSED_FOR);
+        Ok(window.filter(|(from, _)| dismissed.is_none_or(|t| t < *from)))
+    }
+
+    /// "Not now": the free window that has begun stays quiet until something else has
+    /// come in between, on all of the person's devices.
+    pub fn dismiss_free_window(&mut self, now: Timestamp) -> Result<()> {
+        self.set_meta(FREE_DISMISSED, whole_second(now).to_string().as_bytes())
+    }
+
+    /// When a free window was last dismissed.
+    pub fn free_window_dismissed(&self) -> Result<Option<Timestamp>> {
+        Ok(self.meta(FREE_DISMISSED)?.and_then(|b| String::from_utf8(b).ok()?.parse().ok()))
     }
 
     /// Records something in the checklist of one of Kaboome's own events, for

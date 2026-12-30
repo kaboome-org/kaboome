@@ -3138,6 +3138,7 @@ pub fn run() {
             habits::ack_reminder,
             habits::extend_overrun,
             habits::mute_overrun,
+            habits::dismiss_free_window,
             habits::device_alerts,
             habits::set_device_alerts,
             set_event_done,

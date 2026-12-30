@@ -570,6 +570,47 @@ fn a_step_counts_in_full_after_both_devices_took_everything_back() {
     assert_eq!((counts(&a), counts(&b)), ((20, 0), (20, 0)), "unchecked with one step");
 }
 
+/// "Not now" about a free window: quiet on both devices until something else has come in
+/// between, and nothing readable about it in any calendar.
+#[test]
+fn a_dismissed_free_window_is_quiet_on_every_device_until_the_next_one() {
+    let w = World::new("free-window");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(t) = sport() else { unreachable!() };
+    a.add(Item::Task(Task { goal: None, ..t }));
+    let free = |d: &Device, at: &str| d.vault.free_window(ts(at)).unwrap().is_some();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let (now, later) = ("2026-11-02T12:00:00", "2026-11-02T12:05:00");
+    assert!(free(&a, now) && free(&b, now));
+
+    a.vault.dismiss_free_window(ts(now)).unwrap();
+    assert!(!free(&a, later) && free(&b, later), "the other one does not know yet");
+    a.sync(&w, later);
+    b.sync(&w, later);
+    assert!(!free(&b, later));
+    for d in [&mut a, &mut b] {
+        let idle = d.sync(&w, later);
+        assert_eq!((idle.owned_written, idle.owned_deleted), (0, 0), "settled: {idle:?}");
+    }
+    let records = w.google().events(Cal::Data);
+    let marks: Vec<_> = records.iter().filter(|e| e.marker() == Some("marks") && !e.cancelled).collect();
+    assert_eq!(marks.len(), 1);
+    assert!(!w.google_text().contains("free-window"));
+
+    // An appointment later: the time after it is a new free window.
+    let Item::Event(e) = event("lunch") else { unreachable!() };
+    b.add(Item::Event(Event { start: ts("2026-11-02T13:00:00"), end: ts("2026-11-02T14:00:00"), ..e }));
+    assert!(!free(&b, "2026-11-02T12:30:00"), "still the same one before it");
+    assert!(free(&b, "2026-11-02T14:05:00"));
+    // The later of two answers counts, and one never lasts for more than a day.
+    b.vault.dismiss_free_window(ts("2026-11-02T14:06:00")).unwrap();
+    b.sync(&w, "2026-11-02T14:07:00");
+    a.sync(&w, "2026-11-02T14:08:00");
+    assert_eq!(a.vault.free_window_dismissed().unwrap(), Some(ts("2026-11-02T14:06:00")));
+    assert!(!free(&a, "2026-11-02T14:10:00") && free(&a, "2026-11-03T14:10:00"));
+}
+
 /// A goal set later is kept when an older field changes elsewhere at the same time.
 #[test]
 fn a_goal_is_merged_like_any_other_field() {

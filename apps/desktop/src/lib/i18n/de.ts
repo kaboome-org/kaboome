@@ -997,6 +997,8 @@ export const de: Partial<Record<Key, string>> = {
   "alarm.freeTitle": "Freie Zeit bis {time}",
   "alarm.freeBody": "Such dir eine Aufgabe aus und starte sie – oder trag freie Zeit ein, wenn du Pause willst.",
   "alarm.freeTime": "Pause machen",
+  "alarm.notNow": "Nicht jetzt",
+  "alarm.notNowHint": "Ruhe bis nach deinem nächsten Termin, auf allen deinen Geräten",
   "alarm.ringing": "Kaboome klingelt, bis du alles quittiert hast.",
   "alarm.silence": "Ruhe (5 min)",
   "alarm.ack": "Erledigt",

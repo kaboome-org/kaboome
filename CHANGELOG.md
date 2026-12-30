@@ -16,6 +16,9 @@ the versions follow [SemVer](https://semver.org).
   phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
 - The installed version and a link to Kaboome on GitHub are at the bottom of the sidebar, on the phone at the bottom of
   the side menu. Click the version for its release notes; they open in your browser. (#208)
+- "Not now" for free time: the reminder "Free time until …" can be dismissed, in the app and on the phone's alarm screen.
+  It then stays quiet until after your next appointment, on all your devices with this version. Before, only starting a
+  task or entering a break ended it. (#211)
 
 ### Changed
 

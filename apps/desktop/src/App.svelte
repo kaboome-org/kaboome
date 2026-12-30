@@ -1126,6 +1126,16 @@
     }
   }
 
+  /** "Not now": this free window stays quiet, on the other devices as well. */
+  async function dismissFree() {
+    try {
+      await api.dismissFreeWindow();
+      setAlarms(await api.alarms());
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
   /** "Take a break": the free window becomes a free-time event, so it is quiet. */
   function takeBreak() {
     if (!alarms.free_window) return;
@@ -1637,6 +1647,7 @@
               <span class="muted">{t("alarm.nothingToday")}</span>
             {/each}
             <button class="btn small" onclick={takeBreak}>{t("alarm.freeTime")}</button>
+            <button class="btn small" onclick={dismissFree} title={t("alarm.notNowHint")}>{t("alarm.notNow")}</button>
           </span>
         </div>
       {/if}

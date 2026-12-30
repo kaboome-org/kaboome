@@ -305,6 +305,11 @@ const KEEP_MARKS: SignedDuration = SignedDuration::from_hours(24 * 90);
 /// (`reminders::PENDING_FOR`).
 const KEEP_ACKS: SignedDuration = SignedDuration::from_hours(24 * 7);
 
+/// The marks record that belongs to no item: when a free window was last dismissed, as
+/// an acknowledgement. In place of an item's UID, and the key of its tick. 0.2.0 keeps
+/// such a record in its bookkeeping and leaves it alone.
+const FREE_WINDOW: &str = "free-window";
+
 /// What a marks record holds: `t` + tick or `d` + occurrence, see `marks_of`.
 #[derive(Serialize, Deserialize)]
 struct MarksPayload {
@@ -645,6 +650,7 @@ impl Syncer<'_> {
         self.reconcile_mirrors(now, report)?;
         self.reconcile_invites(now, report)?;
         self.reconcile_group_records(report)?;
+        self.reconcile_dismissed(report)?;
         self.reconcile_marks(now, report)
     }
 
@@ -2287,29 +2293,10 @@ impl Syncer<'_> {
             }
             let mut etag = theirs.map(|(etag, _)| etag);
             if reseal || merged != there {
-                let mut bytes = Vec::new();
-                ciborium::into_writer(&MarksPayload { uid, marks: merged.clone() }, &mut bytes)
-                    .map_err(|e| SyncError::new(e.to_string()))?;
-                let ev = self.seal_bytes(MARKS, &id, &bytes)?;
-                let sent = match &etag {
-                    Some(etag) => self.api.update(Cal::Data, &ev, etag),
-                    None => self.api.insert(Cal::Data, &ev),
-                };
-                let saved = match sent {
-                    Err(ApiError::NotFound) => self.upsert(Cal::Data, &ev)?,
-                    Err(ApiError::PreconditionFailed | ApiError::Conflict) => {
-                        let cur = self.api.get(Cal::Data, &id)?;
-                        // Another device was faster: merged with its marks next time (or
-                        // left alone, if this one lacks the key).
-                        if self.receive_marks(&cur, report)? {
-                            continue;
-                        }
-                        self.api.update(Cal::Data, &ev, &cur.etag)?
-                    }
-                    other => other?,
-                };
-                report.owned_written += 1;
-                etag = Some(saved.etag);
+                match self.write_marks(&uid, &id, etag.take(), &merged, report)? {
+                    Some(new) => etag = Some(new),
+                    None => continue,
+                }
             }
             if let Some(etag) = etag {
                 self.set_owned_key(MARKS, &id, &etag, &join_marks(&merged))?;
@@ -2324,6 +2311,70 @@ impl Syncer<'_> {
                 report.owned_deleted += 1;
             }
             self.forget_marks(&id)?;
+        }
+        Ok(())
+    }
+
+    /// Writes a marks record over the one with `etag`. `None`: another device was faster;
+    /// what it wrote is remembered and merged next time (or left alone, if this device
+    /// lacks the key).
+    fn write_marks(
+        &mut self,
+        uid: &str,
+        id: &str,
+        etag: Option<String>,
+        marks: &BTreeSet<String>,
+        report: &mut Report,
+    ) -> Result<Option<String>> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&MarksPayload { uid: uid.to_owned(), marks: marks.clone() }, &mut bytes)
+            .map_err(|e| SyncError::new(e.to_string()))?;
+        let ev = self.seal_bytes(MARKS, id, &bytes)?;
+        let sent = match &etag {
+            Some(etag) => self.api.update(Cal::Data, &ev, etag),
+            None => self.api.insert(Cal::Data, &ev),
+        };
+        let saved = match sent {
+            Err(ApiError::NotFound) => self.upsert(Cal::Data, &ev)?,
+            Err(ApiError::PreconditionFailed | ApiError::Conflict) => {
+                let cur = self.api.get(Cal::Data, id)?;
+                if self.receive_marks(&cur, report)? {
+                    return Ok(None);
+                }
+                self.api.update(Cal::Data, &ev, &cur.etag)?
+            }
+            other => other?,
+        };
+        report.owned_written += 1;
+        Ok(Some(saved.etag))
+    }
+
+    /// The last time a free window was dismissed, between the person's own devices:
+    /// the latest counts.
+    fn reconcile_dismissed(&mut self, report: &mut Report) -> Result<()> {
+        if !self.api.connected(Cal::Data.account()) {
+            return Ok(());
+        }
+        let id = self.keys.opaque_id(self.provider, MARKS, &[FREE_WINDOW]);
+        let known = self.owned_by(MARKS)?.remove(&id);
+        let stands = known.as_ref().map_or("", |(_, m)| m.as_str());
+        if stands == LOCKED {
+            return Ok(());
+        }
+        let theirs = split_marks(stands).iter().filter_map(|m| tick_mark(m)).map(|t| t.at).max();
+        let mine = {
+            let _gate = self.vault.exclusive();
+            let mine = self.vault.free_window_dismissed()?;
+            if let Some(t) = theirs.filter(|t| mine.is_none_or(|m| m < *t)) {
+                self.vault.dismiss_free_window(t)?;
+            }
+            mine
+        };
+        let Some(at) = mine.filter(|m| theirs.is_none_or(|t| t < *m)) else { return Ok(()) };
+        let tick = Tick { at, occurrence: None, key: FREE_WINDOW.into(), op: Op::Ack };
+        let marks = BTreeSet::from([format!("t{}", tick.encode())]);
+        if let Some(etag) = self.write_marks(FREE_WINDOW, &id, known.map(|(etag, _)| etag), &marks, report)? {
+            self.set_owned_key(MARKS, &id, &etag, &join_marks(&marks))?;
         }
         Ok(())
     }

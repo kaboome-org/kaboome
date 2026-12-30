@@ -1014,6 +1014,8 @@ export const en = {
   "alarm.freeTitle": "Free time until {time}",
   "alarm.freeBody": "Pick a task and start it – or enter free time if you want a break.",
   "alarm.freeTime": "Take a break",
+  "alarm.notNow": "Not now",
+  "alarm.notNowHint": "Quiet until after your next appointment, on all your devices",
   "alarm.ringing": "Kaboome rings until you answer everything.",
   "alarm.silence": "Silence (5 min)",
   "alarm.ack": "Got it",
