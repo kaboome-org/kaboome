@@ -104,7 +104,7 @@ private fun JSONObject.time(): String {
 private fun JSONObject.brief(c: Context, range: Boolean = true): String {
   if (!has("at")) return time()
   val at = getLong("at")
-  val day = if (WidgetLogic.dayKey(at, 0) == WidgetLogic.dayKey(System.currentTimeMillis(), 0)) 0 else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_NO_YEAR
+  val day = if (WidgetLogic.dayKey(at) == WidgetLogic.dayKey(System.currentTimeMillis())) 0 else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_NO_YEAR
   return DateUtils.formatDateRange(c, at, if (range && has("end")) getLong("end") else at, DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL or day)
 }
 
