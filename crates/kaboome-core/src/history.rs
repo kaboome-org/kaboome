@@ -95,12 +95,11 @@ fn add_ticks(entry: &mut Event, ticks: &[Tick]) {
     checklist::normalize(&mut entry.ticks);
 }
 
-/// What settling one series changes: the series itself, entries to write, entries to delete.
+/// What settling one series changes: the series itself and entries to write.
 #[derive(Default)]
 struct Settled {
     series: Option<Item>,
     write: Vec<Event>,
-    delete: Vec<String>,
 }
 
 fn settle_task(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone, now: Timestamp) -> Settled {
@@ -118,16 +117,16 @@ fn settle_task(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone, now: Tim
         let done = t.done_at.binary_search(&o).is_ok();
         let ticks: Vec<Tick> = t.ticks.iter().filter(|x| x.occurrence == Some(o)).cloned().collect();
         let uid = day_entry_uid(&t.uid, o);
-        if done {
-            let before = existing(&uid);
+        let before = existing(&uid);
+        // An entry stays also if the day is open in the series: the series may have
+        // forgotten a day that was done, and its window was made longer since. Where the
+        // user takes a day back, the entry is deleted there and then (`taken_back`).
+        if done || before.is_some() {
             let mut entry = before.clone().unwrap_or_else(|| task_day_entry(t, uid, window_start, tz));
             add_ticks(&mut entry, &ticks);
             if before.as_ref() != Some(&entry) {
                 out.write.push(entry);
             }
-        } else if !over && existing(&uid).is_some() {
-            // Unchecked again on its day: the entry goes, the ticks are still in the series.
-            out.delete.push(uid);
         }
         if over {
             series.ticks.retain(|x| x.occurrence != Some(o));
@@ -229,11 +228,6 @@ impl Vault {
                 }
                 let plain = !entry.encrypt;
                 self.save_user_item(&Item::Event(entry), plain)?;
-            }
-            for uid in s.delete {
-                if !pending.contains(&uid) {
-                    self.delete_user_item(&uid)?;
-                }
             }
             if let Some(series) = s.series {
                 let plain = match &series {

@@ -25,6 +25,8 @@ the versions follow [SemVer](https://semver.org).
 
 - Two clicks on a counter within one second count twice. (#144)
 - A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
+- A finished day of a repeating task no longer disappears from the calendar, with its amounts, when you make the task's
+  time longer that evening and check off another line. (#179)
 
 ## [0.2.0] - 2026-12-30
 
