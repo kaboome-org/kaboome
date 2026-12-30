@@ -70,10 +70,12 @@ These errors are in 0.2.0 as well. Until all your devices have the new version, 
 - **The app closed by itself** when an IMAP server sent a warning ("disk almost full"), a message without a date or some
   other unusual answers. All earlier versions are affected. (#195)
   - *With 0.2.0:* if this happens to you, disconnect the IMAP mailbox.
-- **With an IMAP mailbox, the sync of the calendars could stand still**, possibly for hours, if the mail server answered
-  extremely slowly or in a very unusual way. Now there is a limit. (#200)
-  - *With 0.2.0:* quit Kaboome and start it again. If it happens again, disconnect the IMAP mailbox right after the start;
-    your calendars stay connected.
+- **A slow or broken mail server held up the sync of the calendars**, the Sync button and signing in, with an IMAP mailbox
+  possibly for hours. Now mailboxes are checked on their own after each sync, with a time limit, and warnings about mail
+  appear a moment later. You can disconnect a mailbox at any time, and a check that is still running then leaves nothing
+  behind. (#200, #201)
+  - *With 0.2.0:* quit Kaboome and start it again. If it happens again, disconnect the mailbox right after the start; your
+    calendars stay connected.
 - After two devices took back the same amount while offline, the next steps on that counter did not show. The same with a
   box that both checked or unchecked. (#173)
   - *With 0.2.0:* repeat the step until it shows.

@@ -1121,6 +1121,11 @@ impl Syncer<'_> {
         }
         // Local edits may arrive meanwhile on another connection (the app's).
         let _gate = self.vault.exclusive();
+        // So may a mail with an invitation or its new version.
+        if uid.starts_with("invite-") && self.vault.is_pending(uid)? {
+            report.deferred += 1;
+            return Ok(());
+        }
         let base = self.row(uid)?.and_then(|r| r.base).map(|b| without_acks(cal, b));
         // Acknowledged reminders are the user's own: no change to a group's item.
         let mut acks = Vec::new();
@@ -1226,7 +1231,13 @@ impl Syncer<'_> {
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
                     } else {
                         let (etag, record) = (current.etag.clone(), current.marker() == Some(RECORD));
+                        let deferred = report.deferred;
                         self.receive(cal, current, report)?;
+                        // An invitation for it arrived meanwhile: both sides wait until
+                        // the user has decided. The row is not damaged, just not merged.
+                        if report.deferred > deferred {
+                            return Ok(());
+                        }
                         // From a newer version: it stays, and so does the base to merge
                         // this device's change with once it can be read.
                         if self.newer_records()?.contains(&id) {
