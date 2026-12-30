@@ -961,6 +961,7 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
 - **Wrong clocks**: an answer stamped more than ten minutes ahead of now (`reminders::has_happened`) is from a device whose
   clock is ahead. It holds nothing back here, neither the bell nor other reminders of its line, and a counter's "nothing
   for 90 minutes" goes by the last step before it. The amount itself counts. Such a reminder has to be answered here, too.
+  The same if the clock of this device is behind: right answers from the others count only once it gets there.
 - **Free window**: every gap of at least 15 minutes between busy events (sleep is one) in which nothing is
   running. While it lasts and there are open tasks, Kaboome alerts the same way, offering the tasks committed
   to today, until one is started. Whoever wants quiet enters a "free time" event ("Take a break"), or

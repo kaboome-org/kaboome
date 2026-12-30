@@ -319,7 +319,7 @@ impl Bell {
                 self.natives.push(a);
             }
         }
-        self.native_acks.retain(|(_, _, t)| now.duration_since(*t) < PENDING_FOR);
+        self.native_acks.retain(|(_, _, t)| now.duration_since(*t) < PENDING_FOR && has_happened(*t, now));
         let acks = &self.native_acks;
         let native_acked = |a: &Alert| acks.iter().any(|(u, k, t)| *u == a.task_uid && *k == a.key && *t + COOLDOWN >= a.at);
         self.natives.retain(|a| a.until.is_none_or(|u| now < u) && now.duration_since(a.at) < PENDING_FOR && !native_acked(a));
@@ -359,6 +359,8 @@ impl Bell {
         if self.ringing {
             return Ring::Ring { new: false };
         }
+        // The own clock may have been set right since.
+        self.answered = self.answered.filter(|t| has_happened(*t, now));
         let calm = self.answered.max(last_ack).map(|t| t + COOLDOWN);
         match calm {
             Some(until) if now < until => Ring::Wait(until),
@@ -962,6 +964,19 @@ mod tests {
         let now = "2026-12-02T14:00:00";
         assert_eq!(round(&mut Bell::new(), &glass("2026-12-02T16:00:00"), now), vec!["Water"]);
         assert!(round(&mut Bell::new(), &glass("2026-12-02T13:55:00"), now).is_empty(), "a real one is enough");
+    }
+
+    /// The clock of this device itself was three hours ahead and is set right while the app
+    /// runs: what was answered before holds nothing back afterwards.
+    #[test]
+    fn an_answer_given_before_the_own_clock_was_set_right_silences_nothing() {
+        let items = [Item::Event(event("", crate::model::Origin::Google))];
+        let mut bell = Bell::new();
+        let got = bell.reminders(items.iter(), &tz(), &[], ts("2026-12-02T14:24:30"), ts("2026-12-02T14:25:00"));
+        bell.ack(&got[0].task_uid, &got[0].key, ts("2026-12-02T17:25:00"));
+        let now = ts("2026-12-02T14:28:00");
+        assert_eq!(bell.ring(true, None, now), Ring::Ring { new: true });
+        assert_eq!(round(&mut bell, &items, "2026-12-02T14:29:00").len(), 1, "the event is still to come");
     }
 
     #[test]
