@@ -1159,15 +1159,19 @@ impl Vault {
     }
 
     /// Sets which calendars at the provider `e` is released for: those from `before`
-    /// that still get details and, if the user has just `confirmed` it, all it goes to
-    /// as this device uses them. Not for a calendar this device does not reach: which
+    /// that still get details and, if the user has just `confirmed` it, the ones the
+    /// question named, as this device uses them: calendars that are new, and those
+    /// `unconfirmed` so far. Any other one was not asked about, like a home calendar
+    /// this device has never confirmed and an invitation hides. Not for a calendar this device does not reach: which
     /// one that is, only the device that does can say.
     pub fn release(&self, e: &mut Event, before: Option<&Event>, confirmed: bool) -> Result<()> {
         e.keep_released(before);
         if self.is_group(e.account)? {
             e.released.clear();
         } else if confirmed {
-            for account in e.release_targets() {
+            let had = before.map(Event::plaintext_targets).unwrap_or_default();
+            let open = before.map(|b| self.unconfirmed(b)).transpose()?.unwrap_or_default();
+            for account in e.release_targets().into_iter().filter(|a| !had.contains(a) || open.contains(a)) {
                 if let Some(tag) = self.calendar_tag(account)? {
                     e.release_to(account, tag);
                 }

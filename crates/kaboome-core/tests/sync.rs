@@ -3727,3 +3727,34 @@ fn a_group_never_learns_what_an_event_was_released_for() {
     let sent = Item::Event(e).with_account(Account::new("group").unwrap());
     assert!(!sent.to_ics(d.vault.tz()).contains("RELEASED"), "and from the record");
 }
+
+/// A question that names one calendar releases no other: the home calendar is not
+/// asked about while an invitation shows the event there anyway.
+#[test]
+fn a_confirmation_releases_only_the_calendars_it_named() {
+    let w = World::new("released-named");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+    let mut e = Event { account: Account::WORK, encrypt: false, invite: Invite::Open, ..party() };
+    e.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    a.add(Item::Event(e));
+    sync_bound(&mut a, &w, office());
+    sync_bound(&mut b, &w, projects());
+    let before = stored(&b, "party");
+    assert_eq!(b.vault.unconfirmed(&before).unwrap(), vec![], "nothing to ask about at home");
+
+    // On B the user adds "private" with details; the question names just that.
+    let mut e = Event { also: vec![(Account::PRIVATE, Visibility::Details)], ..before.clone() };
+    b.vault.release(&mut e, Some(&before), true).unwrap();
+    b.vault.save_user_item(&Item::Event(e), true).unwrap();
+    // The invitation is taken back.
+    let before = stored(&b, "party");
+    let mut e = Event { invite: Invite::Private, attendees: vec![], ..before.clone() };
+    b.vault.release(&mut e, Some(&before), false).unwrap();
+    b.vault.save_user_item(&Item::Event(e), false).unwrap();
+    for _ in 0..2 {
+        sync_bound(&mut b, &w, projects());
+        sync_bound(&mut a, &w, office());
+    }
+    assert_eq!(readable_in(&w), vec![Cal::Primary(Account::PRIVATE), Cal::Primary(office())]);
+    assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "now it is asked about");
+}
