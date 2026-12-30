@@ -48,6 +48,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Fixed
 
+- "Busy for a moment, please try again" no longer appears by itself, for example right after the start on a slow phone, and
+  no longer keeps a chat with the assistant from being saved. 0.2.0 has this error too. (#225)
 - A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
   key this device does not have yet. It is named, and no change another device made gets lost over it. (#60)
 - Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where

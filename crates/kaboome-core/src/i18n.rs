@@ -792,7 +792,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "In einer Gruppe werden Gäste verschlüsselt eingeladen; bitte „Niemand benachrichtigt“ wählen",
     ),
     ("app.badAddress", "Not an e-mail address: {address}", "Keine E-Mail-Adresse: {address}"),
-    ("app.busy", "Busy for a moment, please try again", "Kurz beschäftigt, bitte gleich nochmal"),
     ("app.syncAlreadyRunning", "Sync is already running", "Sync läuft bereits"),
     ("app.internal", "internal error, please restart the app", "interner Fehler, bitte App neu starten"),
     ("app.noFolder", "No Kaboome folder open", "Kein Kaboome-Ordner geöffnet"),
