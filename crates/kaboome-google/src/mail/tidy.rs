@@ -46,7 +46,7 @@ const DEEPEST: usize = 50;
 /// Literals in one answer. What Kaboome asks for has one, and texts may come as such. The
 /// crate starts over after each of them, so thousands would take it minutes.
 const LITERALS: usize = 100;
-/// For one connection: the check for mail runs within the sync of the calendars. It goes on
+/// For one connection: the other mailboxes and the next check wait for this one. It goes on
 /// next time where it stopped.
 const PATIENCE: Duration = Duration::from_secs(300);
 /// Bytes a server may send for one command. Only the first `MAX_BYTES` of a mail are asked
