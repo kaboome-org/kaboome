@@ -132,7 +132,7 @@ def has_task(s, when):
     s.shot(f"task-{when.split()[-1]}")
 
 
-def answer_reminder(s):
+def answer_reminder(s, problems):
     """Without tasks for today Kaboome rings when the free time begins, until answered."""
     shell("input", "keyevent", "HOME")
     shell("cmd", "statusbar", "expand-notifications")
@@ -140,10 +140,13 @@ def answer_reminder(s):
     at = s.find(silence, 60)
     s.shot("reminder")
     if at:
-        shell("input", "tap", *map(str, at))
-        time.sleep(5)
-        if s.find(silence, 5):
-            raise Failed("the reminder does not stop ringing")
+        # Once the notifications stand still.
+        time.sleep(2)
+        shell("input", "tap", *map(str, s.find(silence, 5) or at))
+        time.sleep(8)
+        s.shot("reminder-answered")
+        if s.find(silence, 0):
+            problems.append("the reminder does not stop ringing")
     print("reminder answered:", bool(at), flush=True)
     shell("cmd", "statusbar", "collapse")
     time.sleep(2)
@@ -219,7 +222,7 @@ def main(old, new, out):
         s.shot("new-after-update")
         alive("after the update")
         has_task(s, "after the update")
-        answer_reminder(s)
+        answer_reminder(s, problems)
         for page, label in enumerate(["Kaboome", "Kaboome · Mail", "Kaboome · Today"]):
             add_widget(s, label, page)
     except Failed as e:
