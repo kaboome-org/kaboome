@@ -68,6 +68,12 @@ class Screen:
         until = time.time() + wait
         while True:
             seen = self.nodes()
+            # The emulator is slow: its own apps may hang. Kaboome's are found in the log.
+            waits = [at for t, _, at in seen if t == "Wait"]
+            if waits and any("isn't responding" in t for t, _, _ in seen):
+                shell("input", "tap", *map(str, waits[0]))
+                time.sleep(5)
+                continue
             for text, cls, at in seen:
                 if re.search(label, text) and kind in cls:
                     return at
