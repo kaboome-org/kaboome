@@ -118,6 +118,11 @@ fn vault() -> (Folderless, Vault) {
     (Folderless(dir), v)
 }
 
+/// A password where it does not matter which.
+fn made_up() -> String {
+    Vault::new_uid(&AwsLc).unwrap()
+}
+
 fn inbox(server: &Server) -> Inbox {
     let secret = Zeroizing::new(r#"p"a\ss w"#.to_owned());
     Inbox { host: HOST.into(), port: server.port, user: "me@example.org".into(), secret, ..Default::default() }
@@ -376,7 +381,7 @@ fn refusals_and_broken_connections_are_errors() {
             if kind == "login" { t!("mail.login", source = "IMAP") } else { t!("mail.failed", source = "IMAP") };
         assert_eq!(poll(&v, || true), [expected], "{at} {answer}");
         assert!(status(&v).unwrap()[0].drafts.is_empty());
-        let wrong = connect_imap(&v, HOST.into(), s.port, "a".into(), "b".into());
+        let wrong = connect_imap(&v, HOST.into(), s.port, "a".into(), made_up());
         if at != "FETCH" && answer != "* 3 EXISTS^TAG OK done^" {
             assert!(!wrong.unwrap_err().to_string().contains(private));
         }
@@ -400,8 +405,8 @@ fn refusals_and_broken_connections_are_errors() {
 fn a_line_break_in_the_sign_in_is_refused() {
     let s = client_server(FOLDERS);
     let (_d, v) = vault();
-    for (user, password) in [("me\r\na9 DELETE x", "p"), ("me", "p\na9 DELETE x")] {
-        assert!(connect_imap(&v, HOST.into(), s.port, user.into(), password.into()).is_err());
+    for (user, password) in [("me\r\na9 DELETE x", made_up()), ("me", made_up() + "\na9 DELETE x")] {
+        assert!(connect_imap(&v, HOST.into(), s.port, user.into(), password).is_err());
     }
     assert_eq!(s.said(), Vec::<String>::new());
 }
@@ -533,7 +538,7 @@ INTERNALDATE \" 2-Nov-2026 09:00:00 +0100\" BODY[HEADER]<0> {{{}}}^{mail})^",
         full: true,
         host: HOST.into(),
         user: "u".into(),
-        secret: Zeroizing::new("p".into()),
+        secret: Zeroizing::new(made_up()),
         ..Default::default()
     };
     save(&v, Source::Imap, &account).unwrap();
@@ -603,7 +608,7 @@ INTERNALDATE \" 2-Nov-2026 09:00:00 +0100\" BODY[HEADER]<0> {{{}}}^{mail})^",
 #[test]
 fn nothing_gets_past_the_filter() {
     let (_d, v) = vault();
-    let secret = Zeroizing::new("p".to_owned());
+    let secret = Zeroizing::new(made_up());
     let account = Inbox { full: true, host: HOST.into(), user: "u".into(), secret, ..Default::default() };
     save(&v, Source::Imap, &account).unwrap();
     let hide = |before: &str, hidden: &str| format!("{before}{{{}}}^{hidden}", text(hidden).len());
