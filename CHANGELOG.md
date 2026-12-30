@@ -15,6 +15,12 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- An event that someone else's Kaboome wrote into your calendar with details now shows up in yours, and focus time is
+  planned around it. Before, it was only visible in Google or Outlook. Your other calendars do not show "Blocked" for it
+  yet, and a device that is not signed in to that calendar does not show it: that comes with a later version, once all
+  your devices know these events (#198). (#155)
+- You can invite someone whose calendar is connected in your Kaboome, for example your partner. Before, the address of
+  every connected login was taken for your own and never offered. (#69)
 - **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
   top. The row of days and the task list beside the agenda are gone; your tasks are in the app. Widgets already on the
   home screen change by themselves.

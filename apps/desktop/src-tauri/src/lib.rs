@@ -509,8 +509,25 @@ fn people(state: State<AppState>, query: String) -> Res<Vec<kaboome_core::people
 fn people_for(v: &Vault, query: &str) -> Res<Vec<kaboome_core::people::Person>> {
     use kaboome_core::people::{Person, Source, from_calendar, suggest};
     let own = kaboome_google::device::own_addresses(v).map_err(err)?;
+    // The login of another calendar may be a partner's, so it can be invited. Those of
+    // the private calendar and of groups are always the user's, and without a login for
+    // the private one nothing tells them apart.
+    let email = |a: Account| -> Res<Option<String>> {
+        let email = kaboome_google::device::email(v, a).map_err(err)?;
+        Ok(email.and_then(|e| kaboome_core::people::normalize_email(&e)))
+    };
+    let me: Vec<String> = match email(Account::PRIVATE)? {
+        None => own.clone(),
+        Some(private) => {
+            let mut me = vec![private];
+            for info in v.account_list().map_err(err)?.live().into_iter().filter(|i| i.group_key.is_some()) {
+                me.extend(email(info.id)?);
+            }
+            me
+        }
+    };
     let snapshot = v.snapshot_shared().map_err(err)?;
-    let calendar = from_calendar(snapshot.values(), &own);
+    let calendar = from_calendar(snapshot.values(), &me);
     let contacts: Vec<Person> = v
         .contacts()
         .map_err(err)?
@@ -538,7 +555,19 @@ fn people_for(v: &Vault, query: &str) -> Res<Vec<kaboome_core::people::Person>> 
             });
         }
     }
-    Ok(suggest(query, &[calendar, members, contacts], &own, 12))
+    let connected = own
+        .iter()
+        .filter(|e| !me.contains(e))
+        .map(|e| Person {
+            email: e.clone(),
+            name: String::new(),
+            source: Source::Connected,
+            kaboome: false,
+            seen: 0,
+            groups: vec![],
+        })
+        .collect();
+    Ok(suggest(query, &[calendar, members, contacts, connected], &me, 12))
 }
 
 /// Answers a group event someone else hosts (`ACCEPTED`, `TENTATIVE`,
