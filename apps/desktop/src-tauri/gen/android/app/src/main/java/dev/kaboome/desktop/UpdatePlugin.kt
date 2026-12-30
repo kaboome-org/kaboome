@@ -10,7 +10,10 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import androidx.appcompat.app.AppCompatActivity
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -37,12 +40,39 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
     /** The installation running now: its session and who waits for the result. */
     private var running: Pair<Int, Invoke>? = null
 
+    /** Android has put its question to the user and not answered since. */
+    private var asked = false
+    private var front = true
+    private val clock = Handler(Looper.getMainLooper())
+    private val silence = Runnable { running?.first?.let { finish(it, "blocked", "no answer") } }
+
+    /** Android asks the user now. If Kaboome is in front and no dialog covers it, the wait for an answer starts at once. */
+    @Synchronized
+    fun asking(session: Int) {
+      if (running?.first != session) return
+      asked = true
+      inFront(front)
+    }
+
+    /**
+     * Kaboome came to the front or left it. Some phones block an update without any answer:
+     * Android's dialogs are gone, and nothing happens. An update that works ends the app.
+     */
+    @Synchronized
+    private fun inFront(yes: Boolean) {
+      front = yes
+      clock.removeCallbacks(silence)
+      if (yes && asked && running != null) clock.postDelayed(silence, UpdateLogic.SILENCE_MS)
+    }
+
     /** A result of `session`; `code` is null if it is installed. */
     @Synchronized
     fun finish(session: Int, code: String?, message: String?) {
       val (id, invoke) = running ?: return
       if (id != session) return
       running = null
+      asked = false
+      clock.removeCallbacks(silence)
       if (code == null) invoke.resolve(JSObject()) else invoke.reject(message ?: code, code)
     }
 
@@ -51,8 +81,14 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
     private fun begin(session: Int, invoke: Invoke) {
       running?.second?.reject("replaced", "cancelled")
       running = Pair(session, invoke)
+      asked = false
+      clock.removeCallbacks(silence)
     }
   }
+
+  override fun onResume(activity: AppCompatActivity) = inFront(true)
+
+  override fun onPause(activity: AppCompatActivity) = inFront(false)
 
   /** Whether the user lets Kaboome install apps. Before Android 8 the installer asks itself. */
   @Command
@@ -153,11 +189,13 @@ class UpdateReceiver : BroadcastReceiver() {
       val question = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
       try {
         context.startActivity(question!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        UpdatePlugin.asking(session)
       } catch (e: Exception) {
         UpdatePlugin.finish(session, "failed", e.message)
       }
       return
     }
-    UpdatePlugin.finish(session, UpdateLogic.failure(status), intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
+    val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+    UpdatePlugin.finish(session, UpdateLogic.failure(status, message), message)
   }
 }

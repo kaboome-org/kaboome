@@ -32,6 +32,12 @@ in some rare cases, and one that could make withdrawn event details readable aga
   (#144, #192)
 - The installed version and a link to Kaboome on GitHub are at the bottom of the sidebar, on the phone at the bottom of
   the side menu. Click the version for its release notes; they open in your browser. (#208)
+- Kaboome tells you about a new version on the desktop and on iOS too: once a day it asks GitHub, as the Android app does,
+  and shows "Update to …" beside the version at the bottom of the sidebar. A click shows what is new and leads to the
+  release page; on Android it brings the update banner back after "Later". GitHub sees your IP address and the version of
+  the app. You can turn the check off in the settings under "General". (#214)
+- Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
+  the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
 - PENDING #176: more "Undo".
 
 ### Changed

@@ -138,7 +138,7 @@ In the Google description: `kaboome:<v1|v2>:<key-id>:<base64url(iv12 ‖ ciphert
   - Hybrid post-quantum key exchange `X25519MLKEM768`.
   - Pinning to the Google Trust Services root certificates.
   - This is not fully CNSA 2.0 compliant, because Google offers neither ML-KEM-1024 nor P-384. Like the metadata, this cannot be avoided.
-- **TLS to GitHub** (updates on Android, see [Android](#android)): as above, plus `X25519`, because
+- **TLS to GitHub** (check for new versions, see [Android](#android)): as above, plus `X25519`, because
   `api.github.com` and `github.com` refuse ML-KEM and P-384 (checked 2026-12). Only for these two hosts; the
   downloads come from a host that accepts the strict profile. Such a connection is not post-quantum. That is
   acceptable only because it carries public data, never anything about the user.
@@ -432,12 +432,18 @@ tag). The version and "GitHub" open pages of the project in the system browser, 
 - **Check**: `releases/latest` of the GitHub repository, at the start and after a background sync, at most once a
   day (after a failure at most once an hour), with `If-None-Match`, and not before GitHub's rate limit allows it. It
   can be turned off. GitHub sees the IP address and `User-Agent: Kaboome/<version>`. Only a higher SemVer
-  version with an APK and `SHA256SUMS` is offered; pre-releases (the nightly) never are.
+  version with a file for the platform and `SHA256SUMS` is offered; pre-releases (the nightly) never are.
+- **All platforms** check like this. A hint beside the installed version in the sidebar stays until the update is installed
+  or skipped ("Later" only hides Android's banner). Its click shows the banner (Android), opens the release's page (iOS), or
+  shows the notes as plain text with a button to that page (desktop). Only Android downloads and installs.
 - **Download** into the private cache, only over https from the hosts named in `releases::agent_for`; redirects
   are followed by hand and checked against the same list. Size and SHA-256 must match the release.
 - **Installation**: the package name, the offered version and the same signing certificate as the installed app
   are checked before Android is asked to install (`PackageInstaller`). The checksums come from the same place
   as the APK, so they only catch damage; the certificate is what proves the origin.
+- **Blocked**: Android reports a block by Play Protect with the status of a "no" of the user (`STATUS_FAILURE_ABORTED`);
+  only the message names it (`UpdateLogic.failure`). No answer within 30 seconds after Android's dialog has closed, with
+  Kaboome in front, counts as blocked too. The banner then explains where the settings are; Kaboome never changes them.
 - **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in
   `update.json` for at most half an hour, because Android may restart the app when it is granted.
 

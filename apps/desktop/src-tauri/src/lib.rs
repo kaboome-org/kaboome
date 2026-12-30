@@ -3152,6 +3152,7 @@ pub fn run() {
             updates::update_enable,
             updates::update_check,
             updates::update_dismiss,
+            updates::update_show,
             updates::update_install,
             updates::update_allowed,
             updates::update_settings,
