@@ -1253,6 +1253,18 @@ mod tests {
             v.replan(ts(over) + SignedDuration::from_mins(5)).unwrap();
             let kept = snap_event(&v, &entry).unwrap_or_else(|| panic!("{rule} {amount}"));
             assert_eq!(kept.ticks.len(), usize::from(amount));
+
+            // The day is in the list again. A line checked now joins what is already there.
+            let stretch = checklist::parse(&h.description).unwrap()[1].key.clone();
+            let today = format!("h~{}", crate::model::fmt_utc(monday));
+            v.check_line(&today, &stretch, Op::Add(1), ts(over) + SignedDuration::from_mins(6)).unwrap();
+            for later in [SignedDuration::from_mins(7), SignedDuration::from_hours(20)] {
+                v.replan(ts(over) + later).unwrap();
+                let kept = snap_event(&v, &entry).unwrap_or_else(|| panic!("{rule} {amount} {later}"));
+                assert!(kept.is_done_at(kept.start));
+                assert_eq!(kept.ticks.len(), usize::from(amount) + 1, "{rule} {later}");
+            }
+            assert!(snap_task(&v, "h").ticks.is_empty(), "the series still forgets the day");
         }
     }
 
