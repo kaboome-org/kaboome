@@ -38,8 +38,8 @@ update.** This section sums up everything since 0.1.0; the details are in the se
   for the same Kaboome calendar, that device wrote title, time, place and notes there too. The provider and everyone that
   calendar is shared with could read them. Once updated and synced, that device replaces its copies with "Blocked"; what
   others have already read cannot be taken back. If you have signed that device out of the calendar since, or no longer use
-  it, delete the copies there by hand: the update does not reach them. **Every event you showed with details before the update appears as
-  "Blocked" until you confirm it again**, also if you have only one device. Kaboome lists them. (#156)
+  it, delete the copies there by hand: the update does not reach them. **Every event you showed with details before the
+  update appears as "Blocked" until you confirm it again**, also if you have only one device. Kaboome lists them. (#156)
 
 ### Added
 
@@ -101,7 +101,9 @@ update.** This section sums up everything since 0.1.0; the details are in the se
 - After you change your personal key, a device that does not have the new key yet no longer stops syncing. (#87)
 - When someone in a group acknowledges a reminder, it no longer falls silent for the others as well. (#85, #88)
 - Devices that use different calendars of the same account no longer send an open invitation twice. (#83, #90)
-- PENDING #157: one calendar that refuses access no longer stops the others.
+- If Google or Outlook refuses access to one calendar, for example because its owner stopped sharing it, the others still
+  get their "Blocked" entries, copies and invitations. What you delete or move in the refused one meanwhile waits until it
+  is back. (#157)
 
 ### Known limitations
 
