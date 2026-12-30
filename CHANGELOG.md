@@ -21,6 +21,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- The list at the top of the assistant's chat now holds everything that can answer on this computer: your local models and
+  Claude. The separate switch in the settings is gone. Kaboome still asks before it goes from a local model to Claude. (#140)
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
   goal is reached and shows "2 of 3 this week". They cannot be set yet: a later version will offer them, once all your
   devices can read them. (#144)
