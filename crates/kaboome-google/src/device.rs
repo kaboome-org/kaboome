@@ -627,7 +627,7 @@ fn forget(v: &mut Vault, account: Account, remote: bool, keep_plain: bool) -> Re
         Err(e) => return Err(e),
     };
     let mut s = Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs };
-    Ok(s.forget_account(account, remote, keep_plain)?)
+    Ok(s.leave_calendar(account, remote, keep_plain)?)
 }
 
 /// For cleaning up local state only: reaches nothing.

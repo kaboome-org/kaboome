@@ -660,7 +660,7 @@ impl Syncer<'_> {
     /// A calendar the provider refuses is forgotten all the same: waiting would not help,
     /// and leaving it is just what the user needs then. Entries may be left there; the
     /// answer says why. Any other error, like being offline, ends it before that.
-    pub fn forget_account(&mut self, account: Account, remote: bool, keep_plain: bool) -> Result<Option<String>> {
+    pub fn leave_calendar(&mut self, account: Account, remote: bool, keep_plain: bool) -> Result<Option<String>> {
         let cal = Cal::Primary(account);
         let mut left = None;
         if remote && self.api.connected(account) {
@@ -698,7 +698,7 @@ impl Syncer<'_> {
         Ok(left)
     }
 
-    /// Removes Kaboome's entries from a calendar, see `forget_account`. One it may not
+    /// Removes Kaboome's entries from a calendar, see `leave_calendar`. One it may not
     /// remove does not spare the others.
     fn clear_calendar(&mut self, cal: Cal, keep_plain: bool) -> Result<()> {
         // Also where the entries are known: a calendar that is gone answers "not found" for

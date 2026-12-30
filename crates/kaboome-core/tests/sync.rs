@@ -1111,7 +1111,7 @@ fn signing_out_removes_kaboomes_entries_and_copies_of_that_calendar() {
 
     let mut api = w.google();
     let mut s = Syncer { vault: &mut mac.vault, api: &mut api, provider: &AwsLc, keys: &mac.keys, ivs: &mac.ivs };
-    s.forget_account(Account::WORK, true, false).unwrap();
+    s.leave_calendar(Account::WORK, true, false).unwrap();
     assert!(live(&w, Cal::Primary(Account::WORK)).iter().all(|e| e.marker().is_none()), "only the meeting stays");
     assert!(live(&w, Cal::Data).iter().all(|e| e.marker() != Some("mirror")));
     assert!(!mac.vault.snapshot().unwrap().values().any(|i| i.summary() == "Board meeting"));
@@ -1165,7 +1165,7 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
     let mut fresh = w.device("fresh");
     let mut api = w.google();
     let mut s = Syncer { vault: &mut fresh.vault, api: &mut api, provider: &AwsLc, keys: &fresh.keys, ivs: &fresh.ivs };
-    s.forget_account(Account::WORK, true, true).unwrap();
+    s.leave_calendar(Account::WORK, true, true).unwrap();
 
     let after = live(&w, Cal::Primary(Account::WORK));
     assert!(after.iter().all(|e| e.marker() != Some("blocker")), "{after:?}");
@@ -1192,7 +1192,7 @@ fn a_calendar_that_refuses_can_be_exchanged_for_another() {
             |answer: ApiError| {
                 let mut api = Refusing { google: w.google(), account: Account::WORK, reading, answer };
                 Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-                    .forget_account(Account::WORK, true, keep_plain)
+                    .leave_calendar(Account::WORK, true, keep_plain)
             };
 
         assert!(forget(ApiError::Other("offline".into())).is_err(), "tried again later");
@@ -3179,7 +3179,7 @@ fn removing_a_calendar_never_invites_from_the_private_one() {
     a.sync(&w, NOW);
     let mut api = w.google();
     Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-        .forget_account(Account::WORK, true, false)
+        .leave_calendar(Account::WORK, true, false)
         .unwrap();
     drop(api);
     assert_eq!(a.vault.remove_account(Account::WORK).unwrap(), 1, "one invitation to tell the user about");
@@ -3215,7 +3215,7 @@ fn signing_out_and_in_does_not_send_an_invitation_again() {
     let id = invitation(&w, Account::WORK).unwrap().id;
     let mut api = w.google();
     Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-        .forget_account(Account::WORK, true, true)
+        .leave_calendar(Account::WORK, true, true)
         .unwrap();
     drop(api);
     // The next login leads to another calendar, which lacks the invitation.
@@ -3382,7 +3382,7 @@ fn switching_the_calendar_leaves_a_sent_invitation_where_it_is() {
     let switch = |a: &mut Device, from: Account| {
         let mut api = Bound { google: w.google(), to: from };
         Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-            .forget_account(Account::WORK, true, false)
+            .leave_calendar(Account::WORK, true, false)
             .unwrap();
     };
     switch(&mut a, office());
@@ -3539,7 +3539,7 @@ fn the_same_calendar_under_another_name_does_not_cancel_the_invitation() {
         sync_api(&mut b, &mut Renamed(w.google()));
     }
     Syncer { vault: &mut a.vault, api: &mut Renamed(w.google()), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-        .forget_account(Account::WORK, true, true)
+        .leave_calendar(Account::WORK, true, true)
         .unwrap();
     for _ in 0..2 {
         assert!(sync_api(&mut a, &mut Renamed(w.google())).skipped.is_empty());
@@ -4168,7 +4168,7 @@ fn another_calendar_for_the_account_needs_a_new_confirmation() {
     // What choosing another calendar does: the entries in the old one go.
     let mut api = Bound { google: w.google(), to: office() };
     Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-        .forget_account(Account::WORK, true, false)
+        .leave_calendar(Account::WORK, true, false)
         .unwrap();
     use_calendar(&a, projects());
     sync_bound(&mut a, &w, projects());
