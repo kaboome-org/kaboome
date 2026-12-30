@@ -38,6 +38,17 @@ export interface Status {
   ready: boolean;
 }
 
+/** Other AI programs (MCP clients), see `mcp.rs`. */
+export interface McpInfo {
+  allowed: boolean;
+  /** Terminal command for Claude Code. */
+  claude: string;
+  /** Configuration for Claude Desktop and others (JSON). */
+  config: string;
+  /** Kaboome runs from a temporary place: neither would keep working. */
+  temporary: boolean;
+}
+
 export interface CalendarChoice {
   id: string;
   name: string;
@@ -596,6 +607,10 @@ export const api = {
   qrSvg: (text: string) => invoke<string>("qr_svg", { text }),
   setupCreate: () => invoke<string>("setup_create"),
   setupJoin: (code: string) => invoke<void>("setup_join", { code }),
+  mcpInfo: (proposals: boolean) => invoke<McpInfo>("mcp_info", { proposals }),
+  mcpAllow: (allow: boolean, consent = false) => invoke<void>("mcp_allow", { allow, consent }),
+  /** The QR code of "Add device": the recovery code and this device's Google client. */
+  deviceQr: () => invoke<string>("device_qr"),
   recoveryCode: () => invoke<string>("recovery_code"),
   login: (account: AccountName) => invoke<string>("login", { account }),
   /** Suggest people from this account's address book: signs in again asking for that

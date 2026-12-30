@@ -44,8 +44,9 @@
         if (/cancel/i.test(message(e))) return;
         throw e;
       }
-      input = result.content.trim();
-      if (input) await join();
+      // Not into the input field: it may carry the Google client.
+      const scanned = result.content.trim();
+      if (scanned) await join(scanned);
     } catch (e) {
       error = message(e);
     } finally {
@@ -189,11 +190,11 @@
     }
   }
 
-  async function join() {
+  async function join(code: string) {
     busy = true;
     error = "";
     try {
-      await api.setupJoin(input);
+      await api.setupJoin(code);
       await toConnect();
     } catch (e) {
       error = String(e);
@@ -291,7 +292,7 @@
         <button class="btn text go" onclick={() => ((fresh = false), (mode = "join"))} disabled={busy}>{t("setup.join")}</button>
       {:else if mode === "join"}
         <button class="btn text go" onclick={() => (mode = "choose")}>{t("setup.back")}</button>
-        <button class="btn primary go" onclick={join} disabled={busy || !input.trim()}>{t("setup.connect")}</button>
+        <button class="btn primary go" onclick={() => join(input)} disabled={busy || !input.trim()}>{t("setup.connect")}</button>
       {:else if mode === "code"}
         <span></span>
         <button class="btn primary go" onclick={toConnect} disabled={!saved}>{t("setup.continue")}</button>

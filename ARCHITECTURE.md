@@ -91,7 +91,21 @@ Deterministic construction according to SP 800-38D, section 8.2.1:
 - No counter is stored, so a backup restore cannot cause IV reuse.
 
 ### Device pairing
-`K` never appears on a screen.
+**Built today**: "Add device" shows the recovery code, as text and as a QR code. The QR code also carries the ID and
+secret of the Google client the device uses, so that a phone needs no client file (`kaboome-google/src/pairing.rs`):
+`kaboome-pair:1:{"code":…,"id":…,"secret":…}`.
+- Only this QR code has the client. The text to copy and the QR codes of a new or rotated recovery code do not.
+  Without a client on the device the QR code is the bare recovery code.
+- The backend draws the QR code, so the client never reaches the page as text. The new device checks everything before it
+  creates its folder and keeps the client like an imported file (`.kaboome/`, permissions 600). Errors repeat nothing of it.
+  A client the new device's build contains anyway is not stored: the copy would hide the one of every later update.
+- Versions that only know the recovery code refuse it (`1` is not in its alphabet). An unknown version number asks for an
+  update; unknown fields are ignored.
+- **Whoever photographs it** has the keys, which are worth something together with access to the Google account, and the
+  client, which opens no account but can be used in the name of the user's Google Cloud project. Remedy: rotate the
+  personal key and create a new client secret.
+
+**Planned**, so that `K` never appears on a screen:
 1. After biometrics or password, the existing device generates a one-time transfer secret `T` (256 bits).
 2. It stores `AES-256-GCM(HKDF(T, "pair"), K ‖ K_id)` as an event in the Kaboome calendar. The event is valid for 5 minutes.
 3. It shows `T` as a QR code.
@@ -490,6 +504,33 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
   tried once more, unless a tool already ran; then the chat offers the sign-in again. Kaboome never sees a
   token, and never repeats what the CLI prints about a failed sign-in.
 - **Tests**: `tests/claude.rs` against a stand-in for the CLI that misbehaves; `live_claude_turn` against the real one.
+
+### Other MCP clients (`kb mcp`)
+
+The same tools for a client the user connects: Claude Desktop, Claude Code, Cursor … (`kaboome-agent/src/mcp.rs`).
+
+- **Transport**: stdin and stdout of a process the client starts. No listener, no port, no outgoing request.
+- **From the installed app**: releases do not contain `kb`, so the app's program is the same server when started with
+  `mcp --dir <folder>` (`src-tauri/src/mcp.rs`, checked before Tauri starts: no window, sync or reminders). The settings
+  show the command with the paths of this installation; for an AppImage that is the file, not the mount it runs from. An app
+  that runs from a disk image or from macOS's quarantine path gets a request to move it instead.
+- **Consent**: what a tool returns goes to the client and the model behind it, which Kaboome does not know. The server
+  therefore refuses to start until the user has read who sees what and agreed, in the app's settings or in a terminal
+  (`kb mcp allow`). Kept
+  per device (`mcp.allowed` in `.kaboome`), never synced. It is checked again for every call, so `kb mcp deny` also stops
+  a client that is connected.
+- **Tools**: `tools::READING`; with `--allow-proposals` also `tools::PROPOSING`, whose results wait in the review. Both
+  are explicit lists, and a test fails when a new tool is in neither. Never offered: `search_chats` and `read_chat`
+  (conversations that may have been meant for the local model only) and `remember` (writes without a review into a file
+  the assistant reads in every chat, so a client could leave instructions there). `read_context` leaves
+  that file, `learned.md`, out: it comes from the chats.
+- **One implementation**: the Claude backend above and `kb mcp` answer `tools/list` and `tools/call` with the same code, on
+  the same `Toolbox`. The folder is opened for each call and not held in between.
+- **Updates**: a client may keep an old server running while the app is updated. It therefore never migrates the folder or
+  renews `AGENTS.md`, and refuses a layout it does not know (`Vault::open_as_is`).
+- **Foreign text**: the server's instructions and every result say that it is data. A client may ignore that; what is
+  left then is that it can only propose.
+- **Versions**: 2024-11-05, 2025-06-18 and 2025-11-25 with a handshake, 2026-07-28 without (`server/discover`).
 
 ## Sync and merge
 
