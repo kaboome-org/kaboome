@@ -95,6 +95,30 @@ fn proposals_only_create_pending_changes() {
     assert_eq!((t.priority, t.due), (1, None));
 }
 
+/// A file with a mistake in it is the user's edit: no tool overwrites or deletes it, and
+/// the answer names the file, so that the mistake can be found.
+#[test]
+fn a_file_with_a_mistake_is_left_alone_and_named() {
+    let (dir, mut v) = vault("mistake");
+    let task = json!({ "title": "Tax return", "duration_minutes": 180, "notes": "- [ ] Receipts" });
+    execute(&mut v, "propose_new_task", &task, now()).unwrap();
+    let uid = v.review().unwrap()[0].key().to_owned();
+    v.approve(std::slice::from_ref(&uid), false).unwrap();
+    let rel = v.snapshot().unwrap()[&uid].rel_path();
+    let path = dir.0.join("data").join(&rel);
+    let bad = std::fs::read_to_string(&path).unwrap().replace("END:VTODO", "EDN:VTODO");
+    std::fs::write(&path, &bad).unwrap();
+    for (tool, args) in [
+        ("propose_task_change", json!({ "uid": uid, "priority": "P1" })),
+        ("propose_checklist_change", json!({ "uid": uid, "add": ["Bank statements"] })),
+        ("propose_delete", json!({ "uid": uid })),
+    ] {
+        let err = execute(&mut v, tool, &args, now()).err();
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), bad, "{tool}");
+        assert!(err.as_ref().is_some_and(|e| e.contains(&rel)), "{tool}: {err:?}");
+    }
+}
+
 #[test]
 fn google_events_and_blocks_cannot_be_deleted_by_the_agent() {
     let (_d, mut v) = vault("protect");

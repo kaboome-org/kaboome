@@ -2580,7 +2580,7 @@ impl Syncer<'_> {
         for mut s in self.vault.suggestions()? {
             let done = {
                 let _gate = self.vault.exclusive();
-                let waiting = self.vault.review()?.into_iter().find(|c| c.key() == s.uid);
+                let waiting = self.vault.review()?.into_iter().find(|c| c.is_of(&s.uid));
                 match (waiting, self.vault.item_with_clock(&s.uid)?) {
                     // In the review already (also if the app stopped while putting it there).
                     (Some(c), _) => {
