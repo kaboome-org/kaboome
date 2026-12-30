@@ -104,8 +104,10 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
   - **Install 0.3.0 on your phone and sync it once.** That removes a copy it has written, even while the change still
     waits. With 0.3.0 on the phone, guests get no mails for the event while the change waits. What others have already
     read cannot be taken back.
-  - *With 0.2.0:* approve or reject on the phone what waits, sync it, and only then change the event on another device. If
-    it has happened already, the same helps.
+  - **If you deleted the event or moved it to another group, reject what waits on the phone.** Approving it brings the
+    event back into the old calendar, readable, and it stays there. That is so with 0.3.0, too.
+  - *With 0.2.0:* approve or reject on the phone what waits, sync it, and only then change the event on another device.
+    If it has happened already, do the same; for a deleted or moved event, reject.
 - **A finished day of a repeating task could disappear from the calendar**, with its amounts, if you made the task's time
   longer that evening and then checked off another line. (#179)
   - *With 0.2.0:* change the time of a task before you check off the day, or the next day.
@@ -165,7 +167,8 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
 - After an entry in Kaboome's own calendar was damaged, withdrawn details can be readable until the device that withdrew
   them syncs. (#224) If the same entry is damaged twice, a change made on another device can get lost. (#226)
 - If you move an event to another calendar, or into a group, while another device edits the same event, the move can be
-  lost, with whatever you changed along with it. Look at the event after the next sync, and move it again. (#239)
+  lost, with whatever you changed along with it. If you also encrypted the event, it is then readable in the old
+  calendar again. Look at the event after the next sync, and move or encrypt it again. (#239)
 - If the clock of a device is ahead and you answer a reminder there, your other devices hold back their reminders until
   that time. (#223)
 - "Undo" right after you removed an account can bring one of its events back in Kaboome. Delete it by hand. (#228)
