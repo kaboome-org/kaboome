@@ -2,7 +2,7 @@
 # Prints the notes of a release tag, e.g. `release-notes.sh v0.1.0`: its CHANGELOG.md section,
 # a remark if one is given as second argument, and a last line on how they were made.
 # Fails if the tag does not match the version in every manifest, or if the
-# section is missing or empty. build.yml runs it for tags before building.
+# section is missing, empty or unfinished. build.yml runs it for tags before building.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -37,6 +37,15 @@ notes=$(awk -v h="## [$version]" '
   p' CHANGELOG.md)
 if [ -z "${notes//[[:space:]]/}" ]; then
   echo "CHANGELOG.md has no section '## [$version]'" >&2
+  bad=1
+fi
+# Nothing half finished is published: a real date, and no open points.
+if ! grep -qE "^## \[${version//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md; then
+  echo "CHANGELOG.md: the heading of $version does not end in a date (YYYY-MM-DD)" >&2
+  bad=1
+fi
+if grep -n 'PENDING' <<<"$notes" >&2; then
+  echo "CHANGELOG.md: the section of $version still has open points (PENDING)" >&2
   bad=1
 fi
 [ "$bad" -eq 0 ] || exit 1

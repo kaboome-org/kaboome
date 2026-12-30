@@ -60,8 +60,8 @@ all your devices.** This section sums up everything since 0.1.0; the details are
 - The settings show how focus time is planned. Changing it comes later. (#100)
 
 **Assistant**
-- On Android, with a model that runs on the phone and needs no internet (2.5 GB, for 64-bit phones with about 6 GB of
-  memory or more). (#97)
+- On Android, with a model that runs on the phone and needs no internet afterwards (2.5 GB, downloaded once from Hugging Face when
+  you ask for it; for 64-bit phones with about 6 GB of memory or more). (#97)
 - On the desktop, Claude instead of the local model if you choose it in the list of models. A dialog says what then goes
   to Anthropic, and the chat always shows it. It needs Claude Code 2.1.295 or newer. As before, the assistant only
   proposes. (#97, #140, #141)
@@ -81,13 +81,6 @@ all your devices.** This section sums up everything since 0.1.0; the details are
 - "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
   code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
   code as text. (#149)
-- The assistant's answers show Markdown: tables, headings, numbered and nested lists, check boxes, quotes and code. A
-  link shows its whole address and asks before it opens. Images are not loaded. (#166)
-
-### Changed
-
-- The list at the top of the assistant's chat now holds everything that can answer on this computer: your local models and
-  Claude. The separate switch in the settings is gone. Kaboome still asks before it goes from a local model to Claude. (#140)
 
 **Updates on Android**
 - Kaboome looks for a new version once a day and offers to install it, after checking the file and its signature. You can
