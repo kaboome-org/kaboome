@@ -16,6 +16,18 @@ the versions follow [SemVer](https://semver.org).
   code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
   code as text. (#149)
 
+### Security
+
+- **Details of an event could reach a calendar you had not confirmed.** This concerns 0.1.0 and all release candidates of
+  0.2.0 so far. If you showed an event with details in a calendar ("Also in calendar", or encryption off), and another of
+  your devices used a different Google or Outlook calendar under the same name in Kaboome, that device wrote title, time,
+  place and notes there too. Its provider, and everyone that calendar is shared with, could read them. Now the
+  confirmation counts for exactly one calendar, and any other shows "Blocked". (#156)
+  - **Please update all your devices.** The device that wrote such copies removes them with its next sync. What others have
+    already read cannot be taken back.
+  - Kaboome does not know which calendar you meant with events released before. They show as "Blocked" until you confirm
+    them again: the app lists them. As long as one device has an older version, the details may come and go.
+
 ## [0.2.0-rc.3] - 2026-12-29
 
 The third release candidate, for testing. It closes two ways in which the assistant's chats could leave your computer, and

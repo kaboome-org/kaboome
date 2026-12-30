@@ -1145,8 +1145,7 @@ impl Vault {
         let provider = self.account_list()?.get(account).map(|i| i.provider).unwrap_or_default();
         // Google's calendar IDs are unique (the default one's is the address),
         // whatever login reaches them. Outlook's belong to a mailbox.
-        let login =
-            if provider == crate::accounts::Provider::Google { String::new() } else { email.to_lowercase() };
+        let login = if provider == crate::accounts::Provider::Google { String::new() } else { email.to_lowercase() };
         Ok(Some(format!("{}\n{login}\n{cal}", provider.as_str())))
     }
 
@@ -1739,6 +1738,35 @@ mod tests {
             moved: vec![],
             ticks: vec![],
         })
+    }
+
+    /// One calendar, one binding: however the user came to it, and whatever the login.
+    #[test]
+    fn a_calendar_has_the_same_binding_on_every_device() {
+        let bound = |provider: Provider, email: &str, chosen: Option<&str>| {
+            let dir = TempDir::new("binding");
+            let v = Vault::init(&dir.0).unwrap();
+            let work = Account::WORK;
+            v.update_account(work, Some("Work"), Some(provider)).unwrap();
+            v.set_meta("login.email.work", email.as_bytes()).unwrap();
+            if let Some(c) = chosen {
+                v.set_meta("login.calendar.work", c.as_bytes()).unwrap();
+            }
+            assert_eq!(v.calendar_binding(work).unwrap(), None, "not signed in");
+            write_private(&v.token_path(work), b"token").unwrap();
+            v.calendar_binding(work).unwrap()
+        };
+        for provider in [Provider::Google, Provider::Outlook] {
+            let default = bound(provider, "kim@x.org", None);
+            assert!(default.is_some());
+            // The default one picked from the list is stored as "primary".
+            assert_eq!(bound(provider, "kim@x.org", Some("primary")), default);
+            assert_ne!(bound(provider, "kim@x.org", Some("other")), default);
+            assert_eq!(bound(provider, "kim@x.org", Some("")), None, "none chosen yet");
+        }
+        // Google's IDs are unique across logins, Outlook's are not.
+        let same = |p| bound(p, "kim@x.org", Some("team")) == bound(p, "lou@x.org", Some("team"));
+        assert!(same(Provider::Google) && !same(Provider::Outlook));
     }
 
     #[test]

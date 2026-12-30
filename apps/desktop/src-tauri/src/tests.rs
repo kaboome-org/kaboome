@@ -1368,3 +1368,33 @@ fn a_fixed_time_is_kept_by_the_editor_and_does_not_hold_the_user_back() {
     save_event_in(&mut v, json, None).unwrap();
     assert!(!stored_event(&v, &uid).fixed);
 }
+
+/// Details confirmed on another device, for another calendar: the editor learns of it,
+/// saving something else confirms nothing, and the answer to the note does.
+#[test]
+fn details_not_confirmed_for_this_devices_calendar_are_asked_about() {
+    let (_dir, mut v) = temp_vault("unconfirmed");
+    v.set_meta("google", b"mock:").unwrap();
+    let start = Timestamp::now() + jiff::SignedDuration::from_hours(48);
+    let end = start + jiff::SignedDuration::from_hours(1);
+    let mut value = event_json("Dinner", &start.to_string(), &end.to_string());
+    value["encrypt"] = json!(false);
+    let uid = save_event_in(&mut v, value.clone(), None).unwrap();
+    assert!(event_dto(&v, &uid, None).unwrap().unconfirmed.is_empty(), "confirmed in the editor");
+
+    // From now on this device uses another calendar.
+    v.set_meta("login.calendar.private", b"other").unwrap();
+    assert_eq!(event_dto(&v, &uid, None).unwrap().unconfirmed, ["private"]);
+    (value["uid"], value["title"]) = (json!(uid), json!("Late dinner"));
+    let dto: EventDto = serde_json::from_value(value).unwrap();
+    let (span, occurrence) = check_event(&dto).unwrap();
+    store_event(&mut v, dto, span, occurrence, false, None).unwrap();
+    assert_eq!(stored_event(&v, &uid).summary, "Late dinner");
+    let open = v.to_confirm(Timestamp::now()).unwrap();
+    assert_eq!((open.len(), &open[0].1), (1, &vec![Account::PRIVATE]));
+    v.confirm_details(&uid, &open[0].1).unwrap();
+    assert!(event_dto(&v, &uid, None).unwrap().unconfirmed.is_empty());
+    // Back at the first calendar: that release still stands.
+    v.set_meta("login.calendar.private", b"primary").unwrap();
+    assert!(event_dto(&v, &uid, None).unwrap().unconfirmed.is_empty());
+}
