@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Large: month, the coming week, the agenda; when wide enough the tasks beside it. -->
+<!-- Large: today's date, and the agenda over the full width. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -17,6 +17,7 @@
             android:layout_width="0dp"
             android:layout_height="44dp"
             android:layout_weight="1"
+            android:ellipsize="end"
             android:gravity="center_vertical"
             android:maxLines="1"
             android:paddingStart="4dp"
@@ -45,222 +46,24 @@
             android:scaleType="center"
             android:src="@drawable/widget_ic_plus" />
     </LinearLayout>
-    <LinearLayout
-        android:id="@+id/widget_week"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:paddingTop="6dp"
-        android:paddingBottom="6dp">
-        <LinearLayout
-            android:id="@+id/widget_day_0"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center_horizontal"
-            android:orientation="vertical">
-            <TextView
-                android:id="@+id/widget_day_0_name"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="@color/widget_soft"
-                android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
-            <TextView
-                android:id="@+id/widget_day_0_number"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:background="@drawable/widget_today"
-                android:gravity="center"
-                android:textColor="@color/widget_on_accent"
-                android:textSize="15sp"
-                android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
-        <LinearLayout
-            android:id="@+id/widget_day_1"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center_horizontal"
-            android:orientation="vertical">
-            <TextView
-                android:id="@+id/widget_day_1_name"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="@color/widget_soft"
-                android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
-            <TextView
-                android:id="@+id/widget_day_1_number"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:gravity="center"
-                android:textColor="@color/widget_text"
-                android:textSize="15sp"
-                android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
-        <LinearLayout
-            android:id="@+id/widget_day_2"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center_horizontal"
-            android:orientation="vertical">
-            <TextView
-                android:id="@+id/widget_day_2_name"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="@color/widget_soft"
-                android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
-            <TextView
-                android:id="@+id/widget_day_2_number"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:gravity="center"
-                android:textColor="@color/widget_text"
-                android:textSize="15sp"
-                android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
-        <LinearLayout
-            android:id="@+id/widget_day_3"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center_horizontal"
-            android:orientation="vertical">
-            <TextView
-                android:id="@+id/widget_day_3_name"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="@color/widget_soft"
-                android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
-            <TextView
-                android:id="@+id/widget_day_3_number"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:gravity="center"
-                android:textColor="@color/widget_text"
-                android:textSize="15sp"
-                android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
-        <LinearLayout
-            android:id="@+id/widget_day_4"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center_horizontal"
-            android:orientation="vertical">
-            <TextView
-                android:id="@+id/widget_day_4_name"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="@color/widget_soft"
-                android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
-            <TextView
-                android:id="@+id/widget_day_4_number"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:gravity="center"
-                android:textColor="@color/widget_text"
-                android:textSize="15sp"
-                android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
-        <LinearLayout
-            android:id="@+id/widget_day_5"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center_horizontal"
-            android:orientation="vertical">
-            <TextView
-                android:id="@+id/widget_day_5_name"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="@color/widget_soft"
-                android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
-            <TextView
-                android:id="@+id/widget_day_5_number"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:gravity="center"
-                android:textColor="@color/widget_text"
-                android:textSize="15sp"
-                android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
-        <LinearLayout
-            android:id="@+id/widget_day_6"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center_horizontal"
-            android:orientation="vertical">
-            <TextView
-                android:id="@+id/widget_day_6_name"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="@color/widget_soft"
-                android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
-            <TextView
-                android:id="@+id/widget_day_6_number"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:gravity="center"
-                android:textColor="@color/widget_text"
-                android:textSize="15sp"
-                android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
-    </LinearLayout>
-    <LinearLayout
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:orientation="horizontal">
-        <FrameLayout
-            android:layout_width="0dp"
+        android:layout_weight="1">
+        <ListView
+            android:id="@+id/widget_list"
+            android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_weight="1">
-            <ListView
-                android:id="@+id/widget_list"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:divider="@null"
-                android:dividerHeight="0dp"
-                android:scrollbars="none" />
-            <TextView
-                android:id="@+id/widget_empty"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:gravity="center"
-                android:text="@string/widget_nothing"
-                android:textColor="@color/widget_soft"
-                android:textSize="14sp" />
-        </FrameLayout>
-        <FrameLayout
-            android:id="@+id/widget_tasks_box"
-            android:layout_width="0dp"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:scrollbars="none" />
+        <TextView
+            android:id="@+id/widget_empty"
+            android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_marginStart="10dp"
-            android:layout_weight="1">
-            <ListView
-                android:id="@+id/widget_tasks"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:divider="@null"
-                android:dividerHeight="0dp"
-                android:scrollbars="none" />
-            <TextView
-                android:id="@+id/widget_tasks_empty"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:gravity="center"
-                android:text="@string/widget_no_tasks"
-                android:textColor="@color/widget_soft"
-                android:textSize="14sp" />
-        </FrameLayout>
-    </LinearLayout>
+            android:gravity="center"
+            android:text="@string/widget_nothing"
+            android:textColor="@color/widget_soft"
+            android:textSize="14sp" />
+    </FrameLayout>
 </LinearLayout>

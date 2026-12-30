@@ -15,6 +15,9 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
+  top. The row of days and the task list beside the agenda are gone; your tasks are in the app. Widgets already on the
+  home screen change by themselves.
 - Before an event is shown with details, Kaboome names exactly which calendar gets them: the calendar at Google or Outlook
   and the login, for example "Work: Projects (Google, kim@example.org)". (#180)
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
