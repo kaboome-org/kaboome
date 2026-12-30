@@ -6395,3 +6395,47 @@ fn details_hidden_here_go_at_once_while_a_change_waits_for_the_review() {
         }
     }
 }
+
+/// An event of the provider's own is deleted there while B has an edit of it, or a change
+/// that is approved later: it goes on B as well, which says so once. No sync could bring
+/// it back, nor clear it away.
+#[test]
+fn an_edited_event_of_the_provider_goes_when_it_was_deleted_there() {
+    for (waits, between) in [(false, false), (false, true), (true, false)] {
+        let case = format!("waits in the review: {waits}, between pull and push: {between}");
+        let w = World::new("native-gone");
+        let mut b = w.device("b");
+        w.own_native(Account::WORK, "standup1", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        b.sync(&w, NOW);
+        let uid = "work-standup1";
+        let e = Item::Event(Event { location: "Cellar".into(), ..stored(&b, uid) });
+        if waits {
+            b.vault.propose_update(&e).unwrap();
+        } else {
+            b.vault.save_user_item(&e, true).unwrap();
+        }
+        let mut report = Report::default();
+        if between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        let mut g = w.google();
+        let cal = Cal::Primary(Account::WORK);
+        let etag = g.get(cal, "standup1").unwrap().etag;
+        g.delete(cal, "standup1", &etag).unwrap();
+        drop(g);
+        if waits {
+            sync_waiting(&mut b, &mut w.google(), uid);
+            assert!(b.vault.comes_back(uid).unwrap(), "{case}");
+            b.vault.approve(&[uid.into()], true).unwrap();
+        }
+        if !between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        half_sync(&mut b, &mut w.google(), &mut report, true);
+        assert_eq!(report.skipped.iter().filter(|s| s.contains("Standup")).count(), 1, "{case}: {report:?}");
+        assert!(!b.vault.snapshot().unwrap().contains_key(uid), "{case}: gone here too");
+        assert!(live(&w, cal).iter().all(|e| e.id != "standup1"), "{case}: and stays so there");
+        let r = b.sync(&w, NOW);
+        assert!(r.skipped.is_empty() && r.pushed == 0, "{case}: at rest: {r:?}");
+    }
+}

@@ -1424,11 +1424,15 @@ impl Syncer<'_> {
                 (Item::Event(l), Some(Item::Event(b))) => l.hosted_by_other(&me) && same_but_marks(l, b),
                 _ => false,
             };
-            if let Some((l, _)) = local
-                && (base.as_ref() == Some(&l) || only_marks(&l))
+            if let Some((l, _)) = &local
+                && (base.as_ref() == Some(l) || only_marks(l))
             {
                 self.vault.remove_synced(uid)?;
                 report.removed += 1;
+            } else if let Some((l, _)) = &local
+                && is_native(l)
+            {
+                self.drop_gone_native(uid, l, report)?;
             } else if let Some(base) = mine_left {
                 let hidden = self.hide_details(uid)?;
                 report.left.insert(uid.to_owned(), Left { base, hidden });
@@ -1554,6 +1558,13 @@ impl Syncer<'_> {
                 Outcome::Retry(cal, id) => {
                     report.retries += 1;
                     let current = self.api.get(cal, &id)?;
+                    if current.cancelled
+                        && let Some((l, _)) = self.vault.item_with_clock(uid)?.filter(|(l, _)| is_native(l))
+                    {
+                        self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+                        self.drop_gone_native(uid, &l, report)?;
+                        return Ok(());
+                    }
                     if current.cancelled {
                         // Perhaps moved to another calendar since the pull: then it is new
                         // there, and is merged against the base this row still has. (No
@@ -1619,6 +1630,16 @@ impl Syncer<'_> {
         }
         // Only this item waits, everything else goes on.
         report.skip(t!("sync.tooManyEdits", uid = uid));
+        Ok(())
+    }
+
+    /// An event of the provider's own was deleted there and edited here. Kaboome cannot
+    /// create it anew there, so it goes here as well, and the sync says that the edit
+    /// went with it.
+    fn drop_gone_native(&mut self, uid: &str, item: &Item, report: &mut Report) -> Result<()> {
+        self.vault.remove_synced(uid)?;
+        report.removed += 1;
+        report.skip(t!("sync.nativeGone", title = item.summary()));
         Ok(())
     }
 
@@ -3533,6 +3554,11 @@ fn merge_runs(mut v: Vec<(Interval, String)>, gap: SignedDuration) -> Vec<(Inter
         }
     }
     out
+}
+
+/// An event that belongs to the provider, not to Kaboome.
+fn is_native(item: &Item) -> bool {
+    matches!(item, Item::Event(e) if e.origin == Origin::Google)
 }
 
 /// Takes the details of an event back from every calendar at the provider, except for an

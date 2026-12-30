@@ -461,6 +461,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{uid}: zu viele gleichzeitige Änderungen, der nächste Sync versucht es erneut",
     ),
     (
+        "sync.nativeGone",
+        "“{title}” was deleted in its calendar meanwhile, so your change to it is gone too",
+        "„{title}“ wurde inzwischen im zugehörigen Kalender gelöscht, damit entfällt auch deine Änderung daran",
+    ),
+    (
         "sync.googleCreateOnly",
         "Google events can only be created in Google",
         "Google-Termine können nur in Google angelegt werden",
