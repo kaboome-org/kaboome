@@ -930,6 +930,17 @@ impl Vault {
     /// Takes over the given changes into the snapshot. Returns the keys approved.
     /// Plaintext exposure needs `allow_plaintext`; invalid files cannot be approved.
     pub fn approve(&mut self, keys: &[String], allow_plaintext: bool) -> Result<Vec<String>> {
+        let back = |c: &Change| match c {
+            Change::Modified { before, after } => crate::history::taken_back(before, after),
+            _ => vec![],
+        };
+        let back = self.select(keys)?.iter().flat_map(back).collect();
+        let approved = self.approve_now(keys, allow_plaintext)?;
+        self.forget_days(back)?;
+        Ok(approved)
+    }
+
+    fn approve_now(&mut self, keys: &[String], allow_plaintext: bool) -> Result<Vec<String>> {
         let changes = self.select(keys)?;
         if let Some(c) = changes.iter().find(|c| matches!(c, Change::Invalid { .. })) {
             return Err(VaultError::Invalid(t!("vault.invalidOnlyReject", key = c.key())));
@@ -1107,7 +1118,7 @@ impl Vault {
         }
         self.write_item(item)?;
         if self.review()?.iter().any(|c| c.key() == item.uid()) {
-            self.approve(&[item.uid().to_owned()], allow_plaintext)?;
+            self.approve_now(&[item.uid().to_owned()], allow_plaintext)?;
         }
         Ok(())
     }
@@ -1132,7 +1143,7 @@ impl Vault {
         }
         let Some((old, _)) = self.item_with_clock(uid)? else { return Ok(()) };
         self.remove_file(&old.rel_path())?;
-        self.approve(&[uid.to_owned()], false)?;
+        self.approve_now(&[uid.to_owned()], false)?;
         Ok(())
     }
 

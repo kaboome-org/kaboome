@@ -87,7 +87,9 @@ impl Vault {
             None => t.done = done,
         }
         if t != before {
-            self.save_user_item(&Item::Task(t), false)?;
+            let (before, after) = (Item::Task(before), Item::Task(t));
+            self.save_user_item(&after, false)?;
+            self.forget_days(crate::history::taken_back(&before, &after))?;
         }
         Ok(())
     }
@@ -1174,6 +1176,28 @@ mod tests {
         assert!(snap_event(&v, &entry).is_none());
     }
 
+    #[test]
+    fn a_day_taken_back_in_the_folder_loses_its_entry_with_the_approval() {
+        let (d, mut v) = setup(1);
+        habit(&mut v);
+        let day = ts("2026-11-02T07:00:00");
+        let entry = crate::history::day_entry_uid("h", day);
+        v.set_task_done(&format!("h~{}", crate::model::fmt_utc(day)), true).unwrap();
+        v.replan(ts("2026-11-02T09:00:00")).unwrap();
+        let edit = |v: &Vault| {
+            let open = Item::Task(Task { done_at: vec![], ..snap_task(v, "h") });
+            std::fs::write(d.0.join("data").join(open.rel_path()), open.to_ics(v.tz())).unwrap();
+        };
+        edit(&v);
+        assert!(snap_event(&v, &entry).is_some(), "not before the user agrees");
+        v.reject(&["h".into()]).unwrap();
+        assert!(snap_event(&v, &entry).is_some());
+        edit(&v);
+        v.approve(&["h".into()], false).unwrap();
+        assert!(snap_event(&v, &entry).is_none());
+        assert!(v.review().unwrap().is_empty());
+    }
+
     /// A day that has left the series looks almost like one that was taken back.
     #[test]
     fn a_finished_day_keeps_its_entry_whatever_happens_to_the_series() {
@@ -1206,18 +1230,29 @@ mod tests {
         }
         assert!(snap_task(&v, "h").moved.is_empty());
 
-        // The window is made longer after the day has left with its amounts.
-        let (_d, mut v) = setup(1);
-        let h = habit(&mut v);
-        let water = checklist::parse(&h.description).unwrap()[0].key.clone();
-        let today = format!("h~{}", crate::model::fmt_utc(monday));
-        v.check_line(&today, &water, Op::Add(1), ts("2026-11-02T12:00:00")).unwrap();
-        let entry = done(&mut v, monday);
-        v.replan(ts("2026-11-02T21:10:00")).unwrap();
-        let longer = Task { due: Some(ts("2026-11-02T23:00:00")), ..snap_task(&v, "h") };
-        v.save_user_item(&Item::Task(longer), false).unwrap();
-        v.replan(ts("2026-11-02T21:20:00")).unwrap();
-        assert_eq!(snap_event(&v, &entry).unwrap().ticks.len(), 1);
+        // The window is made longer after the day has left, the same evening or a day later.
+        for (rule, amount, over, end) in [
+            ("FREQ=DAILY", false, "2026-11-02T21:10:00", "2026-11-02T23:00:00"),
+            ("FREQ=DAILY", true, "2026-11-02T21:10:00", "2026-11-02T23:00:00"),
+            ("FREQ=WEEKLY", false, "2026-11-03T08:00:00", "2026-11-03T21:00:00"),
+        ] {
+            let (_d, mut v) = setup(1);
+            let h = habit(&mut v);
+            v.save_user_item(&Item::Task(Task { rrule: Some(rule.into()), ..h.clone() }), false).unwrap();
+            if amount {
+                let water = checklist::parse(&h.description).unwrap()[0].key.clone();
+                let today = format!("h~{}", crate::model::fmt_utc(monday));
+                v.check_line(&today, &water, Op::Add(1), ts("2026-11-02T12:00:00")).unwrap();
+            }
+            let entry = done(&mut v, monday);
+            v.replan(ts(over)).unwrap();
+            assert!(snap_task(&v, "h").done_at.is_empty());
+            let longer = Task { due: Some(ts(end)), ..snap_task(&v, "h") };
+            v.save_user_item(&Item::Task(longer), false).unwrap();
+            v.replan(ts(over) + SignedDuration::from_mins(5)).unwrap();
+            let kept = snap_event(&v, &entry).unwrap_or_else(|| panic!("{rule} {amount}"));
+            assert_eq!(kept.ticks.len(), usize::from(amount));
+        }
     }
 
     #[test]

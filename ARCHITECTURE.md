@@ -801,10 +801,9 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   day: all-day, free, checked off, with the task's title, checklist and that day's ticks (UID
   `<series uid>-<utc window start>`, so devices doing this at the same time write the same entry; ticks
   arriving late join it). Once the day's window is over the series forgets it. A day that was **not** checked
-  off leaves no entry; its ticks go when its window is over. If it is taken back before that, its entry goes again. A
-  day that has left the series looks almost the same, so the entry stays in doubt: when it has ticks the series does
-  not, when it is not on the day the occurrence is on (a move that was forgotten), and in the last 5 minutes of the
-  window (clocks that differ). An occurrence of one of Kaboome's own recurring
+  off leaves no entry; its ticks go when its window is over. If the user takes it back before that, in the app
+  or with an approved change from the folder, its entry is deleted there and then. It is never inferred later: a day
+  that has left the series looks the same. An occurrence of one of Kaboome's own recurring
   **events** with ticks or a check mark is taken out of the series as an event of its own once it is over.
   A checked-off occurrence reminds of nothing from its checklist any more.
 - A line is identified by a hash of its text (plus a counter for repeated texts). Renaming a line starts its

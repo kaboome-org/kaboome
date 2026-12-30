@@ -52,20 +52,6 @@ pub(crate) fn day_entries<'a>(
     })
 }
 
-/// How long before the end of its window a day may still be told from one that another
-/// device, whose clock is ahead, has already moved out of the series.
-const CLOCKS_APART: SignedDuration = SignedDuration::from_mins(5);
-
-/// Was the day `o` taken back, with nothing left in the series that says so? Its `entry`
-/// is then all there is. The same is true of a day that is over and has left the series,
-/// and that one must stay. So in doubt the entry is kept: when ticks went with it (they
-/// would still be in the series), when it is for another day than the occurrence has
-/// now (it was moved, which the series forgets too), and shortly before the end.
-fn was_taken_back(t: &Task, o: Timestamp, entry: &Event, tz: &TimeZone, now: Timestamp) -> bool {
-    let (start, end) = t.occurrence_window(o, tz);
-    now + CLOCKS_APART < end && entry.ticks.is_empty() && entry.start == day_start(day_of(start, tz), tz)
-}
-
 /// The calendar entry for a checked-off day of a recurring task.
 pub(crate) fn task_day_entry(t: &Task, uid: String, window_start: Timestamp, tz: &TimeZone) -> Event {
     let day = day_of(window_start, tz);
@@ -125,7 +111,7 @@ fn settle_task(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone, now: Tim
     let mut series = t.clone();
     let days: BTreeSet<Timestamp> =
         t.ticks.iter().filter_map(|x| x.occurrence).chain(t.done_at.iter().copied()).collect();
-    for &o in &days {
+    for o in days {
         let (window_start, window_end) = t.occurrence_window(o, tz);
         let over = window_end <= now;
         let done = t.done_at.binary_search(&o).is_ok();
@@ -146,11 +132,6 @@ fn settle_task(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone, now: Tim
             series.ticks.retain(|x| x.occurrence != Some(o));
             series.set_done_at(o, false);
             series.moved.retain(|(s, _)| *s != o);
-        }
-    }
-    for (o, entry) in day_entries(&t.uid, items) {
-        if !days.contains(&o) && was_taken_back(t, o, entry, tz, now) {
-            out.delete.push(entry.uid.clone());
         }
     }
     if series != *t {
@@ -190,7 +171,30 @@ fn settle_event(e: &Event, existing: &dyn Fn(&str) -> Option<Event>, now: Timest
     out
 }
 
+/// The entries of days that were checked off in `before` and are taken back in `after`.
+/// Only for what the user did: a series also forgets days that are over, and from the
+/// items alone the two cannot be told apart. Those entries have to stay.
+pub(crate) fn taken_back(before: &Item, after: &Item) -> Vec<String> {
+    match (before, after) {
+        (Item::Task(b), Item::Task(a)) if a.is_recurring() => {
+            b.done_at.iter().filter(|o| !a.done_at.contains(o)).map(|o| day_entry_uid(&b.uid, *o)).collect()
+        }
+        _ => vec![],
+    }
+}
+
 impl Vault {
+    /// Deletes the entries of days that were taken back (`taken_back`), except those with
+    /// unreviewed folder edits.
+    pub(crate) fn forget_days(&mut self, entries: Vec<String>) -> Result<()> {
+        for uid in entries {
+            if !self.review()?.iter().any(|c| c.key() == uid) {
+                self.delete_user_item(&uid)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Moves finished days out of their series (see the module). Items with
     /// unreviewed folder edits are left alone until those are decided.
     pub fn settle_history(&mut self, now: Timestamp) -> Result<()> {
