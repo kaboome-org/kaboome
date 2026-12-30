@@ -2129,7 +2129,7 @@ dependencies = [
 
 [[package]]
 name = "kaboome-agent"
-version = "0.3.0-rc.1"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "kaboome-core",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "kaboome-cli"
-version = "0.3.0-rc.1"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "jiff",
@@ -2154,7 +2154,7 @@ dependencies = [
 
 [[package]]
 name = "kaboome-core"
-version = "0.3.0-rc.1"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "ciborium",
@@ -2170,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "kaboome-desktop"
-version = "0.3.0-rc.1"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "kaboome-agent",
@@ -2189,7 +2189,7 @@ dependencies = [
 
 [[package]]
 name = "kaboome-google"
-version = "0.3.0-rc.1"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "html5ever",

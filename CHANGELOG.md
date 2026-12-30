@@ -5,17 +5,20 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
-## [0.3.0-rc.1] - PENDING
+## [0.3.0] - PENDING
 
-A release candidate, for testing. Kaboome counts what you do in a repeating task, lets you approve the assistant's
-suggestions right in the chat, and no longer loses finished days or edits in some rare cases. Kaboome offers this
-candidate to nobody: install it by hand. If you do, the Android app offers you 0.3.0 once it is out.
+Kaboome counts what you do in a repeating task, gets a "Today" widget and more room for the calendar on the phone, and lets
+you approve the assistant's suggestions right in the chat. It also fixes errors that lost finished days, amounts or edits
+in some rare cases, and one that could make withdrawn event details readable again: **please update all your devices.**
 
-**Before you try it:**
+**Before you update:**
 - Keep a backup of your Kaboome folder, and update **all** your devices. The errors under "Fixed (also in 0.2.0)" can
   still happen on a device that stays on 0.2.0, and what is lost there is lost on all.
-- On Android there is no way back to 0.2.0 except uninstalling, and that deletes the app's data on the phone. So sync
-  first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar again.
+- **On Android, 0.2.0 offers you this version by itself**, or look under Settings → General → Updates. From 0.1.0 you install it by hand
+  once, over the existing app. Desktop apps are always updated by hand.
+- On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
+  So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
+  again.
 
 ### Added
 
@@ -101,7 +104,22 @@ These errors are in 0.2.0 as well. Until all your devices have the new version, 
 
 ### Known limitations
 
-- PENDING: check the list of 0.2.0 again, with what has been tried on real devices since.
+PENDING: check each point again before the release.
+
+- **Hardly tried on real devices or accounts yet.** What is new was tested automatically, with simulated calendars and in a
+  browser. Not tried for real: both Android widgets, updating from within the app, inviting a guest whose calendar is
+  connected, and real mail accounts. Your reports help.
+- **Goals per week** for repeating tasks are understood but cannot be set yet.
+- **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
+  shows a warning.
+- **iOS:** the file is unsigned and has to be signed again with your own Apple ID. It has no mail client and no assistant,
+  and it may be added to a release later than the others.
+- **Sign-in:** if a build comes without its own Google and Outlook clients, the app asks for your client file on the first
+  sign-in (see the README).
+- Keys are kept in a file on the device, not yet in the keychain of the operating system, and the folder has no encrypted
+  volume of its own. Protect your device with disk encryption.
+- Recurring events cannot be sent as Google or Outlook invitations yet.
+- Kaboome is an experimental project and is not certified.
 
 ## [0.2.0] - 2026-12-30
 
