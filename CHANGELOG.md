@@ -132,12 +132,18 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
 
 ### Known limitations
 
-PENDING: check each point again before the release.
+PENDING: check once more on the day of the release.
 
 - **Hardly tried on real devices or accounts yet.** What is new was tested automatically, with simulated calendars and in a
-  browser. Not tried for real: both Android widgets, updating from within the app, inviting a guest whose calendar is
-  connected, and real mail accounts. Your reports help.
-- **Goals per week** for repeating tasks are understood but cannot be set yet.
+  browser. The update from 0.2.0 was tried in an Android emulator only. Not tried for real: the widgets, updating from
+  within the app, inviting a guest whose calendar is connected, the assistant on a phone, a complete sign-in to Claude, and
+  real Gmail, Outlook, IMAP and SMTP accounts. Your reports help.
+- After an entry in Kaboome's own calendar was damaged, withdrawn details can be readable until the device that withdrew
+  them syncs. (#224) If the same entry is damaged twice, a change made on another device can get lost. (#226)
+- If the clock of a device is ahead and you answer a reminder there, your other devices hold back their reminders until
+  that time. (#223)
+- "Undo" right after you removed an account can bring one of its events back in Kaboome. Delete it by hand. (#228)
+- Goals per week for repeating tasks are understood but cannot be set yet. (#164)
 - **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
   shows a warning.
 - **iOS:** the file is unsigned and has to be signed again with your own Apple ID. It has no mail client and no assistant,
@@ -531,7 +537,8 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
-[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kaboome-org/kaboome/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0
 [0.2.0-rc.3]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.2...v0.2.0-rc.3
 [0.2.0-rc.2]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.1...v0.2.0-rc.2
