@@ -1505,9 +1505,17 @@ impl Syncer<'_> {
                     let current = self.api.get(cal, &id)?;
                     if current.cancelled {
                         // Perhaps moved to another calendar since the pull: then it is new
-                        // there, and is merged against the base this row still has.
-                        if !native && self.moved_since(uid, cal, &id, report)? {
-                            continue;
+                        // there, and is merged against the base this row still has. (No
+                        // base: the pull has seen the deletion, and nothing elsewhere.)
+                        let row = self.row(uid)?.filter(|r| (r.cal, &r.event_id) == (cal, &id));
+                        if !native && row.is_some_and(|r| r.base.is_some()) {
+                            if self.moved_since(uid, cal, &id, report)? {
+                                continue;
+                            }
+                            // There, but it waits for the review: so does this edit.
+                            if report.put_off.contains_key(uid) {
+                                return Ok(());
+                            }
                         }
                         // Deleted elsewhere: keep the tombstone's etag so the update revives it.
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
@@ -1564,7 +1572,8 @@ impl Syncer<'_> {
     /// calendar. They are listed now: waiting for the next pull could be for good, as a
     /// full listing need not name a deletion.
     fn moved_since(&mut self, uid: &str, cal: Cal, id: &str, report: &mut Report) -> Result<bool> {
-        let others = self.accounts()?.into_iter().map(Cal::Primary);
+        let others: Vec<_> =
+            self.accounts()?.into_iter().filter(|a| self.reaches(*a, report)).map(Cal::Primary).collect();
         for other in std::iter::once(Cal::Data).chain(others).filter(|c| *c != cal) {
             let pulled = self.pull_calendar(other, report);
             match other {
