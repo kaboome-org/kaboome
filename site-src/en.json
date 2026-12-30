@@ -6,6 +6,7 @@
   "nav_features": "Features",
   "nav_how": "How it works",
   "nav_privacy": "Privacy",
+  "update_html": "<strong>Do you use version 0.1.0?</strong> Please install <a href=\"https://github.com/kaboome-org/kaboome/releases/tag/v0.2.0\">version 0.2.0</a> by hand. It fixes privacy issues, and 0.1.0 cannot look for updates itself. If Android says “App not installed”, you have a test build from before 27 December 2026: sync, uninstall it once, and add the phone again with “Add device”.",
   "eyebrow": "Calendar · Tasks · Encryption",
   "h1_a": "Your calendar plans along.",
   "h1_b": "And keeps quiet.",

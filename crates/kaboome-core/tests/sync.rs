@@ -36,6 +36,7 @@ impl World {
         let dir = self.root.join(name);
         let vault = Vault::init(&dir).unwrap();
         vault.update_account(Account::WORK, Some("Work"), None).unwrap();
+        vault.set_meta("google", b"mock:").unwrap();
         let keys = MasterKeys::from_recovery_code(&AwsLc, &self.recovery).unwrap().derive(&AwsLc).unwrap();
         Device { vault, keys, ivs: IvSequence::new(&AwsLc).unwrap(), dir }
     }
@@ -573,6 +574,7 @@ fn invitations_become_merged_blockers_in_the_other_account() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -668,6 +670,7 @@ fn plaintext_events_get_a_real_copy_and_native_edits_go_back() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -905,6 +908,7 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -995,6 +999,7 @@ fn old_german_layout_is_migrated_without_losing_anything() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -1227,6 +1232,7 @@ fn whatever_kaboome_put_into_a_calendar_goes_once_it_is_over() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -1304,6 +1310,7 @@ fn event(uid: &str) -> Item {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -4008,8 +4015,11 @@ fn what_was_made_readable_and_undone_was_never_readable() {
     a.add(Item::Event(e.clone()));
     a.sync(&w, NOW);
     let readable = |a: &mut Device, e: &Event| {
-        let e = Event { encrypt: false, also: vec![(Account::WORK, Visibility::Details)], ..e.clone() };
-        act(a, |v| v.save_user_item(&Item::Event(e), true).unwrap())
+        let mut new = Event { encrypt: false, also: vec![(Account::WORK, Visibility::Details)], ..e.clone() };
+        act(a, |v| {
+            v.release(&mut new, Some(e), true).unwrap();
+            v.save_user_item(&Item::Event(new), true).unwrap()
+        })
     };
     let undo = readable(&mut a, &e);
     assert!(a.sync(&w, WITHIN).held);
@@ -4274,7 +4284,8 @@ fn undo_does_not_make_readable_again_what_another_device_took_back() {
         let w = World::new("undo-readable");
         let (mut a, mut b) = (w.device("a"), w.device("b"));
         let Item::Event(e) = event("dentist") else { unreachable!() };
-        let e = Event { summary: SECRET.into(), encrypt: false, ..e };
+        let mut e = Event { summary: SECRET.into(), encrypt: false, ..e };
+        a.vault.release(&mut e, None, true).unwrap();
         a.vault.save_user_item(&Item::Event(e), true).unwrap();
         a.sync(&w, NOW);
         b.sync(&w, NOW);
@@ -4302,6 +4313,40 @@ fn undo_does_not_make_readable_again_what_another_device_took_back() {
         a.sync(&w, AFTER);
         b.sync(&w, AFTER);
         assert!(!readable(&w), "delete: {delete}");
+    }
+}
+
+/// The same where nothing but the release for one calendar is gone (#156), as when an
+/// older version changes the event.
+#[test]
+fn undo_does_not_bring_back_a_release_another_device_withdrew() {
+    for other_withdraws in [true, false] {
+        let w = World::new(&format!("undo-release-{other_withdraws}"));
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+        a.add(Item::Event(also_at_work()));
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+        let withdraw = |v: &mut Vault| {
+            let Some(Item::Event(e)) = v.snapshot().unwrap().remove("party") else { unreachable!() };
+            v.save_user_item(&Item::Event(Event { released: vec![], ..e }), false).unwrap();
+        };
+        let undo = act(&mut a, withdraw);
+        assert!(stored(&a, "party").released.is_empty());
+        if other_withdraws {
+            withdraw(&mut b.vault);
+        }
+        sync_bound(&mut b, &w, office());
+        sync_bound(&mut a, &w, office());
+        // Only this device's own withdrawal can be undone.
+        assert_eq!(a.vault.undo(&undo, ts(WITHIN)).is_err(), other_withdraws);
+        a.vault.release_held().unwrap();
+        for _ in 0..2 {
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+        }
+        let shown = if other_withdraws { vec![] } else { vec![Cal::Primary(office())] };
+        assert_eq!(readable_in(&w), shown, "other: {other_withdraws}");
     }
 }
 
@@ -4369,4 +4414,331 @@ fn both_devices_settle_after_a_sync_within_the_window() {
         assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
         assert_eq!(b.vault.snapshot().unwrap().contains_key("t1"), undone);
     }
+}
+
+// ---- Details released for one calendar at the provider (#156) ----
+
+const DETAILS: [&str; 3] = ["Surprise party", "Rooftop bar", "Bring the cake"];
+
+fn party() -> Event {
+    let Item::Event(mut e) = event("party") else { unreachable!() };
+    (e.summary, e.location, e.description) = (DETAILS[0].into(), DETAILS[1].into(), DETAILS[2].into());
+    e
+}
+
+/// Shown with details in "work" too.
+fn also_at_work() -> Event {
+    Event { also: vec![(Account::WORK, Visibility::Details)], ..party() }
+}
+
+/// A device whose "work" is the calendar `to`.
+fn device_at(w: &World, name: &str, to: Account) -> Device {
+    let d = w.device(name);
+    use_calendar(&d, to);
+    d
+}
+
+fn use_calendar(d: &Device, to: Account) {
+    d.vault.set_meta("login.calendar.work", to.as_str().as_bytes()).unwrap();
+}
+
+/// Every calendar at the provider with something of the event to read in it.
+fn readable_in(w: &World) -> Vec<Cal> {
+    let all = [Account::PRIVATE, Account::WORK, office(), projects()].map(Cal::Primary).into_iter().chain([Cal::Data]);
+    all.filter(|c| {
+        let text = format!("{:?}", live(w, *c));
+        DETAILS.iter().any(|s| text.contains(s))
+    })
+    .collect()
+}
+
+fn blocked_in(w: &World, a: Account) -> usize {
+    live(w, Cal::Primary(a)).iter().filter(|e| e.marker() == Some("blocker") && e.busy).count()
+}
+
+/// Both ways to release an event: in its home calendar, and in a further one.
+fn released_both_ways() -> [Event; 2] {
+    [Event { account: Account::WORK, encrypt: false, ..party() }, also_at_work()]
+}
+
+#[test]
+fn details_reach_only_the_calendar_they_were_confirmed_for() {
+    for (i, e) in released_both_ways().into_iter().enumerate() {
+        let w = World::new(&format!("released-{i}"));
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+        a.add(Item::Event(e));
+        for _ in 0..2 {
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, projects());
+        }
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "case {i}");
+        assert_eq!((blocked_in(&w, office()), blocked_in(&w, projects())), (0, 1), "case {i}");
+        assert_eq!(a.vault.unconfirmed(&stored(&a, "party")).unwrap(), vec![]);
+        assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "case {i}");
+
+        // What the app saves on its own (a check mark, a finished day) confirms nothing.
+        let mut e = stored(&b, "party");
+        e.set_done_at(e.start, true);
+        b.vault.save_user_item(&Item::Event(e), true).unwrap();
+        sync_bound(&mut b, &w, projects());
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "case {i}");
+
+        // Asked again there, the user agrees: now both, and it stays that way.
+        assert_eq!(b.vault.to_confirm(ts(NOW)).unwrap().len(), 1);
+        b.vault.confirm_details("party", &[Account::WORK]).unwrap();
+        assert!(b.vault.to_confirm(ts(NOW)).unwrap().is_empty());
+        for _ in 0..2 {
+            sync_bound(&mut b, &w, projects());
+            sync_bound(&mut a, &w, office());
+        }
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office()), Cal::Primary(projects())], "case {i}");
+        assert_eq!(stored(&a, "party").released, stored(&b, "party").released);
+    }
+}
+
+#[test]
+fn devices_with_the_same_calendar_agree_on_the_copy() {
+    let w = World::new("released-same");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+    a.add(Item::Event(also_at_work()));
+    for _ in 0..2 {
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+    }
+    for d in [&mut a, &mut b] {
+        let r = sync_bound(d, &w, office());
+        assert_eq!((r.owned_written, r.owned_deleted), (0, 0), "nothing flickers: {r:?}");
+    }
+    assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+}
+
+#[test]
+fn another_calendar_for_the_account_needs_a_new_confirmation() {
+    let w = World::new("released-rebound");
+    let mut a = device_at(&w, "a", office());
+    a.add(Item::Event(also_at_work()));
+    sync_bound(&mut a, &w, office());
+    assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+    // What choosing another calendar does: the entries in the old one go.
+    let mut api = Bound { google: w.google(), to: office() };
+    Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .forget_account(Account::WORK, true, false)
+        .unwrap();
+    use_calendar(&a, projects());
+    sync_bound(&mut a, &w, projects());
+    assert_eq!((readable_in(&w), blocked_in(&w, projects())), (vec![], 1));
+    // Left at "Blocked": not asked again.
+    assert_eq!(a.vault.to_confirm(ts(NOW)).unwrap().len(), 1);
+    a.vault.keep_blocked("party", &[Account::WORK]).unwrap();
+    assert!(a.vault.to_confirm(ts(NOW)).unwrap().is_empty());
+}
+
+/// A version before #156 does not know `X-KABOOME-RELEASED` and drops it with its next
+/// change. The details must then vanish everywhere, never show up in more calendars.
+#[test]
+fn an_older_version_that_drops_the_release_leaves_only_blocked() {
+    let w = World::new("released-older");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+    let mut old = device_at(&w, "old", office());
+    a.add(Item::Event(also_at_work()));
+    sync_bound(&mut a, &w, office());
+    sync_bound(&mut b, &w, projects());
+    old.sync_reaching(&w, NOW, &[Account::PRIVATE]);
+    assert!(!stored(&old, "party").released.is_empty());
+
+    let mut e = stored(&old, "party");
+    (e.location, e.released) = ("Somewhere else".into(), vec![]);
+    old.vault.save_user_item(&Item::Event(e), true).unwrap();
+    old.sync_reaching(&w, NOW, &[Account::PRIVATE]);
+    for _ in 0..2 {
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, projects());
+    }
+    assert_eq!(readable_in(&w), vec![]);
+    assert_eq!((blocked_in(&w, office()), blocked_in(&w, projects())), (1, 1));
+    let e = stored(&a, "party");
+    assert_eq!((e.summary.as_str(), e.location.as_str()), (DETAILS[0], "Somewhere else"), "nothing else is lost");
+    assert_eq!(e.also, also_at_work().also, "and it is asked again");
+    assert_eq!(a.vault.unconfirmed(&e).unwrap(), vec![Account::WORK]);
+}
+
+/// Events released before #156 name no calendar: "Blocked" until confirmed again.
+#[test]
+fn an_event_released_by_an_older_version_is_asked_about_again() {
+    let w = World::new("released-before");
+    let mut a = device_at(&w, "a", office());
+    a.vault.put_synced(&Item::Event(also_at_work()), "1.0.older").unwrap();
+    sync_bound(&mut a, &w, office());
+    assert_eq!((readable_in(&w), blocked_in(&w, office())), (vec![], 1));
+    a.vault.confirm_details("party", &[Account::WORK]).unwrap();
+    sync_bound(&mut a, &w, office());
+    assert_eq!((readable_in(&w), blocked_in(&w, office())), (vec![Cal::Primary(office())], 0));
+}
+
+/// A phone that is not signed in to "work" cannot say which calendar that is.
+#[test]
+fn confirming_without_reaching_the_calendar_releases_nothing() {
+    let w = World::new("released-phone");
+    let (mut phone, mut desktop) = (w.device("phone"), device_at(&w, "desktop", office()));
+    phone.vault.set_meta("google", b"").unwrap();
+    phone.add(Item::Event(also_at_work()));
+    assert!(stored(&phone, "party").released.is_empty());
+    phone.sync_reaching(&w, NOW, &[Account::PRIVATE]);
+    sync_bound(&mut desktop, &w, office());
+    assert_eq!(readable_in(&w), vec![]);
+    assert_eq!(phone.vault.unconfirmed(&stored(&phone, "party")).unwrap(), vec![], "nothing to ask on the phone");
+    assert_eq!(desktop.vault.to_confirm(ts(NOW)).unwrap().len(), 1, "the computer asks");
+}
+
+#[test]
+fn a_file_cannot_release_details() {
+    let w = World::new("released-forged");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+    a.add(Item::Event(also_at_work()));
+    sync_bound(&mut a, &w, office());
+    sync_bound(&mut b, &w, projects());
+
+    // The tag of B's calendar, written by hand: no change, nothing to review.
+    let rel = "calendars/private/party.ics";
+    let tag = kaboome_core::model::calendar_tag(&AwsLc, "mock/projects");
+    let forge = |t: String| {
+        let own = t.lines().find(|l| l.starts_with("X-KABOOME-RELEASED:")).unwrap().to_owned();
+        t.replace(&own, &format!("X-KABOOME-RELEASED:work/{tag}"))
+    };
+    let text = fs::read_to_string(b.file(rel)).unwrap();
+    fs::write(b.file(rel), forge(text.clone())).unwrap();
+    assert!(b.vault.review().unwrap().is_empty());
+    // Along with another change it is not taken over either, and the file is put right.
+    fs::write(b.file(rel), forge(text).replace(DETAILS[1], "Cellar")).unwrap();
+    b.vault.approve(&["party".into()], false).unwrap();
+    assert!(!fs::read_to_string(b.file(rel)).unwrap().contains(&tag));
+    assert!(b.vault.review().unwrap().is_empty());
+    sync_bound(&mut b, &w, projects());
+    assert!(!readable_in(&w).contains(&Cal::Primary(projects())));
+    assert_eq!(stored(&b, "party").released, stored(&a, "party").released, "A's release stays");
+
+    // A new file that brings its own.
+    let new = Event { uid: "new".into(), released: vec![(Account::WORK, tag.clone())], ..also_at_work() };
+    b.vault.propose(&Item::Event(new)).unwrap();
+    assert!(b.vault.review().unwrap()[0].exposes_plaintext());
+    assert!(b.vault.approve(&["new".into()], false).is_err());
+}
+
+#[test]
+fn details_taken_back_have_to_be_confirmed_again() {
+    let w = World::new("released-again");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+    a.add(Item::Event(also_at_work()));
+    sync_bound(&mut a, &w, office());
+    sync_bound(&mut b, &w, office());
+
+    let rel = "calendars/private/party.ics";
+    let before = fs::read_to_string(a.file(rel)).unwrap();
+    fs::write(a.file(rel), before.replace("work=DETAILS", "work=BUSY")).unwrap();
+    a.vault.approve(&["party".into()], false).unwrap();
+    assert!(stored(&a, "party").released.is_empty());
+    // Meanwhile another device changes something else: the release does not come back.
+    let mut e = stored(&b, "party");
+    e.location = "Cellar".into();
+    b.vault.save_user_item(&Item::Event(e), false).unwrap();
+    for _ in 0..2 {
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+    }
+    for d in [&a, &b] {
+        assert!(stored(d, "party").released.is_empty());
+    }
+    assert_eq!(readable_in(&w), vec![]);
+
+    // The old file put back (undo): asks like the first time.
+    fs::write(a.file(rel), &before).unwrap();
+    assert!(a.vault.review().unwrap()[0].exposes_plaintext());
+    assert!(a.vault.approve(&["party".into()], false).is_err());
+}
+
+/// The record that took the release back is damaged, and a device that has not heard
+/// of it writes its own version over it: the details stay away all the same.
+#[test]
+fn a_damaged_record_does_not_bring_a_release_back() {
+    for edited in [false, true] {
+        let w = World::new(&format!("released-damaged-{edited}"));
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+        a.add(Item::Event(also_at_work()));
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+
+        let mut e = stored(&a, "party");
+        e.also = vec![(Account::WORK, Visibility::Busy)];
+        e.normalize_released();
+        a.vault.save_user_item(&Item::Event(e), false).unwrap();
+        sync_bound(&mut a, &w, office());
+        assert_eq!(readable_in(&w), vec![]);
+        damage(&w, &record_id(&b, "party"));
+        if edited {
+            let mut e = stored(&b, "party");
+            e.location = "Cellar".into();
+            b.vault.save_user_item(&Item::Event(e), false).unwrap();
+        }
+        // B, which still has the release, repairs the record; A hears of it after that.
+        sync_bound(&mut b, &w, office());
+        for _ in 0..2 {
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+        }
+        for d in [&a, &b] {
+            assert!(stored(d, "party").released.is_empty(), "edited: {edited}");
+        }
+        assert_eq!(readable_in(&w), vec![], "edited: {edited}");
+        assert_eq!(stored(&a, "party").location == "Cellar", edited, "and no edit is lost");
+    }
+}
+
+#[test]
+fn a_group_never_learns_what_an_event_was_released_for() {
+    let mut m = Member::new("released-group", "family");
+    m.set_key(&MasterKeys::generate(&AwsLc).unwrap());
+    let at = m.local;
+    let released = vec![(Account::WORK, kaboome_core::model::calendar_tag(&AwsLc, "mock/work"))];
+    let mut e = Event { released, ..also_at_work() };
+    let d = &mut m.device;
+    d.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+    assert!(!stored(d, "party").released.is_empty());
+    d.vault.delete_user_item("party").unwrap();
+    e.account = at;
+    d.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+    assert!(stored(d, "party").released.is_empty(), "stripped on the way in");
+    let sent = Item::Event(e).with_account(Account::new("group").unwrap());
+    assert!(!sent.to_ics(d.vault.tz()).contains("RELEASED"), "and from the record");
+}
+
+/// A question that names one calendar releases no other: the home calendar is not
+/// asked about while an invitation shows the event there anyway.
+#[test]
+fn a_confirmation_releases_only_the_calendars_it_named() {
+    let w = World::new("released-named");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+    let mut e = Event { account: Account::WORK, encrypt: false, invite: Invite::Open, ..party() };
+    e.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    a.add(Item::Event(e));
+    sync_bound(&mut a, &w, office());
+    sync_bound(&mut b, &w, projects());
+    let before = stored(&b, "party");
+    assert_eq!(b.vault.unconfirmed(&before).unwrap(), vec![], "nothing to ask about at home");
+
+    // On B the user adds "private" with details; the question names just that.
+    let mut e = Event { also: vec![(Account::PRIVATE, Visibility::Details)], ..before.clone() };
+    b.vault.release(&mut e, Some(&before), true).unwrap();
+    b.vault.save_user_item(&Item::Event(e), true).unwrap();
+    // The invitation is taken back.
+    let before = stored(&b, "party");
+    let mut e = Event { invite: Invite::Private, attendees: vec![], ..before.clone() };
+    b.vault.release(&mut e, Some(&before), false).unwrap();
+    b.vault.save_user_item(&Item::Event(e), false).unwrap();
+    for _ in 0..2 {
+        sync_bound(&mut b, &w, projects());
+        sync_bound(&mut a, &w, office());
+    }
+    assert_eq!(readable_in(&w), vec![Cal::Primary(Account::PRIVATE), Cal::Primary(office())]);
+    assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "now it is asked about");
 }

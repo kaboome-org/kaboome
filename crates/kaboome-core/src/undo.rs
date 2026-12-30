@@ -50,11 +50,11 @@ fn audience(i: &Item) -> impl PartialEq + use<> {
     match i {
         Item::Event(e) => {
             let guests: Vec<String> = e.attendees.iter().map(|a| a.address.clone()).collect();
-            (Some(e.account), e.encrypt, e.also.clone(), e.invite, guests, e.host.clone())
+            (Some(e.account), e.encrypt, e.also.clone(), e.released.clone(), e.invite, guests, e.host.clone())
         }
-        Item::Task(t) => (Some(t.account), t.encrypt, vec![], Invite::Private, vec![], None),
-        Item::Block(b) => (Some(b.account), true, vec![], Invite::Private, vec![], None),
-        Item::State(_) => (None, true, vec![], Invite::Private, vec![], None),
+        Item::Task(t) => (Some(t.account), t.encrypt, vec![], vec![], Invite::Private, vec![], None),
+        Item::Block(b) => (Some(b.account), true, vec![], vec![], Invite::Private, vec![], None),
+        Item::State(_) => (None, true, vec![], vec![], Invite::Private, vec![], None),
     }
 }
 
