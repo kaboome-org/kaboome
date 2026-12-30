@@ -30,6 +30,9 @@ releases with fixes only raise the patch version. The rolling `nightly` pre-rele
    section for that version, with the date. `.github/scripts/release-notes.sh v0.2.0` checks all of this.
 2. Once it is merged and the Build workflow on `main` is green, tag that merge commit and push the tag:
    `git tag -a v0.2.0 -m "Kaboome v0.2.0" <commit> && git push origin v0.2.0`.
+   Before that, try its Android app in an emulator, as an update of the last release:
+   `gh workflow run android-smoke.yml -f new=<ID of the Build run>` (about 6 minutes, screenshots in the artifact). It
+   runs again by itself for the published release. It has no accounts, so it says nothing about sync or mail.
 3. The Build workflow publishes the release with the notes from the changelog as soon as all desktop and Android
    builds are green. The iOS build is added when it is done. If a build never got a runner, use "Re-run failed
    jobs" on that run; the finished builds are kept. Then check that the release has all files, including

@@ -4,7 +4,8 @@ new one over it, starts that and puts the widgets on the home screen. Without ac
 
     python3 .github/scripts/android-smoke.py old.apk new.apk out/
 
-Fails if the app crashes, hangs or is not there any more, or if the update loses the task.
+Fails if the app crashes, hangs or is not there any more, if the update loses the task, or if
+a widget does not show what it should. When the way through the app changes, change it here.
 Screenshots and the log go to `out/`. The recovery code of the throwaway folder is on none.
 """
 import re
@@ -18,20 +19,20 @@ APP = "dev.kaboome.desktop"
 TASK = "Smoketest"
 
 
+class Failed(Exception):
+    pass
+
+
 def adb(*args, check=True, timeout=120):
     r = subprocess.run(["adb", *args], capture_output=True, timeout=timeout)
     out = r.stdout.decode(errors="replace")
     if check and r.returncode:
-        raise SystemExit(f"adb {' '.join(args)}: {out}{r.stderr.decode(errors='replace')}")
+        raise Failed(f"adb {' '.join(args)}: {out}{r.stderr.decode(errors='replace')}")
     return out
 
 
 def shell(*args, check=False):
     return adb("shell", *args, check=check)
-
-
-class Failed(Exception):
-    pass
 
 
 class Screen:
@@ -89,11 +90,6 @@ class Screen:
         print("tap", label, at, flush=True)
         shell("input", "tap", *map(str, at))
         time.sleep(2)
-
-
-def alive(when):
-    if not shell("pidof", APP).strip():
-        raise Failed(f"the app is gone {when}")
 
 
 def start():
@@ -205,7 +201,6 @@ def main(old, new, out):
         start()
         time.sleep(15)
         s.shot("old-first-start")
-        alive("after the first start of the old version")
         set_up(s)
         s.shot("old-set-up")
         has_task(s, "in the old version")
@@ -214,21 +209,25 @@ def main(old, new, out):
         start()
         time.sleep(20)
         s.shot("new-after-update")
-        alive("after the update")
         has_task(s, "after the update")
         start_task(s)
         # The three widgets, and a text that shows that they are drawn.
         widgets = [("Kaboome", f"^{TASK}$"), ("Kaboome · Mail", "^Connect a mailbox$"), ("Kaboome · Today", "^Today$")]
         for page, (label, shows) in enumerate(widgets):
             add_widget(s, label, shows, page)
-    except Failed as e:
+        if not shell("pidof", APP).strip():
+            problems.append("the app is not running at the end")
+    except (Failed, subprocess.TimeoutExpired) as e:
         problems.append(str(e))
     log = adb("logcat", "-d", "-b", "main,system,crash")
     (out / "logcat.txt").write_text(log)
     (out / "widgets.txt").write_text(shell("dumpsys", "appwidget"))
-    (out / "exits.txt").write_text(shell("dumpsys", "activity", "exit-info", APP))
-    crashes = rf"Process: {APP}|Fatal signal|>>> {APP} <<<|ANR in {APP}|panicked at|rror inflating RemoteViews"
+    exits = shell("dumpsys", "activity", "exit-info", APP)
+    (out / "exits.txt").write_text(exits)
+    # From Java, from native code (a panic in Rust, too), not responding, and widgets.
+    crashes = rf"Process: {APP}|>>> {APP} <<<|ANR in {APP}|panicked at|rror inflating RemoteViews"
     problems += [line for line in log.splitlines() if re.search(crashes, line)][:40]
+    problems += re.findall(r"reason=\d+ \((?:APP CRASH.*?|ANR)\)", exits)
     for p in problems:
         print("PROBLEM:", p)
     sys.exit(bool(problems))

@@ -403,6 +403,23 @@ jobs:
             gh release create "$TAG" assets/* --verify-tag --title "$TAG" --notes-file notes.md "${kind[@]}"
           fi
 
+  # Tries the published APK in an emulator (android-smoke.yml), in a run of its own:
+  # nothing waits for it, and the release is out already.
+  try-android:
+    needs: release-tag
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Start the Android smoke test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh workflow run android-smoke.yml --ref "$TAG" -f new="$TAG"
+
   # Adds the iOS build to the release, whenever it is done. If it never got a
   # runner, "Re-run failed jobs" on the run of the tag does it later.
   release-ios:
