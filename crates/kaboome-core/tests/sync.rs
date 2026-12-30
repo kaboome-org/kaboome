@@ -3099,7 +3099,7 @@ fn an_acknowledgement_is_alexs_own(name: &str, edit: impl Fn(&mut Event)) {
     assert!(!alerts(&a.device, "cinema", now));
     assert!(!alerts(&phone, "cinema", now), "Alex's phone falls silent too");
     assert!(alerts(&b.device, "cinema", now), "Sam has not acknowledged anything");
-    assert_eq!(kaboome_core::reminders::last_ack(b.items().iter()), None);
+    assert_eq!(kaboome_core::reminders::last_ack(b.items().iter(), ts(NOW)), None);
     assert_eq!(group(&a), before, "nothing about it in the group's calendar");
 
     // A change by Alex does not take it along either.
