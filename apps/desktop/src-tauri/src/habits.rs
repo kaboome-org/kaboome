@@ -294,7 +294,7 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option
         Some(_) => Some(kaboome_core::schedule::work_day(&v.states().map_err(err)?, now, v.tz()).to_string()),
         None => None,
     };
-    let answered = reminders::last_ack(snap.values()).max(v.free_window_dismissed(now).map_err(err)?);
+    let answered = reminders::last_ack(snap.values(), now).max(v.free_window_dismissed(now).map_err(err)?);
     Ok((Alarms { reminders, free_window, free_day, overrun }, answered))
 }
 
