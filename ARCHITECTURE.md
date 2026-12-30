@@ -388,13 +388,13 @@ Whatever was changed in the folder is treated as untrusted input.
 On Android there is no folder for an agent. The assistant runs on a model on the phone (see Assistant). The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
 The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
-and the agenda, large the coming week above the agenda and, when it is wide enough, the task list beside it. Its colours
-are resources made from `src/app.css`, so it follows light and dark by itself. A tapped day scrolls the agenda to that
-day's heading (`date` in `widget.json`).
+and the agenda, large the agenda over the full width under a header with the date. Days are headings within the agenda.
+Its colours are resources made from `src/app.css`, so it follows light and dark by itself. Tasks are in the app; of them
+the widget shows only the one worked on now, with its checklist.
 - **Agenda**: from today through the planning horizon (`horizon_days`, kept between 7 and 31 days, at most 200
   rows), so it can be scrolled through; ended events drop out. The app writes it to `widget.json` in its private
-  data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the lists
-  only when their rows changed, the header ("updated") at most once a minute, without resetting the scroll position.
+  data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the list
+  only when its rows changed, the header ("updated") at most once a minute, without resetting the scroll position.
 - **Details**: tapping an event (not its check box) opens a small window over the home screen (`EventActivity`)
   with time, calendar, location (opens the maps app), the video call (opens the meeting app if one is installed,
   otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"

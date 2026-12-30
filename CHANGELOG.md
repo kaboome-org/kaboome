@@ -5,6 +5,12 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
+  top. The row of days and the task list beside the agenda are gone; your tasks are in the app. Widgets already on the
+  home screen change by themselves.
+
 ## [0.2.0] - 2026-12-30
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for
