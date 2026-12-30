@@ -49,6 +49,7 @@
   import { gigabytes } from "./lib/size";
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
+  import EndlessBreak from "./lib/EndlessBreak.svelte";
   import { freeEnd } from "./lib/free";
 
 
@@ -662,6 +663,17 @@
     try {
       const { undo } = await api.reschedule(item.uid, s, e, item.recurring ? item.start : null);
       toast(t(item.kind === "block" ? "toast.blockMoved" : "toast.eventMoved"), "ok", undo);
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      await refresh();
+    }
+  }
+
+  async function endBreak(item: CalItem, end: Date) {
+    try {
+      const { undo } = await api.reschedule(item.uid, new Date(item.start), end);
+      toast(t("toast.eventSaved"), "ok", undo);
     } catch (err) {
       toast(String(err), "error");
     } finally {
@@ -1730,6 +1742,7 @@
 
   <UpdateBanner {openPage} />
   <ReleaseBanner events={unconfirmed} onDone={refresh} />
+  <EndlessBreak {items} onEnd={endBreak} />
 
   <div class="main">
     {#if showSide}

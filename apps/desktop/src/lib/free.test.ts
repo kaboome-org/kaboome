@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { freeEnd } from "./free";
+import type { CalItem } from "./api";
+import { breakEnd, endlessBreaks, freeEnd } from "./free";
 
 /** Of Node, where the tests run. */
 declare const process: { env: Record<string, string | undefined> };
@@ -36,5 +37,35 @@ describe("until when the time is free", () => {
     process.env.TZ = "Europe/Berlin";
     expect(freeEnd("2026-12-30T23:00:00Z", new Date("2026-12-30T21:00:00Z"))).toBe("later");
     expect(freeEnd("2026-12-30T22:59:00Z", new Date("2026-12-30T21:00:00Z"))).toBeInstanceOf(Date);
+  });
+});
+
+describe("a break until the year 9999", () => {
+  const item = (over: Partial<CalItem>) =>
+    ({ uid: "b", kind: "event", origin: "local", editable: true, recurring: false, all_day: false, start: "2026-12-30T20:00:00Z", end: "9999-12-30T22:00:00Z", ...over }) as CalItem;
+
+  test("only own events without a real end", () => {
+    const others = [
+      item({ end: "2027-12-30T22:00:00Z" }),
+      item({ end: "2126-12-30T22:00:00Z" }),
+      item({ origin: "google" }),
+      item({ editable: false }),
+      item({ kind: "state" }),
+    ];
+    expect(endlessBreaks([...others, item({ uid: "endless" })]).map((i) => i.uid)).toEqual(["endless"]);
+  });
+
+  test("ends now if it began today, else with its day, in every zone", () => {
+    const start = "2026-12-30T20:00:00Z";
+    const at = (tz: string, now: string) => {
+      process.env.TZ = tz;
+      return breakEnd(start, new Date(now)).toISOString();
+    };
+    expect(at("Europe/Berlin", "2026-12-30T21:30:00Z")).toBe("2026-12-30T21:30:00.000Z");
+    expect(at("Europe/Berlin", "2027-01-04T09:00:00Z")).toBe("2026-12-30T23:00:00.000Z");
+    expect(at("America/New_York", "2027-01-04T09:00:00Z")).toBe("2026-12-31T05:00:00.000Z");
+    // 05:00 on the 31st in Tokyo.
+    expect(at("Asia/Tokyo", "2027-01-04T09:00:00Z")).toBe("2026-12-31T15:00:00.000Z");
+    expect(at("UTC", "2026-12-30T20:00:10Z"), "never before it began").toBe("2026-12-30T20:01:00.000Z");
   });
 });
