@@ -203,9 +203,10 @@ pub struct Report {
     pub unreadable: usize,
     /// Entry IDs of the records a newer version wrote (see `Unopened::Newer`).
     pub newer: BTreeSet<String>,
-    /// Per record whose version at the provider was put off: that version, if there is
-    /// one. This device's older one must not show anything that version does not.
-    put_off: BTreeMap<String, Option<Item>>,
+    /// Per record whose version at the provider was put off: where it was found, and that
+    /// version (`None`: deleted). What is derived from the records follows it: this
+    /// device's version is older and may show what was taken back since.
+    put_off: BTreeMap<String, (Cal, Option<Item>)>,
     /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
     pub held: bool,
     /// Calendars the provider refused in this sync: left out of the rest of it, tried
@@ -261,9 +262,14 @@ impl SharedRecord for Shared {
 
 impl Report {
     /// The version at the provider (`None`: deleted there) waits for the user's review.
-    fn put_off(&mut self, uid: &str, remote: Option<&Item>) {
+    ///
+    /// Moved to another calendar, it is new there and deleted here, in any order.
+    fn put_off(&mut self, uid: &str, cal: Cal, remote: Option<&Item>) {
         self.deferred += 1;
-        self.put_off.insert(uid.to_owned(), remote.cloned());
+        let moved = remote.is_none() && matches!(self.put_off.get(uid), Some((c, Some(_))) if *c != cal);
+        if !moved {
+            self.put_off.insert(uid.to_owned(), (cal, remote.cloned()));
+        }
     }
 
     /// Names what was left out, once: pulling and pushing may meet the same entry.
@@ -1303,14 +1309,14 @@ impl Syncer<'_> {
         report: &mut Report,
     ) -> Result<()> {
         if report.protected.contains(uid) {
-            report.put_off(uid, remote.as_ref().map(|(r, _)| r));
+            report.put_off(uid, cal, remote.as_ref().map(|(r, _)| r));
             return Ok(());
         }
         // Local edits may arrive meanwhile on another connection (the app's).
         let _gate = self.vault.exclusive();
         // So may a mail with an invitation or its new version.
         if uid.starts_with("invite-") && self.vault.is_pending(uid)? {
-            report.put_off(uid, remote.as_ref().map(|(r, _)| r));
+            report.put_off(uid, cal, remote.as_ref().map(|(r, _)| r));
             return Ok(());
         }
         let row = self.row(uid)?;
@@ -1727,12 +1733,11 @@ impl Syncer<'_> {
     fn reconcile_owned(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let mut snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
-        for (uid, theirs) in &report.put_off {
-            if let Some(Item::Event(e)) = snapshot.get_mut(uid) {
-                let theirs = if let Some(Item::Event(t)) = theirs { Some(t) } else { None };
-                e.encrypt |= theirs.is_none_or(|t| t.encrypt);
-                e.released.retain(|r| theirs.is_some_and(|t| t.released.contains(r)));
-            }
+        for (uid, (_, theirs)) in &report.put_off {
+            match theirs {
+                Some(t) => snapshot.insert(uid.clone(), t.clone()),
+                None => snapshot.remove(uid),
+            };
         }
         let settings = self.vault.settings().clone();
         let gap = SignedDuration::from_mins(settings.blocker_merge_gap_mins as i64);
@@ -2108,7 +2113,9 @@ impl Syncer<'_> {
         let under_key = sent_under_key(account);
         let sent_under = self.owned_by(&under_key)?;
         for ((a, id), (e, hlc, ahead)) in wanted {
-            if *a != account || !*ahead {
+            // One whose newer version was put off stays as it is until the review: the
+            // guests would get a mail each time two devices correct each other.
+            if *a != account || !*ahead || report.put_off.contains_key(&e.uid) {
                 continue;
             }
             let mut ev = self.invite_event(e, id);
