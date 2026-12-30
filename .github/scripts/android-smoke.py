@@ -39,6 +39,8 @@ class Screen:
 
     def __init__(self, out):
         self.out, self.n = out, 0
+        # Where something was tapped before. Some screens are never still long enough to be read.
+        self.known = {}
 
     def shot(self, name):
         self.n += 1
@@ -70,12 +72,6 @@ class Screen:
         until = time.time() + wait
         while True:
             seen = self.nodes()
-            # The emulator is slow: its own apps may hang. Kaboome's are found in the log.
-            waits = [at for t, _, at in seen if t == "Wait"]
-            if waits and any("isn't responding" in t for t, _, _ in seen):
-                shell("input", "tap", *map(str, waits[0]))
-                time.sleep(5)
-                continue
             for text, cls, at in seen:
                 if re.search(label, text) and kind in cls:
                     return at
@@ -84,6 +80,9 @@ class Screen:
 
     def tap(self, label, wait=60, kind=""):
         at = self.find(label, wait, kind)
+        if not at and label in self.known and not self.nodes():
+            at = self.known[label]
+        self.known[label] = at
         if not at:
             self.shot("missing")
             raise Failed(f"not on the screen: {label}\n  there is: {[t for t, _, _ in self.nodes() if t]}")
@@ -178,6 +177,10 @@ def main(old, new, out):
     out.mkdir(parents=True, exist_ok=True)
     s = Screen(out)
     problems = []
+    # The emulator is slow and its own apps may hang: no dialogs about that. If Kaboome does,
+    # the log says so.
+    shell("settings", "put", "global", "hide_error_dialogs", "1")
+    time.sleep(20)
     adb("logcat", "-G", "16M")
     adb("logcat", "-c")
     try:
