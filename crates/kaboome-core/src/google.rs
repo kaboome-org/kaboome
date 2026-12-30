@@ -140,6 +140,9 @@ pub enum ApiError {
     PreconditionFailed,
     /// 410: the sync token expired; a full sync is needed.
     Gone,
+    /// 403: this calendar (or event) may not be read or changed. Not a passing error
+    /// like a rate limit.
+    Refused(String),
     Other(String),
 }
 
@@ -150,7 +153,7 @@ impl fmt::Display for ApiError {
             ApiError::Conflict => f.write_str(&t!("api.conflict")),
             ApiError::PreconditionFailed => f.write_str(&t!("api.stale")),
             ApiError::Gone => f.write_str(&t!("api.gone")),
-            ApiError::Other(m) => f.write_str(m),
+            ApiError::Refused(m) | ApiError::Other(m) => f.write_str(m),
         }
     }
 }

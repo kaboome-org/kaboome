@@ -142,6 +142,23 @@ impl Client {
             token_uri: f.token_uri,
         })
     }
+
+    /// Client ID and secret, to pass them on to the user's next device.
+    pub(crate) fn credentials(&self) -> (&str, &str) {
+        (&self.client_id, &self.client_secret)
+    }
+
+    /// The content of a client file with these credentials. The addresses are the
+    /// same in every file Google hands out.
+    pub(crate) fn file(id: &str, secret: &str) -> Zeroizing<String> {
+        let json = serde_json::json!({ "installed": {
+            "client_id": id,
+            "client_secret": secret,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        } });
+        Zeroizing::new(json.to_string())
+    }
 }
 
 #[cfg(test)]

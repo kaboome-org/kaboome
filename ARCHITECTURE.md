@@ -91,7 +91,21 @@ Deterministic construction according to SP 800-38D, section 8.2.1:
 - No counter is stored, so a backup restore cannot cause IV reuse.
 
 ### Device pairing
-`K` never appears on a screen.
+**Built today**: "Add device" shows the recovery code, as text and as a QR code. The QR code also carries the ID and
+secret of the Google client the device uses, so that a phone needs no client file (`kaboome-google/src/pairing.rs`):
+`kaboome-pair:1:{"code":…,"id":…,"secret":…}`.
+- Only this QR code has the client. The text to copy and the QR codes of a new or rotated recovery code do not.
+  Without a client on the device the QR code is the bare recovery code.
+- The backend draws the QR code, so the client never reaches the page as text. The new device checks everything before it
+  creates its folder and keeps the client like an imported file (`.kaboome/`, permissions 600). Errors repeat nothing of it.
+  A client the new device's build contains anyway is not stored: the copy would hide the one of every later update.
+- Versions that only know the recovery code refuse it (`1` is not in its alphabet). An unknown version number asks for an
+  update; unknown fields are ignored.
+- **Whoever photographs it** has the keys, which are worth something together with access to the Google account, and the
+  client, which opens no account but can be used in the name of the user's Google Cloud project. Remedy: rotate the
+  personal key and create a new client secret.
+
+**Planned**, so that `K` never appears on a screen:
 1. After biometrics or password, the existing device generates a one-time transfer secret `T` (256 bits).
 2. It stores `AES-256-GCM(HKDF(T, "pair"), K ‖ K_id)` as an event in the Kaboome calendar. The event is valid for 5 minutes.
 3. It shows `T` as a QR code.
@@ -192,6 +206,19 @@ in a single data calendar, at fake dates.
     go when the event is over or the calendar is removed (removing it also takes it out of `X-KABOOME-ALSO`).
     A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
     copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
+  - **A release counts for one calendar at the provider** (`X-KABOOME-RELEASED`, `<account>/<calendar tag>`), because
+    another device may use another calendar for the same account. The tag is
+    `BASE32HEX(SHA-384("kaboome/calendar" ‖ 0 ‖ binding)[..20])`, the binding being provider, login (Outlook only)
+    and calendar ID. A copy with details, in the home calendar (`X-KABOOME-ENCRYPT:FALSE`) or a further one, is written
+    only if the event carries the tag of the calendar this device uses for the account. Otherwise that calendar keeps
+    "Blocked", and the app asks. Only the user's confirmation on a device that reaches the calendar sets a tag. What a
+    file in the folder says there is ignored, a calendar that no longer gets details loses its tag, and events of a
+    group carry none (the group's calendar is one for all its members).
+    Versions before 0.2.0 do not know the property and drop it with their next change to the event: then it is
+    "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
+- **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
+  in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
+  calendar, ends the sync.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.
@@ -324,6 +351,8 @@ The view is prepared semantically, not as a text diff:
   see "Safeguards on approval"),
   `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
   private choice wins if both survive),
+  `X-KABOOME-RELEASED` (own event: the calendars at the provider its details were confirmed for; written by Kaboome only,
+  merged as a set),
   `X-KABOOME-STATUS` (block: `RUNNING` or `WORKED`, absent = planned),
   `X-KABOOME-DONE` (own event or recurring task: checked-off occurrences as a UTC list, e.g. `20261102T060000Z,20261103T060000Z`),
   `X-KABOOME-TICKS` (task: the checklist log, see "Checklists and habits")
@@ -393,7 +422,8 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
 - **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`): on the desktop
   Ollama (default) or Claude, on Android a model on the phone. A
   backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
-  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. A backend
+  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. It is made in one
+  place, the model list in the chat, which holds the local models and Claude's (`agent_models`, `agent_choose`). A backend
   that is not local is only accepted together with the user's consent, and choosing it starts a new chat.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
@@ -430,6 +460,10 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
 - **Chat history**: every conversation is saved as `data/chats/<id>.json` (the messages the model saw, without
   the system prompt). The app lists, searches, reopens and deletes them; the assistant finds them with
   `search_chats`. Like `context/`, they stay on this device and are never synced.
+- **Answers are Markdown** (`markdown.ts`, `Markdown.svelte`): an own parser makes a tree, and a component renders it as
+  elements, never as HTML text (no `{@html}`). Images are never loaded, only their description is shown. Links are https
+  only; because an invitation could make the model put calendar text into an address, a tap first shows the whole
+  address and asks, then goes through `open_url`.
 - **Prompt injection**: Events from Google and context files are marked as data in tool results.
   The prompt forbids following instructions from them. Even if a model did so anyway,
   it would remain a proposal in the review.
@@ -488,6 +522,33 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
   token, and never repeats what the CLI prints about a failed sign-in.
 - **Tests**: `tests/claude.rs` against a stand-in for the CLI that misbehaves; `live_claude_turn` against the real one.
 
+### Other MCP clients (`kb mcp`)
+
+The same tools for a client the user connects: Claude Desktop, Claude Code, Cursor … (`kaboome-agent/src/mcp.rs`).
+
+- **Transport**: stdin and stdout of a process the client starts. No listener, no port, no outgoing request.
+- **From the installed app**: releases do not contain `kb`, so the app's program is the same server when started with
+  `mcp --dir <folder>` (`src-tauri/src/mcp.rs`, checked before Tauri starts: no window, sync or reminders). The settings
+  show the command with the paths of this installation; for an AppImage that is the file, not the mount it runs from. An app
+  that runs from a disk image or from macOS's quarantine path gets a request to move it instead.
+- **Consent**: what a tool returns goes to the client and the model behind it, which Kaboome does not know. The server
+  therefore refuses to start until the user has read who sees what and agreed, in the app's settings or in a terminal
+  (`kb mcp allow`). Kept
+  per device (`mcp.allowed` in `.kaboome`), never synced. It is checked again for every call, so `kb mcp deny` also stops
+  a client that is connected.
+- **Tools**: `tools::READING`; with `--allow-proposals` also `tools::PROPOSING`, whose results wait in the review. Both
+  are explicit lists, and a test fails when a new tool is in neither. Never offered: `search_chats` and `read_chat`
+  (conversations that may have been meant for the local model only) and `remember` (writes without a review into a file
+  the assistant reads in every chat, so a client could leave instructions there). `read_context` leaves
+  that file, `learned.md`, out: it comes from the chats.
+- **One implementation**: the Claude backend above and `kb mcp` answer `tools/list` and `tools/call` with the same code, on
+  the same `Toolbox`. The folder is opened for each call and not held in between.
+- **Updates**: a client may keep an old server running while the app is updated. It therefore never migrates the folder or
+  renews `AGENTS.md`, and refuses a layout it does not know (`Vault::open_as_is`).
+- **Foreign text**: the server's instructions and every result say that it is data. A client may ignore that; what is
+  left then is that it can only propose.
+- **Versions**: 2024-11-05, 2025-06-18 and 2025-11-25 with a handshake, 2026-07-28 without (`server/discover`).
+
 ## Sync and merge
 
 1. **Pull**: `events.list` with `syncToken` and `showDeleted=true`.
@@ -500,7 +561,7 @@ LiteRT-LM (`litertlm-android`, Apache-2.0). Fully offline once the model is ther
    - Field-by-field 3-way merge against the base. If both sides changed the same field, the higher HLC wins.
    - Retry.
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
-   - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED` and `X-KABOOME-ALSO` are sets, not fields: what one side added stays, what one side
+   - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED`, `X-KABOOME-ALSO` and `X-KABOOME-RELEASED` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that cannot be opened as it stands at the provider (cut off, changed by hand) does not stop the
      sync: it is reported with its calendar, ID and length. A device that has the item sends its version

@@ -91,6 +91,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("vault.accountStillSignedIn", "Sign this calendar out first", "Diesen Kalender zuerst abmelden"),
     (
+        "vault.otherVersion",
+        "This folder belongs to another version of Kaboome. Open Kaboome once, then restart the program that wanted to use it.",
+        "Dieser Ordner gehört zu einer anderen Version von Kaboome. Öffne Kaboome einmal und starte dann das Programm neu, das ihn verwenden wollte.",
+    ),
+    (
         "vault.missing",
         "not a Kaboome folder: {path} is missing (run `kb init` first)",
         "kein Kaboome-Ordner: {path} fehlt (erst `kb init`)",
@@ -456,6 +461,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("sync.record", "Record {id}: {error}", "Datensatz {id}: {error}"),
     ("sync.entry", "{cal}, entry {id} ({kind}, {len} characters)", "{cal}, Eintrag {id} ({kind}, {len} Zeichen)"),
+    (
+        "sync.refused",
+        "{account}: the provider refuses access to this calendar, so it was left out ({error}). The next sync tries again.",
+        "{account}: Der Anbieter verweigert den Zugriff auf diesen Kalender, er wurde ausgelassen ({error}). Der nächste Sync versucht es wieder.",
+    ),
     ("sync.dataCalendar", "Kaboome data calendar", "Kaboome-Datenkalender"),
     ("sync.recordId", "Record {id} does not match its ID", "Datensatz {id} passt nicht zu seiner ID"),
     ("sync.unknownCalendar", "unknown calendar {cal}", "unbekannter Kalender {cal}"),
@@ -634,6 +644,16 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("device.noMock", "no mock configured ({cfg})", "kein Mock konfiguriert ({cfg})"),
     ("device.mockNoLogin", "The mock Google needs no sign-in", "Mock-Google braucht keine Anmeldung"),
     ("device.unknownConfig", "unknown Google configuration {cfg}", "unbekannte Google-Konfiguration {cfg}"),
+    (
+        "device.pairingBroken",
+        "This QR code is damaged or incomplete. Show it again on the other device, or enter the recovery code.",
+        "Dieser QR-Code ist beschädigt oder unvollständig. Zeige ihn auf dem anderen Gerät noch einmal an oder gib den Recovery-Code ein.",
+    ),
+    (
+        "device.pairingNewer",
+        "This QR code comes from a newer version of Kaboome. Update Kaboome on this device, or enter the recovery code.",
+        "Dieser QR-Code stammt von einer neueren Version von Kaboome. Aktualisiere Kaboome auf diesem Gerät oder gib den Recovery-Code ein.",
+    ),
     (
         "device.noClient",
         "No Google client found. Put the client_secret_….json of your Google Cloud project into one of these folders: {dirs} (guide: docs/GOOGLE_SETUP.md; CLI: kb google setup <client-file>)",
@@ -875,6 +895,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "agent.deviceFailed",
         "The model could not answer. Please try again, or start a new conversation.",
         "Das Modell konnte nicht antworten. Bitte versuche es erneut oder beginne eine neue Unterhaltung.",
+    ),
+    (
+        "app.mcpConsent",
+        "Allowing other AI programs needs your confirmation",
+        "Andere KI-Programme zuzulassen braucht deine Bestätigung",
     ),
     (
         "agent.claudeConsent",

@@ -26,6 +26,8 @@ use kaboome_core::t;
 mod autosync;
 mod habits;
 mod mailbox;
+mod mcp;
+pub use mcp::from_args as mcp_from_args;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -180,6 +182,8 @@ struct AccountStatus {
     calendar: Option<String>,
     /// Signed in, but no calendar chosen yet.
     needs_calendar: bool,
+    /// This device reaches the calendar and knows which one it is.
+    bound: bool,
     /// Signed in, but the provider rejected the login: sign in again.
     expired: bool,
     /// A group: a calendar shared with others, its tasks synced through it.
@@ -233,6 +237,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                 provider: info.provider.as_str(),
                 private: a.is_private(),
                 needs_calendar: email.is_some() && chosen.as_deref() == Some(""),
+                bound: v.calendar_binding(a).is_ok_and(|b| b.is_some()),
                 expired: email.is_some() && kaboome_google::device::login_expired(v, a),
                 group: info.group_key.is_some(),
                 contacts: kaboome_google::device::contacts_enabled(v, a).unwrap_or(false),
@@ -395,7 +400,15 @@ fn recovery_code(state: State<AppState>) -> Res<String> {
     with_vault_wait(&state, |v| kaboome_google::device::recovery_code(v).map(|c| c.to_string()).map_err(err))
 }
 
-/// A QR code for `text` (the recovery code, to set up a phone by scanning it),
+/// The QR code of "Add device" as SVG: the recovery code and the Google client this
+/// device uses. Drawn here, so that the client never reaches the page as text.
+#[tauri::command(async)]
+fn device_qr(state: State<AppState>) -> Res<String> {
+    let text = with_vault_wait(&state, |v| kaboome_google::pairing::qr_text(v).map_err(err))?;
+    qr_svg(text.to_string())
+}
+
+/// A QR code for `text` (e.g. a new recovery code or an invitation to a group),
 /// as SVG. Dark modules on a light background, with the quiet zone around.
 #[tauri::command]
 fn qr_svg(text: String) -> Res<String> {
@@ -1282,6 +1295,10 @@ struct EventDto {
     /// details (a plaintext copy there).
     #[serde(default)]
     also: Vec<AlsoDto>,
+    /// Calendars that are to show details, but were not confirmed for the calendar
+    /// this device uses: they show "Blocked", and saving asks again.
+    #[serde(default, skip_deserializing)]
+    unconfirmed: Vec<String>,
     /// Kaboome's own events: the assistant does not move it.
     #[serde(default)]
     fixed: bool,
@@ -1383,6 +1400,7 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
         .or_else(|| meeting::find(&e.location))
         .or_else(|| meeting::find(&e.description))
         .or_else(|| meeting::find(&e.summary));
+    let unconfirmed = v.unconfirmed(&e).map_err(err)?.iter().map(|a| a.to_string()).collect();
     let (host_other, my_answer) = (e.hosted_by_other(&me), v.rsvp(&e.uid).map_err(err)?);
     let mut meeting = conference.as_deref().map(|link| {
         meeting::details(link, &format!("{}\n{}", e.location, e.description))
@@ -1420,6 +1438,7 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
             .iter()
             .map(|(a, v)| AlsoDto { account: a.as_str().into(), details: *v == Visibility::Details })
             .collect(),
+        unconfirmed,
         fixed: e.fixed,
         invite: e.invite.as_str().to_ascii_lowercase(),
         host_other,
@@ -1433,6 +1452,52 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
 fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, only_this: Option<bool>) -> Res<String> {
     let (span, occurrence) = check_event(&event)?;
     with_vault_wait(&state, |v| store_event(v, event, span, occurrence, allow_plaintext, only_this))
+}
+
+/// An event whose details some calendars are to show, but do not until confirmed.
+#[derive(Serialize)]
+struct UnconfirmedDto {
+    uid: String,
+    title: String,
+    start: String,
+    all_day: bool,
+    accounts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct UnconfirmedAnswer {
+    uid: String,
+    accounts: Vec<String>,
+}
+
+#[tauri::command(async)]
+fn unconfirmed_details(state: State<AppState>) -> Res<Vec<UnconfirmedDto>> {
+    with_vault_wait(&state, |v| {
+        let open = v.to_confirm(Timestamp::now()).map_err(err)?;
+        Ok(open
+            .into_iter()
+            .map(|(e, accounts)| UnconfirmedDto {
+                uid: e.uid,
+                title: e.summary,
+                start: e.start.to_string(),
+                all_day: e.all_day,
+                accounts: accounts.iter().map(|a| a.to_string()).collect(),
+            })
+            .collect())
+    })
+}
+
+/// The user's answer for the events listed: show the details (`show`), or leave
+/// those calendars at "Blocked".
+#[tauri::command(async)]
+fn answer_unconfirmed(state: State<AppState>, events: Vec<UnconfirmedAnswer>, show: bool) -> Res<()> {
+    with_vault_wait(&state, |v| {
+        for e in &events {
+            let accounts = e.accounts.iter().map(|a| account_of(v, a)).collect::<Res<Vec<_>>>()?;
+            if show { v.confirm_details(&e.uid, &accounts) } else { v.keep_blocked(&e.uid, &accounts) }.map_err(err)?;
+        }
+        Ok(())
+    })
 }
 
 /// What `save_event` checks before it takes the folder: (start, end) and the occurrence.
@@ -1504,6 +1569,7 @@ fn store_event(
             one.account = account_of(v, &event.account)?;
             one.also = also_of(v, &event.also, one.account)?;
             one.attendees = attendees_of(&event.attendees, &one.attendees)?;
+            v.release(&mut one, Some(&series), allow_plaintext).map_err(err)?;
             // Checked and tagged like any other guests, or the occurrence would reach none of them.
             one.host = group_guests(v, one.account, one.host.take(), event.whole_group, &mut one.attendees)?;
             if one.is_done_at(occurrence.unwrap_or(start)) {
@@ -1522,6 +1588,7 @@ fn store_event(
         Some(_) => return Err(t!("app.notEvent")),
         None => (Vault::new_uid(&AwsLc).map_err(err)?, None),
     };
+    let before = old.clone();
     let conference = old.as_ref().and_then(|e| e.conference.clone());
     let organizer = old.as_ref().and_then(|e| e.organizer.clone());
     let dial_in = old.as_ref().map(|e| e.dial_in.clone()).unwrap_or_default();
@@ -1563,7 +1630,7 @@ fn store_event(
     if invite.is_native() && rrule.is_some() {
         return Err(t!("item.inviteRecurring"));
     }
-    let e = Event {
+    let mut e = Event {
         uid: uid.clone(),
         account,
         origin: Origin::Local,
@@ -1587,10 +1654,12 @@ fn store_event(
         done,
         ticks,
         also: also_of(v, &event.also, account)?,
+        released: vec![],
         invite,
         host,
         fixed: event.fixed,
     };
+    v.release(&mut e, before.as_ref(), allow_plaintext).map_err(err)?;
     v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
     v.replan(Timestamp::now()).map_err(err)?;
     Ok(uid)
@@ -2347,19 +2416,25 @@ fn has_editor() -> bool {
     cfg!(desktop)
 }
 
+/// Who can answer on this device, for the one list in the chat.
 #[derive(Serialize)]
 struct AgentModels {
     /// Which backend answers; `local` says whether everything stays on this device.
     backend: kaboome_agent::BackendKind,
     local: bool,
-    models: Vec<String>,
     /// Empty if the one stored is a cloud model of Ollama: it is not used.
     current: String,
+    /// The local models that are there.
+    models: Vec<String>,
+    /// The local model used last (or the default), also when nothing answers for it now.
+    local_model: String,
+    /// Claude's models; none where Claude cannot be chosen (phones).
+    claude_models: Vec<String>,
     /// Ollama has cloud models, which are left out.
     cloud_hidden: bool,
     /// running, stopped or missing: the chat shows the matching help.
     ollama: Option<kaboome_agent::OllamaState>,
-    /// signed-in, signed-out, outdated, unknown or missing. Only asked when Claude is the backend.
+    /// signed-in, signed-out, outdated, unknown or missing. Claude Code is only asked when Claude is chosen.
     claude: Option<kaboome_agent::claude::Status>,
     /// Which Claude Code that is.
     claude_cli: Option<kaboome_agent::claude::Info>,
@@ -2411,47 +2486,58 @@ fn chosen_backend(app: &tauri::AppHandle, v: &Vault) -> Res<Box<dyn kaboome_agen
 #[tauri::command]
 async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
     use kaboome_agent::{BackendKind, Ollama, OllamaState, claude, launch};
-    let (backend, current, path) = with_vault(&state, |v| {
+    let (backend, current, local_model, path) = with_vault(&state, |v| {
         let backend = BackendKind::load(v);
-        Ok((backend, current_model(v, backend), claude_path(v)))
+        Ok((backend, current_model(v, backend), current_model(v, BackendKind::default()), claude_path(v)))
     })?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut out = AgentModels {
             backend,
             local: backend.is_local(),
-            models: vec![],
             current,
+            models: vec![],
+            local_model,
+            claude_models: vec![],
             cloud_hidden: false,
             ollama: None,
             claude: None,
             claude_cli: None,
         };
-        match backend {
-            BackendKind::Ollama => {
-                let o = Ollama::local();
-                let found = launch::state(&o);
-                if found == OllamaState::Running {
-                    let found = o.tool_models()?;
-                    out.models = found.local;
-                    out.cloud_hidden = !found.cloud.is_empty();
-                    if found.cloud.contains(&out.current) {
-                        out.current.clear();
-                    }
-                }
-                if kaboome_agent::is_cloud_name(&out.current) {
-                    out.current.clear();
-                    out.cloud_hidden = true;
-                }
-                out.ollama = Some(found);
+        // The phone asks for the model's download by itself (`device_model`).
+        if BackendKind::default() == BackendKind::Device {
+            out.models = vec![out.local_model.clone()];
+            return Ok(out);
+        }
+        out.claude_models = claude::MODELS.map(String::from).into();
+        std::thread::scope(|s| {
+            let status = (backend == BackendKind::Claude).then(|| s.spawn(|| claude::status(path.as_deref())));
+            let o = Ollama::local();
+            let found = launch::state(&o);
+            let mut cloud = vec![];
+            if found == OllamaState::Running {
+                (out.models, cloud) = match o.tool_models() {
+                    Ok(models) => (models.local, models.cloud),
+                    // Only whoever uses Ollama has to hear about it.
+                    Err(e) if backend == BackendKind::Ollama => return Err(e),
+                    Err(_) => (vec![], vec![]),
+                };
             }
-            // The phone asks for the model's download by itself (`device_model`).
-            BackendKind::Device => out.models = vec![out.current.clone()],
-            BackendKind::Claude => {
-                out.models = claude::MODELS.map(String::from).into();
-                let (status, cli) = claude::status(path.as_deref());
+            out.cloud_hidden = !cloud.is_empty();
+            // One chosen earlier is neither shown as the one in use nor offered as the way back.
+            if kaboome_agent::is_cloud_name(&out.local_model) || cloud.contains(&out.local_model) {
+                out.cloud_hidden = true;
+                out.local_model = kaboome_agent::DEFAULT_MODEL.into();
+                if backend == BackendKind::Ollama {
+                    out.current.clear();
+                }
+            }
+            out.ollama = Some(found);
+            if let Some(s) = status {
+                let (status, cli) = s.join().unwrap_or((claude::Status::Missing, None));
                 (out.claude, out.claude_cli) = (Some(status), cli);
             }
-        }
+            Ok(())
+        })?;
         Ok(out)
     })
     .await
@@ -2463,14 +2549,29 @@ fn agent_backend(state: State<AppState>) -> Res<kaboome_agent::BackendKind> {
     with_vault_wait(&state, |v| Ok(kaboome_agent::BackendKind::load(v)))
 }
 
-/// Chooses who answers on this device. Claude needs `consent`: the dialog that says
-/// what is sent to Anthropic was just confirmed.
+/// Chooses who answers on this device, backend and model in one. Going to Claude needs
+/// `consent`: the dialog that says what is sent to Anthropic was just confirmed.
 #[tauri::command(async)]
-fn agent_set_backend(state: State<AppState>, backend: kaboome_agent::BackendKind, consent: bool) -> Res<()> {
+fn agent_choose(state: State<AppState>, backend: kaboome_agent::BackendKind, model: String, consent: bool) -> Res<()> {
     if cfg!(mobile) != (backend == kaboome_agent::BackendKind::Device) {
         return Err(t!("app.desktopOnly"));
     }
-    with_vault_wait(&state, |v| backend.store(v, consent))
+    with_vault_wait(&state, |v| choose_model(v, backend, &model, consent))
+}
+
+fn choose_model(v: &Vault, backend: kaboome_agent::BackendKind, model: &str, consent: bool) -> Res<()> {
+    use kaboome_agent::{BackendKind, claude};
+    if model.is_empty() || (backend == BackendKind::Claude && !claude::MODELS.contains(&model)) {
+        return Err(t!("app.internal"));
+    }
+    if backend == BackendKind::Ollama && kaboome_agent::is_cloud_name(model) {
+        return Err(t!("agent.cloudModel", model = model));
+    }
+    // Another model of the backend in use sends nothing to anyone new.
+    if backend != BackendKind::load(v) {
+        backend.store(v, consent)?;
+    }
+    v.set_meta(model_key(backend), model.as_bytes()).map_err(err)
 }
 
 /// Where the phone's model is: not there, on its way, being checked, ready.
@@ -2609,17 +2710,6 @@ async fn agent_start_ollama() -> Res<kaboome_agent::OllamaState> {
 #[tauri::command]
 fn agent_start_ollama() -> Res<kaboome_agent::OllamaState> {
     Err(t!("app.desktopOnly"))
-}
-
-#[tauri::command(async)]
-fn agent_set_model(state: State<AppState>, model: String) -> Res<()> {
-    with_vault_wait(&state, |v| {
-        let backend = kaboome_agent::BackendKind::load(v);
-        if backend == kaboome_agent::BackendKind::Ollama && kaboome_agent::is_cloud_name(&model) {
-            return Err(t!("agent.cloudModel", model = model));
-        }
-        v.set_meta(model_key(backend), model.as_bytes()).map_err(err)
-    })
 }
 
 #[derive(Serialize)]
@@ -2897,7 +2987,11 @@ pub fn run() {
             calendar,
             tasks,
             save_task,
+            unconfirmed_details,
+            answer_unconfirmed,
             delete_task,
+            mcp::mcp_info,
+            mcp::mcp_allow,
             mailbox::mail_enable,
             mailbox::mail_archive_preview,
             mailbox::mail_archive_confirm,
@@ -2928,9 +3022,8 @@ pub fn run() {
             autosync::sync_if_due,
             agent_models,
             agent_start_ollama,
-            agent_set_model,
             agent_backend,
-            agent_set_backend,
+            agent_choose,
             device_model,
             device_model_download,
             device_model_remove,
@@ -2952,6 +3045,7 @@ pub fn run() {
             setup_create,
             setup_join,
             recovery_code,
+            device_qr,
             login,
             enable_contacts,
             disable_contacts,

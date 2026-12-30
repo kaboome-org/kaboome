@@ -70,6 +70,7 @@ pub(crate) fn event(uid: &str, title: &str, start: &str, end: &str) -> Event {
         done: vec![],
         ticks: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -281,6 +282,25 @@ fn qr_code_is_an_svg_of_the_trimmed_text() {
 }
 
 #[test]
+fn the_code_of_add_device_stays_readable_for_a_camera() {
+    let dir = std::env::temp_dir().join(format!("kaboome-device-qr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (v, _) = kaboome_google::device::create(&dir).unwrap();
+    // Made up, as long as real ones.
+    let client = r#"{"installed": {"client_id": "123456789012-madeupmadeupmadeupmadeupmadeup12.apps.googleusercontent.com",
+        "client_secret": "MADEUP-not_a_real_secret_0123456789", "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": "https://oauth2.googleapis.com/token"}}"#;
+    kaboome_google::device::import_client(&v, Provider::Google, client).unwrap();
+    let text = kaboome_google::pairing::qr_text(&v).unwrap();
+    assert!(text.contains("MADEUP"));
+    // Same level as `qr_svg`. The dialog shows it 320 px wide: 65 modules and the
+    // quiet zone leave more than 4 px for each.
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).unwrap();
+    assert!(code.width() <= 65, "{} modules", code.width());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn qr_code_for_too_much_text_is_an_error() {
     assert!(qr_svg("x".repeat(5000)).is_err());
 }
@@ -335,6 +355,34 @@ fn agent_model_falls_back_to_the_default_until_one_is_chosen() {
     assert_eq!(current_model(&v, BackendKind::Ollama), "qwen3:8b");
     assert!(BackendKind::Claude.store(&v, false).is_err());
     assert!(BackendKind::load(&v).is_local());
+}
+
+#[test]
+fn choosing_a_model_in_the_chat_needs_consent_only_on_the_way_to_claude() {
+    use kaboome_agent::BackendKind::{self, Claude, Ollama};
+    let (_dir, v) = temp_vault("choose");
+    choose_model(&v, Ollama, "qwen3:8b", false).unwrap();
+    let chosen = |v: &Vault| (BackendKind::load(v), current_model(v, BackendKind::load(v)));
+
+    // Without consent nothing changes, not even the model remembered for Claude.
+    assert_eq!(choose_model(&v, Claude, "opus", false).unwrap_err(), t!("agent.claudeConsent"));
+    assert_eq!(chosen(&v), (Ollama, "qwen3:8b".into()));
+    assert_eq!(current_model(&v, Claude), "default");
+
+    choose_model(&v, Claude, "opus", true).unwrap();
+    assert_eq!(chosen(&v), (Claude, "opus".into()));
+    // From one Claude model to another nothing new is sent to anyone.
+    choose_model(&v, Claude, "haiku", false).unwrap();
+    assert_eq!(chosen(&v), (Claude, "haiku".into()));
+    assert!(choose_model(&v, Claude, "--settings=x", true).is_err());
+    // A cloud model of Ollama is not a local one, whatever was agreed to.
+    assert!(choose_model(&v, Ollama, "gpt-oss:120b-cloud", true).is_err());
+    assert_eq!(chosen(&v), (Claude, "haiku".into()));
+
+    // Back and forth: the way back is free, the way to Claude asks again.
+    choose_model(&v, Ollama, "qwen3:8b", false).unwrap();
+    assert_eq!(chosen(&v), (Ollama, "qwen3:8b".into()));
+    assert!(choose_model(&v, Claude, "haiku", false).is_err());
 }
 
 // ---------------------------------------------------------------- tasks
@@ -1363,4 +1411,34 @@ fn a_fixed_time_is_kept_by_the_editor_and_does_not_hold_the_user_back() {
     json["fixed"] = json!(false);
     save_event_in(&mut v, json, None).unwrap();
     assert!(!stored_event(&v, &uid).fixed);
+}
+
+/// Details confirmed on another device, for another calendar: the editor learns of it,
+/// saving something else confirms nothing, and the answer to the note does.
+#[test]
+fn details_not_confirmed_for_this_devices_calendar_are_asked_about() {
+    let (_dir, mut v) = temp_vault("unconfirmed");
+    v.set_meta("google", b"mock:").unwrap();
+    let start = Timestamp::now() + jiff::SignedDuration::from_hours(48);
+    let end = start + jiff::SignedDuration::from_hours(1);
+    let mut value = event_json("Dinner", &start.to_string(), &end.to_string());
+    value["encrypt"] = json!(false);
+    let uid = save_event_in(&mut v, value.clone(), None).unwrap();
+    assert!(event_dto(&v, &uid, None).unwrap().unconfirmed.is_empty(), "confirmed in the editor");
+
+    // From now on this device uses another calendar.
+    v.set_meta("login.calendar.private", b"other").unwrap();
+    assert_eq!(event_dto(&v, &uid, None).unwrap().unconfirmed, ["private"]);
+    (value["uid"], value["title"]) = (json!(uid), json!("Late dinner"));
+    let dto: EventDto = serde_json::from_value(value).unwrap();
+    let (span, occurrence) = check_event(&dto).unwrap();
+    store_event(&mut v, dto, span, occurrence, false, None).unwrap();
+    assert_eq!(stored_event(&v, &uid).summary, "Late dinner");
+    let open = v.to_confirm(Timestamp::now()).unwrap();
+    assert_eq!((open.len(), &open[0].1), (1, &vec![Account::PRIVATE]));
+    v.confirm_details(&uid, &open[0].1).unwrap();
+    assert!(event_dto(&v, &uid, None).unwrap().unconfirmed.is_empty());
+    // Back at the first calendar: that release still stands.
+    v.set_meta("login.calendar.private", b"primary").unwrap();
+    assert!(event_dto(&v, &uid, None).unwrap().unconfirmed.is_empty());
 }

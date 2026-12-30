@@ -6,6 +6,8 @@
   import { LOCALES, i18n, t, tn } from "./lib/i18n/index.svelte";
   import ChatPanel from "./lib/ChatPanel.svelte";
   import ClaudeConsent from "./lib/ClaudeConsent.svelte";
+  import McpConsent from "./lib/McpConsent.svelte";
+  import McpSettings from "./lib/McpSettings.svelte";
   import EventEditor from "./lib/EventEditor.svelte";
   import ReviewDrawer from "./lib/ReviewDrawer.svelte";
   import Setup from "./lib/Setup.svelte";
@@ -37,6 +39,7 @@
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
   import { THEMES, theme } from "./lib/theme.svelte";
+  import ReleaseBanner from "./lib/ReleaseBanner.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import UpdateSettings from "./lib/UpdateSettings.svelte";
   import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
@@ -45,7 +48,7 @@
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
   import type { Planner } from "./lib/api";
   import { gigabytes } from "./lib/size";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
 
@@ -187,8 +190,23 @@
   let deviceModel = $state<DeviceModelStatus | null>(null);
   /** Who answers in the assistant on this device. */
   let agentBackend = $state<AgentBackend>("ollama");
-  /** The question whether what the assistant sees may go to Anthropic. */
-  let askingClaude = $state(false);
+  /** The model of the assistant last chosen; the chat shows it before it has asked. */
+  let agentModel = $state("");
+  /** The Claude model waiting for the answer whether what the assistant sees may go to Anthropic. */
+  let askingClaude = $state<string | null>(null);
+  /** Other AI programs: the question before, and a counter that makes the settings look again. */
+  let askingMcp = $state(false);
+  let mcpVersion = $state(0);
+  async function allowMcp(allow: boolean) {
+    askingMcp = false;
+    try {
+      // Allowing comes from the dialog only, which is the consent.
+      await api.mcpAllow(allow, allow);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    mcpVersion++;
+  }
 
   $effect(() => {
     if (hasAssistant && status?.open) void api.agentBackend().then((b) => (agentBackend = b), () => {});
@@ -207,15 +225,16 @@
     }
   }
 
-  async function setBackend(backend: AgentBackend, consent = false) {
-    if (backend === agentBackend) return;
-    if (backend === "claude" && !consent) {
-      askingClaude = true;
+  /** The one way to choose who answers: from the list in the chat. */
+  async function chooseModel(backend: AgentBackend, model: string, consent = false) {
+    if (backend === "claude" && agentBackend !== "claude" && !consent) {
+      askingClaude = model;
       return;
     }
-    askingClaude = false;
+    askingClaude = null;
     try {
-      await api.agentSetBackend(backend, consent);
+      await api.agentChoose(backend, model, consent);
+      agentModel = model;
       agentBackend = backend;
     } catch (e) {
       toast(String(e), "error");
@@ -284,6 +303,12 @@
     asking?.resolve(yes);
     asking = null;
   }
+  /** A link in the chat may carry calendar text to a stranger who got the model to write
+   *  it (rule 5), so the whole address is shown before anything is opened. */
+  async function openChatLink(url: string) {
+    if (!(await ask(t("chat.linkTitle"), `${t("chat.linkText")}\n\n${url}`, t("chat.linkOpen")))) return;
+    api.openUrl(url).catch((e) => toast(String(e), "error"));
+  }
   /** Counts the "Plan my day" requests to the assistant. */
   let planChat = $state(0);
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
@@ -321,6 +346,8 @@
     if (json !== tasksJson) [tasksJson, tasks] = [json, next];
   }
 
+  let unconfirmed = $state<Unconfirmed[]>([]);
+
   async function refresh() {
     try {
       status = await api.status();
@@ -332,11 +359,12 @@
       if (!status.open || onboarding) return;
       const seq = ++loadSeq;
       const [from, to] = range;
-      const [nextItems, nextTasks, nextStates, nextAlarms] = await Promise.all([api.calendar(from, to), api.tasks(), api.states(), api.alarms()]);
+      const [nextItems, nextTasks, nextStates, nextAlarms, nextUnconfirmed] = await Promise.all([api.calendar(from, to), api.tasks(), api.states(), api.alarms(), api.unconfirmedDetails()]);
       if (seq === loadSeq) setItems(nextItems);
       setTasks(nextTasks);
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
+      if (JSON.stringify(nextUnconfirmed) !== JSON.stringify(unconfirmed)) unconfirmed = nextUnconfirmed;
       // The open settings follow what a sync brings.
       if (settings && planner) planner = await api.planner();
       if (showReview || status.pending > 0) reviewItems = await api.review();
@@ -1343,7 +1371,7 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!archiveToken, !!asking, updates.asking, askingClaude, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, askingClaude !== null, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1366,7 +1394,8 @@
     if (archiveToken) archiveToken = "";
     else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
-    else if (askingClaude) askingClaude = false;
+    else if (askingClaude !== null) askingClaude = null;
+    else if (askingMcp) askingMcp = false;
     else if (searching) searching = null;
     else if (editingEvent) closeEditor();
     else if (editing) editing = null;
@@ -1597,6 +1626,7 @@
   {/if}
 
   <UpdateBanner />
+  <ReleaseBanner events={unconfirmed} onDone={refresh} />
 
   <div class="main">
     {#if showSide}
@@ -1741,7 +1771,8 @@
         {#if hasAssistant && chatUsed}
           <ChatPanel
             backend={agentBackend}
-            onBackend={() => (settings = "assistant")}
+            chosen={agentModel}
+            onChoose={chooseModel}
             plan={planChat}
             shown={show.chat}
             onProposals={async () => {
@@ -1749,6 +1780,7 @@
               reviewItems = await api.review();
             }}
             fill={!show.calendar}
+            onLink={openChatLink}
           />
         {/if}
       </section>
@@ -1950,7 +1982,8 @@
       <h2 id="device-title">{t("device.title")}</h2>
       <p>{t("device.how")}</p>
       <p><strong>{t("device.warnStrong")}</strong> {t("device.warn")}</p>
-      <Qr text={deviceCode} />
+      <Qr device />
+      <p class="muted">{t("device.qrClient")}</p>
       <output class="code" aria-label={t("common.recoveryCode")}>{deviceCode}</output>
       <div class="row">
         <button class="btn" onclick={() => navigator.clipboard.writeText(deviceCode ?? "").catch(() => {})}>{t("common.copy")}</button>
@@ -2194,7 +2227,8 @@
   </div>
 </div>
 
-{#if askingClaude}<ClaudeConsent onYes={() => setBackend("claude", true)} onClose={() => (askingClaude = false)} />{/if}
+{#if askingClaude !== null}<ClaudeConsent onYes={() => chooseModel("claude", askingClaude ?? "default", true)} onClose={() => (askingClaude = null)} />{/if}
+{#if askingMcp}<McpConsent onYes={() => allowMcp(true)} onClose={() => (askingMcp = false)} />{/if}
 
 {#snippet settingsPage(tab: SettingsTab)}
   {#if tab === "general"}
@@ -2415,12 +2449,10 @@
     </SettingRow>
   {:else if tab === "assistant"}
     {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
-    <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")} stacked>
-      <div class="segmented" role="radiogroup" aria-label={t("settings.backend")}>
-        <button role="radio" aria-checked={agentBackend === "ollama"} class:on={agentBackend === "ollama"} onclick={() => setBackend("ollama")} disabled={!status?.open}>{t("settings.local")}</button>
-        <button role="radio" aria-checked={agentBackend === "claude"} class:on={agentBackend === "claude"} onclick={() => setBackend("claude")} disabled={!status?.open}>{t("settings.claude")}</button>
-      </div>
+    <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")}>
+      <button class="btn text" onclick={() => { settings = null; openPanel("chat"); }} disabled={!status?.open}>{t("settings.chooseModel")}</button>
     </SettingRow>
+    {#if status?.open}<McpSettings version={mcpVersion} onAsk={() => (askingMcp = true)} onDeny={() => allowMcp(false)} />{/if}
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
       <button class="btn text" onclick={() => { settings = null; void openEditor(); }} title={t("header.vscodeTitle")} disabled={!status?.open}>{t("header.vscode")}</button>
     </SettingRow>
@@ -2748,6 +2780,8 @@
   }
   .lead {
     margin: 0;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
     color: var(--text-soft);
     line-height: 1.5;
   }

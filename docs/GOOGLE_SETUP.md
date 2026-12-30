@@ -89,11 +89,22 @@ After that you would have to sign in again every week.
 4. Do **not** put the file in the repository. Keep it e.g. in `~/.config/kaboome/` with permissions `600`.
    For desktop apps the "secret" is technically not secret. It still does not belong in public.
 
-## 6. Later: Android client (milestone 4)
+## 6. The phone
 
-The Android app needs a second client of type **Android**. For that you need
-the package name and the SHA-1 fingerprint of the signing key. Both are fixed
-once the app exists. So skip this step for now.
+The phone uses the same client; it needs neither a file nor a client of its own. On the desktop open
+**Settings → Add a device** and scan the QR code with Kaboome on the phone: it carries the recovery code and
+this client (client ID and secret). Then sign in on the phone.
+
+- Both devices need a version that knows this. An older version on the phone says that the recovery code is invalid;
+  update it, or enter the code as text.
+- The **code to copy** does not contain the client. If you type it instead of scanning, the phone asks for the
+  `client_secret_….json`, unless its build has a client.
+- **Do not photograph or share the QR code.** It contains the keys to your data, which are of use to someone who also
+  gets into your Google account. With the client, someone could ask others to sign in under the name of your project or
+  use up its quota; it opens neither your account nor your calendar.
+- **If somebody has seen it:** rotate the personal key in Kaboome, and in the Cloud Console under
+  **Clients** → `Kaboome Desktop` add a new secret and delete the old one. Then give the new file to the desktop and
+  add the phone again.
 
 ## 7. Connect Kaboome
 

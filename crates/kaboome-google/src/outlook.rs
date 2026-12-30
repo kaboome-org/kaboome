@@ -535,7 +535,8 @@ impl OutlookCalendar {
                 Outcome::Err(e) => return Err(e),
                 Outcome::Unauthorized | Outcome::Throttled | Outcome::Other => {
                     let msg = json["error"]["message"].as_str().map_or_else(|| t!("google.noMessage"), str::to_owned);
-                    return Err(other(format!("Microsoft Graph {status} {code}: {msg}")));
+                    let msg = format!("Microsoft Graph {status} {code}: {msg}");
+                    return Err(if status == 403 { ApiError::Refused(msg) } else { other(msg) });
                 }
             }
         }

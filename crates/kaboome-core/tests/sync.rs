@@ -1,6 +1,7 @@
 //! Several devices sharing one (mock) Google: distribution, offline concurrency,
 //! blockers, and what Google gets to see.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -35,6 +36,7 @@ impl World {
         let dir = self.root.join(name);
         let vault = Vault::init(&dir).unwrap();
         vault.update_account(Account::WORK, Some("Work"), None).unwrap();
+        vault.set_meta("google", b"mock:").unwrap();
         let keys = MasterKeys::from_recovery_code(&AwsLc, &self.recovery).unwrap().derive(&AwsLc).unwrap();
         Device { vault, keys, ivs: IvSequence::new(&AwsLc).unwrap(), dir }
     }
@@ -572,6 +574,7 @@ fn invitations_become_merged_blockers_in_the_other_account() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -667,6 +670,7 @@ fn plaintext_events_get_a_real_copy_and_native_edits_go_back() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -904,6 +908,7 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -994,6 +999,7 @@ fn old_german_layout_is_migrated_without_losing_anything() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -1226,6 +1232,7 @@ fn whatever_kaboome_put_into_a_calendar_goes_once_it_is_over() {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -1303,6 +1310,7 @@ fn event(uid: &str) -> Item {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -1690,6 +1698,179 @@ fn an_event_also_shows_in_further_calendars_busy_or_with_details() {
     assert_eq!(copies(Account::WORK).len(), 1);
     a.sync_reaching(&w, "2026-11-02T17:00:00", &three);
     assert!(copies(Account::WORK).is_empty());
+}
+
+/// A calendar whose owner took the access away: `reading` too, or only writing.
+struct Refusing<A> {
+    google: A,
+    account: Account,
+    reading: bool,
+    answer: kaboome_core::google::ApiError,
+}
+
+impl<A> Refusing<A> {
+    fn check(&self, cal: Cal, reads: bool) -> Answer<()> {
+        let refused = cal == Cal::Primary(self.account) && (self.reading || !reads);
+        if refused { Err(self.answer.clone()) } else { Ok(()) }
+    }
+}
+
+impl<A: CalendarApi> CalendarApi for Refusing<A> {
+    fn connected(&self, a: Account) -> bool {
+        self.google.connected(a)
+    }
+    fn binding(&self, a: Account) -> Option<String> {
+        self.google.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<kaboome_core::google::Page> {
+        self.check(cal, true)?;
+        self.google.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.check(cal, true)?;
+        self.google.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.check(cal, false)?;
+        self.google.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.check(cal, false)?;
+        self.google.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.check(cal, false)?;
+        self.google.delete(cal, id, etag)
+    }
+    fn cancel(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.check(cal, false)?;
+        self.google.cancel(cal, id, etag)
+    }
+}
+
+fn sync_with(d: &mut Device, api: &mut dyn CalendarApi) -> Report {
+    let mut report = Report::default();
+    let mut s = Syncer { vault: &mut d.vault, api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+    s.pull(&mut report).unwrap();
+    s.vault.replan(ts(NOW)).unwrap();
+    s.push(ts(NOW), &mut report).unwrap();
+    report
+}
+
+/// One of three calendars refuses (#157): the others get their "Blocked", copies,
+/// mirrors and invitations, the report names the one, and the next sync catches up.
+#[test]
+fn a_calendar_that_refuses_does_not_stop_the_others() {
+    use kaboome_core::google::ApiError;
+    let refusals = [
+        (false, ApiError::Refused("Google 403 forbidden: no access".into())),
+        (true, ApiError::Refused("Google 403 forbidden: no access".into())),
+        (true, ApiError::NotFound),
+    ];
+    for (reading, answer) in refusals {
+        let w = World::new("refused");
+        let mut a = w.device("a");
+        let add = |name: &str| a.vault.add_account(name, kaboome_core::accounts::Provider::Google).unwrap();
+        let (kim, lou, mia) = (add("Kim"), add("Lou"), add("Mia"));
+        let Item::Event(mut lunch) = event("lunch") else { unreachable!() };
+        lunch.also = vec![kim, lou, mia].into_iter().map(|c| (c, Visibility::Details)).collect();
+        a.add(Item::Event(lunch));
+        a.add(event("dentist"));
+        // Two invitations, one of them from the calendar that refuses.
+        a.add(Item::Event(open_event("from-lou", lou)));
+        a.add(Item::Event(open_event("from-mia", mia)));
+        w.invite(mia, "standup", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+
+        let kinds = |cal: Cal| -> BTreeSet<String> {
+            live(&w, cal).iter().filter_map(|e| e.marker().map(str::to_owned)).collect()
+        };
+        let kinds_are = |cal: Cal, want: &[&str]| {
+            assert_eq!(kinds(cal), want.iter().map(|k| k.to_string()).collect(), "{cal:?}, {reading} {answer:?}");
+        };
+        let mut api = Refusing { google: w.google(), account: lou, reading, answer: answer.clone() };
+        let report = sync_with(&mut a, &mut api);
+        kinds_are(Cal::Primary(kim), &["blocker", "plain"]);
+        kinds_are(Cal::Primary(lou), &[]);
+        kinds_are(Cal::Primary(mia), &["blocker", "plain", "invite"]);
+        assert!(kinds(Cal::Data).contains("mirror"));
+        let named: Vec<&String> = report.skipped.iter().filter(|s| s.contains("Lou")).collect();
+        assert!(named.len() == 1 && report.skipped.len() == 1, "named once: {:?}", report.skipped);
+
+        // Access is back: nothing was lost, and nothing is sent twice.
+        let report = sync_with(&mut a, &mut w.google());
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        kinds_are(Cal::Primary(lou), &["blocker", "plain", "invite"]);
+        assert_eq!(w.google().notices().len(), 2);
+    }
+}
+
+/// What the user takes away while a calendar answers "not found" waits until it is back:
+/// that answer must not pass for "deleted already".
+#[test]
+fn a_deletion_or_move_while_the_calendar_refuses_arrives_later() {
+    let edits: [(&str, fn(&mut Member)); 2] = [
+        ("deleted", |m| m.device.vault.delete_user_item("shop").unwrap()),
+        ("made private", |m| {
+            let shop = m.device.task("shop");
+            m.device.vault.save_user_item(&Item::Task(Task { account: Account::PRIVATE, ..shop }), false).unwrap();
+        }),
+    ];
+    for (what, edit) in edits {
+        let w = World::new("refused-group");
+        let shared = w.root.join("shared.cbor");
+        let (mut a, mut b) = (Member::new("refused-a", "family"), Member::new("refused-b", "home"));
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        a.set_key(&key);
+        b.set_key(&key);
+        let Item::Task(shop) = task("shop") else { unreachable!() };
+        a.device.add(Item::Task(Task { account: a.local, day: None, ..shop }));
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        let has = |m: &Member| m.items().iter().any(|i| i.uid() == "shop");
+        assert!(has(&b));
+
+        edit(&mut a);
+        let answer = kaboome_core::google::ApiError::NotFound;
+        let mut api = Refusing { google: a.api(&shared), account: a.local, reading: true, answer };
+        let r = sync_with(&mut a.device, &mut api);
+        assert!(r.deleted_remote == 0 && r.skipped.len() == 1, "{what}: {r:?}");
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        a.sync(&shared, NOW);
+        assert!(!has(&b), "{what}, but the other member keeps it");
+        assert_eq!(has(&a), what == "made private");
+    }
+}
+
+#[test]
+fn a_native_event_deleted_while_the_calendar_refuses_is_deleted_later() {
+    let w = World::new("refused-native");
+    let mut a = w.device("a");
+    w.own_native(Account::WORK, "standup1", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+    a.sync(&w, NOW);
+    a.vault.delete_user_item("work-standup1").unwrap();
+    let answer = kaboome_core::google::ApiError::NotFound;
+    let mut api = Refusing { google: w.google(), account: Account::WORK, reading: true, answer };
+    assert_eq!(sync_with(&mut a, &mut api).deleted_remote, 0);
+    assert_eq!(a.sync(&w, NOW).deleted_remote, 1);
+    assert!(live(&w, Cal::Primary(Account::WORK)).iter().all(|e| e.id != "standup1"));
+}
+
+/// Being offline is no refusal: the sync ends, as before.
+#[test]
+fn any_other_error_of_a_calendar_still_ends_the_sync() {
+    use kaboome_core::google::ApiError;
+    let w = World::new("not-refused");
+    let mut a = w.device("a");
+    a.add(event("dentist"));
+    let mut api = Refusing {
+        google: w.google(),
+        account: Account::WORK,
+        reading: true,
+        answer: ApiError::Other("offline".into()),
+    };
+    let mut s = Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+    assert!(s.pull(&mut Report::default()).is_err());
 }
 
 #[test]
@@ -2615,7 +2796,7 @@ fn inviting_someone_whose_calendar_is_connected_writes_only_to_the_home_calendar
     assert_eq!(shown.values().filter(|i| i.summary() == "Surprise dinner").count(), 2);
     for c in all {
         let blocked = live(&w, Cal::Primary(c)).iter().filter(|e| e.marker() == Some("blocker")).count();
-        assert!(blocked <= 1, "{c:?} is blocked {blocked} times");
+        assert!(blocked <= 1, "the time is taken once per calendar");
     }
     assert_eq!(w.google().notices().len(), 1, "nobody is invited again");
 }
@@ -3510,4 +3691,293 @@ fn an_open_settings_page_does_not_take_back_what_was_synced() {
         let p = d.vault.planner().unwrap();
         assert_eq!((p.focus_break_mins, p.focus_max_mins), (45, 60));
     }
+}
+
+// ---- Details released for one calendar at the provider (#156) ----
+
+const DETAILS: [&str; 3] = ["Surprise party", "Rooftop bar", "Bring the cake"];
+
+fn party() -> Event {
+    let Item::Event(mut e) = event("party") else { unreachable!() };
+    (e.summary, e.location, e.description) = (DETAILS[0].into(), DETAILS[1].into(), DETAILS[2].into());
+    e
+}
+
+/// Shown with details in "work" too.
+fn also_at_work() -> Event {
+    Event { also: vec![(Account::WORK, Visibility::Details)], ..party() }
+}
+
+/// A device whose "work" is the calendar `to`.
+fn device_at(w: &World, name: &str, to: Account) -> Device {
+    let d = w.device(name);
+    use_calendar(&d, to);
+    d
+}
+
+fn use_calendar(d: &Device, to: Account) {
+    d.vault.set_meta("login.calendar.work", to.as_str().as_bytes()).unwrap();
+}
+
+/// Every calendar at the provider with something of the event to read in it.
+fn readable_in(w: &World) -> Vec<Cal> {
+    let all = [Account::PRIVATE, Account::WORK, office(), projects()].map(Cal::Primary).into_iter().chain([Cal::Data]);
+    all.filter(|c| {
+        let text = format!("{:?}", live(w, *c));
+        DETAILS.iter().any(|s| text.contains(s))
+    })
+    .collect()
+}
+
+fn blocked_in(w: &World, a: Account) -> usize {
+    live(w, Cal::Primary(a)).iter().filter(|e| e.marker() == Some("blocker") && e.busy).count()
+}
+
+/// Both ways to release an event: in its home calendar, and in a further one.
+fn released_both_ways() -> [Event; 2] {
+    [Event { account: Account::WORK, encrypt: false, ..party() }, also_at_work()]
+}
+
+#[test]
+fn details_reach_only_the_calendar_they_were_confirmed_for() {
+    for (i, e) in released_both_ways().into_iter().enumerate() {
+        let w = World::new(&format!("released-{i}"));
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+        a.add(Item::Event(e));
+        for _ in 0..2 {
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, projects());
+        }
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "case {i}");
+        assert_eq!((blocked_in(&w, office()), blocked_in(&w, projects())), (0, 1), "case {i}");
+        assert_eq!(a.vault.unconfirmed(&stored(&a, "party")).unwrap(), vec![]);
+        assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "case {i}");
+
+        // What the app saves on its own (a check mark, a finished day) confirms nothing.
+        let mut e = stored(&b, "party");
+        e.set_done_at(e.start, true);
+        b.vault.save_user_item(&Item::Event(e), true).unwrap();
+        sync_bound(&mut b, &w, projects());
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "case {i}");
+
+        // Asked again there, the user agrees: now both, and it stays that way.
+        assert_eq!(b.vault.to_confirm(ts(NOW)).unwrap().len(), 1);
+        b.vault.confirm_details("party", &[Account::WORK]).unwrap();
+        assert!(b.vault.to_confirm(ts(NOW)).unwrap().is_empty());
+        for _ in 0..2 {
+            sync_bound(&mut b, &w, projects());
+            sync_bound(&mut a, &w, office());
+        }
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office()), Cal::Primary(projects())], "case {i}");
+        assert_eq!(stored(&a, "party").released, stored(&b, "party").released);
+    }
+}
+
+#[test]
+fn devices_with_the_same_calendar_agree_on_the_copy() {
+    let w = World::new("released-same");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+    a.add(Item::Event(also_at_work()));
+    for _ in 0..2 {
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+    }
+    for d in [&mut a, &mut b] {
+        let r = sync_bound(d, &w, office());
+        assert_eq!((r.owned_written, r.owned_deleted), (0, 0), "nothing flickers: {r:?}");
+    }
+    assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+}
+
+#[test]
+fn another_calendar_for_the_account_needs_a_new_confirmation() {
+    let w = World::new("released-rebound");
+    let mut a = device_at(&w, "a", office());
+    a.add(Item::Event(also_at_work()));
+    sync_bound(&mut a, &w, office());
+    assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+    // What choosing another calendar does: the entries in the old one go.
+    let mut api = Bound { google: w.google(), to: office() };
+    Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .forget_account(Account::WORK, true, false)
+        .unwrap();
+    use_calendar(&a, projects());
+    sync_bound(&mut a, &w, projects());
+    assert_eq!((readable_in(&w), blocked_in(&w, projects())), (vec![], 1));
+    // Left at "Blocked": not asked again.
+    assert_eq!(a.vault.to_confirm(ts(NOW)).unwrap().len(), 1);
+    a.vault.keep_blocked("party", &[Account::WORK]).unwrap();
+    assert!(a.vault.to_confirm(ts(NOW)).unwrap().is_empty());
+}
+
+/// A version before #156 does not know `X-KABOOME-RELEASED` and drops it with its next
+/// change. The details must then vanish everywhere, never show up in more calendars.
+#[test]
+fn an_older_version_that_drops_the_release_leaves_only_blocked() {
+    let w = World::new("released-older");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+    let mut old = device_at(&w, "old", office());
+    a.add(Item::Event(also_at_work()));
+    sync_bound(&mut a, &w, office());
+    sync_bound(&mut b, &w, projects());
+    old.sync_reaching(&w, NOW, &[Account::PRIVATE]);
+    assert!(!stored(&old, "party").released.is_empty());
+
+    let mut e = stored(&old, "party");
+    (e.location, e.released) = ("Somewhere else".into(), vec![]);
+    old.vault.save_user_item(&Item::Event(e), true).unwrap();
+    old.sync_reaching(&w, NOW, &[Account::PRIVATE]);
+    for _ in 0..2 {
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, projects());
+    }
+    assert_eq!(readable_in(&w), vec![]);
+    assert_eq!((blocked_in(&w, office()), blocked_in(&w, projects())), (1, 1));
+    let e = stored(&a, "party");
+    assert_eq!((e.summary.as_str(), e.location.as_str()), (DETAILS[0], "Somewhere else"), "nothing else is lost");
+    assert_eq!(e.also, also_at_work().also, "and it is asked again");
+    assert_eq!(a.vault.unconfirmed(&e).unwrap(), vec![Account::WORK]);
+}
+
+/// Events released before #156 name no calendar: "Blocked" until confirmed again.
+#[test]
+fn an_event_released_by_an_older_version_is_asked_about_again() {
+    let w = World::new("released-before");
+    let mut a = device_at(&w, "a", office());
+    a.vault.put_synced(&Item::Event(also_at_work()), "1.0.older").unwrap();
+    sync_bound(&mut a, &w, office());
+    assert_eq!((readable_in(&w), blocked_in(&w, office())), (vec![], 1));
+    a.vault.confirm_details("party", &[Account::WORK]).unwrap();
+    sync_bound(&mut a, &w, office());
+    assert_eq!((readable_in(&w), blocked_in(&w, office())), (vec![Cal::Primary(office())], 0));
+}
+
+/// A phone that is not signed in to "work" cannot say which calendar that is.
+#[test]
+fn confirming_without_reaching_the_calendar_releases_nothing() {
+    let w = World::new("released-phone");
+    let (mut phone, mut desktop) = (w.device("phone"), device_at(&w, "desktop", office()));
+    phone.vault.set_meta("google", b"").unwrap();
+    phone.add(Item::Event(also_at_work()));
+    assert!(stored(&phone, "party").released.is_empty());
+    phone.sync_reaching(&w, NOW, &[Account::PRIVATE]);
+    sync_bound(&mut desktop, &w, office());
+    assert_eq!(readable_in(&w), vec![]);
+    assert_eq!(phone.vault.unconfirmed(&stored(&phone, "party")).unwrap(), vec![], "nothing to ask on the phone");
+    assert_eq!(desktop.vault.to_confirm(ts(NOW)).unwrap().len(), 1, "the computer asks");
+}
+
+#[test]
+fn a_file_cannot_release_details() {
+    let w = World::new("released-forged");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+    a.add(Item::Event(also_at_work()));
+    sync_bound(&mut a, &w, office());
+    sync_bound(&mut b, &w, projects());
+
+    // The tag of B's calendar, written by hand: no change, nothing to review.
+    let rel = "calendars/private/party.ics";
+    let tag = kaboome_core::model::calendar_tag(&AwsLc, "mock/projects");
+    let forge = |t: String| {
+        let own = t.lines().find(|l| l.starts_with("X-KABOOME-RELEASED:")).unwrap().to_owned();
+        t.replace(&own, &format!("X-KABOOME-RELEASED:work/{tag}"))
+    };
+    let text = fs::read_to_string(b.file(rel)).unwrap();
+    fs::write(b.file(rel), forge(text.clone())).unwrap();
+    assert!(b.vault.review().unwrap().is_empty());
+    // Along with another change it is not taken over either, and the file is put right.
+    fs::write(b.file(rel), forge(text).replace(DETAILS[1], "Cellar")).unwrap();
+    b.vault.approve(&["party".into()], false).unwrap();
+    assert!(!fs::read_to_string(b.file(rel)).unwrap().contains(&tag));
+    assert!(b.vault.review().unwrap().is_empty());
+    sync_bound(&mut b, &w, projects());
+    assert!(!readable_in(&w).contains(&Cal::Primary(projects())));
+    assert_eq!(stored(&b, "party").released, stored(&a, "party").released, "A's release stays");
+
+    // A new file that brings its own.
+    let new = Event { uid: "new".into(), released: vec![(Account::WORK, tag.clone())], ..also_at_work() };
+    b.vault.propose(&Item::Event(new)).unwrap();
+    assert!(b.vault.review().unwrap()[0].exposes_plaintext());
+    assert!(b.vault.approve(&["new".into()], false).is_err());
+}
+
+#[test]
+fn details_taken_back_have_to_be_confirmed_again() {
+    let w = World::new("released-again");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+    a.add(Item::Event(also_at_work()));
+    sync_bound(&mut a, &w, office());
+    sync_bound(&mut b, &w, office());
+
+    let rel = "calendars/private/party.ics";
+    let before = fs::read_to_string(a.file(rel)).unwrap();
+    fs::write(a.file(rel), before.replace("work=DETAILS", "work=BUSY")).unwrap();
+    a.vault.approve(&["party".into()], false).unwrap();
+    assert!(stored(&a, "party").released.is_empty());
+    // Meanwhile another device changes something else: the release does not come back.
+    let mut e = stored(&b, "party");
+    e.location = "Cellar".into();
+    b.vault.save_user_item(&Item::Event(e), false).unwrap();
+    for _ in 0..2 {
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+    }
+    for d in [&a, &b] {
+        assert!(stored(d, "party").released.is_empty());
+    }
+    assert_eq!(readable_in(&w), vec![]);
+
+    // The old file put back (undo): asks like the first time.
+    fs::write(a.file(rel), &before).unwrap();
+    assert!(a.vault.review().unwrap()[0].exposes_plaintext());
+    assert!(a.vault.approve(&["party".into()], false).is_err());
+}
+
+#[test]
+fn a_group_never_learns_what_an_event_was_released_for() {
+    let mut m = Member::new("released-group", "family");
+    m.set_key(&MasterKeys::generate(&AwsLc).unwrap());
+    let at = m.local;
+    let released = vec![(Account::WORK, kaboome_core::model::calendar_tag(&AwsLc, "mock/work"))];
+    let mut e = Event { released, ..also_at_work() };
+    let d = &mut m.device;
+    d.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+    assert!(!stored(d, "party").released.is_empty());
+    d.vault.delete_user_item("party").unwrap();
+    e.account = at;
+    d.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+    assert!(stored(d, "party").released.is_empty(), "stripped on the way in");
+    let sent = Item::Event(e).with_account(Account::new("group").unwrap());
+    assert!(!sent.to_ics(d.vault.tz()).contains("RELEASED"), "and from the record");
+}
+
+/// A question that names one calendar releases no other: the home calendar is not
+/// asked about while an invitation shows the event there anyway.
+#[test]
+fn a_confirmation_releases_only_the_calendars_it_named() {
+    let w = World::new("released-named");
+    let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+    let mut e = Event { account: Account::WORK, encrypt: false, invite: Invite::Open, ..party() };
+    e.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    a.add(Item::Event(e));
+    sync_bound(&mut a, &w, office());
+    sync_bound(&mut b, &w, projects());
+    let before = stored(&b, "party");
+    assert_eq!(b.vault.unconfirmed(&before).unwrap(), vec![], "nothing to ask about at home");
+
+    // On B the user adds "private" with details; the question names just that.
+    let mut e = Event { also: vec![(Account::PRIVATE, Visibility::Details)], ..before.clone() };
+    b.vault.release(&mut e, Some(&before), true).unwrap();
+    b.vault.save_user_item(&Item::Event(e), true).unwrap();
+    // The invitation is taken back.
+    let before = stored(&b, "party");
+    let mut e = Event { invite: Invite::Private, attendees: vec![], ..before.clone() };
+    b.vault.release(&mut e, Some(&before), false).unwrap();
+    b.vault.save_user_item(&Item::Event(e), false).unwrap();
+    for _ in 0..2 {
+        sync_bound(&mut b, &w, projects());
+        sync_bound(&mut a, &w, office());
+    }
+    assert_eq!(readable_in(&w), vec![Cal::Primary(Account::PRIVATE), Cal::Primary(office())]);
+    assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "now it is asked about");
 }

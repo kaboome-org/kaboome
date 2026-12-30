@@ -61,6 +61,7 @@ fn meeting(v: &mut Vault) {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: kaboome_core::model::Invite::Private,
         host: None,
         fixed: false,
@@ -419,6 +420,7 @@ fn invitations_are_declined_in_bulk_only_as_proposals() {
             ticks: vec![],
             done: vec![],
             also: vec![],
+            released: vec![],
             invite: kaboome_core::model::Invite::Private,
             host: None,
             fixed: false,
@@ -522,4 +524,18 @@ fn the_ways_around_a_fixed_time_are_pointed_out() {
     assert!(told.contains("time of this event is fixed"), "the assistant is told");
     let changes = v.review().unwrap();
     assert!(matches!(&changes[..], [c @ Change::Deleted(_)] if c.moves_fixed()), "pointed out");
+}
+
+/// A new tool must not reach MCP clients by accident, and none may be forgotten.
+#[test]
+fn every_tool_is_sorted_for_mcp_clients() {
+    let definitions = kaboome_agent::tools::definitions();
+    let mut all: Vec<&str> =
+        definitions.as_array().unwrap().iter().map(|d| d["function"]["name"].as_str().unwrap()).collect();
+    let withheld = ["remember", "search_chats", "read_chat"];
+    let mut sorted: Vec<&str> =
+        [kaboome_agent::tools::READING, kaboome_agent::tools::PROPOSING, &withheld].concat().to_vec();
+    all.sort_unstable();
+    sorted.sort_unstable();
+    assert_eq!(sorted, all);
 }

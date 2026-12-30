@@ -15,6 +15,8 @@ export interface AccountInfo {
   email: string | null;
   calendar: string | null;
   needs_calendar: boolean;
+  /** This device reaches the calendar and knows which one it is. */
+  bound: boolean;
   /** Signed in, but the provider rejected the login: sign in again. */
   expired: boolean;
   /** A group: a calendar shared with others; its tasks are synced through it. */
@@ -36,6 +38,17 @@ export interface Status {
   clients: Record<Provider, boolean>;
   /** Whether syncing can run: the private calendar is signed in (or the mock is used). */
   ready: boolean;
+}
+
+/** Other AI programs (MCP clients), see `mcp.rs`. */
+export interface McpInfo {
+  allowed: boolean;
+  /** Terminal command for Claude Code. */
+  claude: string;
+  /** Configuration for Claude Desktop and others (JSON). */
+  config: string;
+  /** Kaboome runs from a temporary place: neither would keep working. */
+  temporary: boolean;
 }
 
 export interface CalendarChoice {
@@ -172,6 +185,9 @@ export interface EventDto {
   /** Kaboome's own events: further calendars it also shows in. Calendars not
    *  listed show it as busy anyway. */
   also?: AlsoDto[];
+  /** Of those with details: not confirmed for the calendar this device uses, so it
+   *  shows "Blocked" (read-only field). */
+  unconfirmed?: AccountName[];
   /** How guests are invited (own events): nobody notified, a native invitation
    *  with title (and details), or a neutral one titled "Kaboome". */
   invite?: InviteMode;
@@ -183,6 +199,15 @@ export interface EventDto {
   whole_group?: boolean;
   /** This person's answer to such an event. */
   my_answer?: string | null;
+}
+
+/** An event whose details some calendars are to show, but do not until confirmed. */
+export interface Unconfirmed {
+  uid: string;
+  title: string;
+  start: string;
+  all_day: boolean;
+  accounts: AccountName[];
 }
 
 export type InviteMode = "private" | "open" | "open-details" | "neutral";
@@ -409,13 +434,18 @@ export interface AgentModels {
   backend: AgentBackend;
   /** Nothing the assistant sees leaves this device. */
   local: boolean;
-  models: string[];
   /** Empty if the one stored is a cloud model of Ollama. */
   current: string;
+  /** The local models that are there. */
+  models: string[];
+  /** The local model used last, also when nothing answers for it now. */
+  local_model: string;
+  /** Empty where Claude cannot be chosen (phones). */
+  claude_models: string[];
   /** Ollama has cloud models; they are not offered. */
   cloud_hidden: boolean;
-  /** Only for the backend in use. */
   ollama: OllamaState | null;
+  /** Only while Claude is chosen. */
   claude: ClaudeStatus | null;
   claude_cli: ClaudeCli | null;
 }
@@ -491,8 +521,8 @@ export const api = {
   syncIfDue: () => invoke<void>("sync_if_due"),
   agentModels: () => invoke<AgentModels>("agent_models"),
   agentBackend: () => invoke<AgentBackend>("agent_backend"),
-  /** `consent`: the user has just confirmed what goes to Anthropic. */
-  agentSetBackend: (backend: AgentBackend, consent: boolean) => invoke<void>("agent_set_backend", { backend, consent }),
+  /** Who answers from now on. `consent`: the user has just confirmed what goes to Anthropic. */
+  agentChoose: (backend: AgentBackend, model: string, consent: boolean) => invoke<void>("agent_choose", { backend, model, consent }),
   deviceModel: () => invoke<DeviceModelStatus>("device_model"),
   /** `metered`: also over mobile data. */
   deviceModelDownload: (metered: boolean) => invoke<void>("device_model_download", { metered }),
@@ -510,7 +540,6 @@ export const api = {
   claudeLoginCancel: () => invoke<void>("claude_login_cancel"),
   /** Starts the installed Ollama and waits until it answers. */
   agentStartOllama: () => invoke<OllamaState>("agent_start_ollama"),
-  agentSetModel: (model: string) => invoke<void>("agent_set_model", { model }),
   agentChat: (history: AgentMessage[], text: string, chatId: string | null) =>
     invoke<AgentTurn>("agent_chat", { history, text, chatId }),
   searchEvents: (query: string) => invoke<EventHit[]>("search_events", { query }),
@@ -525,6 +554,10 @@ export const api = {
   takePendingShare: () => invoke<Shared | null>("take_pending_share"),
   resolveRef: (reference: string) =>
     invoke<{ uid: string; kind: "block" | "event" | "task"; start: string; task_uid: string | null } | null>("resolve_ref", { reference }),
+  unconfirmedDetails: () => invoke<Unconfirmed[]>("unconfirmed_details"),
+  /** `show`: with details from now on; otherwise they stay at "Blocked". */
+  answerUnconfirmed: (events: Unconfirmed[], show: boolean) =>
+    change(() => invoke<void>("answer_unconfirmed", { events: events.map(({ uid, accounts }) => ({ uid, accounts })), show })),
   /** `onlyThis`: of a series opened at one occurrence, change just that one. */
   saveEvent: (event: EventDto, allowPlaintext: boolean, onlyThis = false) =>
     change(() => invoke<string>("save_event", { event, allowPlaintext, onlyThis })),
@@ -596,6 +629,10 @@ export const api = {
   qrSvg: (text: string) => invoke<string>("qr_svg", { text }),
   setupCreate: () => invoke<string>("setup_create"),
   setupJoin: (code: string) => invoke<void>("setup_join", { code }),
+  mcpInfo: (proposals: boolean) => invoke<McpInfo>("mcp_info", { proposals }),
+  mcpAllow: (allow: boolean, consent = false) => invoke<void>("mcp_allow", { allow, consent }),
+  /** The QR code of "Add device": the recovery code and this device's Google client. */
+  deviceQr: () => invoke<string>("device_qr"),
   recoveryCode: () => invoke<string>("recovery_code"),
   login: (account: AccountName) => invoke<string>("login", { account }),
   /** Suggest people from this account's address book: signs in again asking for that
