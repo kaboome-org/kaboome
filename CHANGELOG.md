@@ -7,6 +7,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Fixed
 
+- The Android widget "Today" also lists the task you are working on if it is not planned for today, as the app does. It
+  comes first. Before, the widget could say "Nothing left for today" while a task was running. (#232)
 - The Android widgets show days and times in the time zone of the phone, like the app. Before, it was always that of Berlin.
   Working hours and what repeats are still planned in that zone. (#230)
 - If you answered a reminder, or counted a step, on a device whose clock was ahead, your other devices stayed silent until
