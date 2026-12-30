@@ -8,7 +8,8 @@
 //!
 //! The address is `OLLAMA_HOST` when it points to this computer (the same
 //! variable `ollama serve` listens on), else 127.0.0.1:11434. When nothing
-//! listens there, the other loopback address (IPv4/IPv6) is tried.
+//! listens there, the other loopback address (IPv4/IPv6) is tried. Another Ollama may
+//! listen there, so a conversation only goes to the address where its model was checked.
 
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -119,18 +120,16 @@ fn url_from_host(value: Option<&str>) -> String {
     format!("http://{host}:{port}")
 }
 
-/// The other loopback spellings of `base`, tried when it refuses: Ollama may
-/// listen on IPv4 or IPv6 only, and "localhost" may resolve to either.
+/// The loopback addresses to try, `base` first: Ollama may listen on IPv4 or IPv6
+/// only. "localhost" is not among them, as it may lead to another one each time.
 fn alternatives(base: &str) -> Vec<String> {
-    let Some(port) = base.rsplit_once(':').map(|(_, p)| p) else { return vec![base.into()] };
-    let mut out = vec![base.to_owned()];
-    for host in ["127.0.0.1", "[::1]"] {
-        let url = format!("http://{host}:{port}");
-        if !out.contains(&url) {
-            out.push(url);
-        }
-    }
-    out
+    const V4: &str = "http://127.0.0.1";
+    const V6: &str = "http://[::1]";
+    let (hosts, port) = match base.strip_prefix(V6) {
+        Some(port) => ([V6, V4], port),
+        None => ([V4, V6], base.strip_prefix(V4).or(base.strip_prefix("http://localhost")).unwrap_or_default()),
+    };
+    hosts.map(|h| format!("{h}{port}")).to_vec()
 }
 
 pub struct Ollama {
@@ -164,13 +163,13 @@ impl Ollama {
     }
 
     pub fn new(base: &str) -> Result<Self, String> {
+        let base = base.trim_end_matches('/');
         let rest = base.strip_prefix("http://").ok_or("Ollama address must start with http://")?;
-        let host = match rest.strip_prefix("[::1]") {
-            Some(after) if after.is_empty() || after.starts_with([':', '/']) => "[::1]",
-            _ => rest.split(['/', ':']).next().unwrap_or_default(),
-        };
-        if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
-            return Err(format!("Ollama is only allowed locally, not {host}"));
+        let port = ["127.0.0.1", "localhost", "[::1]"].iter().find_map(|host| rest.strip_prefix(host));
+        // Nothing but a port: with `127.0.0.1:80@example.org` the host is example.org.
+        let is_port = |p: &str| p.strip_prefix(':').is_some_and(|n| n.parse::<u16>().is_ok());
+        if !port.is_some_and(|p| p.is_empty() || is_port(p)) {
+            return Err(format!("Ollama is only allowed locally, not {rest}"));
         }
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -183,7 +182,7 @@ impl Ollama {
             .timeout_global(Some(Duration::from_secs(600)))
             .build()
             .into();
-        Ok(Ollama { bases: alternatives(base.trim_end_matches('/')), current: AtomicUsize::new(0), agent })
+        Ok(Ollama { bases: alternatives(base), current: AtomicUsize::new(0), agent })
     }
 
     /// The address in use (the last one that answered).
@@ -220,14 +219,26 @@ impl Ollama {
     }
 
     fn show(&self, model: &str) -> Result<Value, String> {
-        self.post("/api/show", &serde_json::json!({ "model": model }))
+        Ok(self.show_at(model)?.1)
+    }
+
+    /// With the address that answered.
+    fn show_at(&self, model: &str) -> Result<(&str, Value), String> {
+        let body = serde_json::json!({ "model": model });
+        self.call(|base| self.agent.post(format!("{base}/api/show")).send_json(&body))
     }
 
     /// Asks `model`, if it runs on this computer. Checked every time: the name may come
-    /// from an old setting, and what is behind a name can change.
+    /// from an old setting, and what is behind a name can change. Sent only to the
+    /// address that was checked: at the other one the name may mean a cloud model.
     pub fn chat(&self, model: &str, messages: &[Message], tools: &Value) -> Result<Message, String> {
-        if is_cloud_name(model) || runs_elsewhere(&self.show(model)?) {
-            return Err(t!("agent.cloudModel", model = model));
+        let cloud = || t!("agent.cloudModel", model = model);
+        if is_cloud_name(model) {
+            return Err(cloud());
+        }
+        let (base, show) = self.show_at(model)?;
+        if runs_elsewhere(&show) {
+            return Err(cloud());
         }
         let body = serde_json::json!({
             "model": model,
@@ -237,25 +248,24 @@ impl Ollama {
             "think": false,
             "options": { "temperature": 0.2 },
         });
-        let v = self.post("/api/chat", &body)?;
+        let v = match self.agent.post(format!("{base}/api/chat")).send_json(&body) {
+            Err(e) if unreachable(&e) => return Err(t!("agent.ollamaUnreachable", address = base, error = e)),
+            resp => Self::json(resp)?,
+        };
         serde_json::from_value(v["message"].clone()).map_err(|e| format!("unexpected answer from Ollama: {e}"))
     }
 
     fn get(&self, path: &str) -> Result<Value, String> {
-        self.call(|base| self.agent.get(format!("{base}{path}")).call())
-    }
-
-    fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        self.call(|base| self.agent.post(format!("{base}{path}")).send_json(body))
+        Ok(self.call(|base| self.agent.get(format!("{base}{path}")).call())?.1)
     }
 
     /// Sends to the address that answered last; if nothing listens there, to the
     /// other loopback addresses. Only a refused connection moves on, so a
-    /// request is never sent twice to a running Ollama.
+    /// request is never sent twice to a running Ollama. Returns the address too.
     fn call(
         &self,
         send: impl Fn(&str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-    ) -> Result<Value, String> {
+    ) -> Result<(&str, Value), String> {
         let first = self.current.load(Ordering::Relaxed);
         let mut last = None;
         for i in (0..self.bases.len()).map(|k| (first + k) % self.bases.len()) {
@@ -263,7 +273,7 @@ impl Ollama {
                 Err(e) if unreachable(&e) => last = Some(e),
                 resp => {
                     self.current.store(i, Ordering::Relaxed);
-                    return Self::json(resp);
+                    return Ok((&self.bases[i], Self::json(resp)?));
                 }
             }
         }
@@ -310,6 +320,13 @@ mod tests {
         assert!(Ollama::new("https://127.0.0.1:11434").is_err());
         assert!(Ollama::new("http://[::1]:11434").is_ok());
         assert!(Ollama::new("http://[::1].evil.example:11434").is_err());
+        // Only a port may follow the host: before an "@" all of it would be a user name.
+        for rest in [":80@evil.example:1", "@evil.example", ":80:1", ":", ":x", ":65536", ":80/x", "?@evil.example"] {
+            for host in ["127.0.0.1", "localhost", "[::1]"] {
+                assert!(Ollama::new(&format!("http://{host}{rest}")).is_err(), "{host}{rest}");
+            }
+        }
+        assert!(Ollama::new("http://127.0.0.1:11434/").is_ok());
     }
 
     #[test]
@@ -346,7 +363,9 @@ mod tests {
     fn both_loopback_addresses_are_tried() {
         assert_eq!(alternatives("http://127.0.0.1:11434"), ["http://127.0.0.1:11434", "http://[::1]:11434"]);
         assert_eq!(alternatives("http://[::1]:11434"), ["http://[::1]:11434", "http://127.0.0.1:11434"]);
-        assert_eq!(alternatives("http://localhost:9"), ["http://localhost:9", "http://127.0.0.1:9", "http://[::1]:9"]);
+        assert_eq!(alternatives("http://[::1]"), ["http://[::1]", "http://127.0.0.1"]);
+        assert_eq!(alternatives("http://localhost"), ["http://127.0.0.1", "http://[::1]"]);
+        assert_eq!(alternatives("http://localhost:9"), ["http://127.0.0.1:9", "http://[::1]:9"]);
     }
 
     #[test]
