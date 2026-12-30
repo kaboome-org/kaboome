@@ -1019,13 +1019,11 @@ pub fn write_widget(app: &tauri::AppHandle, v: &Vault, last: &mut WidgetFiles) {
     }
 }
 
-// Mail taps wait for any active mailbox poll without delaying agenda actions.
 // Each tap is an atomically published file; replay after a crash is harmless.
 fn apply_mail_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
     use tauri::Manager;
     let Ok(dir) = app.path().app_data_dir() else { return false };
     let Ok(files) = std::fs::read_dir(dir.join("mail-actions")) else { return false };
-    let Some(_sync) = crate::autosync::try_exclusive() else { return false };
     let mut changed = false;
     for file in files.flatten() {
         let path = file.path();

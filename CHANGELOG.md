@@ -40,8 +40,10 @@ the versions follow [SemVer](https://semver.org).
   that day's calendar entry waits in the review until the day is over. 0.2.0 has this error too: as long as one of your
   devices runs it, approve or reject such changes on the same day. (#187)
 - With an IMAP mailbox, a warning from the mail server ("disk almost full"), a message without a date or some other
-  unusual answers no longer end the app. All earlier versions are affected. A mail server can also no longer hold up the
-  sync of the calendars for long. (#195, #200)
+  unusual answers no longer end the app. All earlier versions are affected. (#195, #200)
+- A slow mail server no longer holds up the sync of the calendars, the Sync button or signing in: mailboxes are checked on
+  their own after each sync. You can disconnect a mailbox at any time, and a check that is still running then leaves
+  nothing behind. (#201)
 - A file in the folder that has a mistake in it is no longer overwritten when you change or check off the same item in the
   app, when the assistant or an MCP client suggests a change to it, when Kaboome plans again, or when a day ends. It stays
   until you correct it or reject it in the review. (#189)

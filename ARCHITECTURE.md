@@ -260,6 +260,12 @@ or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in gra
 no mailbox access. Kaboome parses MIME locally and discards the raw messages.
 The `imap` crate panics on some unusual but allowed answers, which would end the app. `mail/tidy.rs` sits between it and
 the TLS connection and lets only the kinds of answers through that were asked for; message contents pass unchanged.
+A mail server may be slow or never answer, so nothing waits for one. The check runs on a thread and a folder connection
+of its own (`autosync::check_mail`), one at a time, and holds no lock over a request. What came back is written in short
+steps under the folder's gate (`Inbox::change`): each reads the stored mailbox again, so that what the user did meanwhile
+stays, and writes nothing if the mailbox was disconnected or connected anew (`Inbox::born`). The mail client's commands
+work the same way. Locks are taken in the order sync, app folder, gate; mail never takes the sync's. An invitation that
+arrives during a calendar sync is left alone by it, like one that waited before.
 It seals the app password or refresh token, connection time, cursors and undated
 meeting suggestions in the local `.kaboome/state.db` with the vault keys. None of
 that state syncs. The development keystore still keeps those keys on disk.

@@ -155,6 +155,8 @@ fn load(v: &Vault, source: Source) -> Res<Option<Inbox>> {
     unseal(v, source.key())
 }
 fn unseal<T: serde::de::DeserializeOwned>(v: &Vault, key: &str) -> Res<Option<T>> {
+    // Not in the middle of a key rotation: the entry and the key have to match.
+    let _gate = v.exclusive();
     let Some(bytes) = v.meta(key)?.filter(|b| !b.is_empty()) else { return Ok(None) };
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;

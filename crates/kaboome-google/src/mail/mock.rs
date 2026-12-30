@@ -734,7 +734,9 @@ fn while_hanging<T: Send + 'static>(
     work: impl FnOnce(&Vault) -> T + Send + 'static,
     meanwhile: impl FnOnce(&Vault) + Send + 'static,
 ) -> T {
-    let (own, users) = (v.sibling().unwrap(), v.sibling().unwrap());
+    let (own, mut users) = (v.sibling().unwrap(), v.sibling().unwrap());
+    let calendar = std::env::temp_dir().join(Vault::new_uid(&AwsLc).unwrap());
+    users.set_meta("google", format!("mock:{}", calendar.display()).as_bytes()).unwrap();
     let checking = std::thread::spawn(move || work(&own));
     let until = std::time::Instant::now() + Duration::from_secs(20);
     while !s.said.lock().unwrap().iter().any(|c| c.starts_with(at)) {
@@ -743,8 +745,7 @@ fn while_hanging<T: Send + 'static>(
     }
     let (done, wait) = std::sync::mpsc::channel();
     let user = std::thread::spawn(move || {
-        // What the calendar sync and every edit in the app need.
-        drop(users.exclusive());
+        crate::device::sync(&mut users, jiff::Timestamp::now()).unwrap();
         meanwhile(&users);
         done.send(()).unwrap();
     });

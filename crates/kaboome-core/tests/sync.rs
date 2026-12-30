@@ -3620,7 +3620,17 @@ fn two_claims_of_the_same_moment_leave_exactly_one_invitation() {
 
 #[test]
 fn a_protected_import_defers_only_its_own_remote_revision() {
-    let world = World::new("deferred");
+    deferred("deferred", true);
+}
+
+/// The mailboxes are checked beside the sync, which then did not know of it at the start.
+#[test]
+fn an_import_during_a_sync_defers_only_its_own_remote_revision() {
+    deferred("deferred-later", false);
+}
+
+fn deferred(name: &str, known: bool) {
+    let world = World::new(name);
     let mut phone = world.device("phone");
     let mut desktop = world.device("desktop");
     phone.sync(&world, NOW);
@@ -3632,7 +3642,9 @@ fn a_protected_import_defers_only_its_own_remote_revision() {
     desktop.add(event("unrelated"));
     desktop.sync(&world, NOW);
     let mut report = Report::default();
-    report.protected.insert(uid.into());
+    if known {
+        report.protected.insert(uid.into());
+    }
     let mut api = world.google();
     let mut sync = Syncer {
         vault: &mut phone.vault,

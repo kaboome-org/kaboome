@@ -1086,6 +1086,11 @@ impl Syncer<'_> {
         }
         // Local edits may arrive meanwhile on another connection (the app's).
         let _gate = self.vault.exclusive();
+        // So may a mail with an invitation or its new version.
+        if uid.starts_with("invite-") && self.vault.is_pending(uid)? {
+            report.deferred += 1;
+            return Ok(());
+        }
         let base = self.row(uid)?.and_then(|r| r.base).map(|b| without_acks(cal, b));
         // Acknowledged reminders are the user's own: no change to a group's item.
         let mut acks = Vec::new();

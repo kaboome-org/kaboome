@@ -1,6 +1,7 @@
 //! Mail commands use a separate vault connection. Never hold the UI's vault
-//! lock over a network call, or expose provider responses in a toast or log.
-use super::{AppState, Res, State, Vault, autosync, err, with_vault_wait};
+//! lock or the sync's over a network call: a mail server may never answer.
+//! Never expose provider responses in a toast or log.
+use super::{AppState, Res, State, Vault, err, with_vault_wait};
 
 use kaboome_google::{
     device, invitations,
@@ -12,7 +13,6 @@ use kaboome_google::{
 use tauri_plugin_opener::OpenerExt;
 
 fn run<T>(state: &State<AppState>, source: Source, f: impl FnOnce(&Vault) -> device::Res<T>) -> Res<T> {
-    let _sync = autosync::exclusive();
     let v = with_vault_wait(state, |v| v.sibling().map_err(err))?;
     f(&v).map_err(|e| client::safe_error(source, e.as_ref()))
 }
@@ -26,7 +26,6 @@ pub fn mail_enable(app: tauri::AppHandle, state: State<AppState>, source: Source
         let open = |url: &str| app.opener().open_url(url, None::<&str>).is_ok();
         Some(client::authorize_full(&v, source, &open).map_err(err)?)
     };
-    let _sync = autosync::exclusive();
     client::enable(&v, source, token).map_err(err)
 }
 
@@ -93,16 +92,14 @@ pub fn mail_reminders(state: State<AppState>) -> Res<Vec<Reminder>> {
 
 #[tauri::command(async)]
 pub fn mail_archive_preview(state: State<AppState>, token: String) -> Res<kaboome_google::mail::widget::Header> {
-    let _sync = autosync::exclusive();
     let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
     kaboome_google::mail::widget::archive_target(&v, &token).map_err(|_| t!("mail.stale"))
 }
 
-/// Only the confirmation button calls this. Revalidate under the same lock as
-/// the move in case the mailbox changed while the dialog was open.
+/// Only the confirmation button calls this. Revalidate right before the move
+/// in case the mailbox changed while the dialog was open.
 #[tauri::command(async)]
 pub fn mail_archive_confirm(state: State<AppState>, token: String) -> Res<()> {
-    let _sync = autosync::exclusive();
     let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
     let row = kaboome_google::mail::widget::archive_target(&v, &token).map_err(|_| t!("mail.stale"))?;
     actions::apply(&v, row.source, Folder::Inbox, &row.id, Action::Archive)
