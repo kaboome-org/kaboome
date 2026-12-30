@@ -48,6 +48,8 @@ export const de: Partial<Record<Key, string>> = {
   "panels.shrink": "Kalender wieder zeigen",
   "nav.label": "Hauptbereiche",
   "common.undo": "Rückgängig",
+  "toast.stateDeleted": "Zustand gelöscht",
+  "toast.undone": "Rückgängig gemacht",
   "strip.plain": "für den Anbieter lesbar",
   "side.lastSyncAt": "Zuletzt synchronisiert {time}",
 

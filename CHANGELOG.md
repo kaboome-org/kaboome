@@ -38,7 +38,9 @@ in some rare cases, and one that could make withdrawn event details readable aga
   the app. You can turn the check off in the settings under "General". (#214)
 - Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
   the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
-- PENDING #176: more "Undo".
+- "Undo" for deleting, declining, finishing, checking off, splitting and saving changes, and now for every move and every
+  day you choose, routines and focus time included. It is offered for a few seconds. Until then nothing is sent: no
+  invitation is declined, no guest gets a mail. "Sync" sends at once and ends the offer. (#101)
 
 ### Changed
 

@@ -48,6 +48,8 @@ export const en = {
   "panels.shrink": "Show the calendar again",
   "nav.label": "Main areas",
   "common.undo": "Undo",
+  "toast.stateDeleted": "State deleted",
+  "toast.undone": "Undone",
   "strip.plain": "readable for the provider",
   "side.lastSyncAt": "Last synced {time}",
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { emptyTask, type TaskDto } from "./api";
-import { canUndoCommit, groupByCategory, groupByDay, prioLabel } from "./tasks";
+import { groupByCategory, groupByDay, prioLabel } from "./tasks";
 
 const task = (uid: string, x: Partial<TaskDto> = {}): TaskDto => ({ ...emptyTask(), uid, work_uid: uid, title: uid, ...x });
 const now = new Date(2027, 2, 10, 13);
@@ -53,13 +53,6 @@ describe("groupByCategory", () => {
     const groups = groupByCategory([task("r", { work_uid: "r~1", repeat: "FREQ=DAILY" }), task("r", { work_uid: "r~2", repeat: "FREQ=DAILY" })]);
     expect(uids(groups)).toEqual([["cat:", ["r~1"]]]);
   });
-});
-
-test("choosing a day can be undone, except for routines and tasks someone else had taken", () => {
-  expect(canUndoCommit(task("own"))).toBe(true);
-  expect(canUndoCommit(task("free", { group: true }))).toBe(true);
-  expect(canUndoCommit(task("theirs", { group: true, taken_by_other: true, day: "2027-03-12" }))).toBe(false);
-  expect(canUndoCommit(task("daily", { repeat: "FREQ=DAILY" }))).toBe(false);
 });
 
 test("prioLabel follows the iCalendar scale", () => {
