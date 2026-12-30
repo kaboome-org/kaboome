@@ -5,6 +5,11 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- An event that someone else's Kaboome wrote into your calendar with details now shows up in yours, and focus time is
+  planned around it. Before, it was only visible in Google or Outlook. (#155)
+
 ## [0.2.0] - 2026-12-30
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for

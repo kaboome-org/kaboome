@@ -876,10 +876,21 @@ impl Syncer<'_> {
                     self.receive_invite(account, &ev)?;
                 }
             }
-            (Cal::Primary(account), Some(BLOCKER | PLAIN)) => {
+            (Cal::Primary(account), Some(marker @ (BLOCKER | PLAIN))) => {
                 let mine = ev.private.get(OWNER).is_none_or(|t| *t == self.member_tag());
                 if mine {
                     self.track_owned(cal, &ev)?;
+                } else if marker == PLAIN && !self.is_group(account)? {
+                    // Someone else wrote an event into this person's calendar: shown and
+                    // planned around like any other there. Only they can change it; their
+                    // Kaboome would overwrite an edit. (In a group its record shows it.)
+                    let uid = native_uid(account, &ev.id);
+                    let remote = (!ev.cancelled).then(|| {
+                        let mut e = native_event(account, &ev, &uid);
+                        e.editable = false;
+                        (Item::Event(e), google_clock(&ev))
+                    });
+                    self.apply(&uid, remote, cal, &ev, report)?;
                 } else if ev.marker() == Some(BLOCKER) {
                     // Another member's busy time: shown in the group, never planned around.
                     let uid = native_uid(account, &ev.id);
