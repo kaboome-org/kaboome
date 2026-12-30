@@ -5,13 +5,26 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+## [0.3.0-rc.1] - PENDING
+
+A release candidate, for testing. Kaboome counts what you do in a repeating task, lets you approve the assistant's
+suggestions right in the chat, and no longer loses finished days or edits in some rare cases. Kaboome offers this
+candidate to nobody: install it by hand. If you do, the Android app offers you 0.3.0 once it is out.
+
+**Before you try it:**
+- Keep a backup of your Kaboome folder, and update **all** your devices. The errors under "Fixed (also in 0.2.0)" can
+  still happen on a device that stays on 0.2.0, and what is lost there is lost on all.
+- On Android there is no way back to 0.2.0 except uninstalling, and that deletes the app's data on the phone. So sync
+  first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar again.
+
 ### Added
 
 - Count what you do in a repeating task, for example 60 push-ups or 5 km each time: set it up under "Count" in the task.
   Click the number of a counter to add any amount at once, or a negative one to take some back. Whole numbers only. (#144)
-- The Android widget lists today's repeating tasks, to be checked off there. (#144)
 - What the assistant proposes can be approved or discarded right under its answer, one by one or all at once, on the
   phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
+- PENDING #194: the Android widget "Today" with today's tasks and repeating tasks.
+- PENDING #176: more "Undo".
 
 ### Changed
 
@@ -22,8 +35,8 @@ the versions follow [SemVer](https://semver.org).
 - You can invite someone whose calendar is connected in your Kaboome, for example your partner. Before, the address of
   every connected login was taken for your own and never offered. (#69)
 - **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
-  top. The row of days and the task list beside the agenda are gone; your tasks are in the app. Widgets already on the
-  home screen change by themselves.
+  top. The row of days and the task list beside the agenda are gone. Widgets already on the home screen change by
+  themselves. PENDING #194: where the tasks are now.
 - Before an event is shown with details, Kaboome names exactly which calendar gets them: the calendar at Google or Outlook
   and the login, for example "Work: Projects (Google, kim@example.org)". (#180)
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
@@ -34,24 +47,41 @@ the versions follow [SemVer](https://semver.org).
 - Links in the assistant's answers no longer lead to addresses on your computer or in your local network. The questions
   before a link opens and before a change goes out in plain text start on "Cancel". (#170)
 
-### Fixed
+### Fixed (also in 0.2.0)
 
-- The assistant sends a conversation only to the Ollama it has just asked whether the model runs on this computer. Before,
-  if that one stopped at the same moment, another Ollama on this computer could get it without having been asked. (#196)
-- Two clicks on a counter within one second count twice. (#144)
-- After two devices took back the same amount while offline, the next step on that counter counts in full again. The same
-  for a box that both checked or unchecked: one click is enough. (#173)
-- A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
-- A finished day of a repeating task no longer disappears from the calendar, with its amounts, when you make the task's
-  time longer that evening and check off another line. (#179)
-- A check mark or amount added to a finished day of a repeating task is no longer lost when a change from the folder to
-  that day's calendar entry waits in the review until the day is over. 0.2.0 has this error too: as long as one of your
-  devices runs it, approve or reject such changes on the same day. (#187)
-- With an IMAP mailbox, a warning from the mail server ("disk almost full"), a message without a date or some other
-  unusual answers no longer end the app. All earlier versions are affected. (#195)
-- A file in the folder that has a mistake in it is no longer overwritten when you change or check off the same item in the
-  app, when the assistant or an MCP client suggests a change to it, when Kaboome plans again, or when a day ends. It stays
-  until you correct it or reject it in the review. (#189)
+These errors are in 0.2.0 as well. Until all your devices have the new version, this helps:
+
+- **A finished day of a repeating task could disappear from the calendar**, with its amounts, if you made the task's time
+  longer that evening and then checked off another line. (#179)
+  - *With 0.2.0:* change the time of a task before you check off the day, or the next day.
+- **A check mark on a finished day could be lost** if a change from the folder to that day's calendar entry waited in the
+  review until the day was over. (#187)
+  - *With 0.2.0:* approve or reject such changes on the same day.
+- **A file in the folder that had a mistake in it was overwritten** when you changed or checked off the same item in the
+  app, when the assistant or an MCP client suggested a change to it, when Kaboome planned again, or when a day ended. Now
+  it stays until you correct it or reject it in the review. (#189)
+  - *With 0.2.0:* run `kb check` right after editing files, and correct what it reports before you go on in the app.
+- **A conversation with the assistant could go to an Ollama that had not been checked**, if you run two of them on this
+  computer and the first one stopped at that very moment. With a cloud model there, it would have left your computer. Now
+  it goes only to the one that has just said that the model runs here. (#196)
+  - *With 0.2.0:* run only one Ollama.
+- **The app closed by itself** when an IMAP server sent a warning ("disk almost full"), a message without a date or some
+  other unusual answers. All earlier versions are affected. (#195)
+  - *With 0.2.0:* if this happens to you, disconnect the IMAP mailbox.
+- After two devices took back the same amount while offline, the next steps on that counter did not show. The same with a
+  box that both checked or unchecked. (#173)
+  - *With 0.2.0:* repeat the step until it shows.
+- Two clicks on a counter within one second counted only once. (#144)
+  - *With 0.2.0:* click more slowly.
+- A day of a repeating task that you checked off and then took back could stay in the calendar as done. (#144)
+  - *With 0.2.0:* delete the entry in the calendar.
+- PENDING #171: damaged entries in the calendar (#60).
+- PENDING #202: a mail server that holds up the sync (#200).
+- PENDING #203: another calendar for one that refuses access (#162).
+
+### Known limitations
+
+- PENDING: check the list of 0.2.0 again, with what has been tried on real devices since.
 
 ## [0.2.0] - 2026-12-30
 
