@@ -19,6 +19,9 @@ update.** This section sums up everything since 0.1.0; the details are in the se
 - On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
   So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
   again.
+- **Android says "App not installed"?** Then you probably have a test build from before 27 December 2026. Those were signed
+  with temporary keys, so Android refuses the update. Sync, uninstall the app once, install 0.2.0 and add the phone again
+  with "Add device" on another device, or with your recovery code. Later updates install normally.
 
 ### Security
 
@@ -29,7 +32,13 @@ update.** This section sums up everything since 0.1.0; the details are in the se
   models are not offered, and one chosen earlier is refused before anything is sent. (#145)
 - The same versions sent requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`,
   unless `NO_PROXY` made an exception for this computer. Such a proxy could read the same contents. (#145)
-- PENDING #156: plaintext of "Also in calendar" with details; which versions, what was sent, to whom.
+- PENDING #156 (draft from its author's facts, final once the fix is reviewed): **Events you show with details now reach
+  only the calendar you confirmed.** In 0.1.0 and the release candidates up to 0.2.0-rc.3, if you showed an event with
+  details ("Also in calendar", or encryption off) and another of your devices used a different Google or Outlook calendar
+  for the same Kaboome calendar, that device wrote title, time, place and notes there too. The provider and everyone that
+  calendar is shared with could read them. Once updated and synced, that device replaces its copies with "Blocked"; what
+  others have already read cannot be taken back. **Every event you showed with details before the update appears as
+  "Blocked" until you confirm it again**, also if you have only one device. Kaboome lists them. (#156)
 
 ### Added
 
