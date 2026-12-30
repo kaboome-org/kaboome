@@ -864,6 +864,26 @@ fn goal_label(
 /// A habit with this much more window than effort still has a fixed time.
 const FIXED_TIME_SLACK: SignedDuration = SignedDuration::from_mins(15);
 
+/// When a habit can be done: "07:00–21:00"; for a window of a day or more until when,
+/// with the day unless that is today. Nothing if it is just the whole of today.
+fn window_label(start: Timestamp, end: Timestamp, today: jiff::civil::Date, tz: &TimeZone) -> Option<String> {
+    let (from, to) = (start.to_zoned_datetime(tz.clone()).datetime(), end.to_zoned_datetime(tz.clone()).datetime());
+    let hm = |t: jiff::civil::DateTime| t.strftime("%H:%M").to_string();
+    if to < from + SignedDuration::from_hours(24) {
+        return Some(format!("{}–{}", hm(from), hm(to)));
+    }
+    let until = if de() { "bis" } else { "until" };
+    // An end at midnight belongs to the day before.
+    let midnight = to.time() == jiff::civil::Time::midnight();
+    let last = if midnight { to.date().yesterday().ok()? } else { to.date() };
+    match (last == today, midnight) {
+        (true, true) => None,
+        (true, false) => Some(format!("{until} {}", hm(to))),
+        (false, true) => Some(format!("{until} {}", day_label(last, today))),
+        (false, false) => Some(format!("{until} {}, {}", day_label(last, today), hm(to))),
+    }
+}
+
 /// The rows of the "Today" widget: open tasks committed to today (or earlier) and
 /// today's habits. What has no time today comes first, like all-day events; the rest
 /// in the order of the day. Only the user gives a task a time, by tying it to a focus
@@ -910,8 +930,8 @@ fn widget_today(
             if day > today || t.done_at.binary_search(&key).is_ok() {
                 continue;
             }
-            let window = format!("{}–{}", hm(start), hm(end));
-            let time = goal_label(&t, key, snap, &tz).map_or(window.clone(), |goal| format!("{window} · {goal}"));
+            let window = window_label(start, end, today, &tz);
+            let time = [window, goal_label(&t, key, snap, &tz)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let fixed = day == today && end.duration_since(start) <= t.duration + FIXED_TIME_SLACK;
             habits.push((start, fixed, row(&t, occurrence_uid(&t.uid, key), time)));
         }
@@ -1506,6 +1526,25 @@ mod tests {
                 ("tied", "14:00–15:00"),
             ]
         );
+    }
+
+    #[test]
+    fn the_window_of_a_habit_names_its_end_if_that_is_not_today() {
+        let label = |from: &str, to: &str, today: &str| window_label(ts(from), ts(to), today.parse().unwrap(), &tz());
+        let until = if de() { "bis" } else { "until" };
+        let day = |d: &str, today: &str| day_label(d.parse().unwrap(), today.parse().unwrap());
+        // 2026-12-07 is a Monday.
+        let (mon, tue, wed) = ("2026-12-07", "2026-12-08", "2026-12-09");
+        assert_eq!(label("2026-12-07T07:00:00", "2026-12-07T21:00:00", mon).unwrap(), "07:00–21:00");
+        assert_eq!(label("2026-12-07T22:00:00", "2026-12-08T02:00:00", mon).unwrap(), "22:00–02:00");
+        let long = |today| label("2026-12-07T07:00:00", "2026-12-09T21:00:00", today).unwrap();
+        assert_eq!(long(mon), format!("{until} {}, 21:00", day(wed, mon)));
+        assert_eq!(long(tue), format!("{until} {}, 21:00", day(wed, tue)));
+        assert_eq!(long(wed), format!("{until} 21:00"));
+        assert_eq!(label("2026-12-07T00:00:00", "2026-12-08T00:00:00", mon), None, "the whole day");
+        let days = |today| label("2026-12-07T00:00:00", "2026-12-09T00:00:00", today);
+        assert_eq!(days(mon), Some(format!("{until} {}", day(tue, mon))));
+        assert_eq!(days(tue), None);
     }
 
     #[test]
