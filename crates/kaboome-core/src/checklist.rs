@@ -92,6 +92,9 @@ impl std::fmt::Display for ParseError {
 
 pub const ALARM: char = '⏰';
 
+/// The most a counter can be changed by at once. Every version refuses to read more.
+pub const MAX_ADD: i32 = 1000;
+
 /// All checklist lines of `notes`, or the first problem.
 pub fn parse(notes: &str) -> Result<Vec<Entry>, ParseError> {
     parse_with(notes, true)
@@ -432,7 +435,7 @@ impl Tick {
         } else if let Some(d) = op.strip_prefix("w=") {
             Op::Worked(crate::model::parse_duration(d)?)
         } else {
-            Op::Add(op.parse().ok().filter(|n: &i32| n.abs() <= 1000)?)
+            Op::Add(op.parse().ok().filter(|n: &i32| n.abs() <= MAX_ADD)?)
         };
         parts.next().is_none().then(|| Tick { at, occurrence: occ, key: key.to_owned(), op })
     }
