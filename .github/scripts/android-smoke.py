@@ -130,8 +130,8 @@ def has_task(s, when):
 
 
 def rings():
-    """Whether the alarm is there: its notification goes together with the sound."""
-    return re.search(rf"NotificationRecord\(.*pkg={APP}.*[ (]channel=kaboome_alarm\b", shell("dumpsys", "notification", "--noredact"))
+    """Whether the alarm is there: its notification (2) goes together with the sound."""
+    return f"|{APP}|2|" in shell("cmd", "notification", "list")
 
 
 def start_task(s):
