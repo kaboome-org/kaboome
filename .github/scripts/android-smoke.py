@@ -79,7 +79,7 @@ class Screen:
             if time.time() > until:
                 return None
 
-    def tap(self, label, wait=60, kind=""):
+    def tap(self, label, wait=60, kind="", pause=2):
         at = self.find(label, wait, kind)
         if not at and label in self.known and not self.nodes():
             at = self.known[label]
@@ -89,7 +89,7 @@ class Screen:
             raise Failed(f"not on the screen: {label}\n  there is: {[t for t, _, _ in self.nodes() if t]}")
         print("tap", label, at, flush=True)
         shell("input", "tap", *map(str, at))
-        time.sleep(2)
+        time.sleep(pause)
 
 
 def start():
@@ -129,10 +129,27 @@ def has_task(s, when):
     s.shot(f"task-{when.split()[-1]}")
 
 
+def rings():
+    """Whether the alarm is there: its notification goes together with the sound."""
+    return re.search(rf"NotificationRecord\(.*pkg={APP}.*[ (]channel=kaboome_alarm\b", shell("dumpsys", "notification", "--noredact"))
+
+
 def start_task(s):
-    """Kaboome rings in free time until the user does something. It also fills the widgets."""
-    s.tap(f"Start working on .{TASK}")
-    time.sleep(10)
+    """Kaboome rings in free time until the user does something, here: starts the task.
+    That ends the ringing at once. It also fills the widgets."""
+    until = time.time() + 60
+    while not rings():
+        if time.time() > until:
+            raise Failed("no reminder although there is free time")
+        time.sleep(1)
+    s.tap(f"Start working on .{TASK}", pause=0)
+    started = time.time()
+    while rings():
+        if time.time() > started + 60:
+            raise Failed("the ringing goes on after a task was started")
+        time.sleep(0.2)
+    print(f"quiet {time.time() - started:.1f} s after the task was started", flush=True)
+    time.sleep(3)
     s.shot("task-started")
     s.look()
 
