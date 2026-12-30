@@ -213,6 +213,18 @@ pub fn start(app: &tauri::AppHandle) {
     check_if_due(app);
 }
 
+/// The installed app: its version, and for a nightly the short commit it was built from (else empty).
+#[derive(Serialize, Clone, Debug)]
+pub struct AppVersion {
+    version: String,
+    commit: &'static str,
+}
+
+#[tauri::command]
+pub fn app_version(app: tauri::AppHandle) -> AppVersion {
+    AppVersion { version: current(&app), commit: env!("KABOOME_COMMIT") }
+}
+
 #[tauri::command(async)]
 pub fn update_status(app: tauri::AppHandle) -> UpdateStatus {
     status(&app, &read(&app))

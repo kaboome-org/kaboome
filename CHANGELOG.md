@@ -26,6 +26,8 @@ candidate to nobody: install it by hand. If you do, the Android app offers you 0
 - **New Android widget "Today"**: the tasks you committed to today and today's repeating tasks, to be checked off there.
   What has a time is listed at that time, the rest on top. Add "Kaboome · Today" from the widget list of your phone.
   (#144, #192)
+- The installed version and a link to Kaboome on GitHub are at the bottom of the sidebar, on the phone at the bottom of
+  the side menu. Click the version for its release notes; they open in your browser. (#208)
 - PENDING #176: more "Undo".
 
 ### Changed
