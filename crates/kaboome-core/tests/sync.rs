@@ -1854,6 +1854,285 @@ fn a_damaged_record_of_an_item_both_devices_make_is_written_over() {
     assert!(a.sync(&w, NOW).skipped.is_empty());
 }
 
+/// Cuts the end off a sealed record, as it stands at the provider.
+fn damage(w: &World, id: &str) {
+    let mut g = w.google();
+    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.id == id).expect("the record");
+    let etag = rec.etag.clone();
+    rec.description.truncate(rec.description.len() - 8);
+    rec.private.retain(|k, _| k == "kb");
+    g.update(Cal::Data, &rec, &etag).unwrap();
+}
+
+fn record_id(d: &Device, uid: &str) -> String {
+    d.keys.opaque_id(&AwsLc, "record", &[uid])
+}
+
+/// b edited the task and sent it, then the record was damaged. a, which still has
+/// the version before, writes over it. Neither b's edit nor an own one of a is lost.
+#[test]
+fn writing_over_a_damaged_record_does_not_undo_an_edit_of_another_device() {
+    for a_edits_too in [false, true] {
+        let w = World::new("damaged-newer");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+        b.sync(&w, NOW);
+        if a_edits_too {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+        }
+        let id = record_id(&a, "t1");
+        damage(&w, &id);
+
+        let r = a.sync(&w, NOW);
+        assert!(r.skipped.iter().any(|s| s.contains(&id)), "named: {r:?}");
+        b.sync(&w, NOW);
+        a.sync(&w, NOW);
+        let priority = if a_edits_too { 1 } else { 3 };
+        for d in [&a, &b] {
+            let t = d.task("t1");
+            assert_eq!((t.summary.as_str(), t.priority), ("Title from B", priority));
+        }
+        assert!(b.sync(&w, NOW).skipped.is_empty() && a.sync(&w, NOW).skipped.is_empty());
+    }
+}
+
+/// v0 is known to X, v1 to Y, v2 only to Z, whose record gets damaged. X writes over it.
+/// Whoever syncs next, and whatever X changes before or after that: Z's title stays, and
+/// so does X's priority. Then the sync comes to rest.
+#[test]
+fn no_edit_is_lost_among_three_devices_and_a_damaged_record() {
+    for order in [["y", "z"], ["z", "y"]] {
+        for (before, after) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("{order:?}, x edits before: {before}, after: {after}");
+            let w = World::new("damaged-three");
+            let [mut x, mut y, mut z] = ["x", "y", "z"].map(|n| w.device(n));
+            x.add(task("t1"));
+            for d in [&mut x, &mut y, &mut z] {
+                d.sync(&w, NOW);
+            }
+            z.edit("tasks/t1.ics", |t| t.replace(SECRET, "First title"));
+            z.sync(&w, NOW);
+            y.sync(&w, NOW);
+            z.edit("tasks/t1.ics", |t| t.replace("First title", "Second title"));
+            z.sync(&w, NOW);
+            damage(&w, &record_id(&x, "t1"));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+
+            if before {
+                x.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:2"));
+            }
+            x.sync(&w, NOW);
+            if after {
+                // Another write before anyone else heard of the damage.
+                let was = if before { "PRIORITY:2" } else { "PRIORITY:3" };
+                x.edit("tasks/t1.ics", |t| t.replace(was, "PRIORITY:1"));
+                x.sync(&w, NOW);
+            }
+            for _ in 0..3 {
+                for d in order.into_iter().chain(["x"]) {
+                    match d {
+                        "x" => &mut x,
+                        "y" => &mut y,
+                        _ => &mut z,
+                    }
+                    .sync(&w, NOW);
+                }
+            }
+            let priority = if after {
+                1
+            } else if before {
+                2
+            } else {
+                3
+            };
+            for d in [&x, &y, &z] {
+                let t = d.task("t1");
+                assert_eq!((t.summary.as_str(), t.priority), ("Second title", priority), "{case}");
+            }
+            for d in [&mut x, &mut y, &mut z] {
+                let r = d.sync(&w, NOW);
+                assert!(r.pushed == 0 && r.received == 0 && r.merged == 0 && r.skipped.is_empty(), "{case}: {r:?}");
+            }
+        }
+    }
+}
+
+/// What the damaged record held may have been an edit, and an edit beats a deletion.
+#[test]
+fn a_deletion_does_not_go_over_a_damaged_record() {
+    let w = World::new("damaged-deleted");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    b.sync(&w, NOW);
+    let id = record_id(&a, "t1");
+    damage(&w, &id);
+
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    let r = a.sync(&w, NOW);
+    assert!(r.skipped.iter().any(|s| s.contains(&id)), "{r:?}");
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!((a.task("t1").priority, b.task("t1").priority), (1, 1), "the edit survives");
+
+    // On its own, the device repairs the record; deleting again then goes through.
+    damage(&w, &id);
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    let r = a.sync(&w, NOW);
+    assert!(r.pushed == 1 && a.vault.snapshot().unwrap().contains_key("t1"), "back and repaired at once: {r:?}");
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    a.sync(&w, NOW);
+    assert!(live(&w, Cal::Data).iter().all(|e| e.id != id), "deleted the second time");
+    b.sync(&w, NOW);
+    assert!(!a.vault.snapshot().unwrap().contains_key("t1") && !b.vault.snapshot().unwrap().contains_key("t1"));
+}
+
+/// The block of a task that is gone, with a damaged record.
+#[test]
+fn a_dropped_block_with_a_damaged_record_goes_away() {
+    let w = World::new("damaged-dropped");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let block =
+        a.vault.snapshot().unwrap().into_values().find(|i| matches!(i, Item::Block(_))).unwrap().uid().to_owned();
+    damage(&w, &record_id(&a, &block));
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    a.vault.replan(ts(NOW)).unwrap();
+    for n in 0..2 {
+        let r = a.sync(&w, NOW);
+        let q = b.sync(&w, NOW);
+        let has = [&a, &b].map(|d| d.vault.snapshot().unwrap().contains_key(&block));
+        assert_eq!(has, [false; 2], "round {n}: {r:?} {q:?}");
+        assert_eq!((r.unreadable, q.unreadable), (0, 0), "round {n}: known, and removed: {r:?} {q:?}");
+        // The damage is reported once, by the device that found it.
+        assert!((n == 0 || r.skipped.is_empty()) && q.skipped.is_empty(), "round {n}: {r:?} {q:?}");
+    }
+    assert!(live(&w, Cal::Data).iter().all(|e| e.id != record_id(&a, &block)), "the record is gone");
+}
+
+/// A device that plans a block anew over the damaged record does not know that it
+/// was moved by hand; the device that moved it does.
+#[test]
+fn a_block_moved_by_hand_survives_being_planned_over_its_damaged_record() {
+    let w = World::new("damaged-moved");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    let blocks = |d: &Device| -> Vec<kaboome_core::model::Block> {
+        let snap = d.vault.snapshot().unwrap();
+        snap.into_values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).collect()
+    };
+    let mut moved = blocks(&a).remove(0);
+    let day = SignedDuration::from_hours(6);
+    (moved.start, moved.end, moved.pinned) = (moved.start + day, moved.end + day, true);
+    a.vault.save_user_item(&Item::Block(moved.clone()), false).unwrap();
+    a.sync(&w, NOW);
+    damage(&w, &record_id(&a, &moved.uid));
+
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!(blocks(&a), blocks(&b));
+    assert!(blocks(&a).iter().any(|x| x.pinned && x.start == moved.start), "{:?}", blocks(&a));
+}
+
+/// The device with the newer version is the one that repairs the record: one that
+/// still has the version before takes it, with or without an edit of its own.
+#[test]
+fn a_record_repaired_with_a_newer_version_reaches_a_device_that_was_behind() {
+    for a_edits_too in [false, true] {
+        let w = World::new("damaged-behind");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+        b.sync(&w, NOW);
+        damage(&w, &record_id(&a, "t1"));
+        b.sync(&w, NOW);
+        if a_edits_too {
+            a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+        }
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let priority = if a_edits_too { 1 } else { 3 };
+        for d in [&a, &b] {
+            assert_eq!((d.task("t1").summary.as_str(), d.task("t1").priority), ("Title from B", priority));
+        }
+    }
+}
+
+/// The other device repairs the record while this one is about to: still a merge of
+/// two edits of the same version, not one version instead of the other.
+#[test]
+fn a_record_repaired_meanwhile_is_merged_with_the_edit_made_here() {
+    let w = World::new("damaged-repaired");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+    b.sync(&w, NOW);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    damage(&w, &record_id(&a, "t1"));
+
+    let mut report = Report::default();
+    Syncer { vault: &mut a.vault, api: &mut w.google(), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .pull(&mut report)
+        .unwrap();
+    b.sync(&w, NOW);
+    Syncer { vault: &mut a.vault, api: &mut w.google(), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .push(ts(NOW), &mut report)
+        .unwrap();
+    b.sync(&w, NOW);
+    for d in [&a, &b] {
+        assert_eq!((d.task("t1").summary.as_str(), d.task("t1").priority), ("Title from B", 1));
+    }
+}
+
+/// Sealed with a key this device lacks is not damaged: a device that has not heard
+/// of a rotation must not write its old version over it.
+#[test]
+fn a_record_sealed_with_a_newer_key_is_never_written_over() {
+    let w = World::new("newer-key");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    // The other device rotated the key: the same IDs, another encryption.
+    let old = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap();
+    a.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from A"));
+    let before = std::mem::replace(&mut a.keys, old.rotated(&AwsLc).unwrap().derive(&AwsLc).unwrap());
+    Syncer { vault: &mut a.vault, api: &mut w.google(), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .reseal_own(&before)
+        .unwrap();
+    a.sync(&w, NOW);
+    let id = record_id(&a, "t1");
+    let sealed = |w: &World| w.google().events(Cal::Data).into_iter().find(|e| e.id == id).unwrap().description;
+    let before = sealed(&w);
+
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    let r = b.sync(&w, NOW);
+    assert_eq!(sealed(&w), before, "left alone");
+    assert!(r.skipped.iter().any(|s| s.contains(&id)), "named: {r:?}");
+    assert_eq!(b.task("t1").priority, 1, "the edit waits here");
+}
+
 #[test]
 fn a_record_too_long_for_one_description_is_split_and_put_together_again() {
     let w = World::new("split");
@@ -3748,7 +4027,8 @@ fn deferred(name: &str, known: bool) {
 }
 
 /// The phone changed the title of an accepted invitation, the desktop its place, and a mail
-/// with a new version of it arrives on the phone. Nothing of the three may get lost.
+/// with a new version of it arrives on the phone. Nothing of the three may get lost,
+/// also if the desktop's record was damaged and a tablet that did not know it wrote over it.
 #[test]
 fn an_import_during_a_sync_loses_no_edit_of_another_device() {
     #[derive(Debug, PartialEq, Clone, Copy)]
@@ -3757,11 +4037,10 @@ fn an_import_during_a_sync_loses_no_edit_of_another_device() {
         BeforePull,
         BeforePush,
     }
-    for (mail, late) in
-        [(Mail::Known, false), (Mail::BeforePull, false), (Mail::BeforePush, false), (Mail::BeforePush, true)]
-    {
+    let mails = [(Mail::Known, false), (Mail::BeforePull, false), (Mail::BeforePush, false), (Mail::BeforePush, true)];
+    for ((mail, late), damaged) in mails.into_iter().flat_map(|m| [(m, false), (m, true)]) {
         let w = World::new("deferred-both");
-        let (mut phone, mut desktop) = (w.device("phone"), w.device("desktop"));
+        let (mut phone, mut desktop, mut tablet) = (w.device("phone"), w.device("desktop"), w.device("tablet"));
         let uid = "invite-both";
         let stored = |d: &Device| match d.vault.snapshot().unwrap().remove(uid) {
             Some(Item::Event(e)) => e,
@@ -3770,10 +4049,15 @@ fn an_import_during_a_sync_loses_no_edit_of_another_device() {
         phone.add(event(uid));
         phone.sync(&w, NOW);
         desktop.sync(&w, NOW);
-        let place = |desktop: &mut Device| {
+        tablet.sync(&w, NOW);
+        let mut place = |desktop: &mut Device| {
             let e = Event { location: "Room 7".into(), ..stored(desktop) };
             desktop.vault.save_user_item(&Item::Event(e), false).unwrap();
             desktop.sync(&w, NOW);
+            if damaged {
+                damage(&w, &record_id(desktop, uid));
+                tablet.sync(&w, NOW);
+            }
         };
         let e = Event { summary: "My title".into(), ..stored(&phone) };
         phone.vault.save_user_item(&Item::Event(e), false).unwrap();
@@ -3811,16 +4095,18 @@ fn an_import_during_a_sync_loses_no_edit_of_another_device() {
         let mut api = w.google();
         let mut sync = Syncer { api: &mut api, ..sync };
         sync.push(ts(NOW), &mut report).unwrap();
+        assert_eq!(report.skipped, Vec::<String>::new(), "{mail:?}: waiting is nothing to report");
         assert_eq!(phone.vault.review().unwrap().len(), 1, "{mail:?}: still waits");
         phone.approve_all();
         for _ in 0..3 {
             phone.sync(&w, NOW);
             desktop.sync(&w, NOW);
+            tablet.sync(&w, NOW);
         }
-        for d in [&phone, &desktop] {
+        for d in [&phone, &desktop, &tablet] {
             let e = stored(d);
             let all = (e.summary.as_str(), e.location.as_str(), e.description.as_str());
-            assert_eq!(all, ("My title", "Room 7", "New agenda"), "{mail:?}, late: {late}");
+            assert_eq!(all, ("My title", "Room 7", "New agenda"), "{mail:?}, late: {late}, damaged: {damaged}");
         }
     }
 }
@@ -4058,6 +4344,65 @@ fn an_open_settings_page_does_not_take_back_what_was_synced() {
     for d in [&a, &b] {
         let p = d.vault.planner().unwrap();
         assert_eq!((p.focus_break_mins, p.focus_max_mins), (45, 60));
+    }
+}
+
+/// A deletion over a damaged record brings the item back, but not while its calendar
+/// cannot be asked: then the deletion waits as it is, and nothing is reported as back.
+#[test]
+fn a_damaged_record_is_not_brought_back_while_its_calendar_refuses() {
+    for refuses_in_pull in [true, false] {
+        let w = World::new("refused-damaged");
+        let shared = w.root.join("shared.cbor");
+        let (mut a, mut b) = (Member::new("refused-c", "family"), Member::new("refused-d", "home"));
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        a.set_key(&key);
+        b.set_key(&key);
+        let Item::Task(shop) = task("shop") else { unreachable!() };
+        a.device.add(Item::Task(Task { account: a.local, day: None, ..shop }));
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        let has = |m: &Member| m.items().iter().any(|i| i.uid() == "shop");
+
+        let group = Cal::Primary(shared_id());
+        let mut g = MockGoogle::open(&shared).unwrap();
+        let mut rec = g.events(group).into_iter().find(|e| e.marker() == Some("record")).expect("the record");
+        let etag = rec.etag.clone();
+        rec.description.truncate(rec.description.len() - 8);
+        g.update(group, &rec, &etag).unwrap();
+        drop(g);
+        // Found damaged, but it may not be written over yet.
+        let refusing = |m: &Member, reading: bool| Refusing {
+            google: m.api(&shared),
+            account: m.local,
+            reading,
+            answer: kaboome_core::google::ApiError::NotFound,
+        };
+        let mut api = refusing(&a, false);
+        sync_with(&mut a.device, &mut api);
+        assert!(has(&a));
+
+        a.device.vault.delete_user_item("shop").unwrap();
+        let mut api = refusing(&a, true);
+        let r = if refuses_in_pull {
+            sync_with(&mut a.device, &mut api)
+        } else {
+            let (d, mut r) = (&mut a.device, Report::default());
+            Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs }
+                .push(ts(NOW), &mut r)
+                .unwrap();
+            r
+        };
+        assert!(!has(&a) && r.deleted_remote == 0 && r.skipped.len() == 1, "in pull: {refuses_in_pull}: {r:?}");
+
+        // The calendar is back: the item, too, once and repaired. Then it can go.
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        assert!(has(&a) && has(&b), "in pull: {refuses_in_pull}");
+        a.device.vault.delete_user_item("shop").unwrap();
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        assert!(!has(&a) && !has(&b), "in pull: {refuses_in_pull}");
     }
 }
 
@@ -4299,6 +4644,94 @@ fn details_taken_back_have_to_be_confirmed_again() {
     fs::write(a.file(rel), &before).unwrap();
     assert!(a.vault.review().unwrap()[0].exposes_plaintext());
     assert!(a.vault.approve(&["party".into()], false).is_err());
+}
+
+/// The record that took the release back is damaged, and a device that has not heard
+/// of it writes its own version over it: the details stay away all the same.
+#[test]
+fn a_damaged_record_does_not_bring_a_release_back() {
+    for edited in [false, true] {
+        let w = World::new(&format!("released-damaged-{edited}"));
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+        a.add(Item::Event(also_at_work()));
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+
+        let mut e = stored(&a, "party");
+        e.also = vec![(Account::WORK, Visibility::Busy)];
+        e.normalize_released();
+        a.vault.save_user_item(&Item::Event(e), false).unwrap();
+        sync_bound(&mut a, &w, office());
+        assert_eq!(readable_in(&w), vec![]);
+        damage(&w, &record_id(&b, "party"));
+        if edited {
+            let mut e = stored(&b, "party");
+            e.location = "Cellar".into();
+            b.vault.save_user_item(&Item::Event(e), false).unwrap();
+        }
+        // B, which still has the release, repairs the record; A hears of it after that.
+        sync_bound(&mut b, &w, office());
+        for _ in 0..2 {
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+        }
+        for d in [&a, &b] {
+            assert!(stored(d, "party").released.is_empty(), "edited: {edited}");
+        }
+        assert_eq!(readable_in(&w), vec![], "edited: {edited}");
+        assert_eq!(stored(&a, "party").location == "Cellar", edited, "and no edit is lost");
+    }
+}
+
+/// The same with three devices: Z released the details and took that back, but only the
+/// release reached Y. X knows neither, and writes over the damaged record.
+#[test]
+fn a_release_taken_back_stays_so_among_three_devices_and_a_damaged_record() {
+    for z_first in [false, true] {
+        for x_edits in [false, true] {
+            let case = format!("z first: {z_first}, x edits: {x_edits}");
+            let w = World::new(&format!("released-three-{z_first}-{x_edits}"));
+            let [mut x, mut y, mut z] = ["x", "y", "z"].map(|n| device_at(&w, n, office()));
+            let busy =
+                |e: &Event| Event { also: vec![(Account::WORK, Visibility::Busy)], released: vec![], ..e.clone() };
+            x.add(Item::Event(busy(&party())));
+            for d in [&mut x, &mut y, &mut z] {
+                sync_bound(d, &w, office());
+            }
+            let before = stored(&z, "party");
+            let mut e = Event { also: also_at_work().also, ..before.clone() };
+            z.vault.release(&mut e, Some(&before), true).unwrap();
+            z.vault.save_user_item(&Item::Event(e), true).unwrap();
+            sync_bound(&mut z, &w, office());
+            sync_bound(&mut y, &w, office());
+            assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "{case}");
+            let e = busy(&stored(&z, "party"));
+            z.vault.save_user_item(&Item::Event(e), false).unwrap();
+            sync_bound(&mut z, &w, office());
+            assert_eq!(readable_in(&w), vec![], "{case}");
+            damage(&w, &record_id(&z, "party"));
+
+            if x_edits {
+                let e = Event { location: "Cellar".into(), ..stored(&x, "party") };
+                x.vault.save_user_item(&Item::Event(e), false).unwrap();
+            }
+            sync_bound(&mut x, &w, office());
+            if z_first {
+                sync_bound(&mut z, &w, office());
+            }
+            for _ in 0..3 {
+                for d in [&mut y, &mut z, &mut x] {
+                    sync_bound(d, &w, office());
+                }
+            }
+            assert_eq!(readable_in(&w), vec![], "{case}");
+            for d in [&x, &y, &z] {
+                let e = stored(d, "party");
+                assert!(e.released.is_empty() && e.location == if x_edits { "Cellar" } else { DETAILS[1] }, "{case}");
+            }
+        }
+    }
 }
 
 #[test]
