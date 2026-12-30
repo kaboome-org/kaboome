@@ -3,13 +3,14 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 const calls = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: calls.invoke }));
 
-import { cancelPermission, installUpdate, plainNotes, resumeUpdate, updates } from "./updates.svelte";
+import { cancelPermission, dismissUpdate, installUpdate, openHint, plainNotes, resumeUpdate, updates } from "./updates.svelte";
 
 const status = (waiting: boolean) => ({
-  supported: true,
+  way: "install" as "install" | "page" | "notes",
   enabled: true,
   current: "0.1.0",
   checked: null,
+  newer: { version: "0.2.0", notes: "", size: 1 },
   offer: { version: "0.2.0", notes: "", size: 1 },
   waiting,
 });
@@ -26,7 +27,7 @@ function backend(answers: Record<string, unknown>) {
 const installs = () => calls.invoke.mock.calls.filter(([c]) => c === "update_install").length;
 
 beforeEach(() => {
-  Object.assign(updates, { status: null, percent: null, asking: false, refused: null, error: "" });
+  Object.assign(updates, { status: null, percent: null, asking: false, refused: null, reading: false, error: "" });
 });
 
 describe("installing an update", () => {
@@ -93,6 +94,40 @@ describe("installing an update", () => {
     await cancelPermission();
     expect(updates.asking).toBe(false);
     expect(calls.invoke).toHaveBeenCalledWith("update_cancel");
+  });
+});
+
+describe("the hint beside the version", () => {
+  const page = vi.fn();
+  const known = (way: "install" | "page" | "notes") => {
+    page.mockReset();
+    updates.status = { ...status(false), way, offer: null };
+  };
+
+  test("brings the banner back on Android after Later", async () => {
+    known("install");
+    backend({ update_show: status(false) });
+    await openHint(page);
+    expect(updates.status?.offer?.version).toBe("0.2.0");
+    expect(updates.reading).toBe(false);
+    expect(page).not.toHaveBeenCalled();
+  });
+
+  test("opens the page of the version on iOS", async () => {
+    known("page");
+    await openHint(page);
+    expect(page).toHaveBeenCalledWith("https://github.com/kaboome-org/kaboome/releases/tag/v0.2.0");
+  });
+
+  test("shows the notes on the desktop; skipping closes them", async () => {
+    known("notes");
+    await openHint(page);
+    expect(updates.reading).toBe(true);
+    expect(page).not.toHaveBeenCalled();
+    backend({ update_dismiss: { ...status(false), newer: null, offer: null } });
+    await dismissUpdate("0.2.0", true);
+    expect(calls.invoke).toHaveBeenCalledWith("update_dismiss", { version: "0.2.0", skip: true });
+    expect(updates).toMatchObject({ reading: false, status: { newer: null } });
   });
 });
 

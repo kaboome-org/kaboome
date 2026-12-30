@@ -43,7 +43,7 @@
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import UpdateSettings from "./lib/UpdateSettings.svelte";
   import { REPOSITORY, versionLabel, versionUrl } from "./lib/version";
-  import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
+  import { cancelPermission, openHint, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
@@ -1410,10 +1410,10 @@
 
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
-  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
+  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking || updates.reading));
   const layers = $derived(
     [
-      !!archiveToken, !!asking, updates.asking, askingClaude !== null, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, updates.reading, askingClaude !== null, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1436,6 +1436,7 @@
     if (archiveToken) archiveToken = "";
     else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
+    else if (updates.reading) updates.reading = false;
     else if (askingClaude !== null) askingClaude = null;
     else if (askingMcp) askingMcp = false;
     else if (searching) searching = null;
@@ -1669,7 +1670,7 @@
     </div>
   {/if}
 
-  <UpdateBanner />
+  <UpdateBanner {openPage} />
   <ReleaseBanner events={unconfirmed} onDone={refresh} />
 
   <div class="main">
@@ -1715,6 +1716,9 @@
             <span aria-hidden="true">·</span>
           {/if}
           <button onclick={() => openPage(REPOSITORY)} title={t("side.github")} aria-label={t("side.github")}>GitHub</button>
+          {#if updates.status?.newer}
+            <button class="newer" onclick={() => { showSide = false; openHint(openPage).catch((e) => toast(String(e), "error")); }}><i aria-hidden="true"></i>{t("update.hint", { version: updates.status.newer.version })}</button>
+          {/if}
         </div>
       </div>
     </aside>
@@ -2773,6 +2777,20 @@
     padding: 0;
     font-size: inherit;
     color: inherit;
+  }
+  .about .newer {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-basis: 100%;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .newer i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
   }
   .about button:hover {
     text-decoration: underline;
