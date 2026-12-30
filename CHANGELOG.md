@@ -14,8 +14,9 @@ in some rare cases, and one that could make withdrawn event details readable aga
 **Before you update:**
 - Keep a backup of your Kaboome folder, and update **all** your devices. The errors under "Fixed (also in 0.2.0)" can
   still happen on a device that stays on 0.2.0, and what is lost there is lost on all.
-- **On Android, 0.2.0 offers you this version by itself**, or look under Settings → General → Updates. From 0.1.0 you install it by hand
-  once, over the existing app. Desktop apps are always updated by hand.
+- **On Android, 0.2.0 offers you this version by itself**, or look under Settings → General → Updates. If that does not
+  work, install the APK by hand over the existing app. From 0.1.0 you do that in any case. Desktop apps are always
+  updated by hand.
 - On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
   So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
   again.
