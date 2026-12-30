@@ -1253,6 +1253,18 @@ mod tests {
             v.replan(ts(over) + SignedDuration::from_mins(5)).unwrap();
             let kept = snap_event(&v, &entry).unwrap_or_else(|| panic!("{rule} {amount}"));
             assert_eq!(kept.ticks.len(), usize::from(amount));
+
+            // The day is in the list again. A line checked now joins what is already there.
+            let stretch = checklist::parse(&h.description).unwrap()[1].key.clone();
+            let today = format!("h~{}", crate::model::fmt_utc(monday));
+            v.check_line(&today, &stretch, Op::Add(1), ts(over) + SignedDuration::from_mins(6)).unwrap();
+            for later in [SignedDuration::from_mins(7), SignedDuration::from_hours(20)] {
+                v.replan(ts(over) + later).unwrap();
+                let kept = snap_event(&v, &entry).unwrap_or_else(|| panic!("{rule} {amount} {later}"));
+                assert!(kept.is_done_at(kept.start));
+                assert_eq!(kept.ticks.len(), usize::from(amount) + 1, "{rule} {later}");
+            }
+            assert!(snap_task(&v, "h").ticks.is_empty(), "the series still forgets the day");
         }
     }
 
@@ -1276,6 +1288,37 @@ mod tests {
         assert_eq!(snap_event(&v, &entry_uid).unwrap().ticks.len(), 1);
         let s = snap_task(&v, "h");
         assert!(s.ticks.is_empty() && s.done_at.is_empty());
+    }
+
+    /// The entry waits in the review with an edit from the folder while the day ends.
+    #[test]
+    fn an_amount_is_not_lost_while_the_entry_of_its_day_waits_in_the_review() {
+        for approve in [true, false] {
+            let (d, mut v) = setup(1);
+            let h = habit(&mut v);
+            let key = checklist::parse(&h.description).unwrap()[1].key.clone();
+            let day = ts("2026-11-02T07:00:00");
+            let today = format!("h~{}", crate::model::fmt_utc(day));
+            let uid = crate::history::day_entry_uid("h", day);
+            v.set_task_done(&today, true).unwrap();
+            v.replan(ts("2026-11-02T09:00:00")).unwrap();
+            let edited = Item::Event(Event { summary: "Edited".into(), ..snap_event(&v, &uid).unwrap() });
+            std::fs::write(d.0.join("data").join(edited.rel_path()), edited.to_ics(v.tz())).unwrap();
+            v.check_line(&today, &key, Op::Add(1), ts("2026-11-02T12:00:00")).unwrap();
+            v.replan(ts("2026-11-02T22:00:00")).unwrap();
+            assert!(snap_event(&v, &uid).unwrap().ticks.is_empty(), "the edit is not decided");
+
+            if approve {
+                v.approve(std::slice::from_ref(&uid), false).unwrap();
+            } else {
+                v.reject(std::slice::from_ref(&uid)).unwrap();
+            }
+            v.replan(ts("2026-11-02T22:10:00")).unwrap();
+            let e = snap_event(&v, &uid).unwrap();
+            assert_eq!((e.ticks.len(), e.summary == "Edited"), (1, approve));
+            let s = snap_task(&v, "h");
+            assert!(s.ticks.is_empty() && s.done_at.is_empty(), "then the series forgets the day");
+        }
     }
 
     #[test]

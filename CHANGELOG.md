@@ -16,6 +16,8 @@ the versions follow [SemVer](https://semver.org).
 - **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
   top. The row of days and the task list beside the agenda are gone; your tasks are in the app. Widgets already on the
   home screen change by themselves.
+- Before an event is shown with details, Kaboome names exactly which calendar gets them: the calendar at Google or Outlook
+  and the login, for example "Work: Projects (Google, kim@example.org)". (#180)
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
   goal is reached and shows "2 of 3 this week". They cannot be set yet: a later version will offer them, once all your
   devices can read them. (#144)
@@ -24,6 +26,11 @@ the versions follow [SemVer](https://semver.org).
 
 - Two clicks on a counter within one second count twice. (#144)
 - A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
+- A finished day of a repeating task no longer disappears from the calendar, with its amounts, when you make the task's
+  time longer that evening and check off another line. (#179)
+- A check mark or amount added to a finished day of a repeating task is no longer lost when a change from the folder to
+  that day's calendar entry waits in the review until the day is over. 0.2.0 has this error too: as long as one of your
+  devices runs it, approve or reject such changes on the same day. (#187)
 
 ## [0.2.0] - 2026-12-30
 
