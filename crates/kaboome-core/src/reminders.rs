@@ -292,11 +292,19 @@ pub struct Bell {
     natives: Vec<Alert>,
     /// Acknowledged native reminders: (task uid, key, when).
     native_acks: Vec<(String, String, Timestamp)>,
+    /// What rang unanswered when the app ended: (task uid, key).
+    left: Vec<(String, String)>,
 }
 
 impl Bell {
     pub const fn new() -> Self {
-        Bell { ringing: false, answered: None, natives: Vec::new(), native_acks: Vec::new() }
+        Bell { ringing: false, answered: None, natives: Vec::new(), native_acks: Vec::new(), left: Vec::new() }
+    }
+
+    /// The app was started again: these reminders (task uid, key) rang when it ended. Own
+    /// ones come back by themselves; for native ones only the bell knew that they wait.
+    pub fn resume(&mut self, left: Vec<(String, String)>) {
+        self.left = left;
     }
 
     /// The reminders alerting at `now`: those pending (see `pending`; `after`
@@ -312,7 +320,16 @@ impl Bell {
     ) -> Vec<Alert> {
         let by_uid: std::collections::HashMap<&str, &Item> = items.clone().into_iter().map(|i| (i.uid(), i)).collect();
         let mut out = Vec::new();
-        for a in pending(items.clone(), tz, busy, after, now) {
+        let left = std::mem::take(&mut self.left);
+        // Native ones come once: ask for those that rang before the start again.
+        let earlier = if left.is_empty() { after } else { after.min(now - PENDING_FOR) };
+        for a in pending(items.clone(), tz, busy, earlier, now) {
+            if a.at <= after
+                && unacknowledged(&by_uid, &a, now).is_none()
+                && !left.iter().any(|(uid, key)| *uid == a.task_uid && *key == a.key)
+            {
+                continue;
+            }
             if unacknowledged(&by_uid, &a, now).is_some() {
                 out.push(a);
             } else if !self.natives.iter().any(|n| n.task_uid == a.task_uid && n.key == a.key && n.at == a.at) {
@@ -922,6 +939,28 @@ mod tests {
         let mut other = Bell::new();
         round(&mut other, &items, "2026-12-02T14:29:00");
         assert!(round(&mut other, &items, "2026-12-02T15:30:30").is_empty());
+    }
+
+    #[test]
+    fn native_reminders_that_rang_ring_on_after_a_restart() {
+        let items = [Item::Event(event("", crate::model::Origin::Google))];
+        let left = || vec![("e~20261202T133000Z".to_owned(), "start".to_owned())];
+        // It rang when the app ended for an update at 14:29:30.
+        let mut bell = Bell::new();
+        bell.resume(left());
+        assert_eq!(round(&mut bell, &items, "2026-12-02T14:33:00").len(), 1);
+        assert_eq!(round(&mut bell, &items, "2026-12-02T14:33:30").len(), 1, "until it is answered");
+        bell.ack("e~20261202T133000Z", "start", ts("2026-12-02T14:34:00"));
+        assert!(round(&mut bell, &items, "2026-12-02T14:34:30").is_empty());
+        // Answered before the first round (queued by the phone), over, or answered before the app ended.
+        let mut bell = Bell::new();
+        bell.resume(left());
+        bell.ack("e~20261202T133000Z", "start", ts("2026-12-02T14:32:00"));
+        assert!(round(&mut bell, &items, "2026-12-02T14:33:00").is_empty());
+        let mut bell = Bell::new();
+        bell.resume(left());
+        assert!(round(&mut bell, &items, "2026-12-02T15:30:30").is_empty());
+        assert!(round(&mut Bell::new(), &items, "2026-12-02T14:33:00").is_empty());
     }
 
     #[test]

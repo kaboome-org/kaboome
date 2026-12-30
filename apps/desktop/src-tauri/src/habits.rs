@@ -377,6 +377,7 @@ const REPEAT: SignedDuration = reminders::COOLDOWN;
 /// round while the folder is busy (sync) and catches up in the next one.
 pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) {
     std::thread::spawn(move || {
+        take_over_alarm(&app);
         let mut last = Timestamp::now() - SignedDuration::from_mins(1);
         // What alerted last round, and when a notification was last shown.
         let mut state = Alarms::default();
@@ -481,7 +482,14 @@ fn notify(app: &tauri::AppHandle, alarms: &Alarms) {
     ring(app, alarms, &lines);
 }
 
-static RINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Counts on from the time of the start: the phone takes an alarm with the number of the
+/// last one for the same, also if that is from before the app was started again.
+static RINGS: std::sync::LazyLock<std::sync::atomic::AtomicU64> =
+    std::sync::LazyLock::new(|| (Timestamp::now().as_millisecond().max(0) as u64).into());
+
+fn next_ring() -> u64 {
+    RINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
 
 /// What the phone's alarm screen shows and acknowledges (`alarm.json`).
 #[derive(Serialize)]
@@ -499,7 +507,7 @@ struct Ring<'a> {
 }
 
 fn ring(app: &tauri::AppHandle, alarms: &Alarms, lines: &[(String, String)]) {
-    let n = RINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let n = next_ring();
     if cfg!(mobile) {
         use tauri::Manager;
         let Ok(dir) = app.path().app_data_dir() else { return };
@@ -531,14 +539,40 @@ fn ring(app: &tauri::AppHandle, alarms: &Alarms, lines: &[(String, String)]) {
     let _ = app.emit("ring", n);
 }
 
-/// Nothing alerts any more: the phone's alarm stops ringing.
-fn quiet(app: &tauri::AppHandle) {
+/// Which reminders an `alarm.json` is about: (task or occurrence uid, key).
+fn reminders_in(alarm: &str) -> Vec<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Left {
+        acks: Vec<(String, String)>,
+    }
+    serde_json::from_str::<Left>(alarm).map(|l| l.acks).unwrap_or_default()
+}
+
+/// The alarm the app left behind when it ended (an update, or Android needed the memory):
+/// perhaps answered since on another device, so it goes. What still waits rings anew.
+fn take_over_alarm(app: &tauri::AppHandle) {
+    if cfg!(mobile) {
+        use tauri::Manager;
+        let Ok(dir) = app.path().app_data_dir() else { return };
+        if let Ok(alarm) = std::fs::read_to_string(dir.join("alarm.json")) {
+            bell().resume(reminders_in(&alarm));
+            remove_alarm(app);
+        }
+    }
+}
+
+fn remove_alarm(app: &tauri::AppHandle) {
     if cfg!(mobile) {
         use tauri::Manager;
         if let Ok(dir) = app.path().app_data_dir() {
             let _ = std::fs::remove_file(dir.join("alarm.json"));
         }
     }
+}
+
+/// Nothing alerts any more: the phone's alarm stops ringing.
+fn quiet(app: &tauri::AppHandle) {
+    remove_alarm(app);
     let _ = app.emit("ring", 0u64);
 }
 
@@ -1400,6 +1434,15 @@ mod tests {
         assert!(serde_json::from_str::<QueuedAction>(r#"{"uid":"t"}"#).is_err(), "an action needs an op");
     }
 
+    /// The phone may still know the last alarm of the app before it was started again, and
+    /// shows an alarm with the same number as the old one.
+    #[test]
+    fn no_alarm_has_the_number_of_one_before_the_app_was_started() {
+        let before = Timestamp::now().as_millisecond() as u64 - 60_000;
+        let (first, second) = (next_ring(), next_ring());
+        assert!(first > before && second > first, "{first}, {second}");
+    }
+
     #[test]
     fn the_alarm_file_has_the_shape_the_phone_reads() {
         let alarms = Alarms {
@@ -1422,6 +1465,12 @@ mod tests {
             overrun: None,
             free: true,
         };
+        assert_eq!(
+            reminders_in(&serde_json::to_string(&ring).unwrap()),
+            alarms.reminders.iter().map(|a| (a.task_uid.clone(), a.key.clone())).collect::<Vec<_>>(),
+            "read again after a restart"
+        );
+        assert!(reminders_in("{\"ring\":").is_empty(), "cut off");
         let json: serde_json::Value = serde_json::to_value(&ring).unwrap();
         assert_eq!(
             json,
