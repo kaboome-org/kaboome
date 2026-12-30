@@ -120,12 +120,13 @@ def set_up(s):
     shell("input", "keyevent", "BACK")
     time.sleep(2)
     s.tap(r"^Open calendar$")
-    time.sleep(5)
+    # The tour covers the task list.
+    s.tap(r"^Skip$")
 
 
 def has_task(s, when):
     s.tap(r"^Tasks$")
-    if not s.find(f"^{TASK}", 30):
+    if not s.find(f"Edit task .{TASK}", 30):
         s.shot("no-task")
         s.look()
         raise Failed(f"the task is not there {when}")
