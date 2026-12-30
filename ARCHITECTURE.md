@@ -598,6 +598,12 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - First the data calendar "Kaboome" (in the private account); it may bring in new accounts.
    - Then the chosen calendar of every account this device can reach.
    - Deleted events (`cancelled`) serve as tombstones.
+   - A record moved to another calendar (into a group, say) is deleted in one and new in the other, listed in any
+     order. If it was edited here meanwhile, the deletion leaves the base for the rest of the pull, so that the move
+     and the edit are merged. If the push finds the record gone, the move came after the pull: the other calendars
+     are listed again before the edit revives the record. A device that does not reach the new calendar just then
+     takes the move for a deletion, and its edit brings the event back in the old one. When it reaches the calendar
+     again, the move wins, and that edit is lost (#242).
 2. **Local changes** (from the app UI or review approval) go into the outbox and remember their base version.
 3. **Push of the records** to the Kaboome calendar with `If-Match: <etag>`. On `412`:
    - Fetch the remote version.
@@ -961,7 +967,9 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   (`ack`) in `X-KABOOME-TICKS`, synced, so acknowledging on one device silences the person's others (in a group
   not those of the other members). Unacknowledged
   reminders stay pending for 24 hours. Reminders of native events come once; the app keeps them until they
-  are acknowledged on that device or their event is over.
+  are acknowledged on that device or their event is over. After a restart it takes over those that rang (from
+  `alarm.json` on a phone), asks for what came due in the last 15 minutes (`MISSED_FOR`), and still knows what was
+  acknowledged on this device in the last day (`reminders.acks` in `state.db`, never synced).
 - **Five minutes of calm** (`reminders::Bell`, `COOLDOWN`): a ringing alarm takes along every reminder due
   within the next five minutes, and acknowledging covers those too. After an alarm was answered (here, or an
   `ack` from another device) nothing new rings for five minutes; what comes meanwhile rings together after that.

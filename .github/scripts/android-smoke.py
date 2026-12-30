@@ -182,6 +182,25 @@ def add_widget(s, label, shows, page):
         s.look()
         raise Failed(f"the widget {label} does not show {shows}")
     print("widget", label, "shows", shows, flush=True)
+    # The mail widget has no time.
+    if name != "mail":
+        on_time(s, label)
+
+
+def on_time(s, label):
+    """The time in the widget's header is that of the phone, which is set to
+    UTC (#230). The app writes it anew all the time; ten minutes leave room for a slow emulator."""
+    times = [t for t, _, _ in s.nodes() if re.fullmatch(r"\d\d:\d\d", t)]
+    if not times:
+        raise Failed(f"the widget {label} shows no time")
+    clock = shell("date", "+%H:%M").strip()
+    hours, minutes = map(int, clock.split(":"))
+    for t in times:
+        h, m = map(int, t.split(":"))
+        behind = (hours * 60 + minutes - h * 60 - m) % (24 * 60)
+        if behind > 10:
+            raise Failed(f"the widget {label} says {t}, the phone {clock}")
+    print("widget", label, "says", times, "at", clock, flush=True)
 
 
 def save_log(out, name):
