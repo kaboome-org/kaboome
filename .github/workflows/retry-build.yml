@@ -36,6 +36,9 @@ jobs:
           jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100")
           failed=$(jq '[.jobs[] | select(.name != "release") | select(.conclusion == "failure" or .conclusion == "timed_out")] | length' <<<"$jobs")
           unpublished=$(jq '[.jobs[] | select(.name == "release" and (.conclusion == "failure" or .conclusion == "timed_out"))] | length' <<<"$jobs")
+          # Without any build there was nothing to publish; the old nightly is still there.
+          built=$(jq '[.jobs[] | select(.name != "release" and .name != "version" and .conclusion == "success")] | length' <<<"$jobs")
+          if [ "$built" -eq 0 ]; then unpublished=0; fi
           starved=$(jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "")] | length' <<<"$jobs")
           echo "$starved without a runner, $failed really failed, $unpublished not published"
           if [ "$unpublished" -eq 0 ] && { [ "$starved" -eq 0 ] || [ "$failed" -gt 0 ]; }; then exit 0; fi
