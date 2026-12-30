@@ -418,10 +418,11 @@ it shows only the one worked on now, with its checklist; the others have a widge
   otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
-- **Today widget** (`tasks` in `widget.json`, made by `widget_today`): open tasks committed to today or earlier and
-  today's occurrences of recurring tasks (with the goal per week, if there is one). What has a time today is listed at
-  that time, the rest on top. A task has a time only if the user tied it to a focus block of today; a habit if its window
-  is at most 15 minutes longer than its effort. Tasks someone else in a group committed to are left out.
+- **Today widget** (`tasks` in `widget.json`, made by `widget_today`): the task running now, whatever its day (as
+  under "Today" in the app), then open tasks committed to today or earlier and today's occurrences of recurring tasks
+  (with the goal per week, if there is one). What has a time today is listed at that time, the rest on top. A task has
+  a time only if the user tied it to a focus block of today; a habit if its window is at most 15 minutes longer than
+  its effort. Tasks someone else in a group committed to are left out.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
 **Installed version**: the sidebar shows what `app_version` returns, on every platform and without asking anybody. A

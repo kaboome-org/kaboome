@@ -558,7 +558,7 @@ struct WidgetData {
     tasks: Vec<WidgetRow>,
 }
 
-#[derive(Serialize, PartialEq, Default)]
+#[derive(Serialize, PartialEq, Default, Clone)]
 struct WidgetRow {
     /// "running" (the task worked on now), "line" (one of its checklist lines),
     /// "day" (a heading) or "item"
@@ -741,6 +741,7 @@ fn widget_data(
     let to = from + SignedDuration::from_hours(24 * widget_days(v));
     let mut details = std::collections::BTreeMap::new();
     let mut rows = Vec::new();
+    let mut now_running = None;
 
     // The task worked on right now, with its checklist.
     let running = snap.values().find_map(|i| match i {
@@ -751,14 +752,19 @@ fn widget_data(
         && let Some(work_uid) = b.task_uid.clone()
         && let Some((t, occ)) = stored(&snap, &work_uid)
     {
-        rows.push(WidgetRow {
+        let row = WidgetRow {
             kind: "running",
             text: format!("▶ {}", t.summary),
             time: format!("{} {}", if de() { "seit" } else { "since" }, hm(b.start)),
             color: account_color(t.account.as_str()).into(),
             check: Some(WidgetAction { op: "task".into(), uid: work_uid.clone(), start: None, key: None }),
             ..Default::default()
-        });
+        };
+        // Checked off on another device while it ran here: no longer open.
+        if !t.done && !occ.is_some_and(|o| t.done_at.binary_search(&o).is_ok()) {
+            now_running = Some((work_uid.clone(), row.clone()));
+        }
+        rows.push(row);
         for l in checklist_of(t, occ).lines {
             rows.push(WidgetRow {
                 kind: "line",
@@ -859,7 +865,7 @@ fn widget_data(
         title: today.strftime("%-d").to_string(),
         updated: hm(now),
         rows,
-        tasks: widget_today(v, &snap, today, now),
+        tasks: widget_today(v, &snap, today, now, now_running),
     };
     Some((data, details))
 }
@@ -898,8 +904,9 @@ fn window_label(start: Timestamp, end: Timestamp, today: jiff::civil::Date, tz: 
     }
 }
 
-/// The rows of the "Today" widget: open tasks committed to today (or earlier) and
-/// today's habits. What has no time today comes first, like all-day events; the rest
+/// The rows of the "Today" widget: the task running now (`running`: its UID and row),
+/// whatever its day, as in the app's list; then open tasks committed to today (or
+/// earlier) and today's habits. What has no time today comes first, like all-day events; the rest
 /// in the order of the day. Only the user gives a task a time, by tying it to a focus
 /// block; focus time in general belongs to no task.
 fn widget_today(
@@ -907,10 +914,12 @@ fn widget_today(
     snap: &std::collections::BTreeMap<String, Item>,
     today: jiff::civil::Date,
     now: Timestamp,
+    running: Option<(String, WidgetRow)>,
 ) -> Vec<WidgetRow> {
     use kaboome_core::schedule::day_of;
     let tz = v.tz().clone();
     let me = v.member().ok().flatten();
+    let runs = |uid: &str| running.as_ref().is_some_and(|(r, _)| r == uid);
     let hm = |t: Timestamp| t.to_zoned_datetime(tz.clone()).strftime("%H:%M").to_string();
     let row = |t: &Task, uid: String, time: String| WidgetRow {
         kind: "item",
@@ -928,7 +937,7 @@ fn widget_today(
             continue;
         }
         if !t.is_recurring() {
-            if t.day.is_some_and(|d| d <= today) {
+            if t.day.is_some_and(|d| d <= today) && !runs(&t.uid) {
                 let block = t.block.as_ref().and_then(|b| snap.get(b)).and_then(|i| match i {
                     Item::Block(b) if day_of(b.start, &tz) == today => Some((b.start, b.end)),
                     _ => None,
@@ -941,13 +950,14 @@ fn widget_today(
         for (key, start, end) in t.planned_windows(&tz, now, now + SignedDuration::from_hours(24)) {
             // One under way since yesterday (over midnight) is still up.
             let day = day_of(start, &tz);
-            if day > today || t.done_at.binary_search(&key).is_ok() {
+            let uid = occurrence_uid(&t.uid, key);
+            if day > today || t.done_at.binary_search(&key).is_ok() || runs(&uid) {
                 continue;
             }
             let window = window_label(start, end, today, &tz);
             let time = [window, goal_label(&t, key, snap, &tz)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let fixed = day == today && end.duration_since(start) <= t.duration + FIXED_TIME_SLACK;
-            habits.push((start, fixed, row(&t, occurrence_uid(&t.uid, key), time)));
+            habits.push((start, fixed, row(&t, uid, time)));
         }
     }
     // Like the task list in the app: without priority like a medium one.
@@ -955,7 +965,8 @@ fn widget_today(
         (a.effective_priority(), a.due, &a.summary).cmp(&(b.effective_priority(), b.due, &b.summary))
     });
     habits.sort_by(|a, b| (a.0, &a.2.text).cmp(&(b.0, &b.2.text)));
-    let (mut out, mut timed) = (Vec::new(), Vec::new());
+    let mut out: Vec<_> = running.into_iter().map(|(_, r)| r).collect();
+    let mut timed = Vec::new();
     for (t, block) in tasks {
         match block {
             Some((start, end)) => timed.push((start, row(t, t.uid.clone(), format!("{}–{}", hm(start), hm(end))))),
@@ -1547,6 +1558,48 @@ mod tests {
                 ("tied", "14:00–15:00"),
             ]
         );
+    }
+
+    #[test]
+    fn the_today_widget_lists_the_running_task_first_and_once_whatever_its_day() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let tz = v.tz().clone();
+        let day = kaboome_core::schedule::day_of(Timestamp::now(), &tz);
+        let at = |d: jiff::civil::Date, h: i8| d.at(h, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap().timestamp();
+        let tomorrow = day.tomorrow().unwrap();
+        for (uid, d) in [("no day", None), ("tomorrow", Some(tomorrow)), ("today", Some(day)), ("other", Some(day))] {
+            let t = Task { summary: uid.into(), day: d, ..task(&uid.replace(' ', "-"), "- [ ] a line") };
+            v.put_synced(&Item::Task(t), "1.0.later").unwrap();
+        }
+        let sport = Task {
+            summary: "sport".into(),
+            earliest: Some(at(day, 7)),
+            due: Some(at(day, 21)),
+            rrule: Some("FREQ=DAILY".into()),
+            ..task("sport", "")
+        };
+        v.put_synced(&Item::Task(sport), "1.0.later").unwrap();
+        let rows = |v: &Vault| {
+            let rows = widget_data(v, at(day, 12), &|_| None).unwrap().0.tasks;
+            rows.into_iter().map(|r| (r.kind, r.text)).collect::<Vec<_>>()
+        };
+        let item = |s: &str| ("item", s.to_owned());
+        assert_eq!(rows(v), [item("other"), item("today"), item("sport")]);
+        let (sport_today, sport_tomorrow) =
+            (occurrence_uid("sport", at(day, 7)), occurrence_uid("sport", at(tomorrow, 7)));
+        for (uid, name, rest) in [
+            ("no-day", "no day", &["other", "today", "sport"][..]),
+            ("tomorrow", "tomorrow", &["other", "today", "sport"]),
+            ("today", "today", &["other", "sport"]),
+            (&sport_today, "sport", &["other", "today"]),
+            (&sport_tomorrow, "sport", &["other", "today", "sport"]),
+        ] {
+            v.start_work(uid, at(day, 11)).unwrap();
+            let mut expected = vec![("running", format!("▶ {name}"))];
+            expected.extend(rest.iter().map(|r| item(r)));
+            assert_eq!(rows(v), expected, "while {uid} runs");
+        }
     }
 
     #[test]
