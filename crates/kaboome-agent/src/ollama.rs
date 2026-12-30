@@ -163,13 +163,13 @@ impl Ollama {
     }
 
     pub fn new(base: &str) -> Result<Self, String> {
+        let base = base.trim_end_matches('/');
         let rest = base.strip_prefix("http://").ok_or("Ollama address must start with http://")?;
-        let host = match rest.strip_prefix("[::1]") {
-            Some(after) if after.is_empty() || after.starts_with([':', '/']) => "[::1]",
-            _ => rest.split(['/', ':']).next().unwrap_or_default(),
-        };
-        if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
-            return Err(format!("Ollama is only allowed locally, not {host}"));
+        let port = ["127.0.0.1", "localhost", "[::1]"].iter().find_map(|host| rest.strip_prefix(host));
+        // Nothing but a port: with `127.0.0.1:80@example.org` the host is example.org.
+        let is_port = |p: &str| p.strip_prefix(':').is_some_and(|n| n.parse::<u16>().is_ok());
+        if !port.is_some_and(|p| p.is_empty() || is_port(p)) {
+            return Err(format!("Ollama is only allowed locally, not {rest}"));
         }
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -182,7 +182,7 @@ impl Ollama {
             .timeout_global(Some(Duration::from_secs(600)))
             .build()
             .into();
-        Ok(Ollama { bases: alternatives(base.trim_end_matches('/')), current: AtomicUsize::new(0), agent })
+        Ok(Ollama { bases: alternatives(base), current: AtomicUsize::new(0), agent })
     }
 
     /// The address in use (the last one that answered).
@@ -320,6 +320,13 @@ mod tests {
         assert!(Ollama::new("https://127.0.0.1:11434").is_err());
         assert!(Ollama::new("http://[::1]:11434").is_ok());
         assert!(Ollama::new("http://[::1].evil.example:11434").is_err());
+        // Only a port may follow the host: before an "@" all of it would be a user name.
+        for rest in [":80@evil.example:1", "@evil.example", ":80:1", ":", ":x", ":65536", ":80/x", "?@evil.example"] {
+            for host in ["127.0.0.1", "localhost", "[::1]"] {
+                assert!(Ollama::new(&format!("http://{host}{rest}")).is_err(), "{host}{rest}");
+            }
+        }
+        assert!(Ollama::new("http://127.0.0.1:11434/").is_ok());
     }
 
     #[test]
