@@ -38,6 +38,24 @@ test("a release puts the entries together, in order, and removes the files", () 
   });
 });
 
+test("a release after a candidate is compared with the last release, not with the candidate", () => {
+  folder(good, (root) => {
+    release(root, "0.2.0-rc.1", "2026-02-03");
+    writeFileSync(join(root, "changelog.d/40.fixed.md"), "- Late. (#40)\n");
+    release(root, "0.2.0-rc.2", "2026-02-04");
+    writeFileSync(join(root, "changelog.d/41.fixed.md"), "- Later. (#41)\n");
+    release(root, "0.2.0", "2026-02-05");
+    const links = readFileSync(join(root, "CHANGELOG.md"), "utf8").match(/^\[.*\]: .*$/gm);
+    assert.deepEqual(links, [
+      `[Unreleased]: ${URL}v0.2.0...HEAD`,
+      `[0.2.0]: ${URL}v0.1.0...v0.2.0`,
+      `[0.2.0-rc.2]: ${URL}v0.2.0-rc.1...v0.2.0-rc.2`,
+      `[0.2.0-rc.1]: ${URL}v0.1.0...v0.2.0-rc.1`,
+      "[0.1.0]: x",
+    ]);
+  });
+});
+
 test("nothing is written if anything is wrong", () => {
   for (const [files, version, date] of [
     [{ ...good, "x.fixed.md": "- No number. (#1)" }, "0.2.0", "2026-02-03"],
@@ -62,6 +80,8 @@ test("wrong names and forms are named", () => {
     ["1.fixed.md", "- A.\nmore (#1)"],
     ["1.fixed.md", "- A.\n\n  more (#1)"],
     ["1.fixed.md", "- A. (#2)"],
+    ["22.fixed.md", "- A. (#223)"],
+    ["5.constructor.md", "- A. (#5)"],
     ["1.fixed.md", `- ${"a".repeat(120)} (#1)`],
     ["1.fixed.md", ""],
   ]) {

@@ -21,7 +21,7 @@ export function entries(root) {
     if (file === "README.md") continue;
     const wrong = (what) => problems.push(`changelog.d/${file}: ${what}`);
     const [, number, section] = NAME.exec(file) ?? [];
-    if (!number || !(section in SECTIONS)) {
+    if (!number || !Object.hasOwn(SECTIONS, section)) {
       wrong(`the name must be <number>.<section>.md, with ${Object.keys(SECTIONS).join(", ")}`);
       continue;
     }
@@ -30,7 +30,7 @@ export function entries(root) {
     if (!lines[0].startsWith("- ")) wrong('must start with "- "');
     if (lines.some((l, i) => i > 0 && !/^(- | {2,}\S)/.test(l))) wrong("further lines are indented by two spaces, without empty ones");
     if (lines.some((l) => l.length > 120)) wrong("has a line of more than 120 characters");
-    if (!text.includes(`#${number}`)) wrong(`does not name #${number}`);
+    if (!new RegExp(`#${number}(?!\\d)`).test(text)) wrong(`does not name #${number}`);
     found.push({ file, number: Number(number), section, text });
   }
   // A change in the wrong place would get into the release without anybody noticing.
@@ -63,11 +63,13 @@ export function release(root, version, date) {
   if (old.includes(`## [${version}]`)) throw new Error(`CHANGELOG.md already has a section ${version}`);
   const link = /^\[Unreleased\]: (.*\/compare\/)(v[^.]+\.[^\n]*?)\.\.\.HEAD$/m;
   if (!link.test(old)) throw new Error('CHANGELOG.md: the link "[Unreleased]: …/compare/v…...HEAD" is missing');
+  // A release is compared with the last release, a candidate also with the one before it.
+  const last = version.includes("-") ? link.exec(old)[2] : `v${/^## \[(\d+\.\d+\.\d+)\]/m.exec(old)?.[1] ?? link.exec(old)[2].slice(1)}`;
   writeFileSync(
     file,
     old
       .replace(UNRELEASED, () => `${UNRELEASED}\n## [${version}] - ${date}\n\n${assemble(found)}`)
-      .replace(link, (_, url, last) => `[Unreleased]: ${url}v${version}...HEAD\n[${version}]: ${url}${last}...v${version}`),
+      .replace(link, (_, url) => `[Unreleased]: ${url}v${version}...HEAD\n[${version}]: ${url}${last}...v${version}`),
   );
   for (const e of found) rmSync(join(root, "changelog.d", e.file));
   return found.length;
