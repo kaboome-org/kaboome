@@ -2144,9 +2144,11 @@ version = "0.2.0-rc.3"
 dependencies = [
  "data-encoding",
  "jiff",
+ "kaboome-agent",
  "kaboome-core",
  "kaboome-google",
  "lexopt",
+ "serde_json",
  "zeroize",
 ]
 

@@ -14,10 +14,10 @@ use super::cli::{Kill, REQUIRED, Version, command, find, version};
 use super::{MODELS, SIGNED_OUT};
 use crate::Message;
 use crate::backend::{Backend, Request, Toolbox};
+use crate::mcp::{Called, SERVER, answer};
 use crate::ollama::{FunctionCall, ToolCall};
 
-/// Name of the MCP server; the CLI calls its tools `mcp__kaboome__<tool>`.
-const SERVER: &str = "kaboome";
+/// What the CLI puts in front of the tools of our MCP server.
 const PREFIX: &str = "mcp__kaboome__";
 const TIMEOUT: Duration = Duration::from_secs(600);
 /// How much of the conversation so far goes along, newest first.
@@ -230,19 +230,27 @@ impl Session {
                 Some("control_request") => {
                     let id = v["request_id"].clone();
                     let request = &v["request"];
-                    let answer = if request["subtype"] == "mcp_message" && request["server_name"] == SERVER {
+                    let response = if request["subtype"] == "mcp_message" && request["server_name"] == SERVER {
                         let message = &request["message"];
                         // The CLI says first which tools it has; see `only_our_tools`.
                         if message["method"] == "tools/call" && !checked {
                             return Err(t!("agent.claudeTools").into());
                         }
-                        let reply = mcp(message, tools, names, &mut messages)?;
+                        let (reply, called) = answer(message, tools)?;
+                        if let Some(Called { name, args, text }) = called {
+                            let function = FunctionCall { name: name.clone(), arguments: args };
+                            messages.push(Message {
+                                tool_calls: vec![ToolCall { function }],
+                                ..Message::new("assistant", "")
+                            });
+                            messages.push(Message { tool_name: Some(name), ..Message::new("tool", text) });
+                        }
                         json!({ "subtype": "success", "request_id": id, "response": { "mcp_response": reply } })
                     } else {
                         // Permission questions, hooks …: never granted.
                         json!({ "subtype": "error", "request_id": id, "error": "not supported" })
                     };
-                    self.send(&json!({ "type": "control_response", "response": answer }))?;
+                    self.send(&json!({ "type": "control_response", "response": response }))?;
                 }
                 Some("system") if v["subtype"] == "init" => {
                     if !only_our_tools(&v, names) {
@@ -306,46 +314,6 @@ fn unknown_option(errors: &str) -> Option<String> {
     let name = rest.split(|c: char| c != '-' && !c.is_ascii_alphanumeric()).next()?;
     let ours = arguments("default", &[]).ok()?;
     ours.iter().any(|a| a.split('=').next() == Some(name)).then(|| name.to_owned())
-}
-
-/// Kaboome's side of MCP: one server, only tools.
-fn mcp(message: &Value, tools: &mut Toolbox, names: &[String], messages: &mut Vec<Message>) -> Result<Value, String> {
-    let result = match message["method"].as_str().unwrap_or_default() {
-        "initialize" => Ok(json!({
-            "protocolVersion": message["params"]["protocolVersion"],
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
-        })),
-        "tools/list" => Ok(json!({ "tools": tools.definitions().as_array().into_iter().flatten().map(|d| {
-            let f = &d["function"];
-            json!({ "name": f["name"], "description": f["description"], "inputSchema": f["parameters"] })
-        }).collect::<Vec<_>>() })),
-        "tools/call" => {
-            let name = message["params"]["name"].as_str().unwrap_or_default();
-            if names.iter().any(|n| n == name) {
-                let args = message["params"]["arguments"].clone();
-                let (text, ok) = tools.call(name, &args)?;
-                let function = FunctionCall { name: name.into(), arguments: args };
-                messages.push(Message { tool_calls: vec![ToolCall { function }], ..Message::new("assistant", "") });
-                messages.push(Message { tool_name: Some(name.into()), ..Message::new("tool", text.clone()) });
-                Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": !ok }))
-            } else {
-                Err("no such tool")
-            }
-        }
-        "ping" => Ok(json!({})),
-        m if m.starts_with("notifications/") => Ok(json!({})),
-        _ => Err("method not found"),
-    };
-    let mut reply = json!({ "jsonrpc": "2.0" });
-    if let Some(id) = message.get("id") {
-        reply["id"] = id.clone();
-    }
-    match result {
-        Ok(r) => reply["result"] = r,
-        Err(e) => reply["error"] = json!({ "code": -32601, "message": e }),
-    }
-    Ok(reply)
 }
 
 fn lines(out: impl Read + Send + 'static) -> Receiver<String> {

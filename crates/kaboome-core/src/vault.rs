@@ -228,6 +228,17 @@ impl Vault {
     }
 
     pub fn open(root: &Path) -> Result<Vault> {
+        Vault::open_with(root, true)
+    }
+
+    /// For a process that may be older than the app by now, because another program
+    /// keeps it running (`kb mcp`): neither migrates the folder nor puts this version's
+    /// `AGENTS.md` into it, and refuses a layout it does not know.
+    pub fn open_as_is(root: &Path) -> Result<Vault> {
+        Vault::open_with(root, false)
+    }
+
+    fn open_with(root: &Path, update: bool) -> Result<Vault> {
         let db_path = root.join(".kaboome/state.db");
         if !db_path.exists() {
             return Err(VaultError::Invalid(t!("vault.missing", path = db_path.display())));
@@ -236,9 +247,14 @@ impl Vault {
         let settings = load_settings(&db)?;
         let tz = settings.tz().map_err(VaultError::Invalid)?;
         if get_meta(&db, "layout")?.as_deref() != Some(LAYOUT) {
+            if !update {
+                return Err(VaultError::Invalid(t!("vault.otherVersion")));
+            }
             crate::migrate::english_layout(root, &mut db, &tz)?;
         }
-        refresh_agents_md(&db, root)?;
+        if update {
+            refresh_agents_md(&db, root)?;
+        }
         // Folders of later versions (`states/`) are created in older vaults too.
         for dir in ITEM_DIRS {
             let abs = root.join("data").join(dir);

@@ -282,6 +282,25 @@ fn qr_code_is_an_svg_of_the_trimmed_text() {
 }
 
 #[test]
+fn the_code_of_add_device_stays_readable_for_a_camera() {
+    let dir = std::env::temp_dir().join(format!("kaboome-device-qr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (v, _) = kaboome_google::device::create(&dir).unwrap();
+    // Made up, as long as real ones.
+    let client = r#"{"installed": {"client_id": "123456789012-madeupmadeupmadeupmadeupmadeup12.apps.googleusercontent.com",
+        "client_secret": "MADEUP-not_a_real_secret_0123456789", "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": "https://oauth2.googleapis.com/token"}}"#;
+    kaboome_google::device::import_client(&v, Provider::Google, client).unwrap();
+    let text = kaboome_google::pairing::qr_text(&v).unwrap();
+    assert!(text.contains("MADEUP"));
+    // Same level as `qr_svg`. The dialog shows it 320 px wide: 65 modules and the
+    // quiet zone leave more than 4 px for each.
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).unwrap();
+    assert!(code.width() <= 65, "{} modules", code.width());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn qr_code_for_too_much_text_is_an_error() {
     assert!(qr_svg("x".repeat(5000)).is_err());
 }

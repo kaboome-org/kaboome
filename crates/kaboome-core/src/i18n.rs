@@ -91,6 +91,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("vault.accountStillSignedIn", "Sign this calendar out first", "Diesen Kalender zuerst abmelden"),
     (
+        "vault.otherVersion",
+        "This folder belongs to another version of Kaboome. Open Kaboome once, then restart the program that wanted to use it.",
+        "Dieser Ordner gehört zu einer anderen Version von Kaboome. Öffne Kaboome einmal und starte dann das Programm neu, das ihn verwenden wollte.",
+    ),
+    (
         "vault.missing",
         "not a Kaboome folder: {path} is missing (run `kb init` first)",
         "kein Kaboome-Ordner: {path} fehlt (erst `kb init`)",
@@ -635,6 +640,16 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("device.mockNoLogin", "The mock Google needs no sign-in", "Mock-Google braucht keine Anmeldung"),
     ("device.unknownConfig", "unknown Google configuration {cfg}", "unbekannte Google-Konfiguration {cfg}"),
     (
+        "device.pairingBroken",
+        "This QR code is damaged or incomplete. Show it again on the other device, or enter the recovery code.",
+        "Dieser QR-Code ist beschädigt oder unvollständig. Zeige ihn auf dem anderen Gerät noch einmal an oder gib den Recovery-Code ein.",
+    ),
+    (
+        "device.pairingNewer",
+        "This QR code comes from a newer version of Kaboome. Update Kaboome on this device, or enter the recovery code.",
+        "Dieser QR-Code stammt von einer neueren Version von Kaboome. Aktualisiere Kaboome auf diesem Gerät oder gib den Recovery-Code ein.",
+    ),
+    (
         "device.noClient",
         "No Google client found. Put the client_secret_….json of your Google Cloud project into one of these folders: {dirs} (guide: docs/GOOGLE_SETUP.md; CLI: kb google setup <client-file>)",
         "Kein Google-Client gefunden. Lege die client_secret_….json deines Google-Cloud-Projekts in einen dieser Ordner: {dirs} (Anleitung: docs/GOOGLE_SETUP.md; CLI: kb google setup <client-datei>)",
@@ -875,6 +890,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "agent.deviceFailed",
         "The model could not answer. Please try again, or start a new conversation.",
         "Das Modell konnte nicht antworten. Bitte versuche es erneut oder beginne eine neue Unterhaltung.",
+    ),
+    (
+        "app.mcpConsent",
+        "Allowing other AI programs needs your confirmation",
+        "Andere KI-Programme zuzulassen braucht deine Bestätigung",
     ),
     (
         "agent.claudeConsent",

@@ -388,8 +388,9 @@ mod tests {
             let find = || pick(&picked, || vec![old.clone(), new.clone()]);
             assert_eq!((find(), find(), find()), (Some(new.clone()), Some(new.clone()), Some(new.clone())));
             assert_eq!((count("old-asked"), count("new-asked")), (1, 1), "others do not hold up every message");
-            // Replaced by an old one: looked for again, and an old one is not kept.
-            d.add("new", &body("new-asked", "2.1.200"));
+            // Replaced by an old one: looked for again, and an old one is not kept. Of another
+            // length, as the file's time may be the same: both are written within one tick.
+            d.add("new", &body("new-asked", "2.1.99"));
             assert_eq!((find(), find()), (Some(new.clone()), Some(new.clone())));
             assert_eq!(count("old-asked"), 3);
         }

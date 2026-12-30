@@ -42,6 +42,7 @@ repair the folder, the files or `kb`, and do not work around it.
   not part of the calendar. No `sqlite3`, no scripts on it.
 - **Never move, rename or delete existing files**, except deleting a task the human asked you to remove.
   Never copy anything from this folder outside it (not even to `/tmp`).
+- **Never run `kb mcp allow`.** It lets other programs and their models read the calendar. Only the human decides that.
 - **Never edit `X-KABOOME-TICKS`, `X-KABOOME-DONE` or `X-KABOOME-MOVED`**, not even to fix an error.
 - Never reverse-engineer `kb` or the app (`strings`, disassembling, reading their source to get past a check).
 
