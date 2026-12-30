@@ -3572,9 +3572,15 @@ fn another_calendar_for_the_account_needs_a_new_confirmation() {
     let mut a = device_at(&w, "a", office());
     a.add(Item::Event(also_at_work()));
     sync_bound(&mut a, &w, office());
+    assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+    // What choosing another calendar does: the entries in the old one go.
+    let mut api = Bound { google: w.google(), to: office() };
+    Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .forget_account(Account::WORK, true, false)
+        .unwrap();
     use_calendar(&a, projects());
     sync_bound(&mut a, &w, projects());
-    assert!(!readable_in(&w).contains(&Cal::Primary(projects())));
+    assert_eq!((readable_in(&w), blocked_in(&w, projects())), (vec![], 1));
     // Left at "Blocked": not asked again.
     assert_eq!(a.vault.to_confirm(ts(NOW)).unwrap().len(), 1);
     a.vault.keep_blocked("party", &[Account::WORK]).unwrap();
