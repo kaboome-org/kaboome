@@ -72,13 +72,6 @@ class Screen:
         until = time.time() + wait
         while True:
             seen = self.nodes()
-            # Without tasks for today Kaboome rings when the free time begins, until answered.
-            ringing = [at for text, _, at in seen if text == "SILENCE"]
-            if ringing:
-                print("silence the reminder", flush=True)
-                self.shot("reminder")
-                shell("input", "tap", *map(str, ringing[0]))
-                time.sleep(3)
             for text, cls, at in seen:
                 if re.search(label, text) and kind in cls:
                     return at
@@ -137,6 +130,19 @@ def has_task(s, when):
         s.look()
         raise Failed(f"the task is not there {when}")
     s.shot(f"task-{when.split()[-1]}")
+
+
+def answer_reminder(s):
+    """Without tasks for today Kaboome rings when the free time begins, until answered."""
+    shell("input", "keyevent", "HOME")
+    at = s.find(r"(?i)^silence$", 45)
+    if at:
+        s.shot("reminder")
+        shell("input", "tap", *map(str, at))
+        time.sleep(3)
+        if s.find(r"(?i)^silence$", 10):
+            raise Failed("the reminder does not stop ringing")
+    print("reminder answered:", bool(at), flush=True)
 
 
 def touch(what, x, y, pause):
@@ -209,6 +215,7 @@ def main(old, new, out):
         s.shot("new-after-update")
         alive("after the update")
         has_task(s, "after the update")
+        answer_reminder(s)
         for page, label in enumerate(["Kaboome", "Kaboome · Mail", "Kaboome · Today"]):
             add_widget(s, label, page)
     except Failed as e:
