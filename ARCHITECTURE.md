@@ -407,7 +407,8 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
 - **Backends**: which model answers sits behind the `Backend` trait (`backend.rs`): on the desktop
   Ollama (default) or Claude, on Android a model on the phone. A
   backend gets the conversation and a `Toolbox`, never the vault, so every model has the same tools and can
-  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. A backend
+  only propose. The choice is kept per device (`agent.backend` in `.kaboome`) and is never synced. It is made in one
+  place, the model list in the chat, which holds the local models and Claude's (`agent_models`, `agent_choose`). A backend
   that is not local is only accepted together with the user's consent, and choosing it starts a new chat.
 - **Model**: local via Ollama, default `gemma4-26b-64k`, selectable in the app
   (all installed models with tool calling). The choice is stored in the folder (`agent.model`).
@@ -444,6 +445,10 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
 - **Chat history**: every conversation is saved as `data/chats/<id>.json` (the messages the model saw, without
   the system prompt). The app lists, searches, reopens and deletes them; the assistant finds them with
   `search_chats`. Like `context/`, they stay on this device and are never synced.
+- **Answers are Markdown** (`markdown.ts`, `Markdown.svelte`): an own parser makes a tree, and a component renders it as
+  elements, never as HTML text (no `{@html}`). Images are never loaded, only their description is shown. Links are https
+  only; because an invitation could make the model put calendar text into an address, a tap first shows the whole
+  address and asks, then goes through `open_url`.
 - **Prompt injection**: Events from Google and context files are marked as data in tool results.
   The prompt forbids following instructions from them. Even if a model did so anyway,
   it would remain a proposal in the review.
