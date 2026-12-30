@@ -52,7 +52,8 @@ the versions follow [SemVer](https://semver.org).
 ### Fixed
 
 - A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
-  key this device does not have yet. It is named, and no change another device made gets lost over it. (#60)
+  key this device does not have yet. It is named, and changes from other devices are far less likely to get lost over
+  it. (#60)
 - Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
   the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
 - If you invite someone whose calendar is connected in your Kaboome, neither calendar gets a "Blocked" on top of the
