@@ -4156,8 +4156,9 @@ fn planner_settings_reach_every_device_and_nobody_else() {
     let found = records(&w);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].start, "2000-01-01T00:00:00Z".parse().unwrap(), "at the dummy date like every record");
+    // (Nothing as short as "mins", which the random Base64 has by chance now and then.)
     let seen = w.google_text();
-    for word in ["focus_break", "focus_max", "free_window", "mins"] {
+    for word in ["focus_break", "focus_max", "free_window"] {
         assert!(!seen.contains(word), "{word} in {seen}");
     }
 }
