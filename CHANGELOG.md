@@ -15,6 +15,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- You can invite someone whose calendar is connected in your Kaboome, for example your partner. Before, the address of
+  every connected login was taken for your own and never offered. (#69)
 - **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
   top. The row of days and the task list beside the agenda are gone; your tasks are in the app. Widgets already on the
   home screen change by themselves.
