@@ -5,6 +5,11 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- If an entry in your Kaboome calendar is damaged, for example cut off or changed by hand, details you had taken back
+  no longer show up again for a while. Kaboome hides the details of such an event and asks you again. (#224)
+
 ## [0.3.0] - 2026-12-30
 
 Kaboome counts what you do in a repeating task, gets a "Today" widget and more room for the calendar on the phone, and lets
