@@ -473,6 +473,12 @@ export interface Release {
   size: number;
 }
 
+/** `commit`: of an automatic build, which has the version of the release before it; else empty. */
+export interface AppVersion {
+  version: string;
+  commit: string;
+}
+
 export interface UpdateStatus {
   /** Whether this platform updates itself (Android). */
   supported: boolean;
@@ -630,6 +636,8 @@ export const api = {
   setEventDone: (uid: string, start: Date, done: boolean) =>
     change(() => invoke<void>("set_event_done", { uid, start: start.toISOString(), done })),
   openInEditor: () => invoke<void>("open_in_editor"),
+  /** The installed version; asks nobody. */
+  appVersion: () => invoke<AppVersion>("app_version"),
   updateStatus: () => invoke<UpdateStatus>("update_status"),
   updateEnable: (on: boolean) => invoke<UpdateStatus>("update_enable", { on }),
   /** Asks GitHub now; also shows a version that was skipped. */
