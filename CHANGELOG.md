@@ -10,9 +10,22 @@ the versions follow [SemVer](https://semver.org).
 - "Undo" for deleting, declining, finishing, checking off, splitting and saving changes, and now for every move and every
   day you choose, routines and focus time included. It is offered for a few seconds. Until then nothing is sent: no
   invitation is declined, no guest gets a mail. "Sync" sends at once and ends the offer. (#101)
+- Count what you do in a repeating task, for example 60 push-ups or 5 km each time: set it up under "Count" in the task.
+  Click the number of a counter to add any amount at once, or a negative one to take some back. Whole numbers only. (#144)
+- The Android widget lists today's repeating tasks, to be checked off there. (#144)
+
+### Changed
+
+- Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
+  goal is reached and shows "2 of 3 this week". They cannot be set yet: a later version will offer them, once all your
+  devices can read them. (#144)
 
 ### Fixed
 
+- Two clicks on a counter within one second count twice. (#144)
+- A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
+- A finished day of a repeating task no longer disappears from the calendar, with its amounts, when you make the task's
+  time longer that evening and check off another line. (#179)
 - A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
   key this device does not have yet. It is named, and no change another device made gets lost over it. (#60)
 

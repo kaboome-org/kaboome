@@ -16,7 +16,7 @@
 //! doing this at the same time write the same entry, and ticks arriving late
 //! (from a device that was offline) end up in it as well.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -31,8 +31,29 @@ pub fn day_entry_uid(series: &str, occurrence: Timestamp) -> String {
     format!("{series}-{}", fmt_utc(occurrence).to_lowercase())
 }
 
+/// Which day of `series` the entry `uid` keeps: `day_entry_uid` backwards.
+pub fn day_of_entry(series: &str, uid: &str) -> Option<Timestamp> {
+    let day = uid.strip_prefix(series)?.strip_prefix('-')?.to_ascii_uppercase();
+    let dt = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", day).ok()?;
+    dt.to_zoned_datetime(TimeZone::UTC).ok().map(|z| z.timestamp())
+}
+
+/// The checked-off entries that days of `series` left in the calendar, with their day.
+pub(crate) fn day_entries<'a>(
+    series: &'a str,
+    items: &'a BTreeMap<String, Item>,
+) -> impl Iterator<Item = (Timestamp, &'a Event)> {
+    let prefix = format!("{series}-");
+    items.range(prefix.clone()..).take_while(move |(uid, _)| uid.starts_with(&prefix)).filter_map(move |(uid, i)| {
+        match i {
+            Item::Event(e) if !e.done.is_empty() => day_of_entry(series, uid).map(|day| (day, e)),
+            _ => None,
+        }
+    })
+}
+
 /// The calendar entry for a checked-off day of a recurring task.
-fn task_day_entry(t: &Task, uid: String, window_start: Timestamp, tz: &TimeZone) -> Event {
+pub(crate) fn task_day_entry(t: &Task, uid: String, window_start: Timestamp, tz: &TimeZone) -> Event {
     let day = day_of(window_start, tz);
     let start = day_start(day, tz);
     let end = day.tomorrow().map(|d| day_start(d, tz)).unwrap_or(start + SignedDuration::from_hours(24));
@@ -74,15 +95,18 @@ fn add_ticks(entry: &mut Event, ticks: &[Tick]) {
     checklist::normalize(&mut entry.ticks);
 }
 
-/// What settling one series changes: the series itself, entries to write, entries to delete.
+/// What settling one series changes: the series itself and entries to write.
 #[derive(Default)]
 struct Settled {
     series: Option<Item>,
     write: Vec<Event>,
-    delete: Vec<String>,
 }
 
-fn settle_task(t: &Task, existing: &dyn Fn(&str) -> Option<Event>, tz: &TimeZone, now: Timestamp) -> Settled {
+fn settle_task(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone, now: Timestamp) -> Settled {
+    let existing = |uid: &str| match items.get(uid) {
+        Some(Item::Event(e)) => Some(e.clone()),
+        _ => None,
+    };
     let mut out = Settled::default();
     let mut series = t.clone();
     let days: BTreeSet<Timestamp> =
@@ -93,16 +117,16 @@ fn settle_task(t: &Task, existing: &dyn Fn(&str) -> Option<Event>, tz: &TimeZone
         let done = t.done_at.binary_search(&o).is_ok();
         let ticks: Vec<Tick> = t.ticks.iter().filter(|x| x.occurrence == Some(o)).cloned().collect();
         let uid = day_entry_uid(&t.uid, o);
-        if done {
-            let before = existing(&uid);
+        let before = existing(&uid);
+        // An entry stays also if the day is open in the series: the series may have
+        // forgotten a day that was done, and its window was made longer since. Where the
+        // user takes a day back, the entry is deleted there and then (`taken_back`).
+        if done || before.is_some() {
             let mut entry = before.clone().unwrap_or_else(|| task_day_entry(t, uid, window_start, tz));
             add_ticks(&mut entry, &ticks);
             if before.as_ref() != Some(&entry) {
                 out.write.push(entry);
             }
-        } else if !over && existing(&uid).is_some() {
-            // Unchecked again on its day: the entry goes, the ticks are still in the series.
-            out.delete.push(uid);
         }
         if over {
             series.ticks.retain(|x| x.occurrence != Some(o));
@@ -147,7 +171,30 @@ fn settle_event(e: &Event, existing: &dyn Fn(&str) -> Option<Event>, now: Timest
     out
 }
 
+/// The entries of days that were checked off in `before` and are taken back in `after`.
+/// Only for what the user did: a series also forgets days that are over, and from the
+/// items alone the two cannot be told apart. Those entries have to stay.
+pub(crate) fn taken_back(before: &Item, after: &Item) -> Vec<String> {
+    match (before, after) {
+        (Item::Task(b), Item::Task(a)) if a.is_recurring() => {
+            b.done_at.iter().filter(|o| !a.done_at.contains(o)).map(|o| day_entry_uid(&b.uid, *o)).collect()
+        }
+        _ => vec![],
+    }
+}
+
 impl Vault {
+    /// Deletes the entries of days that were taken back (`taken_back`), except those with
+    /// unreviewed folder edits.
+    pub(crate) fn forget_days(&mut self, entries: Vec<String>) -> Result<()> {
+        for uid in entries {
+            if !self.review()?.iter().any(|c| c.key() == uid) {
+                self.delete_user_item(&uid)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Moves finished days out of their series (see the module). Items with
     /// unreviewed folder edits are left alone until those are decided.
     pub fn settle_history(&mut self, now: Timestamp) -> Result<()> {
@@ -169,7 +216,7 @@ impl Vault {
                 continue;
             }
             let settled = match item {
-                Item::Task(t) if t.is_recurring() => settle_task(t, &existing, &tz, now),
+                Item::Task(t) if t.is_recurring() => settle_task(t, &snap, &tz, now),
                 // A group's series is settled by its host; a guest cannot change it.
                 Item::Event(e) if e.hosted_by_other(&me) => continue,
                 Item::Event(e) if e.origin == Origin::Local && e.rrule.is_some() => settle_event(e, &existing, now),
@@ -185,11 +232,6 @@ impl Vault {
                 }
                 let plain = !entry.encrypt;
                 self.save_user_item(&Item::Event(entry), plain)?;
-            }
-            for uid in s.delete {
-                if !pending.contains(&uid) {
-                    self.delete_user_item(&uid)?;
-                }
             }
             if let Some(series) = s.series {
                 let plain = match &series {

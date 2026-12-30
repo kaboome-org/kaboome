@@ -134,7 +134,8 @@ impl Device {
         self.approve_all();
     }
 
-    /// As if a later version had written it: hours over midnight cannot be set yet.
+    /// As if a later version had written it: hours over midnight and goals per week
+    /// cannot be set yet.
     fn add_from_later(&mut self, item: Item) {
         self.vault.put_synced(&item, "1.0.later").unwrap();
     }
@@ -175,6 +176,7 @@ fn task(uid: &str) -> Item {
         done: false,
         encrypt: true,
         rrule: None,
+        goal: None,
         done_at: vec![],
         moved: vec![],
         ticks: vec![],
@@ -366,6 +368,198 @@ fn hours_over_midnight_cannot_be_set_yet() {
     a.add_from_later(night);
     a.edit("states/focus-hours.ics", |t| t.replace("Working hours", "Night shift"));
     assert_eq!(a.vault.snapshot().unwrap()["focus-hours"].summary(), "Night shift");
+}
+
+/// Sport every day, three days a week are enough.
+fn sport() -> Item {
+    let Item::Task(t) = task("sport") else { unreachable!() };
+    Item::Task(Task {
+        summary: "Swimming lengths".into(),
+        description: "- [0/40] Lengths".into(),
+        duration: SignedDuration::from_mins(45),
+        day: None,
+        earliest: Some(ts("2026-11-02T07:00:00")),
+        due: Some(ts("2026-11-02T21:00:00")),
+        rrule: Some("FREQ=DAILY".into()),
+        goal: Some(3),
+        ..t
+    })
+}
+
+/// The days of November with focus time from `now` on.
+fn focus_days(d: &Device, now: &str) -> Vec<i8> {
+    let snap = d.vault.snapshot().unwrap();
+    let focus = snap.values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None });
+    let focus = focus.filter(|b| b.start >= ts(now));
+    let mut days: Vec<i8> = focus.map(|b| b.start.to_zoned_datetime(d.vault.tz().clone()).day()).collect();
+    days.sort();
+    days
+}
+
+/// Days checked off apart add up, both devices free the rest of the week, and the
+/// provider learns nothing about any of it.
+#[test]
+fn a_goal_per_week_is_counted_from_all_devices_and_ends_the_week() {
+    let w = World::new("goal");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add_from_later(sport());
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    assert_eq!(b.task("sport").goal, Some(3));
+    assert_eq!(focus_days(&a, NOW)[..8], [2, 3, 4, 5, 6, 7, 8, 9], "time is reserved every day until it is reached");
+
+    // Monday on one device; Tuesday and Wednesday, with an amount, on the other.
+    let of = |d: &str| format!("sport~{d}T060000Z");
+    a.vault.set_task_done(&of("20261102"), true).unwrap();
+    let tuesday = ts("2026-11-03T18:00:00");
+    let key = kaboome_core::checklist::parse("- [0/40] Lengths").unwrap()[0].key.clone();
+    b.vault.check_line(&of("20261103"), &key, kaboome_core::checklist::Op::Add(25), tuesday).unwrap();
+    b.vault.set_task_done(&of("20261103"), true).unwrap();
+    b.vault.set_task_done(&of("20261104"), true).unwrap();
+    let thursday = "2026-11-05T06:00:00";
+    for d in [&mut a, &mut b] {
+        d.vault.replan(ts(thursday)).unwrap();
+    }
+    assert!(
+        focus_days(&a, thursday).contains(&6) && focus_days(&b, thursday).contains(&6),
+        "neither knows of three days yet"
+    );
+    for _ in 0..2 {
+        a.sync(&w, thursday);
+        b.sync(&w, thursday);
+    }
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+    assert_eq!(b.sync(&w, thursday).pushed, 0, "nothing to correct");
+    for d in [&a, &b] {
+        let snap = d.vault.snapshot().unwrap();
+        let p = kaboome_core::goal::progress("sport", ts("2026-11-05T07:00:00"), &snap, d.vault.tz()).unwrap();
+        assert_eq!((p.done, p.target), (3, 3), "also after the days have left the series");
+        assert!(d.task("sport").done_at.is_empty());
+        assert_eq!(focus_days(d, thursday)[0], 9, "free until Monday");
+        // The amount stays with its day.
+        let Some(Item::Event(day)) = snap.get("sport-20261103t060000z") else { panic!("{:?}", snap.keys()) };
+        assert_eq!(day.ticks.iter().map(|t| t.op).collect::<Vec<_>>(), [kaboome_core::checklist::Op::Add(25)]);
+    }
+
+    // (Nothing that ciphertext in Base64 could contain by chance.)
+    let seen = w.google_text();
+    for word in ["Swimming", "Lengths", "GOAL:", "3/WEEK", "TICKS:", "sport~", "sport-"] {
+        assert!(!seen.contains(word), "{word} in {seen}");
+    }
+}
+
+/// Three days checked off, the third taken back, with or without an amount on it: the
+/// goal is open again on both devices, and so is the rest of the week.
+#[test]
+fn a_day_taken_back_opens_the_goal_again() {
+    for with_amount in [false, true] {
+        let w = World::new(if with_amount { "goal-back-amount" } else { "goal-back" });
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add_from_later(sport());
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let of = |d: &str| format!("sport~{d}T060000Z");
+        let now = "2026-11-04T08:00:00";
+        if with_amount {
+            let key = kaboome_core::checklist::parse("- [0/40] Lengths").unwrap()[0].key.clone();
+            a.vault.check_line(&of("20261104"), &key, kaboome_core::checklist::Op::Add(25), ts(now)).unwrap();
+        }
+        for day in ["20261102", "20261103", "20261104"] {
+            a.vault.set_task_done(&of(day), true).unwrap();
+        }
+        a.sync(&w, now);
+        b.sync(&w, now);
+        for d in [&a, &b] {
+            assert_eq!(focus_days(d, now)[0], 9, "reached");
+        }
+        b.vault.set_task_done(&of("20261104"), false).unwrap();
+        b.vault.replan(ts(now)).unwrap();
+        assert_eq!(focus_days(&b, now)[..4], [4, 5, 6, 7], "on the device itself");
+        b.sync(&w, now);
+        a.sync(&w, now);
+        for d in [&a, &b] {
+            let snap = d.vault.snapshot().unwrap();
+            let p = kaboome_core::goal::progress("sport", ts("2026-11-04T07:00:00"), &snap, d.vault.tz()).unwrap();
+            assert_eq!((p.done, p.target), (2, 3));
+            assert_eq!(focus_days(d, now)[..4], [4, 5, 6, 7]);
+        }
+        assert_eq!(b.sync(&w, now).pushed, 0, "nothing to correct");
+    }
+}
+
+/// A day is taken back on one device while the other, offline, adds an amount to it.
+/// Neither the amount nor the entry it went into is lost, and both devices agree.
+#[test]
+fn an_amount_added_offline_to_a_day_taken_back_is_kept() {
+    let w = World::new("taken-back-offline");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add_from_later(sport());
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let (day, now) = ("sport~20261104T060000Z", "2026-11-04T08:00:00");
+    let key = kaboome_core::checklist::parse("- [0/40] Lengths").unwrap()[0].key.clone();
+    a.vault.set_task_done(day, true).unwrap();
+    a.sync(&w, now);
+    b.sync(&w, now);
+
+    a.vault.set_task_done(day, false).unwrap();
+    a.sync(&w, now);
+    b.vault.check_line(day, &key, kaboome_core::checklist::Op::Add(25), ts(now)).unwrap();
+    b.vault.replan(ts(now)).unwrap();
+    for _ in 0..2 {
+        b.sync(&w, now);
+        a.sync(&w, now);
+    }
+    for d in [&a, &b] {
+        let snap = d.vault.snapshot().unwrap();
+        let Some(Item::Task(series)) = snap.get("sport") else { panic!("the series is gone") };
+        assert_eq!((series.done_at.len(), series.ticks.len()), (0, 1), "open again, with the amount");
+        let Some(Item::Event(entry)) = snap.get("sport-20261104t060000z") else { panic!("the entry is gone") };
+        assert_eq!(entry.ticks.len(), 1);
+    }
+    assert_eq!(a.sync(&w, now).pushed + b.sync(&w, now).pushed, 0, "nothing to correct");
+}
+
+/// A goal set later is kept when an older field changes elsewhere at the same time.
+#[test]
+fn a_goal_is_merged_like_any_other_field() {
+    let w = World::new("goal-merge");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(plain) = sport() else { unreachable!() };
+    a.add(Item::Task(Task { goal: None, ..plain }));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.vault.set_task_done("sport~20261102T060000Z", true).unwrap();
+    b.edit("tasks/sport.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    write_record(&w, &a, "sport", &|ics| ics.replace("RRULE:", "X-KABOOME-GOAL:3/WEEK\r\nRRULE:"));
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    for d in [&a, &b] {
+        let t = d.task("sport");
+        assert_eq!((t.goal, t.priority, t.done_at.len()), (Some(3), 1, 1));
+    }
+}
+
+/// Until every device can read them, nobody sets a goal; one that is there is kept.
+#[test]
+fn a_goal_per_week_cannot_be_set_yet() {
+    let w = World::new("goal-refused");
+    let mut a = w.device("a");
+    let e = a.vault.save_user_item(&sport(), false).unwrap_err().to_string();
+    assert!(e.contains("X-KABOOME-GOAL"), "{e}");
+    assert!(a.vault.review().unwrap().is_empty(), "nothing is left behind");
+    a.vault.propose(&sport()).unwrap();
+    let changes = a.vault.review().unwrap();
+    assert!(matches!(&changes[..], [kaboome_core::vault::Change::Invalid { .. }]), "{changes:?}");
+    let keys = vec![changes[0].key().to_owned()];
+    assert!(a.vault.approve(&keys, true).is_err());
+    a.vault.reject(&keys).unwrap();
+
+    a.add_from_later(sport());
+    a.edit("tasks/sport.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    assert_eq!((a.task("sport").goal, a.task("sport").priority), (Some(3), 1));
+    fs::write(a.file("tasks/sport.ics"), sport().to_ics(a.vault.tz()).replace("3/WEEK", "5/WEEK")).unwrap();
+    assert!(matches!(&a.vault.review().unwrap()[..], [kaboome_core::vault::Change::Invalid { .. }]));
 }
 
 /// Writes `d`'s version of an item to Google like a sync does, with `change` made
@@ -1619,6 +1813,67 @@ fn writing_over_a_damaged_record_does_not_undo_an_edit_of_another_device() {
             assert_eq!((t.summary.as_str(), t.priority), ("Title from B", priority));
         }
         assert!(b.sync(&w, NOW).skipped.is_empty() && a.sync(&w, NOW).skipped.is_empty());
+    }
+}
+
+/// v0 is known to X, v1 to Y, v2 only to Z, whose record gets damaged. X writes over it.
+/// Whoever syncs next, and whatever X changes before or after that: Z's title stays, and
+/// so does X's priority. Then the sync comes to rest.
+#[test]
+fn no_edit_is_lost_among_three_devices_and_a_damaged_record() {
+    for order in [["y", "z"], ["z", "y"]] {
+        for (before, after) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("{order:?}, x edits before: {before}, after: {after}");
+            let w = World::new("damaged-three");
+            let [mut x, mut y, mut z] = ["x", "y", "z"].map(|n| w.device(n));
+            x.add(task("t1"));
+            for d in [&mut x, &mut y, &mut z] {
+                d.sync(&w, NOW);
+            }
+            z.edit("tasks/t1.ics", |t| t.replace(SECRET, "First title"));
+            z.sync(&w, NOW);
+            y.sync(&w, NOW);
+            z.edit("tasks/t1.ics", |t| t.replace("First title", "Second title"));
+            z.sync(&w, NOW);
+            damage(&w, &record_id(&x, "t1"));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+
+            if before {
+                x.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:2"));
+            }
+            x.sync(&w, NOW);
+            if after {
+                // Another write before anyone else heard of the damage.
+                let was = if before { "PRIORITY:2" } else { "PRIORITY:3" };
+                x.edit("tasks/t1.ics", |t| t.replace(was, "PRIORITY:1"));
+                x.sync(&w, NOW);
+            }
+            for _ in 0..3 {
+                for d in order.into_iter().chain(["x"]) {
+                    match d {
+                        "x" => &mut x,
+                        "y" => &mut y,
+                        _ => &mut z,
+                    }
+                    .sync(&w, NOW);
+                }
+            }
+            let priority = if after {
+                1
+            } else if before {
+                2
+            } else {
+                3
+            };
+            for d in [&x, &y, &z] {
+                let t = d.task("t1");
+                assert_eq!((t.summary.as_str(), t.priority), ("Second title", priority), "{case}");
+            }
+            for d in [&mut x, &mut y, &mut z] {
+                let r = d.sync(&w, NOW);
+                assert!(r.pushed == 0 && r.received == 0 && r.merged == 0 && r.skipped.is_empty(), "{case}: {r:?}");
+            }
+        }
     }
 }
 
@@ -4691,6 +4946,56 @@ fn a_damaged_record_does_not_bring_a_release_back() {
         }
         assert_eq!(readable_in(&w), vec![], "edited: {edited}");
         assert_eq!(stored(&a, "party").location == "Cellar", edited, "and no edit is lost");
+    }
+}
+
+/// The same with three devices: Z released the details and took that back, but only the
+/// release reached Y. X knows neither, and writes over the damaged record.
+#[test]
+fn a_release_taken_back_stays_so_among_three_devices_and_a_damaged_record() {
+    for z_first in [false, true] {
+        for x_edits in [false, true] {
+            let case = format!("z first: {z_first}, x edits: {x_edits}");
+            let w = World::new(&format!("released-three-{z_first}-{x_edits}"));
+            let [mut x, mut y, mut z] = ["x", "y", "z"].map(|n| device_at(&w, n, office()));
+            let busy =
+                |e: &Event| Event { also: vec![(Account::WORK, Visibility::Busy)], released: vec![], ..e.clone() };
+            x.add(Item::Event(busy(&party())));
+            for d in [&mut x, &mut y, &mut z] {
+                sync_bound(d, &w, office());
+            }
+            let before = stored(&z, "party");
+            let mut e = Event { also: also_at_work().also, ..before.clone() };
+            z.vault.release(&mut e, Some(&before), true).unwrap();
+            z.vault.save_user_item(&Item::Event(e), true).unwrap();
+            sync_bound(&mut z, &w, office());
+            sync_bound(&mut y, &w, office());
+            assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "{case}");
+            let e = busy(&stored(&z, "party"));
+            z.vault.save_user_item(&Item::Event(e), false).unwrap();
+            sync_bound(&mut z, &w, office());
+            assert_eq!(readable_in(&w), vec![], "{case}");
+            damage(&w, &record_id(&z, "party"));
+
+            if x_edits {
+                let e = Event { location: "Cellar".into(), ..stored(&x, "party") };
+                x.vault.save_user_item(&Item::Event(e), false).unwrap();
+            }
+            sync_bound(&mut x, &w, office());
+            if z_first {
+                sync_bound(&mut z, &w, office());
+            }
+            for _ in 0..3 {
+                for d in [&mut y, &mut z, &mut x] {
+                    sync_bound(d, &w, office());
+                }
+            }
+            assert_eq!(readable_in(&w), vec![], "{case}");
+            for d in [&x, &y, &z] {
+                let e = stored(d, "party");
+                assert!(e.released.is_empty() && e.location == if x_edits { "Cellar" } else { DETAILS[1] }, "{case}");
+            }
+        }
     }
 }
 

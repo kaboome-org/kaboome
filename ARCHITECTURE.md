@@ -400,6 +400,8 @@ day's heading (`date` in `widget.json`).
   otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
+- **Task list**: what is committed to today, today's occurrences of recurring tasks that are still open (with the goal
+  per week, if there is one), then the other tasks by category.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
 **Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
@@ -566,10 +568,13 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - A record that is **damaged** at the provider (cut off, changed by hand) does not stop the sync: it is reported
      with its calendar, ID and length. A device that has the item sends its version again over it, also one that
      made the item itself (a block with a derived UID); one that does not skips it and lists it again next time.
-     Nobody can tell what the damaged record held, so the version written over it says so and names, encrypted
-     like the rest, the version its device knew before (`over`, with its clock). The other
-     devices merge against that one or the one they knew themselves, whichever is older: the newer one holds an
-     edit the other side has not seen. A deletion does not go over a damaged record: the item comes back,
+     Nobody can tell what the damaged record held, so the version written over it says so (`over`): which damage,
+     and, encrypted like the rest, the newest version from before it that its device knew. A device that hears of
+     this damage for the first time merges against that version or the one it knew itself, whichever is older: the
+     newer one holds an edit the other side has not seen. After that its usual base is right again. Every later
+     version of the record carries the note on (locally: `written_over`), because some device may still not have
+     heard; whoever knew a newer version puts that one in and sends the record again, even if nothing else changed.
+     A deletion does not go over a damaged record: the item comes back,
      is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.
    - A record that is **whole but not readable here** is never written over: sealed with a key this device does not
      have (rotated elsewhere), or written by a newer version. It is skipped, and a change made here waits.
@@ -813,6 +818,19 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
   Start, pause and done work on occurrences like on tasks (`work.rs`).
 - The app shows the series once, acting on its current occurrence (open window, else the next one).
 - The effort is the same for every occurrence. "About this much left" is for plain tasks only.
+- **Goal per week** (`goal.rs`, `X-KABOOME-GOAL:3/WEEK`, 1 to 7): done on that many days of a week, Monday to Sunday,
+  is enough. The rule says on which days it may happen. Time is reserved on each of them until the goal is reached; then
+  the open days of that week count as done: no focus time, no reminders, and the task leaves the list until the next
+  week. Kaboome does not choose the days, that would be assigning a task to a day.
+  - Progress is **counted, not stored**: check marks in the series and the entries of finished days (see "Finished days
+    leave the series"), each day once. A day that was moved counts in the week where the rule has it.
+  - `goal::settled` checks the remaining days off in memory only, for the planner, the reminders and the lists. It is
+    never saved.
+  - **Reader first**: versions up to 0.2.0 plan without the goal and drop it when they change the task, also when
+    they check off a day. So for now every device reads, keeps, shows and plans with a goal, but nothing can set one:
+    `save_user_item` and the review refuse it. Setting it comes in a later release (#164).
+  - A goal on a task without a rule is ignored, not refused. A merge can bring that about, and refusing the result would
+    drop what one of the sides changed.
 
 ### Checklists in the notes
 
@@ -836,13 +854,20 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   day: all-day, free, checked off, with the task's title, checklist and that day's ticks (UID
   `<series uid>-<utc window start>`, so devices doing this at the same time write the same entry; ticks
   arriving late join it). Once the day's window is over the series forgets it. A day that was **not** checked
-  off leaves no entry; its ticks go when its window is over. An occurrence of one of Kaboome's own recurring
+  off leaves no entry; its ticks go when its window is over. If the user takes it back before that, in the app
+  or with an approved change from the folder, its entry is deleted there and then. It is never inferred later: a day
+  that has left the series looks the same. So an entry that exists stays, and ticks for its day join it, also while
+  the series shows the day as open (its window was made longer, or another device added a tick to a day taken back
+  here). One entry too many can be deleted by the user, one too few is lost. An occurrence of one of Kaboome's own recurring
   **events** with ticks or a check mark is taken out of the series as an event of its own once it is over.
   A checked-off occurrence reminds of nothing from its checklist any more.
 - A line is identified by a hash of its text (plus a counter for repeated texts). Renaming a line starts its
   log afresh.
 - **Tokens** stand at the end of a line only, each without spaces. An invalid token makes the task invalid,
   like any other invalid field: the review refuses it, the app shows the line.
+- **Amounts**: a counter takes any whole amount up to 1000 at once, as one entry (`+20`, `-5`). Not more is taken back
+  than was counted. Entries have whole seconds and the log is a set, so the same step twice within a second gets the next
+  free second. The task editor writes the line for a counter ("Count": how many, of what).
 - **Time lines**: worked time is booked automatically on the **first open time line** (work goes top down),
   whenever a running block stops or a block is confirmed. "About this much left" is the user's estimate;
   0 means done. The pie shows worked ÷ (worked + left).

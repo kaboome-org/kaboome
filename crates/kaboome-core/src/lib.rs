@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod checklist;
 pub mod crypto;
 pub mod diff;
+pub mod goal;
 pub mod google;
 pub mod group;
 pub mod history;

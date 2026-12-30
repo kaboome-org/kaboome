@@ -527,6 +527,9 @@ pub struct Task {
     /// occurrence, and the rule repeats it. Each occurrence is planned like a task
     /// of its own and lapses when its window is over. Requires `earliest` and `due`.
     pub rrule: Option<String>,
+    /// Recurring tasks: on how many days of a week it is enough to do it (1 to 7, see
+    /// `goal`). iCalendar X-KABOOME-GOAL (`3/WEEK`).
+    pub goal: Option<u8>,
     /// Recurring tasks: the occurrences checked off, by window start, sorted.
     /// iCalendar X-KABOOME-DONE (UTC list).
     pub done_at: Vec<Timestamp>,
@@ -544,6 +547,13 @@ pub struct Task {
 pub const OCCURRENCE_SEP: char = '~';
 
 impl Task {
+    /// Whether this sets a goal per week that `before` did not have. Not offered yet:
+    /// 0.2.0 and older plan without it and drop it when they change the task, so
+    /// every device has to be able to read it first.
+    pub fn adds_goal(&self, before: Option<&Task>) -> bool {
+        self.goal.is_some() && self.goal != before.and_then(|b| b.goal)
+    }
+
     /// Priority used for ordering; undefined sorts like a medium priority.
     pub fn effective_priority(&self) -> u8 {
         if self.priority == 0 { 5 } else { self.priority }
@@ -641,6 +651,7 @@ impl Task {
             earliest: Some(start),
             due: Some(start + len),
             rrule: None,
+            goal: None,
             done: self.done || self.done_at.binary_search(&start).is_ok(),
             done_at: vec![],
             moved: vec![],
@@ -1113,6 +1124,9 @@ impl Item {
                 if let Some(r) = &t.rrule {
                     c.push(Prop::new("RRULE", r));
                 }
+                if let (Some(n), true) = (t.goal, t.rrule.is_some()) {
+                    c.push(Prop::new("X-KABOOME-GOAL", crate::goal::encode(n)));
+                }
                 if !t.done_at.is_empty() {
                     let list: Vec<String> = t.done_at.iter().map(|t| fmt_utc(*t)).collect();
                     c.push(Prop::new("X-KABOOME-DONE", list.join(",")));
@@ -1302,6 +1316,13 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 }
                 None => None,
             };
+            let goal = match c.value("X-KABOOME-GOAL") {
+                // Two devices can bring this about: one ends the repetition while the other sets a
+                // goal. Refusing it would make the merge drop everything else one of them changed.
+                _ if rrule.is_none() => None,
+                Some(g) => Some(crate::goal::decode(g).ok_or_else(|| t!("item.goal", value = format!("{g:?}")))?),
+                None => None,
+            };
             let description = c.text("DESCRIPTION").unwrap_or_default();
             let entries = crate::checklist::parse(&description).map_err(|e| e.to_string())?;
             if rrule.is_none() && crate::checklist::needs_occurrence(&entries) {
@@ -1324,6 +1345,7 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 done: matches!(c.value("STATUS"), Some("COMPLETED" | "CANCELLED")),
                 encrypt: bool_value(c, "X-KABOOME-ENCRYPT", true)?,
                 rrule,
+                goal,
                 done_at: done_list(c)?,
                 moved: moved_list(c)?,
                 ticks,
@@ -1767,6 +1789,7 @@ mod tests {
             done: false,
             encrypt: true,
             rrule: None,
+            goal: None,
             done_at: vec![],
             moved: vec![],
             ticks: vec![],

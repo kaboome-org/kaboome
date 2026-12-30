@@ -85,9 +85,16 @@ type Opened = std::result::Result<Record, Unopened>;
 struct Record {
     item: Item,
     hlc: String,
-    /// It was written over a damaged one (see `Payload::over`): the version known
-    /// before that and its clock.
-    over: Option<Option<(Item, String)>>,
+    over: Option<WrittenOver>,
+}
+
+/// A record that was once written over a damaged one, see `Over`.
+struct WrittenOver {
+    damage: String,
+    known: Option<(Item, String)>,
+    /// `known` is newer than what the record says. The others must hear of that, even if
+    /// nothing else has changed: one of them may take an old version for a new one.
+    unsent: bool,
 }
 
 /// What became of an entry that was received.
@@ -263,17 +270,21 @@ struct Payload {
     path: String,
     ics: String,
     hlc: String,
-    /// Written over a record nobody could read, which may have held an edit this
-    /// device never saw: the version it knew before that, if any. A device that has
-    /// a newer one merges against it instead of taking its own for outdated.
+    /// See `Over`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     over: Option<Over>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+/// Once this record was damaged and written over by a device that could not read it, and
+/// so may have missed edits. Every later version carries this on: a device that hears of
+/// the damage for the first time must not take what is missing for taken back.
+#[derive(Serialize, Deserialize)]
 struct Over {
-    /// Path, ICS and clock.
-    base: Option<(String, String, String)>,
+    /// Which damage: the etag of the damaged entry.
+    damage: String,
+    /// The newest version from before it that is contained in this one: path, ICS and
+    /// clock. `None`: not known.
+    known: Option<(String, String, String)>,
 }
 
 /// Put before the clock of a `remote` row whose record is damaged at the provider.
@@ -554,6 +565,8 @@ struct Row {
     hlc: String,
     /// The record is damaged: the last version known before that, if any.
     over: Option<Option<Item>>,
+    /// What stands at the provider was once written over a damaged record.
+    written_over: Option<WrittenOver>,
 }
 
 impl Row {
@@ -1130,7 +1143,9 @@ impl Syncer<'_> {
             Err(e) => return Ok(Err(e)),
         };
         record.item = record.item.with_account(g);
-        record.over = record.over.map(|base| base.map(|(b, h)| (b.with_account(g), h)));
+        if let Some(over) = &mut record.over {
+            over.known = over.known.take().map(|(b, h)| (b.with_account(g), h));
+        }
         // Only what belongs into a group comes from there.
         if self.group_of(&record.item)? != Some(g) {
             return Ok(Err(Unopened::Newer));
@@ -1204,12 +1219,12 @@ impl Syncer<'_> {
         self.apply_over(uid, remote, None, cal, ev, report)
     }
 
-    /// `over`: see `Payload::over`.
+    /// `over`: see `Over`.
     fn apply_over(
         &mut self,
         uid: &str,
         remote: Option<(Item, String)>,
-        over: Option<Option<(Item, String)>>,
+        over: Option<WrittenOver>,
         cal: Cal,
         ev: &RemoteEvent,
         report: &mut Report,
@@ -1226,18 +1241,27 @@ impl Syncer<'_> {
         // not count, so that the item stays.
         let whole = remote.is_some();
         let had = row.is_some() || self.vault.item_with_clock(uid)?.is_some();
-        let written_over = had && row.as_ref().is_none_or(|r| r.etag != ev.etag);
+        let heard_of = |o: &WrittenOver| {
+            row.as_ref().and_then(|r| r.written_over.as_ref()).is_some_and(|mine| mine.damage == o.damage)
+        };
+        let first_heard = had && over.as_ref().is_some_and(|o| !heard_of(o));
         let mine = row.and_then(|r| Some((r.base.or(r.over.flatten().filter(|_| whole))?, r.hlc)));
         let (mut base, mut unknown_base) = (mine.as_ref().map(|(b, _)| b.clone()), false);
+        let mut over = over;
         // Written over a damaged record by a device that did not know what was in it. The
         // base both sides share is the older one of what either knew before: a newer one
-        // holds an edit the other side has not seen. (A device that never had the item
-        // just takes it.)
-        if let Some(over) = over.filter(|_| written_over) {
-            unknown_base = over.is_none();
-            base = match (over, mine) {
-                (Some((theirs, h)), Some((mine, mh))) => Some(if mh < h { mine } else { theirs }),
-                _ => None,
+        // holds an edit the other side has not seen. What comes of it contains the newer
+        // one, too. (A device that never had the item just takes it. One that has heard of
+        // the damage has its usual base: every version since then builds on the one before.)
+        if let Some(over) = over.as_mut().filter(|_| first_heard) {
+            unknown_base = over.known.is_none();
+            (base, over.known) = match (over.known.take(), mine) {
+                (Some(theirs), Some(mine)) => {
+                    over.unsent = mine.1 > theirs.1;
+                    let (older, newer) = if over.unsent { (theirs, mine) } else { (mine, theirs) };
+                    (Some(older.0), Some(newer))
+                }
+                _ => (None, None),
             };
         }
         let base = base.map(|b| without_acks(cal, b));
@@ -1293,12 +1317,15 @@ impl Syncer<'_> {
             }
             Some((l, lh)) => {
                 let merged = merge(base.as_ref(), (&l, &lh), (&r, &rh), self.vault.tz());
-                let hlc = self.vault.tick()?;
+                // Without a base the newer version stays as it is, and as old as it is: with
+                // a new clock it would win over one that is newer still.
+                let hlc = if base.is_none() { lh.max(rh.clone()) } else { self.vault.tick()? };
                 self.vault.put_synced(&with_acks(merged, acks), &hlc)?;
                 report.merged += 1;
             }
         }
-        self.set_row(uid, cal, &ev.id, &ev.etag, Some(&r), &rh)
+        self.set_row(uid, cal, &ev.id, &ev.etag, Some(&r), &rh)?;
+        self.set_written_over(uid, over.as_ref())
     }
 
     fn push_item(&mut self, uid: &str, now: Timestamp, report: &mut Report) -> Result<()> {
@@ -1325,7 +1352,10 @@ impl Syncer<'_> {
             }
             let in_sync = match (&local, &row) {
                 (None, None) => true,
-                (Some((l, _)), Some(r)) => r.base.as_ref() == Some(&without_acks(r.cal, l.clone())),
+                (Some((l, _)), Some(r)) => {
+                    r.base.as_ref() == Some(&without_acks(r.cal, l.clone()))
+                        && !r.written_over.as_ref().is_some_and(|o| o.unsent)
+                }
                 _ => false,
             };
             if in_sync {
@@ -1512,21 +1542,28 @@ impl Syncer<'_> {
             Some(_) => item.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
             None => item.clone(),
         };
-        let over = row.as_ref().and_then(|r| r.over.as_ref()).map(|base| Over {
-            base: base.clone().map(|b| {
-                let b = match group {
-                    Some(_) => b.with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
-                    None => b,
-                };
-                (b.rel_path(), b.to_ics(self.vault.tz()), row.as_ref().map(|r| r.hlc.clone()).unwrap_or_default())
-            }),
+        let written_over = row.as_mut().and_then(|r| match r.over.take() {
+            Some(known) => {
+                Some(WrittenOver { damage: r.etag.clone(), known: known.map(|k| (k, r.hlc.clone())), unsent: false })
+            }
+            None => r.written_over.take().map(|o| WrittenOver { unsent: false, ..o }),
         });
-        let ev = match over {
-            // Both versions may be too long for one entry: then without the base.
-            Some(over) => match self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, Some(over)) {
-                Err(_) => self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, Some(Over::default()))?,
-                sealed => sealed?,
-            },
+        let ev = match &written_over {
+            Some(o) => {
+                let known = o.known.clone().map(|(k, h)| {
+                    let k = match group {
+                        Some(_) => k.with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
+                        None => k,
+                    };
+                    (k.rel_path(), k.to_ics(self.vault.tz()), h)
+                });
+                let seal = |known| {
+                    let over = Over { damage: o.damage.clone(), known };
+                    self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, Some(over))
+                };
+                // Both versions may be too long for one entry: then without the older one.
+                seal(known).or_else(|_| seal(None))?
+            }
             None => self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, None)?,
         };
         let res = match &row {
@@ -1536,6 +1573,7 @@ impl Syncer<'_> {
         match res {
             Ok(saved) => {
                 self.set_row(uid, cal, &id, &saved.etag, Some(&item), &hlc)?;
+                self.set_written_over(uid, written_over.as_ref())?;
                 Ok(Outcome::Pushed)
             }
             Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => Ok(Outcome::Retry(cal, id)),
@@ -1815,7 +1853,11 @@ impl Syncer<'_> {
             return Ok(Err(Unopened::Damaged(CryptoError::Malformed("crypto.otherId"))));
         }
         self.set_newer(&ev.id, false)?;
-        let over = p.over.map(|o| o.base.and_then(|(path, ics, h)| Some((parse(&path, &ics).ok()?.modernize(), h))));
+        let over = p.over.map(|o| WrittenOver {
+            damage: o.damage,
+            known: o.known.and_then(|(path, ics, h)| Some((parse(&path, &ics).ok()?.modernize(), h))),
+            unsent: false,
+        });
         // Copies written by older versions carry German account names in native UIDs.
         Ok(Ok(Record { item: item.modernize(), hlc: p.hlc, over }))
     }
@@ -3071,14 +3113,57 @@ impl Syncer<'_> {
             }
             _ => None,
         };
+        let written_over = self.written_over(uid)?;
         Ok(Some(match hlc.strip_prefix(DAMAGED_TAG) {
-            Some(hlc) => Row { cal, event_id, etag, base: None, hlc: hlc.to_owned(), over: Some(base) },
-            None => Row { cal, event_id, etag, base, hlc, over: None },
+            Some(hlc) => Row { cal, event_id, etag, base: None, hlc: hlc.to_owned(), over: Some(base), written_over },
+            None => Row { cal, event_id, etag, base, hlc, over: None, written_over },
         }))
     }
 
+    fn written_over(&self, uid: &str) -> Result<Option<WrittenOver>> {
+        type Raw = (String, Option<String>, Option<String>, Option<String>, bool);
+        let raw: Option<Raw> = self
+            .vault
+            .db()
+            .query_row("SELECT damage, path, ics, hlc, unsent FROM written_over WHERE uid = ?1", params![uid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .optional()?;
+        Ok(raw.map(|(damage, path, ics, hlc, unsent)| WrittenOver {
+            damage,
+            known: path
+                .zip(ics)
+                .zip(hlc)
+                .and_then(|((path, ics), hlc)| Some((Item::from_ics(&ics, &path, self.vault.tz()).ok()?, hlc))),
+            unsent,
+        }))
+    }
+
+    /// Notes with the row of `uid` what its record says about a damage.
+    fn set_written_over(&self, uid: &str, over: Option<&WrittenOver>) -> Result<()> {
+        let db = self.vault.db();
+        let Some(o) = over else {
+            db.execute("DELETE FROM written_over WHERE uid = ?1", params![uid])?;
+            return Ok(());
+        };
+        let known = o.known.as_ref();
+        db.execute(
+            "INSERT OR REPLACE INTO written_over (uid, damage, path, ics, hlc, unsent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                uid,
+                o.damage,
+                known.map(|(i, _)| i.rel_path()),
+                known.map(|(i, _)| i.to_ics(self.vault.tz())),
+                known.map(|(_, h)| h),
+                o.unsent
+            ],
+        )?;
+        Ok(())
+    }
+
     /// The record of `uid` is damaged at the provider: this device's version goes over
-    /// it, naming the last version known (see `Payload::over`).
+    /// it, naming the last version known (see `Over`).
     fn set_damaged(&self, uid: &str, cal: Cal, event_id: &str, etag: &str) -> Result<()> {
         let known = self.row(uid)?.filter(|r| r.cal == cal).map(|r| (r.base.or(r.over.flatten()), r.hlc));
         let (base, hlc) = known.unwrap_or_default();
