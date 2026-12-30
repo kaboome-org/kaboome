@@ -87,6 +87,20 @@ pub fn all_settled<'a>(items: &'a BTreeMap<String, Item>, tz: &TimeZone) -> Vec<
     items.values().map(settle).collect()
 }
 
+/// On how many days of a week `rule` lets a task happen: a goal makes sense only below
+/// that. A rule that is not about weeks allows all of them.
+pub fn most_days(rule: &str) -> u8 {
+    match crate::recur::parse(rule) {
+        Ok(r) if r.freq == crate::recur::Freq::Weekly => r.by_day.len().clamp(1, 7) as u8,
+        _ => 7,
+    }
+}
+
+/// `goal`, if it asks for less than `rule` anyway does.
+pub fn sensible(goal: Option<u8>, rule: Option<&str>) -> Option<u8> {
+    goal.filter(|g| rule.is_some_and(|r| *g < most_days(r)))
+}
+
 /// `3/WEEK`
 pub fn encode(per_week: u8) -> String {
     format!("{per_week}/WEEK")
@@ -156,6 +170,22 @@ mod tests {
         assert_eq!((t.goal, t.rrule), (None, None));
         let unruled = Item::Task(Task { rrule: None, ..sport() });
         assert!(!unruled.to_ics(&tz).contains("GOAL"));
+    }
+
+    #[test]
+    fn a_goal_is_less_than_the_rule_asks_for() {
+        for (rule, most) in [
+            ("FREQ=DAILY", 7),
+            ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", 5),
+            ("FREQ=WEEKLY;BYDAY=SA", 1),
+            ("FREQ=WEEKLY", 1),
+            ("FREQ=MONTHLY", 7),
+        ] {
+            assert_eq!(most_days(rule), most, "{rule}");
+            assert_eq!(sensible(Some(most), Some(rule)), None, "{rule}: every time");
+            assert_eq!(sensible(Some(most - 1), Some(rule)), Some(most - 1), "{rule}");
+        }
+        assert_eq!((sensible(Some(3), None), sensible(None, Some("FREQ=DAILY"))), (None, None));
     }
 
     #[test]

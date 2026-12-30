@@ -866,9 +866,12 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
     leave the series"), each day once. A day that was moved counts in the week where the rule has it.
   - `goal::settled` checks the remaining days off in memory only, for the planner, the reminders and the lists. It is
     never saved.
-  - **Reader first**: versions up to 0.2.0 plan without the goal and drop it when they change the task, also when
-    they check off a day. So for now every device reads, keeps, shows and plans with a goal, but nothing can set one:
-    `save_user_item` and the review refuse it. Setting it comes in a later release (#164).
+  - **Devices**: readable since 0.3.0, to be set since the version after it. 0.2.0 and older plan without the goal and
+    drop it when they change the task, also when they check off a day; the editor says so.
+  - A goal asks for less than the rule does (`goal::most_days`): the editor and the assistant offer only that, as many
+    days as the rule has are "every time". One in a file that asks for more is kept; it is never reached.
+  - What the calendar shows as done counts. If a day was taken back while another device added an amount to it offline,
+    its entry comes back and counts, although the day is open in the list; deleting the entry ends that.
   - A goal on a task without a rule is ignored, not refused. A merge can bring that about, and refusing the result would
     drop what one of the sides changed.
 
