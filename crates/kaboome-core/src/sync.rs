@@ -210,6 +210,9 @@ pub struct Report {
     /// Records deleted in one calendar and kept because of an edit here. If the record
     /// turns up in another calendar, it was moved there.
     left: BTreeMap<String, Left>,
+    /// Items deleted in one calendar whose record is in another one, but cannot be read
+    /// here: moved, so an edit made here waits instead of bringing them back.
+    moved_unread: BTreeSet<String>,
     /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
     pub held: bool,
     /// Calendars the provider refused in this sync: left out of the rest of it, tried
@@ -1088,6 +1091,7 @@ impl Syncer<'_> {
     ///
     /// One written by a newer version is left alone: this device keeps what it has.
     fn unopened_record(&mut self, cal: Cal, ev: &RemoteEvent, why: &Unopened, report: &mut Report) -> Result<Taken> {
+        report.moved_unread.extend(self.left_in(cal, &ev.id)?);
         let entry = entry_context(cal, ev);
         let error = match why {
             Unopened::Damaged(e) => e,
@@ -1359,7 +1363,14 @@ impl Syncer<'_> {
             row.as_ref().and_then(|r| r.written_over.as_ref()).is_some_and(|mine| mine.damage == o.damage)
         };
         let first_heard = had && over.as_ref().is_some_and(|o| !heard_of(o));
+        // Found in another calendar than the one an edit here brought it back in: that was
+        // no deletion but a move, only out of reach then. What this device sent since is no
+        // version the other side has seen.
+        let elsewhere = row.as_ref().is_none_or(|r| r.cal != cal);
+        let echo = !elsewhere && row.as_ref().and_then(|r| r.base.as_ref()) == remote.as_ref().map(|(r, _)| r);
+        let kept = if whole && !echo { self.take_left_base(uid)?.filter(|_| elsewhere && had) } else { None };
         let mine = match row {
+            Some(_) if kept.is_some() => kept,
             Some(r) => r.base.or(r.over.flatten().filter(|_| whole)).map(|b| (b, r.hlc)),
             None => match report.left.remove(uid).filter(|_| whole) {
                 Some(left) => {
@@ -1372,7 +1383,7 @@ impl Syncer<'_> {
                     }
                     Some(left.base)
                 }
-                None => None,
+                None => kept,
             },
         };
         let (mut base, mut unknown_base) = (mine.as_ref().map(|(b, _)| b.clone()), false);
@@ -1431,6 +1442,7 @@ impl Syncer<'_> {
                 report.removed += 1;
             } else if let Some(base) = mine_left {
                 let hidden = self.hide_details(uid)?;
+                self.keep_left_base(uid, &base)?;
                 report.left.insert(uid.to_owned(), Left { base, hidden });
             }
             self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
@@ -1492,6 +1504,9 @@ impl Syncer<'_> {
                 && (block(local.as_ref().map(|(i, _)| i)) || block(row.as_ref().and_then(|r| r.last_known())))
             {
                 report.held = true;
+                return Ok(());
+            }
+            if row.is_none() && report.moved_unread.contains(uid) {
                 return Ok(());
             }
             let in_sync = match (&local, &row) {
@@ -1559,9 +1574,14 @@ impl Syncer<'_> {
                         // there, and is merged against the base this row still has. (No
                         // base: the pull has seen the deletion, and nothing elsewhere.)
                         let row = self.row(uid)?.filter(|r| (r.cal, &r.event_id) == (cal, &id));
-                        if !native && row.is_some_and(|r| r.base.is_some()) {
+                        if !native && let Some(base) = row.and_then(|r| Some((r.base?, r.hlc))) {
+                            self.keep_left_base(uid, &base)?;
                             if self.moved_since(uid, cal, &id, report)? {
                                 continue;
+                            }
+                            // There, but not to be read: the next pull hears of the deletion.
+                            if report.moved_unread.contains(uid) {
+                                return Ok(());
                             }
                             // There, but it waits for the review: so does this edit.
                             if report.put_off.contains_key(uid) {
@@ -3371,6 +3391,46 @@ impl Syncer<'_> {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// Keeps the version both sides had of an item deleted elsewhere and edited here. If
+    /// it was moved to a calendar out of reach, it turns up there later, and the edit and
+    /// the move are merged against this one.
+    fn keep_left_base(&self, uid: &str, (base, hlc): &(Item, String)) -> Result<()> {
+        self.vault.db().execute(
+            "INSERT OR REPLACE INTO left_base (uid, path, ics, hlc) VALUES (?1, ?2, ?3, ?4)",
+            params![uid, base.rel_path(), base.to_ics(self.vault.tz()), hlc],
+        )?;
+        Ok(())
+    }
+
+    /// The item kept in `left_base` whose record would have the ID `id` in `cal`.
+    fn left_in(&self, cal: Cal, id: &str) -> Result<Option<String>> {
+        let mut stmt = self.vault.db().prepare("SELECT uid FROM left_base")?;
+        let uids = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        if uids.is_empty() {
+            return Ok(None);
+        }
+        let group = match cal {
+            Cal::Primary(g) => self.group_keys(g)?,
+            Cal::Data => None,
+        };
+        let keys = group.as_ref().unwrap_or(self.keys);
+        Ok(uids.into_iter().find(|uid| keys.opaque_id(self.provider, RECORD, &[uid]) == id))
+    }
+
+    /// The version kept for `uid`, for one use: with any newer version of the item, the
+    /// other side has either seen what came back, or is merged now.
+    fn take_left_base(&self, uid: &str) -> Result<Option<(Item, String)>> {
+        let raw: Option<(String, String, String)> = self
+            .vault
+            .db()
+            .query_row("DELETE FROM left_base WHERE uid = ?1 RETURNING path, ics, hlc", params![uid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        let Some((path, ics, hlc)) = raw else { return Ok(None) };
+        Ok(Some((Item::from_ics(&ics, &path, self.vault.tz()).map_err(SyncError::new)?, hlc)))
     }
 
     fn row(&self, uid: &str) -> Result<Option<Row>> {

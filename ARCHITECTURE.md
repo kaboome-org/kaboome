@@ -603,8 +603,10 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      order. If it was edited here meanwhile, the deletion leaves the base for the rest of the pull, so that the move
      and the edit are merged. If the push finds the record gone, the move came after the pull: the other calendars
      are listed again before the edit revives the record. A device that does not reach the new calendar just then
-     takes the move for a deletion, and its edit brings the event back in the old one. When it reaches the calendar
-     again, the move wins, and that edit is lost (#242).
+     takes the move for a deletion, and its edit brings the event back in the old one. It keeps the version both sides
+     had (`left_base`) until it hears of the record again; when it reaches the calendar, it merges the move and the
+     edit against that one. If the record is there but cannot be read (damaged, or from a newer version), the edit
+     waits instead: the ID it has in the other calendar is known.
    - An event deleted elsewhere and edited here comes back, as an edit beats a deletion, but **without its details**: its
      releases are taken back (in a group: it is encrypted, and the sync says so), and the user is asked again. An
      invitation comes back as a private event. A moved event keeps its details. If the edit still waits in the review,
