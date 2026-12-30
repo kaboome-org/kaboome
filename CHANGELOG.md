@@ -80,7 +80,14 @@ These errors are in 0.2.0 as well. Until all your devices have the new version, 
 - A day of a repeating task that you checked off and then took back could stay in the calendar as done. (#144)
   - *With 0.2.0:* delete the entry in the calendar.
 - PENDING #171: damaged entries in the calendar (#60).
-- PENDING #203: another calendar for one that refuses access (#162).
+- **If Google or Outlook refused changes to a calendar**, for example because its owner no longer shares it, you could not
+  choose another one for it. Now you can, and Kaboome says that its entries are left in the old one. If you get access
+  back, choose the old one again, and Kaboome tidies them up. (#162) PENDING #203
+  - *With 0.2.0:* sign that calendar out, sign in again, and choose the other one straight away. If that fails, remove the
+    calendar in Kaboome and add it again; your own events and tasks in it move to your personal calendar. Either way,
+    entries can stay in the old calendar, also those with details. Whoever has access to it can delete them there.
+- An invitation that both connected calendars already show got a "Blocked" next to it. (#161) PENDING #161
+  - *With 0.2.0:* nothing to do, it shows nobody anything new.
 
 ### Known limitations
 
