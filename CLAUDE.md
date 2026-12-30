@@ -93,6 +93,8 @@ the folder has no encrypted volume of its own, and nothing is certified.
   ```
 
 - Fix the cause, with a test that fails without the fix. A flaky test is a bug.
+- What users notice gets a changelog entry in a file of its own, `changelog.d/<issue>.<section>.md` (see its README).
+  Never edit "Unreleased" in `CHANGELOG.md`: that made every two pull requests conflict.
 - New dependencies: look up the current version instead of remembering one, and check for known advisories.
 - When behaviour or data flow changes, update ARCHITECTURE.md, the "What Google sees" table in the README, and the
   shipped `AGENTS.md` if agents in the folder are affected.

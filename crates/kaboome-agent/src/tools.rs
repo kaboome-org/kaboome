@@ -59,6 +59,8 @@ pub fn definitions() -> Value {
     let account = json!({ "type": "string", "description": "Calendar ID (see system prompt), default: private" });
     let repeat = json!({ "type": "string", "enum": ["none", "daily", "weekdays", "weekly", "monthly"],
                          "description": "Repetition: daily, weekdays (Mon–Fri), weekly, monthly" });
+    let goal = json!({ "type": "integer", "minimum": 0, "maximum": 6,
+                       "description": "Recurring tasks: enough on this many days of a week, whichever they are (e.g. 3). 0 = every time" });
     let prio = json!({ "type": "string", "enum": ["P1", "P2", "P3", "P4", "none"], "description": "P1 = critical … P4 = low" });
     let lines_param = json!({ "type": "array", "items": { "type": "string" },
         "description": "Checklist lines. Plain text becomes a check box. Or write the box yourself: \
@@ -92,7 +94,7 @@ hours the user set for focus time do not limit it, so check them before suggesti
 (you may suggest one with `day`). With repeat it becomes a recurring task (habit): then earliest and due are \
 required and give the window of the first day (e.g. 2026-11-02T07:00 to 2026-11-02T21:00), repeated by the rule.",
             json!({ "title": { "type": "string" }, "duration_minutes": { "type": "integer" }, "priority": prio,
-                  "due": time, "earliest": time, "account": account, "repeat": repeat,
+                  "due": time, "earliest": time, "account": account, "repeat": repeat, "days_per_week": goal.clone(),
                   "day": day.clone(), "category": category.clone(),
                   "checklist": lines_param.clone(), "notes": { "type": "string", "description": "Other notes (free text)" } }),
             &["title", "duration_minutes"]
@@ -102,9 +104,9 @@ required and give the window of the first day (e.g. 2026-11-02T07:00 to 2026-11-
             "Proposes changes to a task. Only the given fields change. Empty text for due/earliest removes the value. \
 To change checklist lines use propose_checklist_change instead of rewriting notes.",
             json!({ "uid": { "type": "string", "description": "uid of the task (or its exact title)" }, "title": { "type": "string" }, "duration_minutes": { "type": "integer" },
-                  "priority": prio, "due": time, "earliest": time, "repeat": repeat, "day": day, "category": category,
+                  "priority": prio, "due": time, "earliest": time, "repeat": repeat, "days_per_week": goal, "day": day, "category": category,
                   "notes": { "type": "string", "description": "Replaces ALL notes including the checklist. Avoid; prefer propose_checklist_change" },
-                  "done": { "type": "boolean" } }),
+                  "done": { "type": "boolean", "description": "Recurring tasks only: checks off (or, with false, opens) one day, today or the one in the uid" } }),
             &["uid"]
         ),
         f(
@@ -150,7 +152,7 @@ The steps keep calendar, category and deadline; the user commits them to days ag
         f(
             "propose_log_work",
             "Proposes logging work on a task after the fact (it happened, but was not tracked). \
-With done the task is finished afterwards and disappears from the list.",
+With done the task is finished afterwards and disappears from the list; of a recurring task only that day.",
             json!({ "uid": { "type": "string", "description": "uid of the task (or its exact title)" },
                   "start": time, "end": time, "done": { "type": "boolean" } }),
             &["uid", "start", "end"]
@@ -390,6 +392,7 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
         }
         "propose_new_task" => {
             let duration = SignedDuration::from_mins(int(args, "duration_minutes")?.max(5));
+            let rrule = repeat_rule(args)?;
             let t = Task {
                 uid: Vault::new_uid(&AwsLc).map_err(|e| e.to_string())?,
                 account: opt_account(v, args)?.unwrap_or(Account::PRIVATE),
@@ -408,8 +411,8 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 by: None,
                 done: false,
                 encrypt: true,
-                rrule: repeat_rule(args)?,
-                goal: None,
+                goal: opt_goal(args, rrule.as_deref())?.flatten(),
+                rrule,
                 done_at: vec![],
                 moved: vec![],
                 ticks: vec![],
@@ -434,6 +437,10 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                     t.done_at.clear();
                     t.moved.clear();
                 }
+                t.goal = kaboome_core::goal::sensible(t.goal, t.rrule.as_deref());
+            }
+            if let Some(g) = opt_goal(args, t.rrule.as_deref())? {
+                t.goal = g;
             }
             if let Some(s) = args["title"].as_str().filter(|s| !s.trim().is_empty()) {
                 t.summary = s.trim().to_owned();
@@ -465,26 +472,34 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
             if let Some(n) = args["notes"].as_str() {
                 t.description = n.to_owned();
             }
+            let mut day = String::new();
             if let Some(d) = args["done"].as_bool() {
-                if d && t.is_recurring() {
-                    return Err("this is a repeating task: done would end all of it, not one day. The user checks \
-off a day in the app; for time worked on it use propose_log_work"
-                        .into());
-                }
-                if d && !t.is_recurring() {
+                if t.is_recurring() {
+                    // One of its days, never all of it.
+                    let start = match split_occurrence(args["uid"].as_str().unwrap_or_default().trim()) {
+                        // The time in it may be wrong: then the day it falls on.
+                        Some((_, at)) if !t.has_occurrence(at, &tz) => t.day_meant(&tz, at, at)?,
+                        Some((_, at)) => at,
+                        None => t.day_meant(&tz, now, now)?,
+                    };
+                    t.set_done_at(start, d);
+                    let state = if d { "done" } else { "not done" };
+                    day = format!(", {state} on {}", t.date_of(start, &tz).strftime("%a %Y-%m-%d"));
+                } else if d {
                     return Err(
                         "to finish a task, use propose_delete (done tasks disappear) or propose_log_work with done"
                             .into(),
                     );
+                } else {
+                    t.done = false;
                 }
-                t.done = d;
             }
             let item = Item::Task(t);
             valid(&item, &tz)?;
             v.propose_update(&item).map_err(|e| e.to_string())?;
             proposal(
                 vec![item.uid().into()],
-                format!("Proposed: change to “{}”. Waiting for approval.", item.summary()),
+                format!("Proposed: change to “{}”{day}. Waiting for approval.", item.summary()),
             )
         }
         "propose_checklist_change" => {
@@ -746,11 +761,16 @@ would end them for good): {}. The user can decline those single dates in Google.
             if end.duration_since(start) < SignedDuration::from_mins(1) || end > now {
                 return Err("start before end, and both in the past".into());
             }
-            // A recurring task's work goes on the occurrence it falls into.
-            let task_ref = match t.windows(&tz, start - SignedDuration::from_hours(24 * 8), end).last() {
-                Some((s, _)) if t.is_recurring() => t.occurrence(*s).uid,
-                _ => t.uid.clone(),
+            let done = args["done"].as_bool().unwrap_or(false);
+            // A recurring task's work goes on the day it was on, which is also the one that is
+            // done. Time alone may lie on none: then the last one before it.
+            let day = match t.day_meant(&tz, start, end) {
+                _ if !t.is_recurring() => None,
+                Ok(day) => Some(day),
+                Err(e) if done => return Err(e),
+                Err(_) => t.windows(&tz, start - SignedDuration::from_hours(24 * 8), end).last().map(|(s, _)| *s),
             };
+            let task_ref = day.map_or_else(|| t.uid.clone(), |d| t.occurrence(d).uid);
             let b = Block {
                 uid: Vault::new_uid(&AwsLc).map_err(|e| e.to_string())?,
                 task_uid: Some(task_ref),
@@ -764,8 +784,12 @@ would end them for good): {}. The user can decline those single dates in Google.
             };
             let mut uids = vec![b.uid.clone()];
             v.propose(&Item::Block(b)).map_err(|e| e.to_string())?;
-            let done = args["done"].as_bool().unwrap_or(false);
-            if done && !t.is_recurring() {
+            if let (true, Some(day)) = (done, day) {
+                let mut t = t.clone();
+                t.set_done_at(day, true);
+                v.propose_update(&Item::Task(t)).map_err(|e| e.to_string())?;
+                uids.push(uid);
+            } else if done {
                 v.propose_delete(&uid).map_err(|e| e.to_string())?;
                 uids.push(uid);
             }
@@ -775,11 +799,7 @@ would end them for good): {}. The user can decline those single dates in Google.
                     "Proposed: worked on “{}” {}{}. Waiting for approval.",
                     t.summary,
                     span(start, end, &tz),
-                    match (done, t.is_recurring()) {
-                        (true, false) => ", then done",
-                        (true, true) => " (the day is not checked off: the user does that in the app)",
-                        _ => "",
-                    }
+                    if done { ", then done" } else { "" }
                 ),
             )
         }
@@ -1079,7 +1099,7 @@ fn list_tasks(v: &Vault, args: &Value, now: Timestamp) -> Result<String, String>
                 repeat_label(r),
                 occurrence
                     .and_then(|o| kaboome_core::goal::progress(&t.uid, o, &by_uid, &tz))
-                    .map(|p| format!(", {} days a week are enough ({} done in that week)", p.target, p.done))
+                    .map(|p| format!(", enough on {} day(s) a week ({} done in that week)", p.target, p.done))
                     .unwrap_or_default(),
                 s.to_zoned_datetime(tz.clone()).strftime("%H:%M"),
                 d.to_zoned_datetime(tz.clone()).strftime("%H:%M"),
@@ -1229,6 +1249,30 @@ fn repeat_rule(args: &Value) -> Result<Option<String>, String> {
         "monthly" => Some("FREQ=MONTHLY".into()),
         other => return Err(format!("Repetition {other}: none, daily, weekdays, weekly or monthly")),
     })
+}
+
+/// The goal per week for a task with `rule`: `Some(None)` is every time, `None` not given.
+fn opt_goal(args: &Value, rule: Option<&str>) -> Result<Option<Option<u8>>, String> {
+    let given = &args["days_per_week"];
+    let whole = |f: f64| (f.fract() == 0.0 && f.abs() < 100.0).then_some(f as i64);
+    let number = given.as_f64().or_else(|| given.as_str().and_then(|s| s.trim().parse().ok()));
+    let Some(n) = number.and_then(whole) else {
+        return if given.is_null() || given == "" { Ok(None) } else { Err("days_per_week: a whole number".into()) };
+    };
+    let Some(rule) = rule else {
+        return if n == 0 { Ok(None) } else { Err("days_per_week is for recurring tasks: set repeat as well".into()) };
+    };
+    let most = kaboome_core::goal::most_days(rule) as i64;
+    match n {
+        0 => Ok(Some(None)),
+        n if n == most => Ok(Some(None)),
+        n if (1..most).contains(&n) => Ok(Some(Some(n as u8))),
+        2..=6 if n > most => Err(format!(
+            "days_per_week: this repetition has only {most} day(s) a week. For {n} days a week, whichever they are, \
+set repeat to daily and days_per_week to {n}"
+        )),
+        _ => Err("days_per_week: 1 to 6, or 0 for every time".into()),
+    }
 }
 
 /// The task a UID stands for: occurrences of a recurring task (`<uid>~<start>`,

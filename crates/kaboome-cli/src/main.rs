@@ -920,18 +920,16 @@ fn plan(v: &Vault) -> Res<()> {
     Ok(())
 }
 
-/// A task by UID, or by the start of its title if exactly one open task has it.
 /// " (Tue 2026-11-03)" for a day of a repeating task, so that a wrong guess is seen.
 fn which_day(v: &Vault, uid: Option<&str>) -> String {
     let Some((series, start)) = uid.and_then(kaboome_core::model::split_occurrence) else { return String::new() };
-    let moved = v.snapshot_shared().ok().and_then(|snap| match snap.get(series) {
-        Some(Item::Task(t)) => t.moved_to(start),
-        _ => None,
-    });
-    let day = moved.unwrap_or_else(|| kaboome_core::schedule::day_of(start, v.tz()));
-    format!(" ({})", day.strftime("%a %Y-%m-%d"))
+    match v.snapshot_shared().ok().as_ref().and_then(|snap| snap.get(series)) {
+        Some(Item::Task(t)) => format!(" ({})", t.date_of(start, v.tz()).strftime("%a %Y-%m-%d")),
+        _ => String::new(),
+    }
 }
 
+/// A task by UID, or by the start of its title if exactly one open task has it.
 fn find_task(v: &Vault, query: &str) -> Res<Task> {
     let tasks: Vec<Task> =
         v.snapshot()?.into_values().filter_map(|i| if let Item::Task(t) = i { Some(t) } else { None }).collect();

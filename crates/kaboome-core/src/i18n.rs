@@ -116,11 +116,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Nur Zähler nehmen eine Menge an, höchstens 1000 auf einmal",
     ),
     (
-        "vault.goal",
-        "Goals per week (X-KABOOME-GOAL) cannot be set yet. A later version will offer them, once all your devices can read them",
-        "Wochenziele (X-KABOOME-GOAL) lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",
-    ),
-    (
         "vault.focusLength",
         "Focus time takes at least 15 minutes and at most a day",
         "Fokuszeit dauert mindestens 15 Minuten und höchstens einen Tag",
@@ -393,6 +388,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("field.location", "Location", "Ort"),
     ("field.description", "Description", "Beschreibung"),
     ("field.repeat", "Repeat", "Wiederholung"),
+    ("field.goal", "Goal", "Ziel"),
+    ("value.goal", "enough on {days} of 7 days a week", "genügt an {days} von 7 Tagen der Woche"),
     ("field.transp", "Availability", "Belegung"),
     ("field.attendees", "Attendees", "Teilnehmer"),
     ("field.atGoogle", "At Google", "Bei Google"),
