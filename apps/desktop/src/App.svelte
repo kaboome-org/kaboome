@@ -42,11 +42,12 @@
   import ReleaseBanner from "./lib/ReleaseBanner.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import UpdateSettings from "./lib/UpdateSettings.svelte";
+  import { REPOSITORY, versionLabel, versionUrl } from "./lib/version";
   import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
-  import type { Planner } from "./lib/api";
+  import type { AppVersion, Planner } from "./lib/api";
   import { gigabytes } from "./lib/size";
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
@@ -319,6 +320,11 @@
     if (!(await ask(t("chat.linkTitle"), `${t("chat.linkText")}\n\n${url}`, t("chat.linkOpen"), false, true))) return;
     api.openUrl(url).catch((e) => toast(String(e), "error"));
   }
+  /** The installed version, for the bottom of the sidebar. */
+  let version = $state<AppVersion | null>(null);
+  api.appVersion().then((v) => (version = v), () => {});
+  /** A page of the project, in the system browser. */
+  const openPage = (url: string) => void api.openUrl(url).catch((e) => toast(String(e), "error"));
   /** Counts the "Plan my day" requests to the assistant. */
   let planChat = $state(0);
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
@@ -1705,8 +1711,8 @@
           {/each}
         </ul>
       </section>
-      {#if status}
-        <div class="sideend">
+      <div class="sideend">
+        {#if status}
         <button class="sync" onclick={() => sync(false)} disabled={syncing || !status.open} aria-busy={syncing || bgSyncing} aria-label={syncing ? t("header.syncing") : t("header.syncLabel")} title={status.backend === "-" ? t("side.notConnected") : status.backend}>
           <span class:spin={syncing || bgSyncing}><Icon name="sync" size={17} /></span>
           {syncing ? t("header.syncing") : lastSync ? t("side.lastSyncAt", { time: fmtTime(lastSync) }) : t("side.neverSynced")}
@@ -1714,8 +1720,15 @@
             <span class="badge" title={tn("header.unsynced", changes.changed + changes.waiting)} aria-hidden="true">{changes.changed + changes.waiting}</span>
           {/if}
         </button>
+        {/if}
+        <div class="about">
+          {#if version}
+            <button onclick={() => openPage(versionUrl(version!))} title={t(version.commit ? "side.versionCommit" : "side.versionNotes")} aria-label={`Kaboome ${versionLabel(version)}. ${t(version.commit ? "side.versionCommit" : "side.versionNotes")}`}>Kaboome {versionLabel(version)}</button>
+            <span aria-hidden="true">·</span>
+          {/if}
+          <button onclick={() => openPage(REPOSITORY)} title={t("side.github")} aria-label={t("side.github")}>GitHub</button>
         </div>
-      {/if}
+      </div>
     </aside>
 
     {#if show.mail}
@@ -2758,6 +2771,26 @@
   .sideend {
     margin-top: auto;
   }
+  .about {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 6px;
+    padding: 0 8px;
+    font-size: 12px;
+    color: var(--text-soft);
+  }
+  .about button {
+    min-height: 28px;
+    border: 0;
+    background: none;
+    padding: 0;
+    font-size: inherit;
+    color: inherit;
+  }
+  .about button:hover {
+    text-decoration: underline;
+  }
   .addcal {
     display: inline-flex;
     align-items: center;
@@ -3643,6 +3676,9 @@
       transition:
         transform 0.2s,
         visibility 0.2s;
+    }
+    .about button {
+      min-height: 44px;
     }
     .side.open {
       transform: none;

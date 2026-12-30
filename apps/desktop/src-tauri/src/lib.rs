@@ -3147,6 +3147,7 @@ pub fn run() {
             set_event_done,
             set_locale,
             open_url,
+            updates::app_version,
             updates::update_status,
             updates::update_enable,
             updates::update_check,

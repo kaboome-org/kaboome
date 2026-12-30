@@ -80,6 +80,9 @@ export const de: Partial<Record<Key, string>> = {
   "header.syncing": "Synchronisiert…",
 
   "side.label": "Seitenleiste",
+  "side.versionNotes": "Versionshinweise",
+  "side.versionCommit": "Der Commit, aus dem diese Fassung gebaut ist",
+  "side.github": "Kaboome auf GitHub",
   "side.newTask": "Aufgabe",
   "side.newTaskKey": "Taste c",
   "side.newEvent": "Termin",

@@ -14,6 +14,8 @@ the versions follow [SemVer](https://semver.org).
   (#144, #192)
 - What the assistant proposes can be approved or discarded right under its answer, one by one or all at once, on the
   phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
+- The installed version and a link to Kaboome on GitHub are at the bottom of the sidebar, on the phone at the bottom of
+  the side menu. Click the version for its release notes; they open in your browser. (#208)
 
 ### Changed
 

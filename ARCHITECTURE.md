@@ -422,6 +422,10 @@ it shows only the one worked on now, with its checklist; the others have a widge
   is at most 15 minutes longer than its effort. Tasks someone else in a group committed to are left out.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
+**Installed version**: the sidebar shows what `app_version` returns, on every platform and without asking anybody. A
+nightly has the version in the manifests, so `build.rs` also puts in its short commit (`GITHUB_SHA`, unless built from a
+tag). The version and "GitHub" open pages of the project in the system browser, only when clicked.
+
 **Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
 - **Check**: `releases/latest` of the GitHub repository, at the start and after a background sync, at most once a
   day (after a failure at most once an hour), with `If-None-Match`, and not before GitHub's rate limit allows it. It
