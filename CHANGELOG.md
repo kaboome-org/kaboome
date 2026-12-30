@@ -113,7 +113,8 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
   - *With 0.2.0:* delete the entry in the calendar.
 - A damaged entry in the calendar could stop the sync, or be written over with an old version. Now Kaboome names it and goes
   on, and one that is sealed with a key this device does not have yet is left alone. A single damaged entry no longer
-  costs a change that another device made; rare cases remain if the same entry is damaged repeatedly (#224). (#60)
+  costs a change that another device made; rare cases remain if the same entry is damaged repeatedly (PENDING issue
+  number). (#60)
 - **If Google or Outlook refused changes to a calendar**, for example because its owner no longer shares it, you could not
   choose another one for it. Now you can, and Kaboome says that its entries are left in the old one. If you get access
   back, choose the old one again, and Kaboome tidies them up. (#162)
