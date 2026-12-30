@@ -44,6 +44,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Fixed
 
+- Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
+  the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
 - If you invite someone whose calendar is connected in your Kaboome, neither calendar gets a "Blocked" on top of the
   event any more. Update all your devices: an older version keeps adding it again. (#161)
 - If Google or Outlook refuses access to a calendar, you can now choose another one for it. Before, that failed as long as

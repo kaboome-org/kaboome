@@ -26,7 +26,7 @@ function backend(answers: Record<string, unknown>) {
 const installs = () => calls.invoke.mock.calls.filter(([c]) => c === "update_install").length;
 
 beforeEach(() => {
-  Object.assign(updates, { status: null, percent: null, asking: false, error: "" });
+  Object.assign(updates, { status: null, percent: null, asking: false, refused: null, error: "" });
 });
 
 describe("installing an update", () => {
@@ -64,6 +64,15 @@ describe("installing an update", () => {
     backend({ update_install: new Error("another key") });
     await installUpdate("0.2.0");
     expect(updates).toMatchObject({ error: "another key", percent: null });
+  });
+
+  test.each(["blocked", "cancelled"] as const)("does not stay silent when Android answers %s, until the next attempt", async (answer) => {
+    backend({ update_install: answer });
+    await installUpdate("0.2.0");
+    expect(updates).toMatchObject({ refused: answer, percent: null, error: "" });
+    backend({ update_install: "done" });
+    await installUpdate("0.2.0");
+    expect(updates.refused).toBe(null);
   });
 
   test("an older attempt does not disturb the current one", async () => {
