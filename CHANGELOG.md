@@ -111,10 +111,13 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
   - *With 0.2.0:* click more slowly.
 - A day of a repeating task that you checked off and then took back could stay in the calendar as done. (#144)
   - *With 0.2.0:* delete the entry in the calendar.
-- A damaged entry in the calendar could stop the sync, or be written over with an old version. Now Kaboome names it and goes
-  on, and one that is sealed with a key this device does not have yet is left alone. A single damaged entry no longer
-  costs a change that another device made; rare cases remain if the same entry is damaged repeatedly (PENDING issue
-  number). (#60)
+- **Changes from another device could be lost over a damaged entry** in the calendar: a device with an older version wrote
+  that over it. One that was sealed with a key the device did not have yet was written over as well. Now such an entry is
+  left alone, and a single damaged entry no longer costs a change; rare cases remain if the same entry is damaged
+  repeatedly (#226). An item you deleted while its entry was damaged can come back once, with a message; delete it again.
+  (#60)
+  - *With 0.2.0:* if Kaboome says that an entry cannot be read, first sync the device on which you changed that item last,
+    then the others. That is no guarantee, because devices also sync by themselves.
 - **If Google or Outlook refused changes to a calendar**, for example because its owner no longer shares it, you could not
   choose another one for it. Now you can, and Kaboome says that its entries are left in the old one. If you get access
   back, choose the old one again, and Kaboome tidies them up. (#162)
