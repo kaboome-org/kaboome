@@ -2197,9 +2197,9 @@ fn span(item: &Item) -> Option<(String, String)> {
 
 use kaboome_google::mail;
 
-#[tauri::command]
-async fn recent_mail(state: State<'_, AppState>, enabled: Option<bool>) -> Res<bool> {
-    on_vault(&state, move |v| {
+#[tauri::command(async)]
+fn recent_mail(state: State<AppState>, enabled: Option<bool>) -> Res<bool> {
+    with_vault_wait(&state, move |v| {
         if let Some(on) = enabled {
             mail::widget::set_enabled(v, on).map_err(err)?;
             if on {
@@ -2208,7 +2208,6 @@ async fn recent_mail(state: State<'_, AppState>, enabled: Option<bool>) -> Res<b
         }
         mail::widget::enabled(v).map_err(err)
     })
-    .await
 }
 
 #[tauri::command(async)]
@@ -2216,13 +2215,13 @@ fn mail_status(state: State<AppState>) -> Res<Vec<mail::Status>> {
     with_vault_wait(&state, |v| mail::status(v).map_err(err))
 }
 
-#[tauri::command]
-async fn mail_remove(state: State<'_, AppState>, source: mail::Source, link: Option<String>) -> Res<()> {
-    on_vault(&state, move |v| match link {
+/// Waits for no sync and no mail server: a check under way finds the mailbox gone.
+#[tauri::command(async)]
+fn mail_remove(state: State<AppState>, source: mail::Source, link: Option<String>) -> Res<()> {
+    with_vault_wait(&state, |v| match link {
         Some(url) => mail::dismiss(v, source, &url).map_err(err),
         None => mail::forget(v, source).map_err(err),
     })
-    .await
 }
 
 #[tauri::command(async)]
@@ -2230,13 +2229,11 @@ fn mail_authorize(app: tauri::AppHandle, state: State<AppState>, source: mail::S
     let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
     let open = |url: &str| app.opener().open_url(url, None::<&str>).is_ok();
     let token = mail::authorize(&v, source, &open).map_err(err)?;
-    let _sync = autosync::exclusive();
     mail::store_login(&v, source, token).map_err(err)
 }
 
 #[tauri::command(async)]
 fn imap_connect(state: State<AppState>, host: String, port: u16, user: String, password: String) -> Res<()> {
-    let _sync = autosync::exclusive();
     let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
     mail::connect_imap(&v, host, port, user, password).map_err(err)
 }
@@ -2393,11 +2390,11 @@ struct SyncResult {
 
 /// One sync with Google/Outlook, on the folder the caller holds (see `autosync`).
 fn sync_now(v: &mut Vault) -> Res<SyncResult> {
-    let (mut r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
+    let (r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
     #[cfg(any(desktop, target_os = "android"))]
     {
+        // The mailboxes are checked after the sync, on their own (`autosync::check_mail`).
         kaboome_google::invitations::reconcile(v).map_err(err)?;
-        r.skipped.extend(mail::poll(v, autosync::online));
     }
     // Context calendars every few hours (their errors stay with each of them).
     if let Err(e) = kaboome_google::context::refresh(v, false) {

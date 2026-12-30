@@ -715,16 +715,20 @@ pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
 /// `proposals`: every readable change may wait. A broken file always ends the sync.
 fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Plan)> {
     let mut report = Report::default();
-    for change in v.review()? {
-        let readable = !matches!(change, Change::Invalid { .. });
-        // A guest's suggestion holds nothing up, its event keeps syncing (see `suggest`).
-        if v.suggestion_of(&change)?.is_some() {
-            continue;
+    {
+        // An invitation from a mail is a file and what authenticates it: both or none.
+        let _gate = v.exclusive();
+        for change in v.review()? {
+            let readable = !matches!(change, Change::Invalid { .. });
+            // A guest's suggestion holds nothing up, its event keeps syncing (see `suggest`).
+            if v.suggestion_of(&change)?.is_some() {
+                continue;
+            }
+            if !(proposals && readable) && !crate::mail::widget::is_proposal(v, &change)? {
+                return Err(t!("device.pendingReview").into());
+            }
+            report.protected.insert(change.key().to_owned());
         }
-        if !(proposals && readable) && !crate::mail::widget::is_proposal(v, &change)? {
-            return Err(t!("device.pendingReview").into());
-        }
-        report.protected.insert(change.key().to_owned());
     }
     v.reload_settings()?;
     // Event details (attendees, video link …) came with schema 2, invitations

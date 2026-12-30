@@ -51,7 +51,7 @@ const LITERALS: usize = 100;
 /// Bytes of an answer before a literal. The crate reads them again with every line of the
 /// literal. A header or a structure has some hundred.
 const AROUND: usize = 1024 * 1024;
-/// For one connection: the check for mail runs within the sync of the calendars. It goes on
+/// For one connection: the other mailboxes and the next check wait for this one. It goes on
 /// next time where it stopped.
 const PATIENCE: Duration = Duration::from_secs(300);
 /// Bytes a server may send for one command. Only the first `MAX_BYTES` of a mail are asked
