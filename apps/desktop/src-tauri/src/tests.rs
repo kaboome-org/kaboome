@@ -1356,10 +1356,14 @@ fn working_hours_are_one_setting_that_bounds_focus_time() {
     store_focus_hours(&mut v, hours(&[0], "08:00", "09:00"), now).unwrap();
     assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "08:00", "09:00"));
 
-    // Nights cannot be set yet (older versions cannot read them); until midnight can.
-    let night = store_focus_hours(&mut v, hours(&[0], "22:00", "06:00"), now);
-    assert_eq!(night.unwrap_err(), t!("vault.nightHours"));
-    assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "08:00", "09:00"), "unchanged");
+    // Nights: set, with other days, and off and on again.
+    for days in [&[0][..], &[0, 1, 2]] {
+        store_focus_hours(&mut v, hours(days, "22:00", "06:00"), now).unwrap();
+        assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(days, "22:00", "06:00"));
+    }
+    assert!(blocks(&v).iter().all(|(s, e)| *s >= ts("2031-01-06T21:00:00Z") && *e <= ts("2031-01-07T05:00:00Z")));
+    store_focus_hours(&mut v, None, now).unwrap();
+    store_focus_hours(&mut v, hours(&[0], "22:00", "06:00"), now).unwrap();
     store_focus_hours(&mut v, hours(&[0], "22:00", "00:00"), now).unwrap();
     assert_eq!(stored_focus_hours(&mut v).unwrap(), hours(&[0], "22:00", "24:00"));
 
@@ -1385,10 +1389,8 @@ fn free_time_outside_the_working_hours_does_not_call_for_work() {
     let (_, until) = v.free_window(ts("2031-01-07T10:00:00Z")).unwrap().expect("in the hours it does");
     assert_eq!(until, ts("2031-01-07T16:00:00Z"), "and ends with them");
 
-    // Set by a later version.
-    let Item::State(mut st) = v.snapshot().unwrap().remove(FOCUS_HOURS_UID).unwrap() else { panic!() };
-    st.rules = vec![Rule::decode("focushours=MO/22:00-06:00").unwrap()];
-    v.put_synced(&Item::State(st), "1.0.later").unwrap();
+    let night = FocusHoursDto { days: vec![0], from: "22:00".into(), to: "06:00".into() };
+    store_focus_hours(&mut v, Some(night), evening).unwrap();
     let shown = stored_focus_hours(&mut v).unwrap().unwrap();
     assert_eq!((shown.from.as_str(), shown.to.as_str()), ("22:00", "06:00"));
     assert!(v.free_window(evening).unwrap().is_none(), "not yet");
@@ -1415,14 +1417,17 @@ fn planner_settings_change_the_plan_and_are_checked() {
     assert_eq!(gap(&blocks(&v)), 15, "the default");
 
     let p = v.planner().unwrap();
-    v.set_planner(&p, &Planner { focus_break_mins: 30, focus_max_mins: 60, ..p }).unwrap();
-    v.replan(now).unwrap();
+    store_planner(&mut v, &p, &Planner { focus_break_mins: 30, focus_max_mins: 60, ..p }, now).unwrap();
     assert_eq!(blocks(&v).len(), 4, "{:?}", blocks(&v));
     assert!(blocks(&v).windows(2).all(|w| gap(w) >= 30), "{:?}", blocks(&v));
 
     let bad = Planner { focus_min_mins: 120, focus_max_mins: 60, ..p };
-    assert_eq!(v.set_planner(&p, &bad).unwrap_err().to_string(), t!("vault.badPlanner"));
+    assert_eq!(store_planner(&mut v, &p, &bad, now).unwrap_err(), t!("vault.badPlanner"));
     assert_eq!(v.planner().unwrap().focus_max_mins, 60, "unchanged");
+    // A page that still shows the first values changes only what the user chose there.
+    store_planner(&mut v, &p, &Planner { free_window_mins: 60, ..p }, now).unwrap();
+    let want = Planner { focus_break_mins: 30, focus_max_mins: 60, free_window_mins: 60, ..p };
+    assert_eq!(v.planner().unwrap(), want);
 }
 
 #[test]
