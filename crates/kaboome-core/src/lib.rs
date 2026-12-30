@@ -24,5 +24,6 @@ pub mod schedule;
 pub mod settings;
 pub mod suggest;
 pub mod sync;
+pub mod undo;
 pub mod vault;
 pub mod work;

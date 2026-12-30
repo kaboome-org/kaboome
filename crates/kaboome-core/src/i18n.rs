@@ -572,6 +572,21 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{entry} was written by a newer version of Kaboome and is skipped. Update Kaboome on this device",
         "{entry} stammt von einer neueren Kaboome-Version und wird übersprungen. Aktualisiere Kaboome auf diesem Gerät",
     ),
+    (
+        "undo.late",
+        "Too late to undo: the change may have been sent already",
+        "Zu spät zum Rückgängigmachen: Die Änderung wurde vielleicht schon gesendet",
+    ),
+    (
+        "undo.changed",
+        "“{what}” was changed since then, so this cannot be undone",
+        "„{what}“ wurde seitdem geändert, deshalb lässt sich das nicht rückgängig machen",
+    ),
+    (
+        "undo.gone",
+        "“{what}” was deleted meanwhile, so this cannot be undone",
+        "„{what}“ wurde inzwischen gelöscht, deshalb lässt sich das nicht rückgängig machen",
+    ),
     ("keys.notFound", "Key not found ({path}): {error}", "Schlüssel nicht gefunden ({path}): {error}"),
     // Calendar API
     ("api.notFound", "404 not found", "404 nicht gefunden"),

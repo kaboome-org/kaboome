@@ -3651,3 +3651,282 @@ fn an_open_settings_page_does_not_take_back_what_was_synced() {
         assert_eq!((p.focus_break_mins, p.focus_max_mins), (45, 60));
     }
 }
+
+// ---- Undo --------------------------------------------------------------------
+
+/// Still within the undo window of an action at `NOW`, and after it.
+const WITHIN: &str = "2026-11-02T08:00:05";
+const AFTER: &str = "2026-11-02T08:00:11";
+
+/// An action of the app at `NOW` (see the command wrapper `with_undo`).
+fn act(d: &mut Device, f: impl FnOnce(&mut Vault)) -> kaboome_core::undo::Undo {
+    let before = d.vault.undo_begin(ts(NOW)).unwrap();
+    f(&mut d.vault);
+    d.vault.undo_note(before, ts(NOW)).unwrap().expect("something changed")
+}
+
+fn delete(d: &mut Device, uid: &str) -> kaboome_core::undo::Undo {
+    act(d, |v| {
+        v.delete_user_item(uid).unwrap();
+        v.replan(ts(NOW)).unwrap();
+    })
+}
+
+/// The provider's side of removing an event: an invitation is declined (its
+/// organizer hears of it), an own one deleted. Neither happens while it can be undone.
+#[test]
+fn a_removed_native_event_waits_at_the_provider_until_undo_is_over() {
+    let w = World::new("undo-native");
+    let mut a = w.device("a");
+    w.invite_as_guest(Account::WORK, "meeting1", "Board meeting", "2026-11-02T10:00:00", "2026-11-02T11:00:00");
+    w.own_native(Account::WORK, "lunch", "Lunch", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
+    a.sync(&w, NOW);
+    let state = |id: &str| {
+        let e = w.google().get(Cal::Primary(Account::WORK), id).unwrap();
+        (e.cancelled, e.declined)
+    };
+    let uids: Vec<String> = a.vault.snapshot().unwrap().into_keys().collect();
+    let native = |id: &str| uids.iter().find(|u| u.ends_with(id)).unwrap().clone();
+    let (meeting, lunch) = (native("meeting1"), native("lunch"));
+
+    let undo = delete(&mut a, &meeting);
+    let _ = delete(&mut a, &lunch);
+    // Anything else goes out meanwhile.
+    a.add(task("t1"));
+    let r = a.sync(&w, WITHIN);
+    assert!(r.held && r.pushed >= 1, "{r:?}");
+    assert_eq!((state("meeting1"), state("lunch")), ((false, false), (false, false)));
+
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert!(a.vault.snapshot().unwrap().contains_key(&meeting));
+    let r = a.sync(&w, AFTER);
+    assert!(!r.held);
+    assert_eq!(state("meeting1"), (false, false), "never declined");
+    assert_eq!(state("lunch"), (true, false), "not undone: deleted after the window");
+    assert!(a.vault.snapshot().unwrap().contains_key(&meeting));
+}
+
+/// Guests the provider invited hear nothing of a deletion or a change that is undone.
+#[test]
+fn guests_hear_nothing_of_what_is_undone() {
+    let w = World::new("undo-invite");
+    let mut a = w.device("a");
+    a.add(Item::Event(open_event("workshop", Account::PRIVATE)));
+    a.sync(&w, NOW);
+    let notices = w.google().notices().len();
+    assert_eq!(notices, 1, "invited");
+
+    let undo = delete(&mut a, "workshop");
+    assert!(a.sync(&w, WITHIN).held);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    let undo = act(&mut a, |v| {
+        let mut e = open_event("workshop", Account::PRIVATE);
+        e.start = ts("2026-11-04T11:00:00");
+        v.save_user_item(&Item::Event(e), true).unwrap();
+    });
+    assert!(a.sync(&w, WITHIN).held);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    assert_eq!(w.google().notices().len(), notices, "{:?}", w.google().notices());
+
+    delete(&mut a, "workshop");
+    a.sync(&w, AFTER);
+    assert!(w.google().notices().last().unwrap().starts_with("cancel:"));
+}
+
+/// Making an event readable cannot be taken back once a provider has seen it. So
+/// until undo is over, no calendar holds a word of it.
+#[test]
+fn what_was_made_readable_and_undone_was_never_readable() {
+    let w = World::new("undo-plain");
+    let mut a = w.device("a");
+    let Item::Event(mut e) = event("dentist") else { unreachable!() };
+    e.summary = SECRET.into();
+    a.add(Item::Event(e.clone()));
+    a.sync(&w, NOW);
+    let readable = |a: &mut Device, e: &Event| {
+        let e = Event { encrypt: false, also: vec![(Account::WORK, Visibility::Details)], ..e.clone() };
+        act(a, |v| v.save_user_item(&Item::Event(e), true).unwrap())
+    };
+    let undo = readable(&mut a, &e);
+    assert!(a.sync(&w, WITHIN).held);
+    assert!(!w.google_text().contains("Phoenix"), "{}", w.google_text());
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    assert!(!w.google_text().contains("Phoenix"), "{}", w.google_text());
+
+    readable(&mut a, &e);
+    a.sync(&w, AFTER);
+    assert!(w.google_text().contains("Phoenix"), "sent once undo is over");
+}
+
+/// Another device's edit arrives while the undo is offered.
+#[test]
+fn undo_keeps_what_another_device_changed_meanwhile() {
+    let w = World::new("undo-concurrent");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    for uid in ["t1", "t2", "t3"] {
+        a.add(task(uid));
+    }
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let edit = |v: &mut Vault, uid: &str, f: &dyn Fn(&mut Task)| {
+        let Some(Item::Task(mut t)) = v.snapshot().unwrap().remove(uid) else { panic!("no {uid}") };
+        f(&mut t);
+        v.save_user_item(&Item::Task(t), false).unwrap();
+    };
+    let changed = act(&mut a, |v| {
+        edit(v, "t1", &|t| t.summary = "Wrong title".into());
+        edit(v, "t2", &|t| (t.summary, t.priority) = ("Wrong title".into(), 5));
+    });
+    let deleted = delete(&mut a, "t3");
+    // Later than a's edits: another field of t1, the same one of t2, and t3.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    edit(&mut b.vault, "t1", &|t| t.priority = 1);
+    edit(&mut b.vault, "t2", &|t| t.summary = "Title from B".into());
+    edit(&mut b.vault, "t3", &|t| t.priority = 2);
+    b.sync(&w, WITHIN);
+    a.sync(&w, WITHIN);
+
+    a.vault.undo(&deleted, ts(WITHIN)).unwrap();
+    a.vault.undo(&changed, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    b.sync(&w, AFTER);
+    a.sync(&w, AFTER);
+    for d in [&a, &b] {
+        let is = |uid: &str| (d.task(uid).summary, d.task(uid).priority);
+        assert_eq!(is("t1"), (SECRET.into(), 1), "only the title goes back");
+        assert_eq!(is("t2"), ("Title from B".into(), 3), "b's title came later");
+        assert_eq!(is("t3"), (SECRET.into(), 2), "back with b's edit");
+    }
+}
+
+/// Deleted on another device meanwhile: an undone edit does not bring it back, an
+/// undone deletion does, as an edit made now.
+#[test]
+fn undo_and_a_deletion_on_another_device() {
+    let w = World::new("undo-deleted");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let undo = delete(&mut a, "t1");
+    b.vault.delete_user_item("t1").unwrap();
+    b.sync(&w, WITHIN);
+    a.sync(&w, WITHIN);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    b.sync(&w, AFTER);
+    assert_eq!((a.task("t1").summary, b.task("t1").summary), (SECRET.into(), SECRET.into()));
+
+    let undo = act(&mut a, |v| {
+        let Some(Item::Task(t)) = v.snapshot().unwrap().remove("t1") else { unreachable!() };
+        v.save_user_item(&Item::Task(Task { priority: 1, ..t }), false).unwrap();
+    });
+    a.vault.delete_user_item("t1").unwrap();
+    assert!(a.vault.undo(&undo, ts(WITHIN)).is_err());
+    assert!(!a.vault.snapshot().unwrap().contains_key("t1"));
+}
+
+/// After the window the change may be at the provider: refused, not half undone.
+#[test]
+fn undo_is_refused_once_the_change_may_have_been_sent() {
+    let w = World::new("undo-late");
+    let mut a = w.device("a");
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    let undo = delete(&mut a, "t1");
+    assert!(a.vault.undo(&undo, ts(AFTER)).is_err());
+    assert!(!a.vault.snapshot().unwrap().contains_key("t1"));
+
+    // The user wants to send now.
+    a.add(task("t2"));
+    a.sync(&w, AFTER);
+    let _ = delete(&mut a, "t2");
+    a.vault.release_held().unwrap();
+    assert!(!a.sync(&w, WITHIN).held);
+    // A clock set back does not hold a change for ever.
+    a.add(task("t3"));
+    let _ = delete(&mut a, "t3");
+    assert!(a.vault.held(ts("2026-11-02T06:00:00")).unwrap().is_empty());
+}
+
+/// "Done" pressed by mistake: the task is back and its work runs on.
+#[test]
+fn undoing_done_lets_the_work_run_on() {
+    let w = World::new("undo-done");
+    let mut a = w.device("a");
+    a.add(task("t1"));
+    a.add(task("t2"));
+    a.vault.start_work("t1", ts("2026-11-02T07:00:00")).unwrap();
+    let running = a.vault.running().unwrap().unwrap();
+    let before = a.vault.snapshot().unwrap();
+    let finish = |a: &mut Device| act(a, |v| {
+        let _ = v.finish_task("t1", None, ts(NOW)).unwrap();
+    });
+
+    let undo = finish(&mut a);
+    assert!(!a.vault.snapshot().unwrap().contains_key("t1") && a.vault.running().unwrap().is_none());
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert_eq!(a.vault.running().unwrap().unwrap(), running);
+    assert_eq!(before.get("t1"), a.vault.snapshot().unwrap().get("t1"));
+
+    // Other work was started since: that one stays the only one running.
+    let undo = finish(&mut a);
+    a.vault.start_work("t2", ts(WITHIN)).unwrap();
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert!(a.vault.running().unwrap().unwrap().is_for("t2"));
+    let snap = a.vault.snapshot().unwrap();
+    assert!(snap.contains_key("t1"));
+    assert!(matches!(snap.get(&running.uid), Some(Item::Block(b)) if b.status == BlockStatus::Worked));
+}
+
+/// All or nothing: what an action created and somebody changed since is not thrown away.
+#[test]
+fn undoing_a_split_removes_the_steps_unless_one_was_changed() {
+    let w = World::new("undo-split");
+    let mut a = w.device("a");
+    a.add(task("t1"));
+    let split = |a: &mut Device| {
+        let steps = [("One".to_owned(), SignedDuration::from_hours(1)), ("Two".to_owned(), SignedDuration::from_hours(1))];
+        act(a, |v| drop(v.split_task("t1", &steps, ts(NOW)).unwrap()))
+    };
+    let tasks = |a: &Device| -> Vec<String> {
+        a.vault.snapshot().unwrap().into_values().filter(|i| matches!(i, Item::Task(_))).map(|i| i.summary().to_owned()).collect()
+    };
+    let undo = split(&mut a);
+    assert_eq!(tasks(&a).len(), 2);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert_eq!(tasks(&a), [SECRET]);
+
+    let undo = split(&mut a);
+    let one = a.vault.snapshot().unwrap().into_values().find(|i| i.summary() == "One").unwrap();
+    let Item::Task(one) = one else { unreachable!() };
+    a.vault.save_user_item(&Item::Task(Task { priority: 1, ..one }), false).unwrap();
+    let e = a.vault.undo(&undo, ts(WITHIN)).unwrap_err().to_string();
+    assert!(e.contains("One"), "{e}");
+    assert_eq!(tasks(&a).len(), 2, "nothing happened");
+}
+
+/// A focus block moved by hand goes back to where the planner had it, and is the planner's again.
+#[test]
+fn undoing_a_move_gives_focus_time_back_to_the_planner() {
+    let w = World::new("undo-move");
+    let mut a = w.device("a");
+    // Tomorrow's: a block of today would be under way.
+    let Item::Task(t) = task("t1") else { unreachable!() };
+    a.add(Item::Task(Task { day: Some("2026-11-03".parse().unwrap()), ..t }));
+    a.vault.replan(ts(NOW)).unwrap();
+    let before = a.vault.snapshot().unwrap();
+    let block = before.values().find_map(|i| if let Item::Block(b) = i { Some(b.clone()) } else { None }).unwrap();
+    let undo = act(&mut a, |v| {
+        let day = SignedDuration::from_hours(5);
+        let moved = kaboome_core::model::Block { start: block.start + day, end: block.end + day, pinned: true, ..block };
+        v.save_user_item(&Item::Block(moved), false).unwrap();
+        v.replan(ts(NOW)).unwrap();
+    });
+    assert_ne!(a.vault.snapshot().unwrap(), before);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert_eq!(a.vault.snapshot().unwrap(), before);
+}
