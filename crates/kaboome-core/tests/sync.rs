@@ -6360,3 +6360,38 @@ fn an_unsent_edit_shows_nothing_while_a_change_waits_for_the_review() {
         }
     }
 }
+
+/// The other way round: B itself hides the event, or takes its note out, and has not sent
+/// that when a further change comes into the review. It takes effect at once all the same.
+#[test]
+fn details_hidden_here_go_at_once_while_a_change_waits_for_the_review() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for hidden in [true, false] {
+            let case = format!("way {way}, hidden: {hidden}");
+            let w = World::new(&format!("hidden-here-{way}"));
+            let mut b = device_at(&w, "b", office());
+            b.add(Item::Event(ev.clone()));
+            sync_bound(&mut b, &w, office());
+            assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "{case}");
+            let mut e = stored(&b, "party");
+            if hidden {
+                (e.also, e.encrypt) = (vec![], true);
+                e.normalize_released();
+            } else {
+                e.description = String::new();
+            }
+            b.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+            b.vault.propose_update(&Item::Event(Event { location: "Cellar".into(), ..e })).unwrap();
+            for round in 0..3 {
+                sync_waiting(&mut b, &mut Bound { google: w.google(), to: office() }, "party");
+                assert_eq!(readable_in(&w), vec![], "{case}, round {round}");
+                assert_eq!(blocked_in(&w, office()), 1, "{case}, round {round}: busy");
+            }
+            b.vault.approve(&["party".into()], true).unwrap();
+            sync_bound(&mut b, &w, office());
+            let text = format!("{:?}", live(&w, Cal::Primary(office())));
+            assert_eq!(text.contains("Cellar"), !hidden, "{case}: shown again if it still may be");
+            assert!(!text.contains(DETAILS[2]), "{case}: the note is gone");
+        }
+    }
+}
