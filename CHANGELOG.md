@@ -41,7 +41,7 @@ the versions follow [SemVer](https://semver.org).
 ### Fixed
 
 - If you invite someone whose calendar is connected in your Kaboome, neither calendar gets a "Blocked" on top of the
-  event any more. (#161)
+  event any more. Update all your devices: an older version keeps adding it again. (#161)
 - If Google or Outlook refuses access to a calendar, you can now choose another one for it. Before, that failed as long as
   Kaboome's entries in the old one could not be removed. Kaboome now says that they are left there. (#162)
 - The assistant sends a conversation only to the Ollama it has just asked whether the model runs on this computer. Before,
