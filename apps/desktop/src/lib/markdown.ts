@@ -38,16 +38,33 @@ export function parseMarkdown(text: string): Block[] {
   return blocks(lines, 0);
 }
 
-/** The address if the chat may offer it as a link: https, and no user name that
- *  poses as the host (`https://google.com@example.org`). */
+/** The address if the chat may offer it as a link: https, no user name that poses as
+ *  the host (`https://google.com@example.org`), and not on this computer or in the
+ *  user's network, where a stranger's text has no business (#170). */
 export function safeLink(raw: string): string | null {
   if (!/^https:\/\//i.test(raw)) return null;
   try {
     const u = new URL(raw);
-    return u.protocol === "https:" && u.hostname && !u.username && !u.password ? u.href : null;
+    return u.protocol === "https:" && isPublic(u.hostname) && !u.username && !u.password ? u.href : null;
   } catch {
     return null;
   }
+}
+
+/** `host` as `URL` writes it: lower case, and IPv4 in any notation as four numbers. A
+ *  name that leads to a local address all the same cannot be told without asking for it. */
+function isPublic(host: string): boolean {
+  // Of IPv6 only what is given out worldwide, without the range that wraps IPv4.
+  if (host.startsWith("[")) return /^\[[23]/.test(host) && !host.startsWith("[2002:");
+  const v4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    const local = a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168);
+    return !local;
+  }
+  const name = host.replace(/\.$/, "");
+  // A name without a dot is one of the local network, e.g. the router's.
+  return name.includes(".") && !/\.(localhost|local|lan|home|internal|intranet|home\.arpa)$/.test(name);
 }
 
 // ---------------------------------------------------------------- blocks
@@ -253,7 +270,7 @@ export function inline(s: string, depth = 0): Inline[] {
     } else if ((c === "h" || c === "H") && !(i > 0 && WORD.test(s[i - 1])) && (m = at(ADDRESS, s, i))) {
       const raw = withoutPunctuation(m[0]);
       const url = safeLink(raw);
-      if (url) push({ t: "link", url, c: [{ t: "text", v: raw }] });
+      if (url) push({ t: "link", url, c: unlinked([{ t: "text", v: raw }]) });
       else text += raw;
       i += raw.length;
     } else if (c === "*" || c === "_" || c === "~") {
@@ -309,9 +326,12 @@ function target(s: string, close: number | undefined): { label: number; url: str
   return m && { label: close, url: m[1] ?? m[2], end: close + 1 + m[0].length };
 }
 
-/** A link's text with an address in it is still one link. */
+/** Marks that turn the direction of the text after them. */
+const DIRECTION = /[\u202a-\u202e\u2066-\u2069]/g;
+
+/** The text of a link: an address in it is not another link, and it reads as written. */
 function unlinked(nodes: Inline[]): Inline[] {
-  return nodes.flatMap((n) => (n.t === "link" ? n.c : "c" in n ? [{ ...n, c: unlinked(n.c) }] : [n]));
+  return nodes.flatMap((n): Inline[] => (n.t === "link" ? unlinked(n.c) : "c" in n ? [{ ...n, c: unlinked(n.c) }] : "v" in n ? [{ ...n, v: n.v.replace(DIRECTION, "") }] : [n]));
 }
 
 /** The end of a sentence is not part of the address, nor is a bracket around it. */

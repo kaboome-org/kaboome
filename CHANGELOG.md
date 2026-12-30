@@ -5,6 +5,11 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- Links in the assistant's answers no longer lead to addresses on your computer or in your local network, and the question
+  before one opens starts on "Cancel". (#170)
+
 ## [0.2.0] - 2026-12-30
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for

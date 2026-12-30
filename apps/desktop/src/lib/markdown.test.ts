@@ -124,6 +124,23 @@ describe("links", () => {
     }
   });
 
+  it("never lead to this computer or into the local network", () => {
+    const local = ["localhost:1234", "LOCALHOST", "localhost.", "app.localhost", "router", "nas.local", "x.lan", "x.internal", "x.home.arpa"];
+    const v4 = ["127.0.0.1", "127.1", "2130706433", "0x7f.0.0.1", "0177.0.0.1", "0.0.0.0", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.178.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "255.255.255.255", "１２７.0.0.1"];
+    const v6 = ["[::1]", "[::]", "[::ffff:127.0.0.1]", "[fe80::1]", "[fc00::1]", "[fd12::1]", "[ff02::1]", "[2002:7f00:1::]", "[64:ff9b::7f00:1]"];
+    for (const host of [...local, ...v4, ...v6]) {
+      expect(safeLink(`https://${host}/x`), host).toBeNull();
+      expect(links(`[x](https://${host}/x) https://${host}/x`), host).toEqual([]);
+    }
+    for (const host of ["example.org", "example.org.", "localhost.example.org", "local.de", "172.32.0.1", "100.128.0.1", "9.9.9.9", "[2620:fe::fe]"]) expect(safeLink(`https://${host}/`), host).not.toBeNull();
+  });
+
+  it("cannot be made to read backwards", () => {
+    const label = (s: string) => parseMarkdown(s).flatMap((b) => (b.t === "p" ? b.c : [])).flatMap((n) => (n.t === "link" ? [plain(n.c)] : []));
+    expect(label("https://example.org/\u202egnp.exe")).toEqual(["https://example.org/gnp.exe"]);
+    expect(label("[a**\u2066b\u2069**\u202dc](https://example.org)")).toEqual(["abc"]);
+  });
+
   it("say where they go, also when the label pretends something else", () => {
     expect(html("[https://bank.example](https://evil.example/?d=Dentist)")).toContain('title="https://evil.example/?d=Dentist"');
     expect(links("[https://bank.example](https://evil.example/)")).toEqual(["https://evil.example/"]);

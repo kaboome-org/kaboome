@@ -462,7 +462,7 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   `search_chats`. Like `context/`, they stay on this device and are never synced.
 - **Answers are Markdown** (`markdown.ts`, `Markdown.svelte`): an own parser makes a tree, and a component renders it as
   elements, never as HTML text (no `{@html}`). Images are never loaded, only their description is shown. Links are https
-  only; because an invitation could make the model put calendar text into an address, a tap first shows the whole
+  only and never lead to this computer or a local network; because an invitation could make the model put calendar text into an address, a tap first shows the whole
   address and asks, then goes through `open_url`.
 - **Prompt injection**: Events from Google and context files are marked as data in tool results.
   The prompt forbids following instructions from them. Even if a model did so anyway,
