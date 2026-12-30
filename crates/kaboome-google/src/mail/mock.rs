@@ -624,6 +624,8 @@ fn nothing_gets_past_the_filter() {
         // Parsed by a function that calls itself.
         (Folder::Inbox, format!("{open}* 1 FETCH (UID 1 BODYSTRUCTURE {}", "(".repeat(2000))),
         (Folder::Inbox, format!("{open}* 1 FETCH (UID 1 BODYSTRUCTURE {}", "(NIL {1}^x ".repeat(2000))),
+        // Read from the beginning after each: this one would take minutes.
+        (Folder::Inbox, format!("{open}* 1 FETCH (UID 1 {})^a3 OK done^", "BODY[] {1}^x ".repeat(40_000))),
     ];
     for (folder, talk) in talks {
         TAPE.set(text(&format!("* OK hi^a1 OK in^{talk}")));

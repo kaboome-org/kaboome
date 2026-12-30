@@ -14,6 +14,7 @@
 //! on there, and take for an answer what looks like a literal here. Nothing of what a server says is logged or put into an error.
 
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result, Write};
+use std::time::{Duration, Instant};
 
 pub(super) struct Tidy<S> {
     server: BufReader<S>,
@@ -31,6 +32,10 @@ pub(super) struct Tidy<S> {
     within: bool,
     /// Brackets that are open in this answer.
     depth: usize,
+    /// Literals in this answer so far.
+    literals: usize,
+    /// Bytes of this answer so far that were no literal.
+    around: usize,
     /// How much may still come for this command.
     left: u64,
     /// After an error nothing more comes through or is sent. Whoever goes on with the
@@ -40,9 +45,56 @@ pub(super) struct Tidy<S> {
 
 /// Brackets within brackets in one answer. What Kaboome asks for needs three.
 const DEEPEST: usize = 50;
+/// Literals in one answer. What Kaboome asks for has one, and texts may come as such. The
+/// crate starts over after each of them, so thousands would take it minutes.
+const LITERALS: usize = 100;
+/// Bytes of an answer before a literal. The crate reads them again with every line of the
+/// literal. A header or a structure has some hundred.
+const AROUND: usize = 1024 * 1024;
+/// For one connection: the check for mail runs within the sync of the calendars. It goes on
+/// next time where it stopped.
+const PATIENCE: Duration = Duration::from_secs(300);
 /// Bytes a server may send for one command. Only the first `MAX_BYTES` of a mail are asked
 /// for, but some servers may send all of it.
 const MOST: u64 = 128 * 1024 * 1024;
+
+/// Ends the connection after a while, so that a server cannot send one byte after the other,
+/// each just before the read timeout. It belongs right around the socket: TLS asks that again
+/// and again within a single `read`, until a whole record or handshake is there.
+pub(super) struct Patient<S> {
+    server: S,
+    until: Instant,
+}
+
+impl<S> Patient<S> {
+    pub(super) fn new(server: S) -> Self {
+        Self::until(server, Instant::now() + PATIENCE)
+    }
+
+    fn until(server: S, until: Instant) -> Self {
+        Patient { server, until }
+    }
+
+    fn in_time(&mut self) -> Result<&mut S> {
+        if Instant::now() >= self.until { Err(ErrorKind::TimedOut.into()) } else { Ok(&mut self.server) }
+    }
+}
+
+impl<S: Read> Read for Patient<S> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        self.in_time()?.read(buf)
+    }
+}
+
+impl<S: Write> Write for Patient<S> {
+    fn write(&mut self, buf: &[u8]) -> Result<usize> {
+        self.in_time()?.write(buf)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.in_time()?.flush()
+    }
+}
 
 enum Kind {
     /// The result of a command, or a remark: a line of text.
@@ -54,9 +106,8 @@ enum Kind {
 
 impl<S: Read + Write> Tidy<S> {
     pub(super) fn new(server: S) -> Self {
-        let server = BufReader::new(server);
         Tidy {
-            server,
+            server: BufReader::new(server),
             greeted: false,
             tag: vec![],
             sending: Some(vec![]),
@@ -65,6 +116,8 @@ impl<S: Read + Write> Tidy<S> {
             literal: 0,
             within: false,
             depth: 0,
+            literals: 0,
+            around: 0,
             left: MOST,
             broken: false,
         }
@@ -85,12 +138,17 @@ impl<S: Read + Write> Tidy<S> {
                 }
                 Kind::Data => {
                     if !self.within {
-                        self.depth = 0;
+                        (self.depth, self.literals, self.around) = (0, 0, 0);
                     }
                     check(&mut self.line, &mut self.depth)?;
                     let literal = literal(&self.line);
                     self.literal = literal.unwrap_or(0);
                     self.within = literal.is_some();
+                    self.literals += usize::from(self.within);
+                    self.around += self.line.len();
+                    if self.literals > LITERALS || self.within && self.around > AROUND {
+                        return Err(unexpected());
+                    }
                     return Ok(());
                 }
                 Kind::Unwanted => self.skip_rest()?,
@@ -408,6 +466,53 @@ mod tests {
         t.left = 1;
         t.write_all(b"a2 X\r\n").unwrap();
         assert_eq!(t.left, MOST, "anew for each command");
+    }
+
+    /// The crate reads an answer from its beginning again after each literal.
+    #[test]
+    fn many_tiny_literals_end_the_connection() {
+        let many = |n: usize| [b"* 1 FETCH (UID 1 ", &b"X {1}\r\nx ".repeat(n)[..], b")\r\n"].concat();
+        assert!(through(&many(LITERALS)).is_ok() && through(&many(LITERALS + 1)).is_err());
+        assert!(through(&many(LITERALS / 2).repeat(9)).is_ok(), "anew for each answer");
+    }
+
+    #[test]
+    fn a_long_beginning_before_a_literal_ends_the_connection() {
+        let long = |n: usize| [b"* 1 FETCH (X \"", &b"x".repeat(n)[..], b"\" Y {1}\r\ny)\r\n"].concat();
+        assert!(through(&long(AROUND / 2).repeat(3)).is_ok(), "anew for each answer");
+        assert!(through(&long(AROUND)).is_err());
+        // Without a literal it is read once: many numbers of new mails.
+        assert!(through(&[b"* SEARCH", &b" 1234567".repeat(AROUND / 4)[..], b"\r\n"].concat()).is_ok());
+    }
+
+    /// With the real TLS client. Within a record and in the handshake it reads on by itself.
+    #[test]
+    fn a_connection_ends_after_a_while() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            // The head of a record of 16 KiB, then one byte after the other.
+            let mut sent = s.write_all(&[22, 3, 3, 0x40, 0]);
+            for _ in 0..500 {
+                if sent.is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                sent = s.write_all(b"x");
+            }
+        });
+        let socket = std::net::TcpStream::connect(address).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let begun = Instant::now();
+        let tls = super::super::secure("mail.invalid", Patient::until(socket, begun + Duration::from_millis(200)));
+        let mut t = Tidy::new(tls.unwrap());
+        assert_eq!(t.read(&mut [0; 99]).unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
+        assert!(t.write_all(b"a2 X\r\n").is_err(), "and there is no next command");
+        drop(t);
+        server.join().unwrap();
+        assert!(Patient::new(()).until > Instant::now() + PATIENCE / 2);
     }
 
     #[test]
