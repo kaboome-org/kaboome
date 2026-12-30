@@ -125,14 +125,14 @@ describe("links", () => {
   });
 
   it("never lead to this computer or into the local network", () => {
-    const local = ["localhost:1234", "LOCALHOST", "localhost.", "app.localhost", "router", "nas.local", "x.lan", "x.internal", "x.home.arpa"];
+    const local = ["localhost:1234", "LOCALHOST", "localhost.", "app.localhost", "router", "nas.local", "x.lan", "x.internal", "x.home.arpa", "x.localdomain", "fritz.box", "nas.fritz.box", "speedport.ip"];
     const v4 = ["127.0.0.1", "127.1", "2130706433", "0x7f.0.0.1", "0177.0.0.1", "0.0.0.0", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.178.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "255.255.255.255", "１２７.0.0.1"];
     const v6 = ["[::1]", "[::]", "[::ffff:127.0.0.1]", "[fe80::1]", "[fc00::1]", "[fd12::1]", "[ff02::1]", "[2002:7f00:1::]", "[64:ff9b::7f00:1]"];
     for (const host of [...local, ...v4, ...v6]) {
       expect(safeLink(`https://${host}/x`), host).toBeNull();
       expect(links(`[x](https://${host}/x) https://${host}/x`), host).toEqual([]);
     }
-    for (const host of ["example.org", "example.org.", "localhost.example.org", "local.de", "172.32.0.1", "100.128.0.1", "9.9.9.9", "[2620:fe::fe]"]) expect(safeLink(`https://${host}/`), host).not.toBeNull();
+    for (const host of ["example.org", "example.org.", "localhost.example.org", "local.de", "notfritz.box", "172.32.0.1", "100.128.0.1", "9.9.9.9", "[2620:fe::fe]"]) expect(safeLink(`https://${host}/`), host).not.toBeNull();
   });
 
   it("cannot be made to read backwards", () => {

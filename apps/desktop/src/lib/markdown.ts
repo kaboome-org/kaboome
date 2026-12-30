@@ -64,7 +64,8 @@ function isPublic(host: string): boolean {
   }
   const name = host.replace(/\.$/, "");
   // A name without a dot is one of the local network, e.g. the router's.
-  return name.includes(".") && !/\.(localhost|local|lan|home|internal|intranet|home\.arpa)$/.test(name);
+  // `fritz.box` and `speedport.ip` are the usual routers in Germany.
+  return name.includes(".") && !/\.(localhost|local|localdomain|lan|home|internal|intranet|home\.arpa)$|(^|\.)(fritz\.box|speedport\.ip)$/.test(name);
 }
 
 // ---------------------------------------------------------------- blocks
