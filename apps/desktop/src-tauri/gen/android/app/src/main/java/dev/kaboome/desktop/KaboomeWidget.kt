@@ -44,12 +44,7 @@ class KaboomeWidget : AppWidgetProvider() {
   private fun draw(context: Context, manager: AppWidgetManager, id: Int, data: JSONObject): RemoteViews {
     val size = sizeOf(manager, id)
     val views = RemoteViews(context.packageName, layoutOf(size))
-    val open = PendingIntent.getActivity(
-      context, 0,
-      Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-    views.setOnClickPendingIntent(R.id.widget_header, open)
+    views.setOnClickPendingIntent(R.id.widget_header, open(context))
     heading(context, views, size, data)
     if (size == WidgetLogic.Size.SMALL) return views
 
@@ -62,30 +57,10 @@ class KaboomeWidget : AppWidgetProvider() {
       R.id.widget_add,
       PendingIntent.getActivity(context, 3, add, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
     )
-    // Rows fill in what to check or which event to show; the template must be mutable for that.
-    val tap = PendingIntent.getActivity(
-      context, 1,
-      Intent(context, WidgetTapActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
-      PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-    val service = Intent(context, KaboomeWidgetService::class.java).apply {
-      putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-      putExtra(EXTRA_LIST, LIST_AGENDA)
-      this.data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
-    }
-    views.setRemoteAdapter(R.id.widget_list, service)
-    views.setEmptyView(R.id.widget_list, R.id.widget_empty)
-    views.setPendingIntentTemplate(R.id.widget_list, tap)
-    views.setOnClickPendingIntent(R.id.widget_empty, open)
+    list(context, views, id, LIST_AGENDA, R.id.widget_list, R.id.widget_empty)
     if (size == WidgetLogic.Size.MEDIUM) return views
 
-    val sync = PendingIntent.getActivity(
-      context, 2,
-      Intent(context, WidgetSyncActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
-      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-    views.setOnClickPendingIntent(R.id.widget_refresh, sync)
+    views.setOnClickPendingIntent(R.id.widget_refresh, sync(context))
     return views
   }
 
@@ -115,17 +90,52 @@ class KaboomeWidget : AppWidgetProvider() {
     const val EXTRA_TITLE = "title"
     const val EXTRA_TIME = "time"
     const val EXTRA_DAY = "day"
-    /** The array in `widget.json` with the agenda. */
+    /** The arrays in `widget.json`: the agenda, and today's tasks and habits (TodayWidget). */
     const val LIST_AGENDA = "rows"
+    const val LIST_TODAY = "tasks"
 
     val ROW_BACKGROUNDS = listOf(R.drawable.widget_row_0, R.drawable.widget_row_1, R.drawable.widget_row_2, R.drawable.widget_row_3, R.drawable.widget_row_4, R.drawable.widget_row_5, R.drawable.widget_row_6, R.drawable.widget_row_7)
     val ROW_INKS = listOf(R.color.widget_ink_0, R.color.widget_ink_1, R.color.widget_ink_2, R.color.widget_ink_3, R.color.widget_ink_4, R.color.widget_ink_5, R.color.widget_ink_6, R.color.widget_ink_7)
+
+    /** Opens Kaboome. */
+    fun open(context: Context): PendingIntent = PendingIntent.getActivity(
+      context, 0,
+      Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /** The sync button. */
+    fun sync(context: Context): PendingIntent = PendingIntent.getActivity(
+      context, 2,
+      Intent(context, WidgetSyncActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /** Fills the list `view` of widget `id` from the array `name` of `widget.json`. */
+    fun list(context: Context, views: RemoteViews, id: Int, name: String, view: Int, empty: Int) {
+      val service = Intent(context, KaboomeWidgetService::class.java).apply {
+        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+        putExtra(EXTRA_LIST, name)
+        data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+      }
+      views.setRemoteAdapter(view, service)
+      views.setEmptyView(view, empty)
+      // Rows fill in what to check or which event to show; the template must be mutable for that.
+      val tap = PendingIntent.getActivity(
+        context, 1,
+        Intent(context, WidgetTapActivity::class.java)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+      )
+      views.setPendingIntentTemplate(view, tap)
+      views.setOnClickPendingIntent(empty, open(context))
+    }
 
     /** Phones in portrait report their width as the minimum and their height as the maximum. */
     private fun widthOf(manager: AppWidgetManager, id: Int) =
       manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
 
-    private fun sizeOf(manager: AppWidgetManager, id: Int) =
+    fun sizeOf(manager: AppWidgetManager, id: Int) =
       WidgetLogic.size(widthOf(manager, id), manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0))
 
     private fun layoutOf(size: WidgetLogic.Size) = when (size) {
@@ -134,7 +144,7 @@ class KaboomeWidget : AppWidgetProvider() {
       WidgetLogic.Size.LARGE -> R.layout.widget_kaboome
     }
 
-    private fun data(context: Context): JSONObject =
+    fun data(context: Context): JSONObject =
       try { JSONObject(file(context).readText()) } catch (_: Exception) { JSONObject() }
 
     /**
@@ -225,6 +235,7 @@ class KaboomeWidget : AppWidgetProvider() {
      * leaves the layout alone, so the list keeps where it was scrolled to.
      */
     fun update(context: Context, rowsChanged: Boolean) {
+      TodayWidget.update(context, rowsChanged)
       val manager = AppWidgetManager.getInstance(context)
       val ids = manager.getAppWidgetIds(ComponentName(context, KaboomeWidget::class.java))
       if (ids.isEmpty()) return
@@ -241,6 +252,7 @@ class KaboomeWidget : AppWidgetProvider() {
 
     /** Redraws every Kaboome widget from the latest `widget.json`. */
     fun refresh(context: Context) {
+      TodayWidget.refresh(context)
       val manager = AppWidgetManager.getInstance(context)
       val ids = manager.getAppWidgetIds(ComponentName(context, KaboomeWidget::class.java))
       if (ids.isNotEmpty()) KaboomeWidget().onUpdate(context, manager, ids)

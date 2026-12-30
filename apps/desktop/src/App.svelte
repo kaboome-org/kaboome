@@ -479,6 +479,12 @@
     void refresh();
   }
 
+  // The mailboxes are checked after a sync, on their own: a slow mail server delays only this.
+  function onMailChecked(warnings: string[]) {
+    for (const w of warnings) toast(w, "error");
+    void refresh();
+  }
+
   function goToday() {
     start = view.startFor(new Date());
   }
@@ -1496,6 +1502,7 @@
     const poll = setInterval(refresh, 15_000);
     const tick = setInterval(() => (clock = Date.now()), 30_000);
     const unlistenSynced = listen<{ result: SyncResult | null; error: string | null }>("synced", (e) => onAutoSynced(e.payload));
+    const unlistenMail = listen<string[]>("mail-checked", (e) => onMailChecked(e.payload));
     const unlistenRunning = listen<boolean>("sync-running", (e) => (bgSyncing = e.payload));
     // Back in front (a phone waking up): sync right away if one is due.
     const unwatchUpdates = watchUpdates();
@@ -1517,6 +1524,7 @@
       document.removeEventListener("visibilitychange", visible);
       unwatchUpdates();
       unlistenSynced.then((f) => f());
+      unlistenMail.then((f) => f());
       unlistenRunning.then((f) => f());
       mq.removeEventListener("change", onNarrow);
       mqTight.removeEventListener("change", onTight);

@@ -3672,7 +3672,17 @@ fn two_claims_of_the_same_moment_leave_exactly_one_invitation() {
 
 #[test]
 fn a_protected_import_defers_only_its_own_remote_revision() {
-    let world = World::new("deferred");
+    deferred("deferred", true);
+}
+
+/// The mailboxes are checked beside the sync, which then did not know of it at the start.
+#[test]
+fn an_import_during_a_sync_defers_only_its_own_remote_revision() {
+    deferred("deferred-later", false);
+}
+
+fn deferred(name: &str, known: bool) {
+    let world = World::new(name);
     let mut phone = world.device("phone");
     let mut desktop = world.device("desktop");
     phone.sync(&world, NOW);
@@ -3684,7 +3694,9 @@ fn a_protected_import_defers_only_its_own_remote_revision() {
     desktop.add(event("unrelated"));
     desktop.sync(&world, NOW);
     let mut report = Report::default();
-    report.protected.insert(uid.into());
+    if known {
+        report.protected.insert(uid.into());
+    }
     let mut api = world.google();
     let mut sync = Syncer {
         vault: &mut phone.vault,
@@ -3702,6 +3714,84 @@ fn a_protected_import_defers_only_its_own_remote_revision() {
     phone.vault.reject(&[uid.into()]).unwrap();
     phone.sync(&world, NOW);
     assert_eq!(phone.vault.snapshot().unwrap()[uid].summary(), "Remote revision");
+}
+
+/// The phone changed the title of an accepted invitation, the desktop its place, and a mail
+/// with a new version of it arrives on the phone. Nothing of the three may get lost.
+#[test]
+fn an_import_during_a_sync_loses_no_edit_of_another_device() {
+    #[derive(Debug, PartialEq, Clone, Copy)]
+    enum Mail {
+        Known,
+        BeforePull,
+        BeforePush,
+    }
+    for (mail, late) in
+        [(Mail::Known, false), (Mail::BeforePull, false), (Mail::BeforePush, false), (Mail::BeforePush, true)]
+    {
+        let w = World::new("deferred-both");
+        let (mut phone, mut desktop) = (w.device("phone"), w.device("desktop"));
+        let uid = "invite-both";
+        let stored = |d: &Device| match d.vault.snapshot().unwrap().remove(uid) {
+            Some(Item::Event(e)) => e,
+            other => panic!("{other:?}"),
+        };
+        phone.add(event(uid));
+        phone.sync(&w, NOW);
+        desktop.sync(&w, NOW);
+        let place = |desktop: &mut Device| {
+            let e = Event { location: "Room 7".into(), ..stored(desktop) };
+            desktop.vault.save_user_item(&Item::Event(e), false).unwrap();
+            desktop.sync(&w, NOW);
+        };
+        let e = Event { summary: "My title".into(), ..stored(&phone) };
+        phone.vault.save_user_item(&Item::Event(e), false).unwrap();
+        // Before the phone's pull, or only after it.
+        if !late {
+            place(&mut desktop);
+        }
+        let arrives = |v: &Vault| {
+            let Some(Item::Event(e)) = v.snapshot().unwrap().remove(uid) else { panic!() };
+            v.propose_update(&Item::Event(Event { description: "New agenda".into(), ..e })).unwrap();
+        };
+        let mut report = Report::default();
+        if mail == Mail::Known {
+            report.protected.insert(uid.into());
+        }
+        if mail != Mail::BeforePush {
+            arrives(&phone.vault);
+        }
+        let mut api = w.google();
+        let mut sync = Syncer {
+            vault: &mut phone.vault,
+            api: &mut api,
+            provider: &AwsLc,
+            keys: &phone.keys,
+            ivs: &phone.ivs,
+        };
+        sync.pull(&mut report).unwrap();
+        if late {
+            place(&mut desktop);
+        }
+        if mail == Mail::BeforePush {
+            arrives(sync.vault);
+        }
+        // With what the desktop has just written.
+        let mut api = w.google();
+        let mut sync = Syncer { api: &mut api, ..sync };
+        sync.push(ts(NOW), &mut report).unwrap();
+        assert_eq!(phone.vault.review().unwrap().len(), 1, "{mail:?}: still waits");
+        phone.approve_all();
+        for _ in 0..3 {
+            phone.sync(&w, NOW);
+            desktop.sync(&w, NOW);
+        }
+        for d in [&phone, &desktop] {
+            let e = stored(d);
+            let all = (e.summary.as_str(), e.location.as_str(), e.description.as_str());
+            assert_eq!(all, ("My title", "Room 7", "New agenda"), "{mail:?}, late: {late}");
+        }
+    }
 }
 
 /// The planner settings are one record for all devices, merged setting by setting:

@@ -1,6 +1,6 @@
 //! A separate OAuth grant, independent of the calendar login. Message bodies
 //! are discarded after parsing. The connection time and recent IDs form the local cursor.
-use super::{Inbox, Source, save};
+use super::{Inbox, Source};
 use crate::{
     device::{self, Res},
     http::{self, url_encode},
@@ -105,9 +105,10 @@ fn connection_time(v: &Vault, source: Source, inbox: &mut Inbox, now: Timestamp)
     if let Some(time) = inbox.connected_at {
         return Ok(time);
     }
-    inbox.connected_at = Some(now);
-    save(v, source, inbox)?;
-    Ok(now)
+    inbox.change(v, source, |stored| {
+        stored.connected_at = Some(now);
+        Ok(now)
+    })
 }
 
 const FULL_GRAPH: &[&str] = &["offline_access", "Mail.ReadWrite", "Mail.Send"];
@@ -146,8 +147,11 @@ pub(super) fn access(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<(ureq:
             let scopes = if inbox.full { FULL_GRAPH } else { GRAPH_SCOPES };
             let (access, rotated) = msoauth::refresh_for(&agent, &device::outlook_client(v)?, &inbox.secret, scopes)?;
             if let Some(token) = rotated {
-                inbox.secret = token;
-                save(v, source, inbox)?;
+                // Not if the user has disconnected the mailbox meanwhile.
+                inbox.change(v, source, |now| {
+                    now.secret = token;
+                    Ok(())
+                })?;
             }
             Ok((agent, access))
         }
@@ -172,8 +176,7 @@ pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
     if super::widget::enabled(v)?
         && let Ok(recent) = headers(&agent, &access, source, super::client::Folder::Inbox, 10, "")
     {
-        inbox.recent = recent.rows;
-        save(v, source, inbox)?;
+        inbox.change(v, source, |now| now.show(v, recent.rows))?;
     }
     let ids = unseen(&page, field, &inbox.seen, since);
     for id in ids.into_iter().rev().take(25) {
@@ -195,18 +198,18 @@ pub(super) fn poll(v: &Vault, source: Source, inbox: &mut Inbox) -> Res<()> {
                 }
             },
         };
-        if let Some(raw) = raw {
-            if raw.len() <= MAX_BYTES {
-                inbox.receive(v, &raw)?;
-            } else {
-                inbox.skipped += 1;
+        let too_large = raw.as_ref().is_some_and(|raw| raw.len() > MAX_BYTES);
+        inbox.skipped += usize::from(too_large);
+        inbox.change(v, source, |now| {
+            if let Some(raw) = raw.filter(|_| !too_large) {
+                now.receive(v, &raw)?;
             }
-        }
-        inbox.seen.push(id);
-        if inbox.seen.len() > 256 {
-            inbox.seen.remove(0);
-        }
-        save(v, source, inbox)?;
+            now.seen.push(id);
+            if now.seen.len() > 256 {
+                now.seen.remove(0);
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -316,6 +319,7 @@ mod tests {
         let (v, _) = device::create(&dir).unwrap();
         let mut inbox = Inbox::default();
         let first = Timestamp::from_second(1000).unwrap();
+        super::super::save(&v, Source::Gmail, &inbox).unwrap();
         assert_eq!(connection_time(&v, Source::Gmail, &mut inbox, first).unwrap(), first);
         let mut restored = super::super::load(&v, Source::Gmail).unwrap().unwrap();
         assert_eq!(connection_time(&v, Source::Gmail, &mut restored, Timestamp::now()).unwrap(), first);

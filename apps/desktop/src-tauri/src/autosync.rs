@@ -84,13 +84,10 @@ pub enum Failed {
 }
 
 /// One sync at a time; also taken by commands that must not overlap with one
-/// (sign-in, keys, groups: see `exclusive`).
+/// (sign-in, keys, groups: see `exclusive`). Order of the locks: this one, the app's
+/// folder (`AppState::vault`), the folder's gate (`Vault::exclusive`). Nothing about mail
+/// takes this one, and no lock is held while a mail server is asked.
 static SYNC: Mutex<()> = Mutex::new(());
-
-/// Widget actions can wait until the next tick if a mailbox is syncing.
-pub fn try_exclusive() -> Option<MutexGuard<'static, ()>> {
-    SYNC.try_lock().ok()
-}
 
 /// Waits for a running sync and keeps the next one out until dropped: for
 /// commands that change keys, accounts or calendars over the network.
@@ -101,7 +98,36 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
 /// One sync, for the Sync button and the loop alike. Checks the connection
 /// before anything else, so that without one nothing waits for it.
 pub fn run(vault: &Arc<Mutex<Option<Vault>>>) -> Result<SyncResult, Failed> {
-    run_with(vault, online, crate::sync_now)
+    let r = run_with(vault, online, crate::sync_now);
+    if r.is_ok()
+        && let Some(mail) = MAIL.get()
+    {
+        let _ = mail.lock().unwrap_or_else(|e| e.into_inner()).send(());
+    }
+    r
+}
+
+/// Asks for a check of the mailboxes, after every sync.
+static MAIL: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
+
+/// Checks the mailboxes, one check at a time, whenever asked to. On a thread and a
+/// connection to the folder of its own: a mail server that hangs holds up nothing but this.
+/// What was asked for during a check is one more check after it.
+fn check_mail(
+    asked: Receiver<()>,
+    vault: &Mutex<Option<Vault>>,
+    check: impl Fn(&Vault) -> Vec<String>,
+    done: impl Fn(Vec<String>),
+) {
+    while asked.recv().is_ok() {
+        while asked.try_recv().is_ok() {}
+        let own = vault.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(Vault::sibling);
+        match own {
+            Some(Ok(v)) => done(check(&v)),
+            Some(Err(e)) => done(vec![err(e)]),
+            None => {}
+        }
+    }
 }
 
 /// `run` with the connection check and the sync given, for tests.
@@ -208,6 +234,19 @@ pub fn sync_if_due() {
 pub fn start(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) {
     let (tx, rx): (Sender<()>, Receiver<()>) = channel();
     let _ = POKE.set(Mutex::new(tx));
+    if cfg!(any(desktop, target_os = "android")) {
+        let (tx, asked) = channel();
+        let _ = MAIL.set(Mutex::new(tx));
+        let (window, folder) = (app.clone(), Arc::clone(&vault));
+        std::thread::spawn(move || {
+            check_mail(
+                asked,
+                &folder,
+                |v| kaboome_google::mail::poll(v, online),
+                |warnings| drop(window.emit("mail-checked", warnings)),
+            )
+        });
+    }
     // The first attempt soon after the start, once the folder is open.
     LAST_ATTEMPT.store(now_secs() - EVERY + 5, Ordering::Relaxed);
     std::thread::spawn(move || {
@@ -347,6 +386,50 @@ mod tests {
             },
         );
         assert!(r.is_ok());
+    }
+
+    #[test]
+    fn a_hanging_mail_server_holds_up_no_sync() {
+        let _g = shared();
+        set_last(0, false);
+        let (_dir, v) = temp_vault("autosync-mail");
+        let vault = Arc::new(Mutex::new(Some(v)));
+        let (ask, asked) = channel();
+        let (started, hangs) = channel();
+        let (answer, server) = channel::<()>();
+        let (out, warnings) = channel();
+        let folder = Arc::clone(&vault);
+        let mail = std::thread::spawn(move || {
+            let check = |_: &Vault| {
+                started.send(()).unwrap();
+                server.recv().unwrap();
+                vec!["IMAP".to_string()]
+            };
+            check_mail(asked, &folder, check, |w| out.send(w).unwrap())
+        });
+        let soon = Duration::from_secs(10);
+        ask.send(()).unwrap();
+        hangs.recv_timeout(soon).unwrap();
+        // The Sync button and the next automatic syncs, each asking for mail again.
+        for _ in 0..3 {
+            let r = button_result(run_with(&vault, || true, |_| Ok(some_result())));
+            assert!(r.is_ok_and(|r| r.received == 3 && r.skipped.is_empty()));
+            ask.send(()).unwrap();
+        }
+        // Sign-in, keys, and the app itself.
+        drop(SYNC.try_lock().expect("the sync lock is free"));
+        drop(vault.try_lock().expect("the folder is free").as_ref().unwrap().exclusive());
+        assert!(hangs.try_recv().is_err(), "one check at a time");
+        assert!(warnings.try_recv().is_err());
+        // Once it answers: one more check for the three.
+        answer.send(()).unwrap();
+        assert_eq!(warnings.recv_timeout(soon).unwrap(), ["IMAP"]);
+        hangs.recv_timeout(soon).unwrap();
+        answer.send(()).unwrap();
+        warnings.recv_timeout(soon).unwrap();
+        drop(ask);
+        mail.join().unwrap();
+        assert!(hangs.try_recv().is_err());
     }
 
     #[test]
