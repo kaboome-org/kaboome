@@ -41,6 +41,12 @@ fn derived(i: Option<&Item>) -> bool {
     matches!(i, None | Some(Item::Block(Block { status: BlockStatus::Planned, pinned: false, .. })))
 }
 
+impl Undo {
+    pub fn is_over(&self, now: Timestamp) -> bool {
+        now >= self.until
+    }
+}
+
 fn running(i: Option<&Item>) -> bool {
     matches!(i, Some(Item::Block(Block { status: BlockStatus::Running, .. })))
 }
@@ -83,7 +89,7 @@ impl Vault {
     /// what was changed since. Refused once the change may have been sent.
     pub fn undo(&mut self, undo: &Undo, now: Timestamp) -> Result<()> {
         let _gate = self.exclusive();
-        if now >= undo.until {
+        if undo.is_over(now) {
             return Err(VaultError::Invalid(t!("undo.late")));
         }
         let pending: Vec<String> = self.review()?.iter().map(|c| c.key().to_owned()).collect();

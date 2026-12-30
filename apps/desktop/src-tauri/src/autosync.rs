@@ -21,6 +21,8 @@ use crate::{Res, SyncResult, err};
 const EVERY: i64 = 10 * 60;
 /// After an attempt without a connection.
 const RETRY_OFFLINE: i64 = 60;
+/// After one that left something out because it could still be undone.
+const RETRY_HELD: i64 = kaboome_core::undo::WINDOW.as_secs() + 2;
 /// How long the connection check may take.
 const PROBE: Duration = Duration::from_secs(4);
 
@@ -136,6 +138,9 @@ fn run_with(
     match r {
         Ok(r) => {
             LAST_OFFLINE.store(false, Ordering::Relaxed);
+            if r.held {
+                LAST_ATTEMPT.store(now_secs() - EVERY + RETRY_HELD, Ordering::Relaxed);
+            }
             Ok(r)
         }
         // The connection went away midway (or was never really there): quiet.
@@ -303,6 +308,19 @@ mod tests {
         assert!(LAST_OFFLINE.load(Ordering::Relaxed));
         assert!(LAST_ATTEMPT.load(Ordering::Relaxed) >= before, "counts as an attempt");
         assert!(!due(), "the next one waits a minute");
+    }
+
+    #[test]
+    fn what_could_still_be_undone_is_sent_soon_after() {
+        let _g = shared();
+        set_last(0, false);
+        let (_dir, v) = temp_vault("autosync-held");
+        let vault = Arc::new(Mutex::new(Some(v)));
+        let r = run_with(&vault, || true, |_| Ok(SyncResult { held: true, ..some_result() }));
+        assert!(r.is_ok_and(|r| r.held));
+        let last = LAST_ATTEMPT.load(Ordering::Relaxed);
+        assert!(!due_at(now_secs(), last, false), "not while it is held");
+        assert!(due_at(now_secs() + RETRY_HELD, last, false));
     }
 
     #[test]

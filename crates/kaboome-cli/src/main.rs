@@ -570,6 +570,9 @@ fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
     for s in &report.skipped {
         println!("⚠ not sent: {s}");
     }
+    if report.held {
+        println!("The app can still undo a change; it is sent with the next sync.");
+    }
     print_risks(v, &plan.at_risk);
     Ok(())
 }

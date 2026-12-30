@@ -255,6 +255,13 @@ export interface ContextCalendar {
   error: string | null;
 }
 
+/** What an action returns, and the number it can be undone with for a few seconds
+ *  (`null`: nothing changed, or something new was created). Until then nothing about it is sent. */
+export interface Done<T> {
+  value: T;
+  undo: number | null;
+}
+
 export interface SyncResult {
   /** No connection: nothing happened; the app tries again by itself. */
   offline: boolean;
@@ -266,6 +273,8 @@ export interface SyncResult {
   calendar_written: number;
   calendar_removed: number;
   skipped: string[];
+  /** Something waits because it can still be undone: sync again soon. */
+  held: boolean;
   /** Days whose committed tasks do not fit: day (`YYYY-MM-DD`), calendar, minutes missing. */
   at_risk: [string, string, number][];
 }
@@ -461,8 +470,12 @@ export const api = {
     invoke<CalItem[]>("calendar", { from: from.toISOString(), to: to.toISOString() }),
   tasks: () => invoke<TaskDto[]>("tasks"),
   saveTask: (task: TaskDto, allowPlaintext: boolean) =>
-    change(() => invoke<string>("save_task", { task, allowPlaintext })),
-  deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
+    change(() => invoke<Done<string>>("save_task", { task, allowPlaintext })),
+  deleteTask: (uid: string) => change(() => invoke<Done<void>>("delete_task", { uid })),
+  /** Takes an action back (see `Done`). */
+  undo: (id: number) => change(() => invoke<void>("undo", { id })),
+  /** Send now: ends every offer to undo. */
+  undoEnd: () => invoke<void>("undo_end"),
   /** Android: whether the widget lists the latest mails (sender, subject, time); without `enabled` it only asks. */
   mailArchivePreview: (token: string) => invoke<{title:string; sender:string; source:MailSource}>("mail_archive_preview", {token}),
   mailArchiveConfirm: (token: string) => invoke<void>("mail_archive_confirm", {token}),
@@ -542,33 +555,33 @@ export const api = {
     invoke<{ uid: string; kind: "block" | "event" | "task"; start: string; task_uid: string | null } | null>("resolve_ref", { reference }),
   /** `onlyThis`: of a series opened at one occurrence, change just that one. */
   saveEvent: (event: EventDto, allowPlaintext: boolean, onlyThis = false) =>
-    change(() => invoke<string>("save_event", { event, allowPlaintext, onlyThis })),
+    change(() => invoke<Done<string>>("save_event", { event, allowPlaintext, onlyThis })),
   /** `occurrence`: leave just that occurrence out of its series. */
-  deleteEvent: (uid: string, occurrence: string | null = null) => change(() => invoke<void>("delete_event", { uid, occurrence })),
+  deleteEvent: (uid: string, occurrence: string | null = null) => change(() => invoke<Done<void>>("delete_event", { uid, occurrence })),
   /** `occurrence`: of a series, move just the occurrence starting there. */
   reschedule: (uid: string, start: Date, end: Date, occurrence: string | null = null) =>
-    change(() => invoke<void>("reschedule", { uid, start: start.toISOString(), end: end.toISOString(), occurrence })),
+    change(() => invoke<Done<void>>("reschedule", { uid, start: start.toISOString(), end: end.toISOString(), occurrence })),
   /** Focus time by hand: pinned, for no task in particular. */
   addFocus: (account: AccountName, start: Date, end: Date) =>
-    change(() => invoke<string>("add_focus", { account, start: start.toISOString(), end: end.toISOString() })),
-  removeFocus: (uid: string) => change(() => invoke<void>("remove_focus", { uid })),
+    change(() => invoke<Done<string>>("add_focus", { account, start: start.toISOString(), end: end.toISOString() })),
+  removeFocus: (uid: string) => change(() => invoke<Done<void>>("remove_focus", { uid })),
   startTask: (uid: string) => change(() => invoke<void>("start_task", { uid })),
   /** Minutes just worked (0: nothing kept). */
   stopTask: () => change(() => invoke<number>("stop_task")),
   /** Minutes really worked on the task in total. */
-  finishTask: (uid: string, block: string | null = null) => change(() => invoke<number>("finish_task", { uid, block })),
+  finishTask: (uid: string, block: string | null = null) => change(() => invoke<Done<number>>("finish_task", { uid, block })),
   /** Passed focus time: "I worked on this task then". */
   confirmBlock: (uid: string, taskUid: string, done: boolean) =>
-    change(() => invoke<void>("confirm_block", { uid, taskUid, done })),
+    change(() => invoke<Done<void>>("confirm_block", { uid, taskUid, done })),
   /** `day`: `YYYY-MM-DD`, or null to take it back to the list. */
   commitTask: (uid: string, day: string | null, block: string | null = null) =>
-    change(() => invoke<void>("commit_task", { uid, day, block })),
-  splitTask: (uid: string, steps: [string, number][]) => change(() => invoke<string[]>("split_task", { uid, steps })),
+    change(() => invoke<Done<void>>("commit_task", { uid, day, block })),
+  splitTask: (uid: string, steps: [string, number][]) => change(() => invoke<Done<string[]>>("split_task", { uid, steps })),
   logWork: (uid: string, start: Date, end: Date, done: boolean) =>
-    change(() => invoke<void>("log_work", { uid, start: start.toISOString(), end: end.toISOString(), done })),
+    change(() => invoke<Done<void>>("log_work", { uid, start: start.toISOString(), end: end.toISOString(), done })),
   states: () => invoke<StateDto[]>("states"),
-  saveState: (item: StateDto) => change(() => invoke<string>("save_state", { item })),
-  deleteState: (uid: string) => change(() => invoke<void>("delete_state", { uid })),
+  saveState: (item: StateDto) => change(() => invoke<Done<string>>("save_state", { item })),
+  deleteState: (uid: string) => change(() => invoke<Done<void>>("delete_state", { uid })),
   /** Null: any free time will do (the default). */
   focusHours: () => invoke<FocusHours | null>("focus_hours"),
   setFocusHours: (hours: FocusHours | null) => change(() => invoke<void>("set_focus_hours", { hours })),
@@ -593,7 +606,7 @@ export const api = {
     change(() => invoke<void>("set_line_remaining", { uid, key, minutes })),
   setRemaining: (uid: string, minutes: number) => change(() => invoke<void>("set_remaining", { uid, minutes })),
   setEventDone: (uid: string, start: Date, done: boolean) =>
-    change(() => invoke<void>("set_event_done", { uid, start: start.toISOString(), done })),
+    change(() => invoke<Done<void>>("set_event_done", { uid, start: start.toISOString(), done })),
   openInEditor: () => invoke<void>("open_in_editor"),
   updateStatus: () => invoke<UpdateStatus>("update_status"),
   updateEnable: (on: boolean) => invoke<UpdateStatus>("update_enable", { on }),
