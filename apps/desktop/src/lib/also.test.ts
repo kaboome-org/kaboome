@@ -30,6 +30,12 @@ describe("further calendars of an event", () => {
     expect(newPlaintextTargets(more, before)).toEqual([]);
   });
 
+  test("a calendar confirmed only on another device is asked about again", () => {
+    const e = { account: "private", encrypt: true, also: [{ account: "work", details: true }], unconfirmed: ["work"] };
+    expect(newPlaintextTargets(e, e)).toEqual(["work"]);
+    expect(newPlaintextTargets(e, { ...e, also: [] })).toEqual([]);
+  });
+
   test("a chip cycles off → busy → details → off", () => {
     let also = cycleAlso([], "work");
     expect(also).toEqual([{ account: "work", details: false }]);

@@ -264,6 +264,12 @@ pub struct Event {
     /// sync like blockers. Calendars not listed show it as busy, as always.
     /// Sorted by account, one entry each, never the home calendar.
     pub also: Vec<(Account, Visibility)>,
+    /// The calendars at the provider the user released the details for (iCalendar
+    /// X-KABOOME-RELEASED, `<account>/<calendar tag>`, comma-separated; see
+    /// `calendar_tag`). Another device may use another calendar for the same account:
+    /// without its tag here, that one only gets "Blocked". Set by a confirmation
+    /// alone, never taken from a file in the folder, and never in a group.
+    pub released: Vec<(Account, String)>,
     /// Kaboome's own events with guests: how they are invited. Anything but
     /// `Private` needs guests and no repetition, and puts a native event with
     /// the guests into the home calendar.
@@ -372,6 +378,44 @@ impl Event {
             (!self.encrypt || self.invite.is_native()).then_some(self.account).into_iter().collect();
         out.extend(self.also.iter().filter(|(_, v)| *v == Visibility::Details).map(|(a, _)| *a));
         out
+    }
+
+    /// The calendars that get a copy with details, if released for the one at the
+    /// provider (`released`): like `plaintext_targets`, without a native invitation.
+    pub fn release_targets(&self) -> Vec<Account> {
+        let mut out = self.plaintext_targets();
+        out.retain(|a| *a != self.account || !self.encrypt);
+        out
+    }
+
+    /// Whether the user released the details for exactly this calendar.
+    pub fn is_released_to(&self, account: Account, tag: Option<&str>) -> bool {
+        tag.is_some_and(|tag| self.released.iter().any(|(a, t)| *a == account && t == tag))
+    }
+
+    /// The user confirmed showing the details in this calendar.
+    pub fn release_to(&mut self, account: Account, tag: String) {
+        self.released.push((account, tag));
+        self.normalize_released();
+    }
+
+    /// Puts `released` in canonical form: sorted, once each, and only calendars that
+    /// still get details. Taken away and chosen again, it has to be confirmed again.
+    pub fn normalize_released(&mut self) {
+        let targets = self.release_targets();
+        self.released.retain(|(a, _)| targets.contains(a));
+        self.released.sort();
+        self.released.dedup();
+    }
+
+    /// Takes over what was released before, for the calendars that had details then
+    /// and still do. Whatever stood in `released` is dropped.
+    pub fn keep_released(&mut self, before: Option<&Event>) {
+        self.released = before.map_or_else(Vec::new, |b| {
+            let targets = b.release_targets();
+            b.released.iter().filter(|(a, _)| targets.contains(a)).cloned().collect()
+        });
+        self.normalize_released();
     }
 
     /// Puts `also` in canonical form: sorted, one entry per calendar (the more
@@ -504,7 +548,7 @@ pub const OCCURRENCE_SEP: char = '~';
 
 impl Task {
     /// Whether this sets a goal per week that `before` did not have. Not offered yet:
-    /// 0.2.0-rc.3 and older plan without it and drop it when they change the task, so
+    /// 0.2.0 and older plan without it and drop it when they change the task, so
     /// every device has to be able to read it first.
     pub fn adds_goal(&self, before: Option<&Task>) -> bool {
         self.goal.is_some() && self.goal != before.and_then(|b| b.goal)
@@ -1032,6 +1076,10 @@ impl Item {
                         let list: Vec<String> = e.also.iter().map(|(a, v)| format!("{a}={}", v.as_str())).collect();
                         c.push(Prop::new("X-KABOOME-ALSO", list.join(",")));
                     }
+                    if !e.released.is_empty() {
+                        let list: Vec<String> = e.released.iter().map(|(a, t)| format!("{a}/{t}")).collect();
+                        c.push(Prop::new("X-KABOOME-RELEASED", list.join(",")));
+                    }
                     if e.invite.is_native() {
                         c.push(Prop::new("X-KABOOME-INVITE", e.invite.as_str()));
                     }
@@ -1174,10 +1222,14 @@ impl Item {
         }
     }
 
-    /// The same item in another calendar (states stay where they are).
+    /// The same item in another calendar (states stay where they are). Into or out of
+    /// a group's record: which calendars it was released for is nobody else's business.
     pub fn with_account(mut self, a: Account) -> Item {
         match &mut self {
-            Item::Event(e) => e.account = a,
+            Item::Event(e) => {
+                e.account = a;
+                e.released.clear();
+            }
             Item::Task(t) => t.account = a,
             Item::Block(b) => b.account = a,
             Item::State(_) => {}
@@ -1378,7 +1430,7 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 None => Origin::Local,
                 Some(o) => return Err(t!("item.origin", value = format!("{o:?}"))),
             };
-            Ok(Item::Event(Event {
+            let mut e = Event {
                 uid,
                 account,
                 origin,
@@ -1412,13 +1464,16 @@ fn from_component(c: &Component, rel_path: &str, tz: &TimeZone) -> Result<Item, 
                 done: if origin == Origin::Local { done_list(c)? } else { vec![] },
                 ticks: if origin == Origin::Local { ticks_list(c)? } else { vec![] },
                 also: if origin == Origin::Local { also_list(c, account)? } else { vec![] },
+                released: released_list(c),
                 invite: if origin == Origin::Local { invite_value(c)? } else { Invite::Private },
                 fixed: origin == Origin::Local && bool_value(c, "X-KABOOME-PINNED", false)?,
                 host: c
                     .value("X-KABOOME-HOST")
                     .map(|h| h.trim().to_owned())
                     .filter(|h| origin == Origin::Local && !h.is_empty()),
-            }))
+            };
+            e.normalize_released();
+            Ok(Item::Event(e))
         }
         other => Err(t!("item.component", name = other)),
     }
@@ -1482,6 +1537,25 @@ fn invite_value(c: &Component) -> Result<Invite, String> {
         }
     }
     Ok(invite)
+}
+
+/// X-KABOOME-RELEASED: `<account>/<calendar tag>`, comma-separated. Merged as a set.
+/// Anything else in it is left out: then the calendar only shows "Blocked".
+fn released_list(c: &Component) -> Vec<(Account, String)> {
+    let parts = c.value("X-KABOOME-RELEASED").unwrap_or_default().split(',');
+    parts
+        .filter_map(|p| p.trim().split_once('/'))
+        .filter(|(_, tag)| tag.len() == 32 && tag.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'v').contains(&b)))
+        .filter_map(|(a, tag)| Some((Account::parse(a)?, tag.to_owned())))
+        .collect()
+}
+
+/// Names a calendar at the provider the same way on every device that uses it.
+/// `binding`: see `CalendarApi::binding`. Not keyed, so it outlives a new own key;
+/// it only travels inside sealed records.
+pub fn calendar_tag(p: &dyn crate::crypto::CryptoProvider, binding: &str) -> String {
+    let hash = p.sha384(format!("kaboome/calendar\0{binding}").as_bytes());
+    data_encoding::BASE32HEX_NOPAD.encode(&hash[..20]).to_ascii_lowercase()
 }
 
 /// X-KABOOME-ALSO: `<account>=BUSY|DETAILS`, comma-separated. Merged as a set;
@@ -1826,6 +1900,7 @@ mod tests {
             ticks: vec![],
             done: vec![],
             also: vec![],
+            released: vec![],
             invite: crate::model::Invite::Private,
             host: None,
             fixed: false,
@@ -1873,6 +1948,7 @@ mod tests {
             ticks: vec![],
             done: vec![],
             also: vec![],
+            released: vec![],
             invite: crate::model::Invite::Private,
             host: None,
             fixed: false,

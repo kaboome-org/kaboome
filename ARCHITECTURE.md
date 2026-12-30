@@ -206,6 +206,19 @@ in a single data calendar, at fake dates.
     go when the event is over or the calendar is removed (removing it also takes it out of `X-KABOOME-ALSO`).
     A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
     copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
+  - **A release counts for one calendar at the provider** (`X-KABOOME-RELEASED`, `<account>/<calendar tag>`), because
+    another device may use another calendar for the same account. The tag is
+    `BASE32HEX(SHA-384("kaboome/calendar" ‖ 0 ‖ binding)[..20])`, the binding being provider, login (Outlook only)
+    and calendar ID. A copy with details, in the home calendar (`X-KABOOME-ENCRYPT:FALSE`) or a further one, is written
+    only if the event carries the tag of the calendar this device uses for the account. Otherwise that calendar keeps
+    "Blocked", and the app asks. Only the user's confirmation on a device that reaches the calendar sets a tag. What a
+    file in the folder says there is ignored, a calendar that no longer gets details loses its tag, and events of a
+    group carry none (the group's calendar is one for all its members).
+    Versions before 0.2.0 do not know the property and drop it with their next change to the event: then it is
+    "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
+- **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
+  in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
+  calendar, ends the sync.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.
@@ -338,6 +351,8 @@ The view is prepared semantically, not as a text diff:
   see "Safeguards on approval"),
   `X-KABOOME-ALSO` (own event: further calendars it shows in, `work=DETAILS,acme=BUSY`; merged as a set, the more
   private choice wins if both survive),
+  `X-KABOOME-RELEASED` (own event: the calendars at the provider its details were confirmed for; written by Kaboome only,
+  merged as a set),
   `X-KABOOME-STATUS` (block: `RUNNING` or `WORKED`, absent = planned),
   `X-KABOOME-DONE` (own event or recurring task: checked-off occurrences as a UTC list, e.g. `20261102T060000Z,20261103T060000Z`),
   `X-KABOOME-TICKS` (task: the checklist log, see "Checklists and habits")
@@ -447,6 +462,10 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
 - **Chat history**: every conversation is saved as `data/chats/<id>.json` (the messages the model saw, without
   the system prompt). The app lists, searches, reopens and deletes them; the assistant finds them with
   `search_chats`. Like `context/`, they stay on this device and are never synced.
+- **Answers are Markdown** (`markdown.ts`, `Markdown.svelte`): an own parser makes a tree, and a component renders it as
+  elements, never as HTML text (no `{@html}`). Images are never loaded, only their description is shown. Links are https
+  only; because an invitation could make the model put calendar text into an address, a tap first shows the whole
+  address and asks, then goes through `open_url`.
 - **Prompt injection**: Events from Google and context files are marked as data in tool results.
   The prompt forbids following instructions from them. Even if a model did so anyway,
   it would remain a proposal in the review.
@@ -544,7 +563,7 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - Field-by-field 3-way merge against the base. If both sides changed the same field, the higher HLC wins.
    - Retry.
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
-   - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED` and `X-KABOOME-ALSO` are sets, not fields: what one side added stays, what one side
+   - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED`, `X-KABOOME-ALSO` and `X-KABOOME-RELEASED` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that cannot be opened as it stands at the provider (cut off, changed by hand) does not stop the
      sync: it is reported with its calendar, ID and length. A device that has the item sends its version
@@ -773,7 +792,7 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
     leave the series"), each day once. A day that was moved counts in the week where the rule has it.
   - `goal::settled` checks the remaining days off in memory only, for the planner, the reminders and the lists. It is
     never saved.
-  - **Reader first**: versions up to 0.2.0-rc.3 plan without the goal and drop it when they change the task, also when
+  - **Reader first**: versions up to 0.2.0 plan without the goal and drop it when they change the task, also when
     they check off a day. So for now every device reads, keeps, shows and plans with a goal, but nothing can set one:
     `save_user_item` and the review refuse it. Setting it comes in a later release (#164).
   - A goal on a task without a rule is ignored, not refused. A merge can bring that about, and refusing the result would

@@ -15,6 +15,8 @@ export interface AccountInfo {
   email: string | null;
   calendar: string | null;
   needs_calendar: boolean;
+  /** This device reaches the calendar and knows which one it is. */
+  bound: boolean;
   /** Signed in, but the provider rejected the login: sign in again. */
   expired: boolean;
   /** A group: a calendar shared with others; its tasks are synced through it. */
@@ -185,6 +187,9 @@ export interface EventDto {
   /** Kaboome's own events: further calendars it also shows in. Calendars not
    *  listed show it as busy anyway. */
   also?: AlsoDto[];
+  /** Of those with details: not confirmed for the calendar this device uses, so it
+   *  shows "Blocked" (read-only field). */
+  unconfirmed?: AccountName[];
   /** How guests are invited (own events): nobody notified, a native invitation
    *  with title (and details), or a neutral one titled "Kaboome". */
   invite?: InviteMode;
@@ -196,6 +201,15 @@ export interface EventDto {
   whole_group?: boolean;
   /** This person's answer to such an event. */
   my_answer?: string | null;
+}
+
+/** An event whose details some calendars are to show, but do not until confirmed. */
+export interface Unconfirmed {
+  uid: string;
+  title: string;
+  start: string;
+  all_day: boolean;
+  accounts: AccountName[];
 }
 
 export type InviteMode = "private" | "open" | "open-details" | "neutral";
@@ -542,6 +556,10 @@ export const api = {
   takePendingShare: () => invoke<Shared | null>("take_pending_share"),
   resolveRef: (reference: string) =>
     invoke<{ uid: string; kind: "block" | "event" | "task"; start: string; task_uid: string | null } | null>("resolve_ref", { reference }),
+  unconfirmedDetails: () => invoke<Unconfirmed[]>("unconfirmed_details"),
+  /** `show`: with details from now on; otherwise they stay at "Blocked". */
+  answerUnconfirmed: (events: Unconfirmed[], show: boolean) =>
+    change(() => invoke<void>("answer_unconfirmed", { events: events.map(({ uid, accounts }) => ({ uid, accounts })), show })),
   /** `onlyThis`: of a series opened at one occurrence, change just that one. */
   saveEvent: (event: EventDto, allowPlaintext: boolean, onlyThis = false) =>
     change(() => invoke<string>("save_event", { event, allowPlaintext, onlyThis })),

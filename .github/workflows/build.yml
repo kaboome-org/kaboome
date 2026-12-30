@@ -377,10 +377,11 @@ jobs:
           mv SHA256SUMS assets/
           cat assets/SHA256SUMS
           ls -l assets
-          .github/scripts/release-notes.sh "$TAG" > notes.md
+          remark=
           if ! gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -q '\.ipa$'; then
-            printf '\n> The iOS build is not here yet. It is added once GitHub has a macOS runner for it.\n' >> notes.md
+            remark='> The iOS build is not here yet. It is added once GitHub has a macOS runner for it.'
           fi
+          .github/scripts/release-notes.sh "$TAG" "$remark" > notes.md
           # A release candidate is for testers: the app and the website look for
           # the latest release, and must not find it.
           kind=()

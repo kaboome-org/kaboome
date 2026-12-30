@@ -1232,6 +1232,7 @@ mod tests {
             done: vec![],
             ticks: vec![],
             also: vec![],
+            released: vec![],
             invite: kaboome_core::model::Invite::Private,
             host: None,
             fixed: false,

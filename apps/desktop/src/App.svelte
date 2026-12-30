@@ -39,6 +39,7 @@
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
   import { THEMES, theme } from "./lib/theme.svelte";
+  import ReleaseBanner from "./lib/ReleaseBanner.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import UpdateSettings from "./lib/UpdateSettings.svelte";
   import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
@@ -47,7 +48,7 @@
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
   import type { Planner } from "./lib/api";
   import { gigabytes } from "./lib/size";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
 
@@ -302,6 +303,12 @@
     asking?.resolve(yes);
     asking = null;
   }
+  /** A link in the chat may carry calendar text to a stranger who got the model to write
+   *  it (rule 5), so the whole address is shown before anything is opened. */
+  async function openChatLink(url: string) {
+    if (!(await ask(t("chat.linkTitle"), `${t("chat.linkText")}\n\n${url}`, t("chat.linkOpen")))) return;
+    api.openUrl(url).catch((e) => toast(String(e), "error"));
+  }
   /** Counts the "Plan my day" requests to the assistant. */
   let planChat = $state(0);
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
@@ -339,6 +346,8 @@
     if (json !== tasksJson) [tasksJson, tasks] = [json, next];
   }
 
+  let unconfirmed = $state<Unconfirmed[]>([]);
+
   async function refresh() {
     try {
       status = await api.status();
@@ -350,11 +359,12 @@
       if (!status.open || onboarding) return;
       const seq = ++loadSeq;
       const [from, to] = range;
-      const [nextItems, nextTasks, nextStates, nextAlarms] = await Promise.all([api.calendar(from, to), api.tasks(), api.states(), api.alarms()]);
+      const [nextItems, nextTasks, nextStates, nextAlarms, nextUnconfirmed] = await Promise.all([api.calendar(from, to), api.tasks(), api.states(), api.alarms(), api.unconfirmedDetails()]);
       if (seq === loadSeq) setItems(nextItems);
       setTasks(nextTasks);
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
+      if (JSON.stringify(nextUnconfirmed) !== JSON.stringify(unconfirmed)) unconfirmed = nextUnconfirmed;
       // The open settings follow what a sync brings.
       if (settings && planner) planner = await api.planner();
       if (showReview || status.pending > 0) reviewItems = await api.review();
@@ -1616,6 +1626,7 @@
   {/if}
 
   <UpdateBanner />
+  <ReleaseBanner events={unconfirmed} onDone={refresh} />
 
   <div class="main">
     {#if showSide}
@@ -1769,6 +1780,7 @@
               reviewItems = await api.review();
             }}
             fill={!show.calendar}
+            onLink={openChatLink}
           />
         {/if}
       </section>
@@ -2768,6 +2780,8 @@
   }
   .lead {
     margin: 0;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
     color: var(--text-soft);
     line-height: 1.5;
   }

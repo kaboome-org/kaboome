@@ -472,6 +472,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("sync.record", "Record {id}: {error}", "Datensatz {id}: {error}"),
     ("sync.entry", "{cal}, entry {id} ({kind}, {len} characters)", "{cal}, Eintrag {id} ({kind}, {len} Zeichen)"),
+    (
+        "sync.refused",
+        "{account}: the provider refuses access to this calendar, so it was left out ({error}). The next sync tries again.",
+        "{account}: Der Anbieter verweigert den Zugriff auf diesen Kalender, er wurde ausgelassen ({error}). Der nächste Sync versucht es wieder.",
+    ),
     ("sync.dataCalendar", "Kaboome data calendar", "Kaboome-Datenkalender"),
     ("sync.recordId", "Record {id} does not match its ID", "Datensatz {id} passt nicht zu seiner ID"),
     ("sync.unknownCalendar", "unknown calendar {cal}", "unbekannter Kalender {cal}"),

@@ -3,7 +3,7 @@
   import { onMount, untrack } from "svelte";
   import type { Key } from "./i18n/en";
   import { api, type EventDto } from "./api";
-  import { accountLabel, accountStyle, accounts } from "./accounts.svelte";
+  import { accountLabel, accountStyle, accounts, accountWithProvider } from "./accounts.svelte";
   import EventDetails from "./EventDetails.svelte";
   import NativeRemove from "./NativeRemove.svelte";
   import {
@@ -71,14 +71,9 @@
   /** Calendars that would get plaintext for the first time, named in the confirmation. */
   let plainTargets = $state<string[]>([]);
   /** "Work (Google), ACME (Outlook)": who reads the plaintext. */
-  const targetNames = $derived(
-    plainTargets
-      .map((a) => {
-        const p = accounts.list.find((x) => x.account === a)?.provider;
-        return p ? `${accountLabel(a)} (${t(p === "outlook" ? "side.outlook" : "side.google")})` : accountLabel(a);
-      })
-      .join(", "),
-  );
+  const targetNames = $derived(plainTargets.map(accountWithProvider).join(", "));
+  /** Of those, the ones this device cannot confirm: it does not know which calendar that is. */
+  const elsewhere = $derived(plainTargets.filter((a) => accounts.list.find((x) => x.account === a)?.bound === false));
   /** The user's other calendars, for "also in". */
   const others = $derived(accounts.list.filter((a) => a.account !== e.account));
   function alsoState(account: string): "off" | "busy" | "details" {
@@ -254,6 +249,7 @@
       <strong>{t("event.plainConfirm")}</strong>
       {#if confirmInvite}{t(`event.inviteConfirm.${confirmInvite}`, { n: e.attendees.length })}{/if}
       {t("event.plainConfirmTargets", { calendars: targetNames })}
+      {#if elsewhere.length}{t("event.plainElsewhere", { calendars: elsewhere.map(accountLabel).join(", ") })}{/if}
       <div class="actions">
         <button class="btn" onclick={() => (confirmPlain = false)}>{t("common.cancel")}</button>
         <button class="btn primary danger" onclick={save} disabled={busy}>{t("common.yesPlaintext")}</button>

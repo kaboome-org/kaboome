@@ -11,6 +11,10 @@ as a single word: `Blocked`.
 > It has been rebuilt from scratch as a local-first app. The previous code stays in the history; its
 > last state is commit [`23fc246`](../../tree/23fc246e10d7969a5129b98d1097e12c238b954e).
 
+> **Using version 0.1.0?** Please install [0.2.0](../../releases/tag/v0.2.0) by hand, over the existing app. It fixes
+> privacy issues, and 0.1.0 cannot look for updates itself. If Android says "App not installed", you have a test build from
+> before 27 December 2026 with another signature: sync, uninstall it once, and add the phone again with "Add device".
+
 Website: <https://kaboome-org.github.io/kaboome/>
 
 ## Features
@@ -64,7 +68,7 @@ Website: <https://kaboome-org.github.io/kaboome/>
 | The other account | only `Blocked` | anything else |
 | An event you send as an open invitation | title, time, guests (and location and notes if you choose so); the guests get the same by e-mail (people you share the calendar with see only busy) | – |
 | An event you send as a neutral invitation | time and guests; the title is only "Kaboome" | title, location, notes |
-| An event you also put into another calendar with details | in that calendar: title, time, location, notes (after a confirmation naming it) | anything in your other calendars |
+| An event you also put into another calendar with details | in that calendar: title, time, location, notes (after a confirmation naming it; it counts for that one calendar, also if another device uses a different one) | anything in your other calendars |
 
 Anthropic sees nothing, unless you choose Claude for the assistant or [connect an MCP client](#connecting-an-mcp-client)
 that uses it. If you choose Claude for the assistant, it sees, in plaintext: what you write in
