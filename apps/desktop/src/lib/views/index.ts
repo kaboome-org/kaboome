@@ -1,6 +1,6 @@
 // All calendar views. The app knows them only through this list.
 import type { Component } from "svelte";
-import { startOfDay, startOfWeek } from "../dates";
+import { addDays, startOfDay, startOfWeek } from "../dates";
 import Agenda from "./Agenda.svelte";
 import DayStrip from "./DayStrip.svelte";
 import { stripRange } from "./strip";
@@ -61,8 +61,7 @@ export const VIEWS: CalendarView[] = [
     days: AGENDA_DAYS,
     startFor: startOfDay,
     step: AGENDA_DAYS,
-    // The days before are for the dots in the week strip on phones.
-    range: (s) => stripRange(s, AGENDA_DAYS),
+    range: (s) => [s, addDays(s, AGENDA_DAYS)],
     component: Agenda,
   },
 ];

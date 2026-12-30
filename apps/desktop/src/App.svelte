@@ -34,7 +34,6 @@
   import Icon from "./lib/Icon.svelte";
   import MiniMonth from "./lib/MiniMonth.svelte";
   import TaskList from "./lib/TaskList.svelte";
-  import WeekStrip from "./lib/WeekStrip.svelte";
   import { canUndoCommit } from "./lib/tasks";
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
@@ -500,7 +499,7 @@
     start = view.startFor(new Date());
   }
 
-  /** A day picked in the month or in the week strip. */
+  /** A day picked in the month. */
   function goTo(day: Date) {
     start = view.startFor(day);
     showSide = false;
@@ -1742,9 +1741,6 @@
     {/if}
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
-      {#if narrow && status?.open}
-        <WeekStrip {start} now={new Date(clock)} items={visible} onPick={(d) => (start = d)} />
-      {/if}
       <div class="card">
       {#if status && !status.open}
         <div class="setup">
