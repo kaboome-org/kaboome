@@ -1290,6 +1290,37 @@ mod tests {
         assert!(s.ticks.is_empty() && s.done_at.is_empty());
     }
 
+    /// The entry waits in the review with an edit from the folder while the day ends.
+    #[test]
+    fn an_amount_is_not_lost_while_the_entry_of_its_day_waits_in_the_review() {
+        for approve in [true, false] {
+            let (d, mut v) = setup(1);
+            let h = habit(&mut v);
+            let key = checklist::parse(&h.description).unwrap()[1].key.clone();
+            let day = ts("2026-11-02T07:00:00");
+            let today = format!("h~{}", crate::model::fmt_utc(day));
+            let uid = crate::history::day_entry_uid("h", day);
+            v.set_task_done(&today, true).unwrap();
+            v.replan(ts("2026-11-02T09:00:00")).unwrap();
+            let edited = Item::Event(Event { summary: "Edited".into(), ..snap_event(&v, &uid).unwrap() });
+            std::fs::write(d.0.join("data").join(edited.rel_path()), edited.to_ics(v.tz())).unwrap();
+            v.check_line(&today, &key, Op::Add(1), ts("2026-11-02T12:00:00")).unwrap();
+            v.replan(ts("2026-11-02T22:00:00")).unwrap();
+            assert!(snap_event(&v, &uid).unwrap().ticks.is_empty(), "the edit is not decided");
+
+            if approve {
+                v.approve(std::slice::from_ref(&uid), false).unwrap();
+            } else {
+                v.reject(std::slice::from_ref(&uid)).unwrap();
+            }
+            v.replan(ts("2026-11-02T22:10:00")).unwrap();
+            let e = snap_event(&v, &uid).unwrap();
+            assert_eq!((e.ticks.len(), e.summary == "Edited"), (1, approve));
+            let s = snap_task(&v, "h");
+            assert!(s.ticks.is_empty() && s.done_at.is_empty(), "then the series forgets the day");
+        }
+    }
+
     #[test]
     fn a_finished_occurrence_of_an_own_event_with_ticks_is_taken_out_of_the_series() {
         let (_d, mut v) = setup(1);

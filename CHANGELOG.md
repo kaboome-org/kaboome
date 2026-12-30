@@ -25,6 +25,9 @@ the versions follow [SemVer](https://semver.org).
 - A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
 - A finished day of a repeating task no longer disappears from the calendar, with its amounts, when you make the task's
   time longer that evening and check off another line. (#179)
+- A check mark or amount added to a finished day of a repeating task is no longer lost when a change from the folder to
+  that day's calendar entry waits in the review until the day is over. 0.2.0 has this error too: as long as one of your
+  devices runs it, approve or reject such changes on the same day. (#187)
 
 ## [0.2.0] - 2026-12-30
 

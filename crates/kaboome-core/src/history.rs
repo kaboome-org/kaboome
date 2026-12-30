@@ -102,7 +102,15 @@ struct Settled {
     write: Vec<Event>,
 }
 
-fn settle_task(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone, now: Timestamp) -> Settled {
+/// `pending`: items with unreviewed folder edits. A day whose entry is among them stays
+/// in the series until that is decided, or what was ticked would be in neither.
+fn settle_task(
+    t: &Task,
+    items: &BTreeMap<String, Item>,
+    pending: &BTreeSet<String>,
+    tz: &TimeZone,
+    now: Timestamp,
+) -> Settled {
     let existing = |uid: &str| match items.get(uid) {
         Some(Item::Event(e)) => Some(e.clone()),
         _ => None,
@@ -112,11 +120,14 @@ fn settle_task(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone, now: Tim
     let days: BTreeSet<Timestamp> =
         t.ticks.iter().filter_map(|x| x.occurrence).chain(t.done_at.iter().copied()).collect();
     for o in days {
+        let uid = day_entry_uid(&t.uid, o);
+        if pending.contains(&uid) {
+            continue;
+        }
         let (window_start, window_end) = t.occurrence_window(o, tz);
         let over = window_end <= now;
         let done = t.done_at.binary_search(&o).is_ok();
         let ticks: Vec<Tick> = t.ticks.iter().filter(|x| x.occurrence == Some(o)).cloned().collect();
-        let uid = day_entry_uid(&t.uid, o);
         let before = existing(&uid);
         // An entry stays also if the day is open in the series: the series may have
         // forgotten a day that was done, and its window was made longer since. Where the
@@ -140,13 +151,21 @@ fn settle_task(t: &Task, items: &BTreeMap<String, Item>, tz: &TimeZone, now: Tim
     out
 }
 
-fn settle_event(e: &Event, existing: &dyn Fn(&str) -> Option<Event>, now: Timestamp) -> Settled {
+fn settle_event(
+    e: &Event,
+    existing: &dyn Fn(&str) -> Option<Event>,
+    pending: &BTreeSet<String>,
+    now: Timestamp,
+) -> Settled {
     let mut out = Settled::default();
     let mut series = e.clone();
     let len = e.end.duration_since(e.start);
     let days: BTreeSet<Timestamp> = e.ticks.iter().filter_map(|x| x.occurrence).chain(e.done.iter().copied()).collect();
     for o in days.into_iter().filter(|o| *o + len <= now) {
         let uid = day_entry_uid(&e.uid, o);
+        if pending.contains(&uid) {
+            continue;
+        }
         match existing(&uid) {
             // Taken out before: what came later joins it.
             Some(mut entry) => {
@@ -212,10 +231,12 @@ impl Vault {
                 continue;
             }
             let settled = match item {
-                Item::Task(t) if t.is_recurring() => settle_task(t, &snap, &tz, now),
+                Item::Task(t) if t.is_recurring() => settle_task(t, &snap, &pending, &tz, now),
                 // A group's series is settled by its host; a guest cannot change it.
                 Item::Event(e) if e.hosted_by_other(&me) => continue,
-                Item::Event(e) if e.origin == Origin::Local && e.rrule.is_some() => settle_event(e, &existing, now),
+                Item::Event(e) if e.origin == Origin::Local && e.rrule.is_some() => {
+                    settle_event(e, &existing, &pending, now)
+                }
                 _ => continue,
             };
             all.push(settled);
@@ -223,9 +244,6 @@ impl Vault {
         for s in all {
             // The day first, then the series: nothing is lost if this stops halfway.
             for entry in s.write {
-                if pending.contains(&entry.uid) {
-                    continue;
-                }
                 let plain = !entry.encrypt;
                 self.save_user_item(&Item::Event(entry), plain)?;
             }
