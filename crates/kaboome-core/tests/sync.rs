@@ -4304,15 +4304,24 @@ fn an_entry_of_another_person_does_not_set_devices_against_each_other() {
     (ev.summary, ev.busy) = ("Dinner at Kim's".into(), true);
     ev.private.insert("kb".into(), "plain".into());
     ev.private.insert("kbo".into(), "someoneelse00000".into());
-    w.google().insert(Cal::Primary(Account::WORK), &ev).unwrap();
+    let ev = w.google().insert(Cal::Primary(Account::WORK), &ev).unwrap();
     w.invite(Account::WORK, "standup", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
-    for round in 0..4 {
-        let reports = [sync_with(&mut new, &mut w.google()), sync_with(&mut old, &mut Dropping(w.google()))];
-        let changes: Vec<_> = reports.iter().map(|r| (r.owned_written, r.owned_deleted)).collect();
-        assert!(round == 0 || changes == [(0, 0), (0, 0)], "round {round}: {changes:?}");
-    }
-    let shows = |d: &Device| d.vault.snapshot().unwrap().values().any(|i| i.summary() == "Dinner at Kim's");
-    assert!(shows(&new) && !shows(&old));
+    let at_rest = |new: &mut Device, old: &mut Device| {
+        for round in 0..4 {
+            let reports = [sync_with(new, &mut w.google()), sync_with(old, &mut Dropping(w.google()))];
+            let changes: Vec<_> = reports.iter().map(|r| (r.owned_written, r.owned_deleted)).collect();
+            assert!(round == 0 || changes == [(0, 0), (0, 0)], "round {round}: {changes:?}");
+        }
+    };
+    let titled = |d: &Device, title: &str| d.vault.snapshot().unwrap().into_values().find(|i| i.summary() == title);
+    at_rest(&mut new, &mut old);
+    assert!(titled(&new, "Dinner at Kim's").is_some() && titled(&old, "Dinner at Kim's").is_none());
+
+    // The user gives it a title of their own, then its author deletes it: the edit keeps it here.
+    new.edit("calendars/work/work-0123456789abcdef.ics", |t| t.replace("Dinner at Kim's", "My dinner"));
+    w.google().delete(Cal::Primary(Account::WORK), &ev.id, &ev.etag).unwrap();
+    at_rest(&mut new, &mut old);
+    assert!(titled(&new, "My dinner").is_some());
 }
 
 /// Two people, each with their own Kaboome and keys: what one writes into the other's

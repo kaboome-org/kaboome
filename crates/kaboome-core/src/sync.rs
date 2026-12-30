@@ -893,8 +893,11 @@ impl Syncer<'_> {
                         e.editable = false;
                         (Item::Event(e), google_clock(&ev))
                     });
-                    self.set_listed(BY_OTHERS, &uid, remote.is_some())?;
+                    self.set_listed(BY_OTHERS, &uid, true)?;
                     self.apply(&uid, remote, cal, &ev, report)?;
+                    // Deleted by its author, it stays if it was changed here or waits in the review.
+                    let kept = self.vault.item_with_clock(&uid)?.is_some();
+                    self.set_listed(BY_OTHERS, &uid, kept)?;
                 } else if ev.marker() == Some(BLOCKER) {
                     // Another member's busy time: shown in the group, never planned around.
                     let uid = native_uid(account, &ev.id);
