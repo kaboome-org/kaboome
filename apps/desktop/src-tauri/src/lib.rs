@@ -659,7 +659,7 @@ async fn set_calendar(
     state: State<'_, AppState>,
     account: String,
     choice: kaboome_core::google::CalendarChoice,
-) -> Res<()> {
+) -> Res<Option<String>> {
     on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
         kaboome_google::device::set_calendar(v, a, &choice).map_err(err)
@@ -2117,7 +2117,11 @@ async fn group_invite(state: State<'_, AppState>, account: String) -> Res<Invita
 
 /// Joins a group with the code of an invitation; returns the check code.
 #[tauri::command]
-async fn group_join(state: State<'_, AppState>, account: String, code: String) -> Res<String> {
+async fn group_join(
+    state: State<'_, AppState>,
+    account: String,
+    code: String,
+) -> Res<kaboome_google::device::Joined> {
     on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
         kaboome_google::device::group_join(v, a, code.trim(), Timestamp::now()).map_err(err)
