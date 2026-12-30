@@ -1688,6 +1688,10 @@ fn open_db(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS remote (
              uid TEXT PRIMARY KEY, calendar TEXT NOT NULL, event_id TEXT NOT NULL,
              etag TEXT NOT NULL, path TEXT, ics TEXT, hlc TEXT NOT NULL);
+         -- Records that were once written over a damaged one (see `Over` in sync.rs).
+         CREATE TABLE IF NOT EXISTS written_over (
+             uid TEXT PRIMARY KEY REFERENCES remote (uid) ON DELETE CASCADE,
+             damage TEXT NOT NULL, path TEXT, ics TEXT, hlc TEXT, unsent INTEGER NOT NULL);
          -- Events Kaboome owns in primary calendars (blockers, plaintext copies).
          CREATE TABLE IF NOT EXISTS owned (
              calendar TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, fingerprint TEXT NOT NULL,

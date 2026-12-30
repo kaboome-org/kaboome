@@ -66,8 +66,21 @@ in some rare cases, and one that could make withdrawn event details readable aga
 
 ### Fixed (also in 0.2.0)
 
-These errors are in 0.2.0 as well. Until all your devices have the new version, this helps:
+These errors are in 0.2.0 as well. Where something helps until all your devices have the new version, it says so.
 
+- **Security: event details you had withdrawn could become readable again.** Affected are 0.1.0 and 0.2.0; the release
+  candidates in between were not checked. It takes three things: you showed one of your events "with details" in another
+  calendar and later set it back to "Blocked"; its entry in Kaboome's own calendar was then damaged; and a device that did
+  not know of the withdrawal yet was the first to sync. Two devices are enough. Title, time, place and notes were then
+  readable in that other calendar again, for its provider and for everyone who can read event details there, until the
+  event was over or you withdrew them once more. We know of no real case, and of nothing in Kaboome that damages entries.
+  Now the details are withdrawn again as soon as the device that withdrew them syncs; until then they can be readable
+  (#224). (#60)
+  - **Install 0.3.0 on all your devices.** With one of them on 0.2.0, everything is as before.
+  - **Check your events:** the update does not repair what has already happened. If an event says "with details" again
+    although you took that back, set it to "Blocked" once more. That removes the copy. What others have already read cannot
+    be taken back.
+  - *With 0.2.0:* after setting an event back to "Blocked", sync all your devices soon.
 - **A finished day of a repeating task could disappear from the calendar**, with its amounts, if you made the task's time
   longer that evening and then checked off another line. (#179)
   - *With 0.2.0:* change the time of a task before you check off the day, or the next day.
@@ -98,7 +111,9 @@ These errors are in 0.2.0 as well. Until all your devices have the new version, 
   - *With 0.2.0:* click more slowly.
 - A day of a repeating task that you checked off and then took back could stay in the calendar as done. (#144)
   - *With 0.2.0:* delete the entry in the calendar.
-- PENDING #171: damaged entries in the calendar (#60).
+- A damaged entry in the calendar could stop the sync, or be written over with an old version. Now Kaboome names it and goes
+  on, and one that is sealed with a key this device does not have yet is left alone. A single damaged entry no longer
+  costs a change that another device made; rare cases remain if the same entry is damaged repeatedly (#224). (#60)
 - **If Google or Outlook refused changes to a calendar**, for example because its owner no longer shares it, you could not
   choose another one for it. Now you can, and Kaboome says that its entries are left in the old one. If you get access
   back, choose the old one again, and Kaboome tidies them up. (#162)

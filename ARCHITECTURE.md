@@ -602,10 +602,22 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
    - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED`, `X-KABOOME-ALSO` and `X-KABOOME-RELEASED` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
-   - A record that cannot be opened as it stands at the provider (cut off, changed by hand) does not stop the
-     sync: it is reported with its calendar, ID and length. A device that has the item sends its version
-     again over it; one that does not skips it and lists it again next time. A record that opens but says something
-     this version does not know was written by a newer one: it is skipped and named, and never written over.
+   - A record that is **damaged** at the provider (cut off, changed by hand) does not stop the sync: it is reported
+     with its calendar, ID and length. A device that has the item sends its version again over it, also one that
+     made the item itself (a block with a derived UID); one that does not skips it and lists it again next time.
+     Nobody can tell what the damaged record held, so the version written over it says so (`over`): which damage,
+     and, encrypted like the rest, the newest version from before it that its device knew. A device that hears of
+     this damage for the first time merges against that version or the one it knew itself, whichever is older: the
+     newer one holds an edit the other side has not seen. After that its usual base is right again. Every later
+     version of the record carries the note on (locally: `written_over`), because some device may still not have
+     heard; whoever knew a newer version puts that one in and sends the record again, even if nothing else changed.
+     A deletion does not go over a damaged record: the item comes back,
+     is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.
+   - A record that is **whole but not readable here** is never written over: sealed with a key this device does not
+     have (rotated elsewhere), or written by a newer version. It is skipped, and a change made here waits.
+     Exception: an own key this device has given up itself; its version goes over that record, marked in the same way.
+   - An item that keeps changing at the provider while it is sent is reported and tried again with the next sync;
+     the others go on.
 4. **Create** with the deterministic ID `kb_id`.
    - `409` (ID exists) means: another device was faster. Fetch and merge.
    - If the event with this ID was deleted, it is set back to `status=confirmed` via patch.
