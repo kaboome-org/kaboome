@@ -328,46 +328,29 @@ fn hours_over_midnight_give_every_device_the_same_plan() {
     }
 }
 
-/// Until every device can read them, nobody sets hours over midnight: not the app,
-/// not the folder. What a later version set may be kept, but not extended.
+/// Set in the app, changed in the folder after the review, and the same on both devices.
 #[test]
-fn hours_over_midnight_cannot_be_set_yet() {
-    let w = World::new("night-refused");
-    let mut a = w.device("a");
-    let hours = |rule: &str| {
-        Item::State(kaboome_core::model::State {
-            uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
-            summary: "Working hours".into(),
-            description: String::new(),
-            start: ts("2026-11-02T00:00:00"),
-            end: None,
-            rrule: None,
-            rules: vec![kaboome_core::model::Rule::decode(rule).unwrap()],
-        })
-    };
-    let night = hours("focushours=MO/22:00-06:00");
-    assert!(a.vault.save_user_item(&night, false).is_err());
-    assert!(a.vault.review().unwrap().is_empty(), "nothing is left behind");
-
-    let refused = |a: &mut Device| {
-        let changes = a.vault.review().unwrap();
-        assert!(matches!(&changes[..], [kaboome_core::vault::Change::Invalid { .. }]), "{changes:?}");
-        let keys = vec![changes[0].key().to_owned()];
-        assert!(a.vault.approve(&keys, true).is_err());
-        a.vault.reject(&keys).unwrap();
-        assert!(a.vault.review().unwrap().is_empty());
-    };
-    a.vault.propose(&night).unwrap();
-    refused(&mut a);
-    a.add(hours("focushours=MO/09:00-17:00"));
-    let path = a.file("states/focus-hours.ics");
-    let text = fs::read_to_string(&path).unwrap();
-    fs::write(&path, text.replace("09:00-17:00", "22:00-06:00")).unwrap();
-    refused(&mut a);
-
-    a.add_from_later(night);
-    a.edit("states/focus-hours.ics", |t| t.replace("Working hours", "Night shift"));
-    assert_eq!(a.vault.snapshot().unwrap()["focus-hours"].summary(), "Night shift");
+fn hours_over_midnight_can_be_set_and_changed() {
+    let w = World::new("night-set");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let hours = Item::State(kaboome_core::model::State {
+        uid: kaboome_core::model::FOCUS_HOURS_UID.into(),
+        summary: "Working hours".into(),
+        description: String::new(),
+        start: ts("2026-11-02T00:00:00"),
+        end: None,
+        rrule: None,
+        rules: vec![kaboome_core::model::Rule::decode("focushours=MO/22:00-06:00").unwrap()],
+    });
+    a.vault.save_user_item(&hours, false).unwrap();
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("states/focus-hours.ics", |t| t.replace("22:00-06:00", "23:00-07:00"));
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    let of = |d: &Device| d.vault.snapshot().unwrap()["focus-hours"].clone();
+    assert_eq!(of(&a), of(&b));
+    assert!(of(&a).to_ics(a.vault.tz()).contains("23:00-07:00"));
 }
 
 /// Sport every day, three days a week are enough.

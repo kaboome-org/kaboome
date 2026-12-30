@@ -694,10 +694,9 @@ reserves **focus time** on each day that adds up to what is committed to it.
   a gap counts as a free window, in steps of 15 minutes. They apply to all devices of the user: what differs
   from the defaults is one encrypted record `settings` in the data calendar, merged setting by setting (higher HLC wins).
   If two changes made apart leave the longest block below the shortest, every device uses the shortest for both.
-  **Reader first**: versions up to 0.2.0-rc.2 skip this kind of record and plan with the defaults, and on overfull days
-  old and new devices would rewrite blocks in every sync. So for now every device reads the settings and plans with
-  them, but the app only shows them; changing them comes in a later release (#137). The assistant and the folder cannot
-  change them either.
+  **Devices**: every version since 0.2.0 plans with them (tried with the real 0.2.0 and 0.3.0). Up to 0.2.0-rc.2 they
+  skip this kind of record and plan with the defaults, so on overfull days old and new devices rewrite blocks in every
+  sync; the settings page says so. The assistant and the folder cannot change them.
 - **Moving is not optional**: when an event gets in the way of a focus block, the block moves. If it could stay under
   the event, a day would look covered although it is not. A block that must stay where it is gets pinned.
 - **Stability**: existing focus blocks that still fit stay (shortened if less is needed); started ones are
@@ -786,10 +785,8 @@ the next day's own hours overlap, it still counts to the night. `22:00-00:00` is
 
 **Older devices**: the plan has to be the same everywhere, so all devices must know a rule before one writes it. Version
 0.1 knows no `focushours` at all, 0.2.0-rc.1 and rc.2 none that cross midnight. All of them stop their sync at such a
-record with an error that names it: they neither receive nor send anything until they are updated, and lose nothing. Therefore hours over
-midnight are only **read** for now: a device plans with what a later version wrote, but the app, the assistant and the
-review of the folder refuse to set them (`State::adds_night_hours`). A later version will lift that, once a release that
-reads them is out. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
+record with an error that names it: they neither receive nor send anything until they are updated, and lose nothing. Every version since 0.2.0
+plans with hours over midnight, so the version after 0.3.0 lets the user set them. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
 named, the rest of the sync goes on, the device keeps the version of the item it had, plans with that, and never writes
 over the newer one, also after a new personal key (`Unopened::Newer`; the entry IDs are kept in `meta`). It is read again on every sync, so an update is all it takes.
 
@@ -975,7 +972,9 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   (`ack`) in `X-KABOOME-TICKS`, synced, so acknowledging on one device silences the person's others (in a group
   not those of the other members). Unacknowledged
   reminders stay pending for 24 hours. Reminders of native events come once; the app keeps them until they
-  are acknowledged on that device or their event is over.
+  are acknowledged on that device or their event is over. After a restart it takes over those that rang (from
+  `alarm.json` on a phone), asks for what came due in the last 15 minutes (`MISSED_FOR`), and still knows what was
+  acknowledged on this device in the last day (`reminders.acks` in `state.db`, never synced).
 - **Five minutes of calm** (`reminders::Bell`, `COOLDOWN`): a ringing alarm takes along every reminder due
   within the next five minutes, and acknowledging covers those too. After an alarm was answered (here, or an
   `ack` from another device) nothing new rings for five minutes; what comes meanwhile rings together after that.

@@ -106,11 +106,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Bitte Zeiten in Schritten von 15 Minuten wählen, den längsten Fokusblock mindestens so lang wie den kürzesten",
     ),
     (
-        "vault.nightHours",
-        "Working hours that end on the next morning cannot be set yet. A later version will offer them, once all your devices can read them",
-        "Arbeitszeiten, die erst am nächsten Morgen enden, lassen sich noch nicht festlegen. Eine spätere Version bietet sie an, sobald alle deine Geräte sie lesen können",
-    ),
-    (
         "vault.countAmount",
         "Only counters take an amount, and at most 1000 at once",
         "Nur Zähler nehmen eine Menge an, höchstens 1000 auf einmal",

@@ -177,6 +177,11 @@ fn event_alerts(e: &crate::model::Event, tz: &TimeZone, after: Timestamp, now: T
 /// How far back unacknowledged reminders keep alerting.
 pub const PENDING_FOR: SignedDuration = SignedDuration::from_hours(24);
 
+/// How far back the loop looks at the start for reminders of native events that came due
+/// while the app was not running. Not longer: a computer that is started in the middle of a
+/// meeting should not ring.
+pub const MISSED_FOR: SignedDuration = SignedDuration::from_mins(15);
+
 /// Reminders that are due and not acknowledged: still alerting at `now`.
 /// `after` is when the app last asked: reminders of events from Google or
 /// Outlook only come in that interval, once.
@@ -305,6 +310,16 @@ impl Bell {
     /// ones come back by themselves; for native ones only the bell knew that they wait.
     pub fn resume(&mut self, left: Vec<(String, String)>) {
         self.left = left;
+    }
+
+    /// What was acknowledged on this device before the app was started again.
+    pub fn remember(&mut self, acks: Vec<(String, String, Timestamp)>) {
+        self.native_acks.extend(acks);
+    }
+
+    /// The acknowledgements of the last day, to `remember` them after a restart.
+    pub fn acks(&self, now: Timestamp) -> Vec<(String, String, Timestamp)> {
+        self.native_acks.iter().filter(|(_, _, t)| now.duration_since(*t) < PENDING_FOR).cloned().collect()
     }
 
     /// The reminders alerting at `now`: those pending (see `pending`; `after`
@@ -961,6 +976,23 @@ mod tests {
         bell.resume(left());
         assert!(round(&mut bell, &items, "2026-12-02T15:30:30").is_empty());
         assert!(round(&mut Bell::new(), &items, "2026-12-02T14:33:00").is_empty());
+    }
+
+    #[test]
+    fn an_answer_to_a_native_reminder_outlives_the_app() {
+        let items = [Item::Event(event("", crate::model::Origin::Google))];
+        let mut before = Bell::new();
+        assert_eq!(round(&mut before, &items, "2026-12-02T14:29:00").len(), 1);
+        before.ack("e~20261202T133000Z", "start", ts("2026-12-02T14:29:20"));
+        // Started again a few minutes later, looking back.
+        let now = ts("2026-12-02T14:33:00");
+        let first = |bell: &mut Bell| bell.reminders(items.iter(), &tz(), &[], now - MISSED_FOR, now).len();
+        let mut after = Bell::new();
+        after.remember(before.acks(now));
+        after.resume(vec![("e~20261202T133000Z".into(), "start".into())]);
+        assert_eq!(first(&mut after), 0);
+        assert_eq!(first(&mut Bell::new()), 1, "not answered: it came while the app was not running");
+        assert!(before.acks(now + SignedDuration::from_hours(25)).is_empty(), "for a day");
     }
 
     #[test]
