@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       new:
-        description: Release to install over the old one ("nightly" is the current main)
+        description: What to install over the old one, a release ("nightly" is the current main) or the ID of a Build run
         default: nightly
       old:
         description: Release to update from (empty for the latest one)
@@ -20,6 +20,7 @@ on:
       - .github/scripts/android-smoke.py
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -43,8 +44,14 @@ jobs:
           : "${OLD:=$(gh release list --exclude-pre-releases --exclude-drafts --json tagName --jq ".[].tagName" | grep -vxF "$NEW" | head -1)}"
           for r in "old $OLD" "new $NEW"; do
             read -r name tag <<<"$r"
+            if [[ $tag =~ ^[0-9]+$ ]]; then
+              gh run download "$tag" --name kaboome-android --dir "$name"
+              mv "$name/Kaboome-android.apk" "$name.apk"
+              gh run view "$tag" --json headSha,createdAt --jq "\"$name: build of \" + .headSha + \", \" + .createdAt" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             gh release download "$tag" --pattern Kaboome-android.apk --output "$name.apk"
-            gh release view "$tag" --json name,targetCommitish,publishedAt --jq "\"$name: \" + .name + \", \" + .publishedAt" | tee -a "$GITHUB_STEP_SUMMARY"
+            gh release view "$tag" --json name,publishedAt --jq "\"$name: \" + .name + \", \" + .publishedAt" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Allow the emulator to use KVM
         run: |

@@ -111,7 +111,7 @@ def set_up(s):
     s.tap(r"^Continue$")
     s.tap(r"^Later$")
     s.tap(r"^Continue$")
-    s.tap(r"First task|prepare the presentation", kind="EditText")
+    s.tap("", kind="EditText")
     shell("input", "text", TASK)
     s.shot("old-first-task")
     s.tap(r"^Open calendar$")
