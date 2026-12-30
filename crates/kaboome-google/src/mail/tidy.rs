@@ -14,9 +14,10 @@
 //! on there, and take for an answer what looks like a literal here. Nothing of what a server says is logged or put into an error.
 
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result, Write};
+use std::time::{Duration, Instant};
 
 pub(super) struct Tidy<S> {
-    server: BufReader<S>,
+    server: BufReader<Patient<S>>,
     /// The answers so far were read; the greeting is the first.
     greeted: bool,
     /// Tag of the last command. `sending` is the line that is being sent, up to its first blank.
@@ -31,15 +32,36 @@ pub(super) struct Tidy<S> {
     within: bool,
     /// Brackets that are open in this answer.
     depth: usize,
+    /// Literals in this answer so far.
+    literals: usize,
     /// How much may still come for this command.
     left: u64,
 }
 
 /// Brackets within brackets in one answer. What Kaboome asks for needs three.
 const DEEPEST: usize = 50;
+/// Literals in one answer. What Kaboome asks for has one, and texts may come as such. The
+/// crate starts over after each of them, so thousands would take it minutes.
+const LITERALS: usize = 100;
+/// For one connection: the check for mail runs within the sync of the calendars. It goes on
+/// next time where it stopped.
+const PATIENCE: Duration = Duration::from_secs(300);
 /// Bytes a server may send for one command. Only the first `MAX_BYTES` of a mail are asked
 /// for, but some servers may send all of it.
 const MOST: u64 = 128 * 1024 * 1024;
+
+/// Ends the connection after `PATIENCE`. Asked before every piece that arrives, so that a
+/// server cannot send one byte after the other, each just before the read timeout.
+struct Patient<S> {
+    server: S,
+    until: Instant,
+}
+
+impl<S: Read> Read for Patient<S> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        if Instant::now() >= self.until { Err(ErrorKind::TimedOut.into()) } else { self.server.read(buf) }
+    }
+}
 
 enum Kind {
     /// The result of a command, or a remark: a line of text.
@@ -51,7 +73,7 @@ enum Kind {
 
 impl<S: Read + Write> Tidy<S> {
     pub(super) fn new(server: S) -> Self {
-        let server = BufReader::new(server);
+        let server = BufReader::new(Patient { server, until: Instant::now() + PATIENCE });
         Tidy {
             server,
             greeted: false,
@@ -62,6 +84,7 @@ impl<S: Read + Write> Tidy<S> {
             literal: 0,
             within: false,
             depth: 0,
+            literals: 0,
             left: MOST,
         }
     }
@@ -81,12 +104,16 @@ impl<S: Read + Write> Tidy<S> {
                 }
                 Kind::Data => {
                     if !self.within {
-                        self.depth = 0;
+                        (self.depth, self.literals) = (0, 0);
                     }
                     check(&mut self.line, &mut self.depth)?;
                     let literal = literal(&self.line);
                     self.literal = literal.unwrap_or(0);
                     self.within = literal.is_some();
+                    self.literals += usize::from(self.within);
+                    if self.literals > LITERALS {
+                        return Err(unexpected());
+                    }
                     return Ok(());
                 }
                 Kind::Unwanted => self.skip_rest()?,
@@ -159,7 +186,7 @@ impl<S: Read + Write> Read for Tidy<S> {
 
 impl<S: Write> Write for Tidy<S> {
     fn write(&mut self, buf: &[u8]) -> Result<usize> {
-        let n = self.server.get_mut().write(buf)?;
+        let n = self.server.get_mut().server.write(buf)?;
         for &b in &buf[..n] {
             match (&mut self.sending, b) {
                 (_, b'\n') => self.sending = Some(vec![]),
@@ -176,7 +203,7 @@ impl<S: Write> Write for Tidy<S> {
     }
 
     fn flush(&mut self) -> Result<()> {
-        self.server.get_mut().flush()
+        self.server.get_mut().server.flush()
     }
 }
 
@@ -356,10 +383,46 @@ mod tests {
             // As if nearly all of it had come.
             t.left = 100_000;
             assert!(std::io::copy(&mut t, &mut std::io::sink()).is_err());
-            assert!(t.server.get_ref().1 <= 100_000 + 64 * 1024);
+            assert!(t.server.get_ref().server.1 <= 100_000 + 64 * 1024);
             t.write_all(b"a2 X\r\n").unwrap();
             assert_eq!(t.left, MOST, "anew for each command");
         }
+    }
+
+    /// The crate reads an answer from its beginning again after each literal.
+    #[test]
+    fn many_tiny_literals_end_the_connection() {
+        let many = |n: usize| [b"* 1 FETCH (UID 1 ", &b"X {1}\r\nx ".repeat(n)[..], b")\r\n"].concat();
+        assert!(through(&many(LITERALS)).is_ok() && through(&many(LITERALS + 1)).is_err());
+        assert!(through(&many(LITERALS / 2).repeat(9)).is_ok(), "anew for each answer");
+    }
+
+    #[test]
+    fn a_connection_ends_after_a_while() {
+        /// One byte at a time, never the end of a line.
+        struct Slow(Duration);
+        impl Read for Slow {
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+                std::thread::sleep(self.0);
+                buf[0] = b'x';
+                Ok(1)
+            }
+        }
+        impl Write for Slow {
+            fn write(&mut self, buf: &[u8]) -> Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let mut t = Tidy::new(Slow(Duration::from_millis(1)));
+        assert!(t.server.get_ref().until > Instant::now() + PATIENCE / 2);
+        t.server.get_mut().until = Instant::now() + Duration::from_millis(30);
+        t.write_all(b"a1 X\r\n").unwrap();
+        assert_eq!(t.read(&mut [0; 99]).unwrap_err().kind(), ErrorKind::TimedOut);
+        t.write_all(b"a2 X\r\n").unwrap();
+        assert!(t.read(&mut [0; 99]).is_err(), "another command does not extend it");
     }
 
     #[test]
