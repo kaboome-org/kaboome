@@ -105,7 +105,8 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
     waits. With 0.3.0 on the phone, guests get no mails for the event while the change waits. What others have already
     read cannot be taken back.
   - **If you deleted the event or moved it to another group, reject what waits on the phone.** Approving it brings the
-    event back into the old calendar, readable, and it stays there. That is so with 0.3.0, too.
+    event back into the old calendar, readable, and it stays there. That is so with 0.3.0, too; a later version will say it
+    before you approve. (#240)
   - *With 0.2.0:* approve or reject on the phone what waits, sync it, and only then change the event on another device.
     If it has happened already, do the same; for a deleted or moved event, reject.
 - **A finished day of a repeating task could disappear from the calendar**, with its amounts, if you made the task's time
