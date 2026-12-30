@@ -15,7 +15,7 @@ in some rare cases, and one that could make withdrawn event details readable aga
 - Keep a backup of your Kaboome folder, and update **all** your devices. The errors under "Fixed (also in 0.2.0)" can
   still happen on a device that stays on 0.2.0, and what is lost there is lost on all.
 - **On Android, 0.2.0 offers you this version by itself**, or look under Settings → General → Updates. If nothing happens
-  after you tap "Update", Play Protect or Samsung's Auto Blocker may be stopping it; 0.2.0 does not say so yet. You can
+  after "Download and install", Play Protect or Samsung's Auto Blocker may be stopping it; 0.2.0 does not say so yet. You can
   also install the APK by hand over the existing app. From 0.1.0 you do that in any case. Desktop apps are always updated
   by hand.
 - On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
