@@ -15,6 +15,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Changed
 
+- You can invite someone whose calendar is connected in your Kaboome, for example your partner. Before, the address of
+  every connected login was taken for your own and never offered. (#69)
 - **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
   top. The row of days and the task list beside the agenda are gone; your tasks are in the app. Widgets already on the
   home screen change by themselves.
@@ -41,6 +43,9 @@ the versions follow [SemVer](https://semver.org).
 - A check mark or amount added to a finished day of a repeating task is no longer lost when a change from the folder to
   that day's calendar entry waits in the review until the day is over. 0.2.0 has this error too: as long as one of your
   devices runs it, approve or reject such changes on the same day. (#187)
+- A file in the folder that has a mistake in it is no longer overwritten when you change or check off the same item in the
+  app, when the assistant or an MCP client suggests a change to it, when Kaboome plans again, or when a day ends. It stays
+  until you correct it or reject it in the review. (#189)
 
 ## [0.2.0] - 2026-12-30
 

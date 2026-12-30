@@ -1353,6 +1353,38 @@ mod tests {
         }
     }
 
+    /// The user's edit of the entry has a mistake in it: the end of the day does not
+    /// overwrite the file, nor does taking the day back, and no amount is lost.
+    #[test]
+    fn an_entry_with_a_mistake_in_its_file_is_left_alone_when_its_day_ends() {
+        let (d, mut v) = setup(1);
+        let h = habit(&mut v);
+        let key = checklist::parse(&h.description).unwrap()[1].key.clone();
+        let day = ts("2026-11-02T07:00:00");
+        let today = format!("h~{}", crate::model::fmt_utc(day));
+        let uid = crate::history::day_entry_uid("h", day);
+        v.set_task_done(&today, true).unwrap();
+        v.replan(ts("2026-11-02T09:00:00")).unwrap();
+        let path = d.0.join("data").join(Item::Event(snap_event(&v, &uid).unwrap()).rel_path());
+        let good = std::fs::read_to_string(&path).unwrap();
+        let bad = good.replace("SUMMARY:", "SUMMARY:Edited ").replace("DTSTART", "DTSTRAT");
+        assert_ne!(good, bad);
+        std::fs::write(&path, &bad).unwrap();
+        v.check_line(&today, &key, Op::Add(1), ts("2026-11-02T12:00:00")).unwrap();
+        v.set_task_done(&today, false).unwrap();
+        v.set_task_done(&today, true).unwrap();
+        v.replan(ts("2026-11-02T22:00:00")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
+
+        // Corrected and approved: the edit and the amount are both there.
+        std::fs::write(&path, bad.replace("DTSTRAT", "DTSTART")).unwrap();
+        v.approve(std::slice::from_ref(&uid), false).unwrap();
+        v.replan(ts("2026-11-02T22:10:00")).unwrap();
+        let e = snap_event(&v, &uid).unwrap();
+        assert!(e.summary.starts_with("Edited ") && e.ticks.len() == 1, "{e:?}");
+        assert!(snap_task(&v, "h").ticks.is_empty());
+    }
+
     #[test]
     fn a_finished_occurrence_of_an_own_event_with_ticks_is_taken_out_of_the_series() {
         let (_d, mut v) = setup(1);
