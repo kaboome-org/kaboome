@@ -1571,6 +1571,9 @@ impl CalendarApi for Person {
     fn connected(&self, a: Account) -> bool {
         a == self.local || a == Account::PRIVATE
     }
+    fn binding(&self, a: Account) -> Option<String> {
+        self.own.binding(a)
+    }
     fn list(
         &mut self,
         cal: Cal,
@@ -2996,6 +2999,55 @@ fn guests_are_not_mailed_again_when_the_provider_stores_a_title_differently() {
     assert_eq!(w.google().notices().len(), 2, "{:?}", w.google().notices());
 }
 
+/// The guest's own calendar is connected too (#69): Kaboome writes the event into the
+/// home calendar only, from where the provider invites. Nothing readable goes into any
+/// other calendar by Kaboome's hand.
+#[test]
+fn inviting_someone_whose_calendar_is_connected_writes_only_to_the_home_calendar() {
+    let w = World::new("invite-connected");
+    let mut a = w.device("a");
+    let kim = a.vault.add_account("Kim", kaboome_core::accounts::Provider::Google).unwrap();
+    let all = [Account::PRIVATE, Account::WORK, kim];
+    let Item::Event(mut dinner) = event("dinner") else { unreachable!() };
+    (dinner.summary, dinner.location, dinner.description) =
+        ("Surprise dinner".into(), "Rooftop bar".into(), "Bring cake".into());
+    dinner.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    let secrets = ["Surprise dinner", "Rooftop bar", "Bring cake", "kim@x.org"];
+    let readable = || -> Vec<Cal> {
+        let cals = all.iter().map(|c| Cal::Primary(*c)).chain([Cal::Data]);
+        cals.filter(|c| secrets.iter().any(|s| format!("{:?}", live(&w, *c)).contains(s))).collect()
+    };
+
+    a.add(Item::Event(dinner));
+    a.sync_reaching(&w, NOW, &all);
+    assert_eq!(readable(), vec![], "a guest alone sends nothing");
+    assert!(w.google().notices().is_empty());
+
+    a.edit("calendars/private/dinner.ics", |t| {
+        t.replace("TRANSP:OPAQUE", "TRANSP:OPAQUE\r\nX-KABOOME-INVITE:OPEN-DETAILS")
+    });
+    a.sync_reaching(&w, NOW, &all);
+    assert_eq!(readable(), vec![Cal::Primary(Account::PRIVATE)]);
+    assert_eq!(w.google().notices().len(), 1, "one invitation");
+    for other in [Account::WORK, kim] {
+        assert!(live(&w, Cal::Primary(other)).iter().all(|e| e.marker() == Some("blocker")), "only Blocked");
+    }
+
+    // The provider delivers it to Kim's calendar: one entry in each calendar, as at the
+    // provider, but the time is taken once.
+    w.invite_as_guest(kim, "delivered", "Surprise dinner", "2026-11-02T15:00:00", "2026-11-02T16:00:00");
+    for _ in 0..2 {
+        a.sync_reaching(&w, NOW, &all);
+    }
+    let shown = a.vault.snapshot().unwrap();
+    assert_eq!(shown.values().filter(|i| i.summary() == "Surprise dinner").count(), 2);
+    for c in all {
+        let blocked = live(&w, Cal::Primary(c)).iter().filter(|e| e.marker() == Some("blocker")).count();
+        assert!(blocked <= 1, "the time is taken once per calendar");
+    }
+    assert_eq!(w.google().notices().len(), 1, "nobody is invited again");
+}
+
 #[test]
 fn an_invitation_cancelled_at_the_provider_is_not_sent_again() {
     let w = World::new("inv-cancel");
@@ -4187,4 +4239,125 @@ fn a_confirmation_releases_only_the_calendars_it_named() {
     }
     assert_eq!(readable_in(&w), vec![Cal::Primary(Account::PRIVATE), Cal::Primary(office())]);
     assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "now it is asked about");
+}
+
+/// Someone else's Kaboome wrote an event into this person's calendar (#155).
+#[test]
+fn an_event_another_person_wrote_into_the_calendar_is_shown_and_planned_around() {
+    let w = World::new("foreign-copy");
+    let mut a = w.device("a");
+    let mut ev = RemoteEvent::new("0123456789abcdef".into(), ts("2026-11-02T15:00:00"), ts("2026-11-02T16:00:00"));
+    (ev.summary, ev.location, ev.busy) = ("Dinner at Kim's".into(), "Harbour".into(), true);
+    ev.private.insert("kb".into(), "plain".into());
+    ev.private.insert("kbo".into(), "someoneelse00000".into());
+    let written = w.google().insert(Cal::Primary(Account::WORK), &ev).unwrap();
+    a.sync(&w, NOW);
+
+    let shown = |d: &Device| -> Vec<Event> {
+        let items = d.vault.snapshot().unwrap().into_values();
+        items.filter_map(|i| if let Item::Event(e) = i { Some(e) } else { None }).collect()
+    };
+    let at_a = shown(&a);
+    assert_eq!(at_a.len(), 1, "{at_a:?}");
+    assert_eq!((at_a[0].summary.as_str(), at_a[0].location.as_str()), ("Dinner at Kim's", "Harbour"));
+    assert_eq!((at_a[0].account, at_a[0].origin, at_a[0].transp), (Account::WORK, Origin::Google, Transp::Busy));
+    assert!(!at_a[0].editable && !at_a[0].invited, "only the one who wrote it changes it");
+    // Nothing is written because of it: an older version would delete that again.
+    assert_eq!(live(&w, Cal::Primary(Account::WORK)), vec![written.clone()], "left alone");
+    assert_eq!(live(&w, Cal::Primary(Account::PRIVATE)), vec![]);
+    assert!(live(&w, Cal::Data).iter().all(|e| e.marker() != Some("mirror")));
+
+    // Moved and taken out by its author: both follow.
+    let moved = RemoteEvent { summary: "Lunch at Kim's".into(), ..written.clone() };
+    let moved = w.google().update(Cal::Primary(Account::WORK), &moved, &written.etag).unwrap();
+    a.sync(&w, NOW);
+    assert_eq!(shown(&a)[0].summary, "Lunch at Kim's");
+    w.google().delete(Cal::Primary(Account::WORK), &moved.id, &moved.etag).unwrap();
+    a.sync(&w, NOW);
+    assert!(shown(&a).is_empty());
+}
+
+/// What 0.2.0 made of such entries: nothing.
+struct Dropping(MockGoogle);
+
+impl CalendarApi for Dropping {
+    fn connected(&self, a: Account) -> bool {
+        self.0.connected(a)
+    }
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        let mut page = self.0.list(cal, token)?;
+        page.events.retain(|e| e.private.get("kbo").is_none_or(|t| t != "someoneelse00000"));
+        Ok(page)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+}
+
+/// A device that shows an entry of another person's Kaboome and one with 0.2.0, which
+/// drops it, do not undo each other's work: both are at rest after the first round.
+#[test]
+fn an_entry_of_another_person_does_not_set_devices_against_each_other() {
+    let w = World::new("foreign-copy-old");
+    let (mut new, mut old) = (w.device("new"), w.device("old"));
+    let mut ev = RemoteEvent::new("0123456789abcdef".into(), ts("2026-11-02T15:00:00"), ts("2026-11-02T16:00:00"));
+    (ev.summary, ev.busy) = ("Dinner at Kim's".into(), true);
+    ev.private.insert("kb".into(), "plain".into());
+    ev.private.insert("kbo".into(), "someoneelse00000".into());
+    let ev = w.google().insert(Cal::Primary(Account::WORK), &ev).unwrap();
+    w.invite(Account::WORK, "standup", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+    let at_rest = |new: &mut Device, old: &mut Device| {
+        for round in 0..4 {
+            let reports = [sync_with(new, &mut w.google()), sync_with(old, &mut Dropping(w.google()))];
+            let changes: Vec<_> = reports.iter().map(|r| (r.owned_written, r.owned_deleted)).collect();
+            assert!(round == 0 || changes == [(0, 0), (0, 0)], "round {round}: {changes:?}");
+        }
+    };
+    let titled = |d: &Device, title: &str| d.vault.snapshot().unwrap().into_values().find(|i| i.summary() == title);
+    at_rest(&mut new, &mut old);
+    assert!(titled(&new, "Dinner at Kim's").is_some() && titled(&old, "Dinner at Kim's").is_none());
+
+    // The user gives it a title of their own, then its author deletes it: the edit keeps it here.
+    new.edit("calendars/work/work-0123456789abcdef.ics", |t| t.replace("Dinner at Kim's", "My dinner"));
+    w.google().delete(Cal::Primary(Account::WORK), &ev.id, &ev.etag).unwrap();
+    at_rest(&mut new, &mut old);
+    assert!(titled(&new, "My dinner").is_some());
+}
+
+/// Two people, each with their own Kaboome and keys: what one writes into the other's
+/// calendar with details arrives there, and goes again when it is taken out.
+#[test]
+fn an_event_written_into_a_calendar_of_another_kaboome_user_arrives() {
+    let shared_dir = World::new("guest-kaboome");
+    let shared = shared_dir.root.join("shared.cbor");
+    let (mut host, mut guest) = (Member::new("gk-host", "kim"), Member::new("gk-guest", "mine"));
+    let Item::Event(mut e) = event("dinner") else { unreachable!() };
+    e.summary = "Anniversary dinner".into();
+    e.also = vec![(host.local, kaboome_core::model::Visibility::Details)];
+    host.device.add(Item::Event(e));
+    let sees = |m: &Member| m.items().iter().filter(|i| i.summary() == "Anniversary dinner").count();
+    for _ in 0..2 {
+        host.sync(&shared, NOW);
+        guest.sync(&shared, NOW);
+    }
+    assert_eq!((sees(&host), sees(&guest)), (1, 1), "once for each of them");
+
+    let Some(Item::Event(mut e)) = host.device.vault.snapshot().unwrap().remove("dinner") else { panic!() };
+    e.also = vec![];
+    host.device.vault.save_user_item(&Item::Event(e), false).unwrap();
+    host.sync(&shared, NOW);
+    guest.sync(&shared, NOW);
+    assert_eq!((sees(&host), sees(&guest)), (1, 0), "taken out again");
 }

@@ -281,6 +281,7 @@ export const de: Partial<Record<Key, string>> = {
   "people.source.calendar": "aus deinem Kalender",
   "people.source.group": "Gruppenmitglied",
   "people.source.contacts": "Kontakte",
+  "people.source.connected": "Kalender verbunden",
   "people.source.typed": "neue Adresse",
   "people.accepted": "zugesagt",
   "people.declined": "abgesagt",

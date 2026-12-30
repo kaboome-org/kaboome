@@ -20,7 +20,8 @@ Many tenants require admin consent (error message "Admin approval required").
 4. **Authentication** → **Advanced settings** → **Allow public client flows** = **Yes**.
    No client secret, no certificate.
 5. **API permissions** → **Microsoft Graph** → **Delegated**: `Calendars.ReadWrite`, `User.Read`,
-   `offline_access`.
+   `offline_access`. They also cover inviting guests by e-mail: Outlook sends the invitation, so no mail permission
+   is needed for it.
 
    **Optional**: `People.Read`, for "Suggest contacts" when inviting people (the people you work with, from
    Microsoft's people list). Kaboome asks for it only when you tick that option for an account; signing in
