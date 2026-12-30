@@ -295,11 +295,16 @@
   /** Re-encrypting after a new personal key: the dialog shows it is busy. */
   let rotating = $state(false);
   /** Our own "are you sure?": window.confirm() does not show in the app's web view. */
-  let asking = $state<{ title: string; text: string; ok: string; danger: boolean; careful: boolean; resolve: (yes: boolean) => void } | null>(null);
+  let asking = $state<{ title: string; text: string; ok: string; danger: boolean; careful: boolean; notice?: boolean; resolve: (yes: boolean) => void } | null>(null);
   /** `careful`: "Cancel" has the focus, so that a key held too long does not say yes. */
   function ask(title: string, text: string, ok: string, danger = false, careful = false): Promise<boolean> {
     asking?.resolve(false);
     return new Promise((resolve) => (asking = { title, text, ok, danger, careful, resolve }));
+  }
+  /** Something the user has to act on: stays until it is closed, unlike a toast. */
+  function tell(title: string, text: string) {
+    asking?.resolve(false);
+    asking = { title, text, ok: t("common.close"), danger: false, careful: false, notice: true, resolve: () => {} };
   }
   /** `autofocus` does nothing while something else has the focus, e.g. the link that was opened. */
   function focusIf(button: HTMLButtonElement, yes: boolean | undefined) {
@@ -973,7 +978,7 @@
   async function finishGroup(account: AccountName, choice: CalendarChoice) {
     picking = null;
     try {
-      await api.setCalendar(account, choice);
+      tellLeft(await api.setCalendar(account, choice));
       await api.makeGroup(account);
       toast(t("group.made", { account: accountName(account) }), "ok");
       await refresh();
@@ -997,9 +1002,10 @@
   async function joinGroup() {
     if (!groupDialog) return;
     try {
-      const check = await api.groupJoin(groupDialog.account, groupDialog.code);
+      const { check, left } = await api.groupJoin(groupDialog.account, groupDialog.code);
       groupDialog = { ...groupDialog, check };
       toast(t("group.joined", { check }), "ok");
+      tellLeft(left);
       await refresh();
     } catch (e) {
       toast(String(e), "error");
@@ -1285,11 +1291,17 @@
     }
   }
 
+  /** The provider refused access to the calendar used before: Kaboome's entries stay there. */
+  function tellLeft(error: string | null) {
+    if (error) tell(t("left.title"), t("left.text", { error }));
+  }
+
   async function chooseCalendar(account: AccountName, choice: CalendarChoice) {
     picking = null;
     try {
-      await api.setCalendar(account, choice);
+      const left = await api.setCalendar(account, choice);
       toast(t("toast.calendarChosen", { account: accountName(account), calendar: choice.name }), "ok");
+      tellLeft(left);
       await refresh();
       await sync(true);
     } catch (e) {
@@ -2193,7 +2205,9 @@
     <Dialog role="alertdialog" label={asking.title} title={asking.title} width={480} above onClose={() => answer(false)}>
       <p class="lead asked">{asking.text}</p>
       {#snippet footer()}
-        <button class="btn text" use:focusIf={asking?.careful} onclick={() => answer(false)}>{t("common.cancel")}</button>
+        {#if !asking?.notice}
+          <button class="btn text" use:focusIf={asking?.careful} onclick={() => answer(false)}>{t("common.cancel")}</button>
+        {/if}
         <!-- svelte-ignore a11y_autofocus -->
         <button class="btn primary" class:danger={asking?.danger} autofocus onclick={() => answer(true)}>{asking?.ok}</button>
       {/snippet}
