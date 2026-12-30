@@ -155,7 +155,7 @@ impl Vault {
     /// Whether the folder has a change of `uid` that must not be overwritten. A
     /// guest's suggestion is none: it can be offered again (see `aside`).
     pub(crate) fn is_pending(&self, uid: &str) -> Result<bool> {
-        match self.review()?.iter().find(|c| c.key() == uid) {
+        match self.review()?.iter().find(|c| c.is_of(uid)) {
             Some(c) => Ok(self.suggestion_of(c)?.is_none()),
             None => Ok(false),
         }
@@ -192,7 +192,7 @@ impl Vault {
         let result = f(self);
         if let Some((Item::Event(e), _)) = self.item_with_clock(uid)?
             && e.account == s.group
-            && !self.review()?.iter().any(|c| c.key() == uid)
+            && !self.review()?.iter().any(|c| c.is_of(uid))
         {
             self.offer_suggestion(&mut s, &e)?;
         }
