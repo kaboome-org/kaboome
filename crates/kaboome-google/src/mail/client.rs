@@ -61,12 +61,13 @@ pub(super) fn purge(v: &Vault, source: Source) -> Res<()> {
 }
 
 pub fn enable(v: &Vault, source: Source, grant: Option<Zeroizing<String>>) -> Res<()> {
+    let _gate = v.exclusive();
     let mut account = match (source, grant) {
         (Source::Imap, None) => load(v, source)?.ok_or_else(|| t!("mail.settings"))?,
         (Source::Gmail | Source::Outlook, Some(secret)) => {
             // The account picker may have selected a different mailbox.
             purge(v, source)?;
-            Inbox { secret, connected_at: Some(jiff::Timestamp::now()), ..Default::default() }
+            Inbox { connected_at: Some(jiff::Timestamp::now()), ..Inbox::new(secret)? }
         }
         _ => return Err(t!("mail.settings").into()),
     };
@@ -138,7 +139,7 @@ fn imap_page(i: &Inbox, folder: Folder, cursor: &str) -> Res<Page> {
 
 pub fn list(v: &Vault, source: Source, folder: Folder, refresh: bool, more: bool) -> Res<Page> {
     let mut i = account(v, source)?;
-    let mut data = cache(v, source, folder)?;
+    let data = cache(v, source, folder)?;
     if !refresh {
         return Ok(data.page);
     }
@@ -150,16 +151,19 @@ pub fn list(v: &Vault, source: Source, folder: Folder, refresh: bool, more: bool
             web::headers(&agent, &token, source, folder, PAGE, cursor)?
         }
     };
-    if more {
-        page.rows.retain(|r| !data.page.rows.iter().any(|old| old.id == r.id));
-        data.page.rows.extend(page.rows);
-        data.page.next = page.next;
-    } else {
-        data.page = page;
-    }
-    data.letters.retain(|l| data.page.rows.iter().any(|r| r.id == l.id));
-    seal(v, &key(source, folder), &data)?;
-    Ok(data.page)
+    i.change(v, source, |_| {
+        let mut data = cache(v, source, folder)?;
+        if more {
+            page.rows.retain(|r| !data.page.rows.iter().any(|old| old.id == r.id));
+            data.page.rows.extend(page.rows);
+            data.page.next = page.next;
+        } else {
+            data.page = page;
+        }
+        data.letters.retain(|l| data.page.rows.iter().any(|r| r.id == l.id));
+        seal(v, &key(source, folder), &data)?;
+        Ok(data.page)
+    })
 }
 
 fn imap_id(id: &str, validity: Option<u32>) -> Res<u32> {
@@ -332,22 +336,27 @@ pub fn cached(v: &Vault, source: Source, folder: Folder, id: &str) -> Res<Option
 }
 
 pub fn read(v: &Vault, source: Source, folder: Folder, id: String) -> Res<Letter> {
-    account(v, source)?;
-    let mut data = cache(v, source, folder)?;
-    if let Some(l) = data.letters.iter().find(|l| l.id == id) {
-        return Ok(l.clone());
+    let mut i = account(v, source)?;
+    if let Some(l) = cache(v, source, folder)?.letters.into_iter().find(|l| l.id == id) {
+        return Ok(l);
     }
     let letter = parse(id.clone(), &mime(v, source, folder, &id)?)?;
-    if data.letters.len() >= 20 {
-        data.letters.remove(0);
-    }
-    data.letters.push(letter.clone());
-    seal(v, &key(source, folder), &data)?;
+    i.change(v, source, |_| {
+        let mut data = cache(v, source, folder)?;
+        data.letters.retain(|l| l.id != id);
+        if data.letters.len() >= 20 {
+            data.letters.remove(0);
+        }
+        data.letters.push(letter.clone());
+        seal(v, &key(source, folder), &data)
+    })?;
     Ok(letter)
 }
 
 pub fn propose(v: &Vault, source: Source, folder: Folder, id: &str) -> Res<invitations::Import> {
-    invitations::import(v, &mime(v, source, folder, id)?)
+    let mut i = account(v, source)?;
+    let raw = mime(v, source, folder, id)?;
+    i.change(v, source, |_| invitations::import(v, &raw))
 }
 
 #[cfg(test)]

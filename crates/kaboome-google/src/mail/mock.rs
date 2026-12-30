@@ -676,3 +676,205 @@ fn unreadable_headers_for_the_widget_do_not_stop_the_check() {
     let commands: Vec<_> = said.iter().map(|c| c.split(' ').next().unwrap()).collect();
     assert_eq!(commands, ["LOGIN", "EXAMINE", "FETCH", "LOGIN", "EXAMINE", "FETCH", "UID", "LOGOUT"]);
 }
+
+/// Does not answer from some command on, until it is let go.
+#[derive(Clone, Default)]
+struct Hang(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl Hang {
+    fn wait(&self) {
+        let (gone, changed) = &*self.0;
+        drop(changed.wait_while(gone.lock().unwrap(), |gone| !*gone).unwrap());
+    }
+    fn let_go(&self) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
+    }
+}
+
+const INVITATION: &str = "BEGIN:VCALENDAR^VERSION:2.0^METHOD:REQUEST^BEGIN:VEVENT^UID:offer@example.org^\
+DTSTAMP:20261101T080000Z^DTSTART:20261102T090000Z^DTEND:20261102T100000Z^SUMMARY:Offer^END:VEVENT^END:VCALENDAR^";
+
+/// Two mails, a link and an invitation. Hangs before it answers `at`, for the `n`th time.
+fn hanging(at: &'static str, n: usize) -> (Server, Hang) {
+    let hang = Hang::default();
+    let (wait, count) = (hang.clone(), Mutex::new(0));
+    let s = Server::start(HELLO, move |c| {
+        if c.starts_with(at) {
+            *count.lock().unwrap() += 1;
+            if *count.lock().unwrap() == n {
+                wait.wait();
+            }
+        }
+        match c.split(' ').next().unwrap() {
+            "LOGIN" => text("TAG OK in^"),
+            "LIST" => text(FOLDERS),
+            "EXAMINE" | "SELECT" => text("* 2 EXISTS^* OK [UIDVALIDITY 7] ok^TAG OK done^"),
+            "FETCH" if c.ends_with(" UID") => text("* 1 FETCH (UID 1)^* 2 FETCH (UID 2)^TAG OK done^"),
+            "FETCH" => [header(1, ""), header(2, ""), text("TAG OK done^")].concat(),
+            "UID" if c.contains("FETCH") => {
+                let uid = c.split(' ').nth(2).unwrap();
+                let mail =
+                    if uid == "1" { text("Subject: Call^^https://zoom.us/j/1000000001^") } else { text(INVITATION) };
+                literal(&format!("* {uid} FETCH (UID {uid} BODY[]<0> "), &mail, ")^TAG OK done^")
+            }
+            _ => text("TAG OK done^"),
+        }
+    });
+    (s, hang)
+}
+
+/// Runs `work` aside until the server hangs, then `meanwhile`, which must not have to wait;
+/// then lets the server go and returns what `work` made of it.
+fn while_hanging<T: Send + 'static>(
+    v: &Vault,
+    s: &Server,
+    hang: &Hang,
+    at: &str,
+    work: impl FnOnce(&Vault) -> T + Send + 'static,
+    meanwhile: impl FnOnce(&Vault) + Send + 'static,
+) -> T {
+    let (own, mut users) = (v.sibling().unwrap(), v.sibling().unwrap());
+    let calendar = std::env::temp_dir().join(Vault::new_uid(&AwsLc).unwrap());
+    users.set_meta("google", format!("mock:{}", calendar.display()).as_bytes()).unwrap();
+    let checking = std::thread::spawn(move || work(&own));
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !s.said.lock().unwrap().iter().any(|c| c.starts_with(at)) {
+        assert!(std::time::Instant::now() < until, "never came to {at}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (done, wait) = std::sync::mpsc::channel();
+    let user = std::thread::spawn(move || {
+        crate::device::sync(&mut users, jiff::Timestamp::now()).unwrap();
+        meanwhile(&users);
+        done.send(()).unwrap();
+    });
+    let free = wait.recv_timeout(Duration::from_secs(4));
+    assert!(!checking.is_finished(), "the server still hangs");
+    hang.let_go();
+    free.expect("nothing has to wait for the mail server");
+    user.join().unwrap();
+    checking.join().unwrap()
+}
+
+/// Nothing is kept of a mailbox: no sign-in, no mail, no headers, no proposal.
+fn assert_nothing_left(v: &Vault) {
+    for key in v.meta_keys("mail.").unwrap() {
+        assert!(v.meta(&key).unwrap().unwrap().is_empty(), "{key}");
+    }
+    assert!(status(v).unwrap().is_empty() && v.review().unwrap().is_empty());
+    assert!(v.meta_keys("invitation.").unwrap().is_empty());
+}
+
+#[test]
+fn a_hanging_server_blocks_nobody_and_disconnecting_leaves_nothing() {
+    // Before the first mail, between the two, while the headers are read, at the sign-in.
+    for (at, n) in [("UID FETCH 1", 1), ("UID FETCH 2", 1), ("FETCH 1:* (UID FLAGS", 1), ("LOGIN", 1)] {
+        let (s, hang) = hanging(at, n);
+        let (_d, v) = vault();
+        widget::set_enabled(&v, true).unwrap();
+        save(&v, Source::Imap, &inbox(&s)).unwrap();
+        let warnings = while_hanging(&v, &s, &hang, at, |v| poll(v, || true), |v| forget(v, Source::Imap).unwrap());
+        assert_eq!(warnings, Vec::<String>::new(), "{at}: the user wanted it");
+        assert_nothing_left(&v);
+    }
+}
+
+#[test]
+fn a_mailbox_connected_anew_starts_afresh() {
+    let (s, hang) = hanging("UID FETCH 2", 1);
+    let (_d, v) = vault();
+    let again = inbox(&s);
+    save(&v, Source::Imap, &inbox(&s)).unwrap();
+    while_hanging(
+        &v,
+        &s,
+        &hang,
+        "UID FETCH 2",
+        |v| poll(v, || true),
+        move |v| {
+            forget(v, Source::Imap).unwrap();
+            save(v, Source::Imap, &Inbox { host: again.host, port: again.port, ..Inbox::new(again.secret).unwrap() })
+                .unwrap();
+        },
+    );
+    let now = load(&v, Source::Imap).unwrap().unwrap();
+    assert_eq!((now.last, now.validity, now.drafts.len()), (0, 0, 0), "the old check has no part in it");
+    assert!(v.review().unwrap().is_empty());
+    // And the new one finds both.
+    assert_eq!(poll(&v, || true), Vec::<String>::new());
+    assert_eq!((status(&v).unwrap()[0].drafts.len(), v.review().unwrap().len()), (1, 1));
+}
+
+#[test]
+fn what_the_user_does_during_a_check_stays() {
+    let (s, hang) = hanging("UID FETCH 2", 1);
+    let (_d, v) = vault();
+    widget::set_enabled(&v, true).unwrap();
+    save(&v, Source::Imap, &inbox(&s)).unwrap();
+    while_hanging(
+        &v,
+        &s,
+        &hang,
+        "UID FETCH 2",
+        |v| poll(v, || true),
+        |v| {
+            dismiss(v, Source::Imap, "https://zoom.us/j/1000000001").unwrap();
+            widget::set_enabled(v, false).unwrap();
+            client::enable(v, Source::Imap, None).unwrap();
+        },
+    );
+    let now = load(&v, Source::Imap).unwrap().unwrap();
+    assert!(now.drafts.is_empty() && now.recent.is_empty() && now.full);
+    assert_eq!((now.last, v.review().unwrap().len()), (2, 1), "and the check did its part");
+}
+
+#[test]
+fn the_mail_view_keeps_nothing_after_disconnecting() {
+    for what in ["list", "read", "propose", "archive"] {
+        let at = match what {
+            "list" => "FETCH 1:2",
+            "archive" => "UID MOVE",
+            _ => "UID FETCH",
+        };
+        // The list is loaded once before.
+        let (s, hang) = hanging(at, 1 + usize::from(what == "list"));
+        let (_d, v) = full(&s);
+        list(&v, Source::Imap, Folder::Inbox, true, false).unwrap();
+        s.said();
+        let work = move |v: &Vault| match what {
+            "list" => list(v, Source::Imap, Folder::Inbox, true, false).map(drop),
+            "read" => read(v, Source::Imap, Folder::Inbox, "7:1".into()).map(drop),
+            "propose" => client::propose(v, Source::Imap, Folder::Inbox, "7:2").map(drop),
+            _ => apply(v, Source::Imap, Folder::Inbox, "7:1", Action::Archive),
+        };
+        let result = while_hanging(&v, &s, &hang, at, work, |v| forget(v, Source::Imap).unwrap());
+        assert!(result.unwrap_err().is::<Gone>(), "{what}");
+        assert_nothing_left(&v);
+    }
+}
+
+/// E.g. the new token that Outlook gives out with a refresh.
+#[test]
+fn a_token_that_comes_too_late_is_not_kept() {
+    let (_d, v) = vault();
+    store_login(&v, Source::Outlook, Zeroizing::new(made_up())).unwrap();
+    let mut old = load(&v, Source::Outlook).unwrap().unwrap();
+    let renew = |inbox: &mut Inbox| {
+        let token = Zeroizing::new(made_up());
+        inbox.change(&v, Source::Outlook, |now| {
+            now.secret = token;
+            Ok(())
+        })
+    };
+    renew(&mut old).unwrap();
+    assert_eq!(*load(&v, Source::Outlook).unwrap().unwrap().secret, *old.secret);
+    forget(&v, Source::Outlook).unwrap();
+    assert!(renew(&mut old).unwrap_err().is::<Gone>());
+    assert_nothing_left(&v);
+    // Connected anew: the old token must not replace the new one.
+    store_login(&v, Source::Outlook, Zeroizing::new(made_up())).unwrap();
+    let new = load(&v, Source::Outlook).unwrap().unwrap().secret;
+    assert!(renew(&mut old).is_err());
+    assert_eq!(*load(&v, Source::Outlook).unwrap().unwrap().secret, *new);
+}
