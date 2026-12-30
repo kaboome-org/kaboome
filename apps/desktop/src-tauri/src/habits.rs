@@ -397,6 +397,19 @@ pub fn set_device_alerts(state: State<AppState>, ring: bool) -> Res<()> {
 /// front, a silenced phone rings again) while nothing is done about them.
 const REPEAT: SignedDuration = reminders::COOLDOWN;
 
+/// A full round of the reminder loop, which also writes the widgets: every half minute.
+const ROUND: SignedDuration = SignedDuration::from_secs(25);
+
+/// How long the reminder loop sleeps, and whether it looks at the reminders after that:
+/// every second while it rings here. However it is answered then (a task started, a break
+/// entered, another device), it ends at once.
+fn pause(ringing: bool) -> Duration {
+    Duration::from_secs(if ringing { 1 } else { 5 })
+}
+fn looks(since_round: SignedDuration, ringing: bool) -> bool {
+    ringing || since_round >= ROUND
+}
+
 /// Every half minute: reminders and free windows. Once the alarm rings it keeps
 /// ringing (the sound, the banner in the app, the notifications again every
 /// five minutes) until every reminder is acknowledged, a task is started… After
@@ -415,7 +428,7 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
         let mut checked = Timestamp::now();
         loop {
             if tick > 0 {
-                std::thread::sleep(Duration::from_secs(5));
+                std::thread::sleep(pause(shown.is_some()));
             }
             tick += 1;
             // Check marks from the phone's widget are taken over within seconds;
@@ -431,10 +444,14 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
             // By the clock, not by rounds: on a sleeping phone the loop only runs
             // in the short moments KaboomeService wakes it.
             let now = Timestamp::now();
-            if tick > 1 && now.duration_since(checked) < SignedDuration::from_secs(25) {
+            let since = now.duration_since(checked);
+            if tick > 1 && !looks(since, shown.is_some()) {
                 continue;
             }
-            checked = now;
+            let round = tick == 1 || since >= ROUND;
+            if round {
+                checked = now;
+            }
             let loud: bool;
             let (current, last_ack) = {
                 let Ok(guard) = vault.try_lock() else { continue };
@@ -443,7 +460,7 @@ pub fn start_reminders(app: tauri::AppHandle, vault: Arc<Mutex<Option<Vault>>>) 
                     last = last.max(now - reminders::MISSED_FOR);
                     continue;
                 };
-                if cfg!(mobile) {
+                if cfg!(mobile) && round {
                     write_widget(&app, v, &mut widget);
                 }
                 loud = device_rings(v);
@@ -1502,6 +1519,24 @@ mod tests {
         let before = Timestamp::now().as_millisecond() as u64 - 60_000;
         let (first, second) = (next_ring(), next_ring());
         assert!(first > before && second > first, "{first}, {second}");
+    }
+
+    /// What the loop sees a second after the user did what "free time" asks for (#233).
+    #[test]
+    fn starting_a_task_leaves_nothing_to_ring_for() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let now = Timestamp::now();
+        let task = Task { rrule: None, earliest: None, due: None, ..daily("t", "") };
+        v.save_user_item(&Item::Task(task), false).unwrap();
+        let rings = |v: &Vault, at: Timestamp| alarms_of(v, at - SignedDuration::from_secs(1), at).unwrap().0.any();
+        assert!(rings(v, now), "free time, and a task is open");
+        v.start_work("t", now).unwrap();
+        assert!(!rings(v, now + SignedDuration::from_secs(1)));
+
+        let sec = SignedDuration::from_secs;
+        assert!(looks(sec(1), true) && pause(true) == Duration::from_secs(1), "at once while it rings");
+        assert!(!looks(sec(5), false) && looks(sec(25), false), "else every half minute");
     }
 
     #[test]
