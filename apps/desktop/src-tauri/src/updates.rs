@@ -297,8 +297,10 @@ fn fetch(app: &tauri::AppHandle, version: &str) -> Res<PathBuf> {
 pub enum Installed {
     /// Android does not let Kaboome install apps yet: explain how to allow it.
     Permission,
-    /// The user said no to Android's question.
+    /// The user said no to Android's question, or so Android says.
     Cancelled,
+    /// A protection of the phone blocked it, or Android gave no answer: explain where to look.
+    Blocked,
     /// Done (usually Android has ended the app before this arrives).
     Done,
 }
@@ -417,9 +419,13 @@ mod android {
         // The codes of UpdateLogic.kt.
         let message = match code.as_str() {
             "cancelled" => return Ok(Installed::Cancelled),
+            "blocked" => {
+                // The reason Android names, for a bug report.
+                crate::log_error(app, "update", &e.to_string());
+                return Ok(Installed::Blocked);
+            }
             "signature" => t!("update.signature"),
             "package" => t!("update.wrongApp"),
-            "blocked" => t!("update.blocked"),
             "storage" => t!("update.storage"),
             _ => t!("update.install", error = e),
         };

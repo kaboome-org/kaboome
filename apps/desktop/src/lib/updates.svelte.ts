@@ -10,6 +10,8 @@ export const updates = $state({
   percent: null as number | null,
   /** The dialog about "Install unknown apps" is open. */
   asking: false,
+  /** Android has not installed it: the user said no, or a protection blocked it. */
+  refused: null as "cancelled" | "blocked" | null,
   error: "",
 });
 
@@ -31,10 +33,13 @@ export async function installUpdate(version: string) {
   const mine = ++attempt;
   updates.percent = 0;
   updates.error = "";
+  updates.refused = null;
   updates.asking = false;
   try {
     const result = await api.updateInstall(version);
-    if (mine === attempt && result === "permission") updates.asking = true;
+    if (mine !== attempt) return;
+    if (result === "permission") updates.asking = true;
+    else if (result !== "done") updates.refused = result;
   } catch (e) {
     if (mine === attempt) updates.error = String(e);
   } finally {
@@ -66,6 +71,7 @@ export async function resumeUpdate() {
 /** "Later" or "Skip this version". */
 export async function dismissUpdate(version: string, skip: boolean) {
   updates.error = "";
+  updates.refused = null;
   try {
     updates.status = await api.updateDismiss(version, skip);
   } catch (e) {

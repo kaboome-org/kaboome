@@ -44,12 +44,24 @@ class UpdateLogicTest {
 
   @Test
   fun results_of_the_installer_have_a_code() {
-    assertNull(UpdateLogic.failure(PackageInstaller.STATUS_SUCCESS))
-    assertEquals("cancelled", UpdateLogic.failure(PackageInstaller.STATUS_FAILURE_ABORTED))
-    assertEquals("signature", UpdateLogic.failure(PackageInstaller.STATUS_FAILURE_CONFLICT))
-    assertEquals("blocked", UpdateLogic.failure(PackageInstaller.STATUS_FAILURE_BLOCKED))
-    assertEquals("storage", UpdateLogic.failure(PackageInstaller.STATUS_FAILURE_STORAGE))
-    assertEquals("failed", UpdateLogic.failure(PackageInstaller.STATUS_FAILURE))
-    assertEquals("failed", UpdateLogic.failure(PackageInstaller.STATUS_FAILURE_INVALID))
+    val code = { status: Int -> UpdateLogic.failure(status, null) }
+    assertNull(code(PackageInstaller.STATUS_SUCCESS))
+    assertEquals("cancelled", code(PackageInstaller.STATUS_FAILURE_ABORTED))
+    assertEquals("signature", code(PackageInstaller.STATUS_FAILURE_CONFLICT))
+    assertEquals("blocked", code(PackageInstaller.STATUS_FAILURE_BLOCKED))
+    assertEquals("blocked", code(PackageInstaller.STATUS_FAILURE))
+    assertEquals("storage", code(PackageInstaller.STATUS_FAILURE_STORAGE))
+    assertEquals("failed", code(PackageInstaller.STATUS_FAILURE_INVALID))
+  }
+
+  @Test
+  fun a_block_by_play_protect_is_not_taken_for_a_no_of_the_user() {
+    // Statuses and names as PackageManager.installStatusToPublicStatus and installStatusToString give them (Android 14).
+    val aborted = { message: String -> UpdateLogic.failure(PackageInstaller.STATUS_FAILURE_ABORTED, message) }
+    assertEquals("blocked", aborted("INSTALL_FAILED_VERIFICATION_FAILURE: Install not allowed"))
+    assertEquals("blocked", aborted("INSTALL_FAILED_VERIFICATION_TIMEOUT"))
+    assertEquals("cancelled", aborted("INSTALL_FAILED_ABORTED: User rejected permissions"))
+    assertEquals("blocked", UpdateLogic.failure(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE, "INSTALL_FAILED_USER_RESTRICTED: no"))
+    assertNull(UpdateLogic.failure(PackageInstaller.STATUS_SUCCESS, "INSTALL_SUCCEEDED"))
   }
 }

@@ -435,6 +435,9 @@ tag). The version and "GitHub" open pages of the project in the system browser, 
 - **Installation**: the package name, the offered version and the same signing certificate as the installed app
   are checked before Android is asked to install (`PackageInstaller`). The checksums come from the same place
   as the APK, so they only catch damage; the certificate is what proves the origin.
+- **Blocked**: Android reports a block by Play Protect with the status of a "no" of the user (`STATUS_FAILURE_ABORTED`);
+  only the message names it (`UpdateLogic.failure`). No answer within 30 seconds after Android's dialog has closed, with
+  Kaboome in front, counts as blocked too. The banner then explains where the settings are; Kaboome never changes them.
 - **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in
   `update.json` for at most half an hour, because Android may restart the app when it is granted.
 

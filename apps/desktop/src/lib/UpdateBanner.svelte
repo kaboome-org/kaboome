@@ -13,12 +13,26 @@
     <strong role="status">{t("update.available", { version: offer.version })}</strong>
     <span class="picks">
       <button class="btn primary" onclick={() => installUpdate(offer.version)} disabled={loading} aria-busy={loading}>
-        {loading ? t("update.downloading", { percent: updates.percent ?? 0 }) : t("update.install")}
+        {loading ? t("update.downloading", { percent: updates.percent ?? 0 }) : t(updates.refused ? "update.retry" : "update.install")}
       </button>
       <button class="btn text" onclick={() => dismissUpdate(offer.version, false)} disabled={loading}>{t("update.later")}</button>
       <button class="btn text" onclick={() => dismissUpdate(offer.version, true)} disabled={loading}>{t("update.skip")}</button>
     </span>
     {#if updates.percent === 100}<p role="status">{t("update.confirm")}</p>{/if}
+    {#if updates.refused}
+      <p role="alert">{t(updates.refused === "blocked" ? "update.blocked" : "update.cancelled")}</p>
+      <details open={updates.refused === "blocked"}>
+        <summary>{t("update.blockedHelp")}</summary>
+        <div class="help">
+          <p>{t("update.blockedWhy")}</p>
+          <ul>
+            <li>{t("update.blockedPlay")}</li>
+            <li>{t("update.blockedSamsung")}</li>
+          </ul>
+          <p>{t("update.blockedSafe")}</p>
+        </div>
+      </details>
+    {/if}
     {#if updates.error}<p class="error" role="alert">{updates.error}</p>{/if}
     {#if offer.notes.trim()}
       <details>
@@ -83,6 +97,16 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: var(--text-soft);
+  }
+  .help {
+    max-height: 40vh;
+    overflow-y: auto;
+  }
+  .help :is(p, ul) {
+    margin: 6px 0 0;
+  }
+  .help ul {
+    padding-left: 20px;
   }
   .permission :is(p, li) {
     margin: 0 0 6px;

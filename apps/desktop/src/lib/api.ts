@@ -643,8 +643,9 @@ export const api = {
   /** Asks GitHub now; also shows a version that was skipped. */
   updateCheck: () => invoke<UpdateStatus>("update_check"),
   updateDismiss: (version: string, skip: boolean) => invoke<UpdateStatus>("update_dismiss", { version, skip }),
-  /** Downloads, checks and installs. "permission": Android does not allow Kaboome to install apps yet. */
-  updateInstall: (version: string) => invoke<"permission" | "cancelled" | "done">("update_install", { version }),
+  /** Downloads, checks and installs. "permission": Android does not allow Kaboome to install apps yet;
+   *  "blocked": a protection such as Play Protect stopped it, or Android gave no answer. */
+  updateInstall: (version: string) => invoke<"permission" | "cancelled" | "blocked" | "done">("update_install", { version }),
   updateAllowed: () => invoke<boolean>("update_allowed"),
   /** Android's settings page "Install unknown apps"; the installation then waits for the permission. */
   updateSettings: () => invoke<void>("update_settings"),

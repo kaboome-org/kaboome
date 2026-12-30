@@ -23,11 +23,27 @@ object UpdateLogic {
     else -> null
   }
 
-  /** The code for a final status of PackageInstaller; null for success. */
-  fun failure(status: Int): String? = when (status) {
-    PackageInstaller.STATUS_SUCCESS -> null
+  /** How long Android may stay silent while Kaboome is in front again after the question. */
+  const val SILENCE_MS = 30_000L
+
+  /** Installer results (PackageManager) that mean: a protection or the device's owner said no, not the user. */
+  private val BLOCKED = listOf("INSTALL_FAILED_VERIFICATION_FAILURE", "INSTALL_FAILED_VERIFICATION_TIMEOUT", "INSTALL_FAILED_USER_RESTRICTED")
+
+  /**
+   * The code for a final status of PackageInstaller; null for success. Android reports a
+   * block by Play Protect as "aborted", like a "no" of the user: only the message, which
+   * starts with the name of the result, tells them apart.
+   */
+  fun failure(status: Int, message: String?): String? = when {
+    status == PackageInstaller.STATUS_SUCCESS -> null
+    BLOCKED.any { message?.startsWith(it) == true } -> "blocked"
+    else -> code(status)
+  }
+
+  private fun code(status: Int): String = when (status) {
     PackageInstaller.STATUS_FAILURE_ABORTED -> "cancelled"
-    PackageInstaller.STATUS_FAILURE_BLOCKED -> "blocked"
+    // The last one has no reason at all: help with the usual one.
+    PackageInstaller.STATUS_FAILURE_BLOCKED, PackageInstaller.STATUS_FAILURE -> "blocked"
     // What Android reports for another signature.
     PackageInstaller.STATUS_FAILURE_CONFLICT -> "signature"
     PackageInstaller.STATUS_FAILURE_STORAGE -> "storage"
