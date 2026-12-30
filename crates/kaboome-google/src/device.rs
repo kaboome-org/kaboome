@@ -991,6 +991,7 @@ mod tests {
             done: false,
             encrypt: true,
             rrule: None,
+            goal: None,
             done_at: vec![],
             moved: vec![],
             ticks: vec![],
