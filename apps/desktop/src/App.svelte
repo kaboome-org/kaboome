@@ -2800,7 +2800,6 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    flex-basis: 100%;
     font-weight: 600;
     color: var(--accent);
   }
@@ -3696,6 +3695,10 @@
     }
     .about button {
       min-height: 44px;
+    }
+    /* On the line of the version: a line below it would lie outside the sheet. */
+    .about .newer {
+      margin-left: auto;
     }
     .side.open {
       transform: none;
