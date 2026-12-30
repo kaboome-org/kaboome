@@ -1,0 +1,8 @@
+name: Kaboome
+# Tests print made-up events and mock provider contents on purpose, which
+# rust/cleartext-logging takes for secrets. Everything that ships stays analysed,
+# `#[cfg(test)]` modules inside the shipped files included.
+paths-ignore:
+  - "crates/*/tests/**"
+  - "apps/desktop/src-tauri/tests/**"
+  - "apps/desktop/src-tauri/src/tests.rs"
