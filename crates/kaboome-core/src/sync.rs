@@ -741,7 +741,7 @@ impl Syncer<'_> {
         }
         drop(stmt);
         for uid in uids {
-            if report.protected.contains(&uid) {
+            if report.protected.contains(&uid) && !self.sends_own_edit(&uid, report)? {
                 continue;
             }
             let calendars = self.calendars_of(&uid)?;
@@ -1339,6 +1339,13 @@ impl Syncer<'_> {
         report: &mut Report,
     ) -> Result<()> {
         if report.protected.contains(uid) {
+            // Nothing newer: what this device sent itself.
+            if let (Some(r), Some((theirs, _)), None) = (self.row(uid)?, &remote, &over)
+                && (r.cal, &r.event_id) == (cal, &ev.id)
+                && r.base.as_ref() == Some(&without_acks(cal, theirs.clone()))
+            {
+                return self.set_row(uid, cal, &ev.id, &ev.etag, r.base.as_ref(), &r.hlc);
+            }
             report.put_off(uid, cal, remote.as_ref().map(|(r, _)| r));
             return Ok(());
         }
@@ -1554,6 +1561,10 @@ impl Syncer<'_> {
                 Outcome::Retry(cal, id) => {
                     report.retries += 1;
                     let current = self.api.get(cal, &id)?;
+                    // Deleted or moved while a change waits: the next pull puts that off.
+                    if current.cancelled && report.protected.contains(uid) {
+                        return Ok(());
+                    }
                     if current.cancelled {
                         // Perhaps moved to another calendar since the pull: then it is new
                         // there, and is merged against the base this row still has. (No
@@ -1620,6 +1631,16 @@ impl Syncer<'_> {
         // Only this item waits, everything else goes on.
         report.skip(t!("sync.tooManyEdits", uid = uid));
         Ok(())
+    }
+
+    /// Whether an edit the user made here before another change came into the review is
+    /// sent although that one waits. Otherwise the other devices would not hear of it and
+    /// go on showing what it took back. Only over the version it was made on: a newer one
+    /// waits for the review, and so does the edit.
+    fn sends_own_edit(&self, uid: &str, report: &Report) -> Result<bool> {
+        let Some((item, _)) = self.vault.item_with_clock(uid)? else { return Ok(false) };
+        let native = matches!(&item, Item::Event(e) if e.origin == Origin::Google);
+        Ok(!native && !report.put_off.contains_key(uid) && self.row(uid)?.is_some_and(|r| r.base.is_some()))
     }
 
     /// Whether the record of `uid`, gone from `cal` since the pull, turns up in another
