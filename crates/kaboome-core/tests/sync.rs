@@ -1334,6 +1334,180 @@ fn a_damaged_record_of_an_item_both_devices_make_is_written_over() {
     assert!(a.sync(&w, NOW).skipped.is_empty());
 }
 
+/// Cuts the end off a sealed record, as it stands at the provider.
+fn damage(w: &World, id: &str) {
+    let mut g = w.google();
+    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.id == id).expect("the record");
+    let etag = rec.etag.clone();
+    rec.description.truncate(rec.description.len() - 8);
+    rec.private.retain(|k, _| k == "kb");
+    g.update(Cal::Data, &rec, &etag).unwrap();
+}
+
+fn record_id(d: &Device, uid: &str) -> String {
+    d.keys.opaque_id(&AwsLc, "record", &[uid])
+}
+
+/// b edited the task and sent it, then the record was damaged. a, which still has
+/// the version before, writes over it. Neither b's edit nor an own one of a is lost.
+#[test]
+fn writing_over_a_damaged_record_does_not_undo_an_edit_of_another_device() {
+    for a_edits_too in [false, true] {
+        let w = World::new("damaged-newer");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+        b.sync(&w, NOW);
+        if a_edits_too {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+        }
+        let id = record_id(&a, "t1");
+        damage(&w, &id);
+
+        let r = a.sync(&w, NOW);
+        assert!(r.skipped.iter().any(|s| s.contains(&id)), "named: {r:?}");
+        b.sync(&w, NOW);
+        a.sync(&w, NOW);
+        let priority = if a_edits_too { 1 } else { 3 };
+        for d in [&a, &b] {
+            let t = d.task("t1");
+            assert_eq!((t.summary.as_str(), t.priority), ("Title from B", priority));
+        }
+        assert!(b.sync(&w, NOW).skipped.is_empty() && a.sync(&w, NOW).skipped.is_empty());
+    }
+}
+
+/// What the damaged record held may have been an edit, and an edit beats a deletion.
+#[test]
+fn a_deletion_does_not_go_over_a_damaged_record() {
+    let w = World::new("damaged-deleted");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    b.sync(&w, NOW);
+    let id = record_id(&a, "t1");
+    damage(&w, &id);
+
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    let r = a.sync(&w, NOW);
+    assert!(r.skipped.iter().any(|s| s.contains(&id)), "{r:?}");
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!((a.task("t1").priority, b.task("t1").priority), (1, 1), "the edit survives");
+
+    // On its own, the device repairs the record; deleting again then goes through.
+    damage(&w, &id);
+    for _ in 0..2 {
+        fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+        a.approve_all();
+        a.sync(&w, NOW);
+    }
+    b.sync(&w, NOW);
+    assert!(!a.vault.snapshot().unwrap().contains_key("t1") && !b.vault.snapshot().unwrap().contains_key("t1"));
+}
+
+/// A device that plans a block anew over the damaged record does not know that it
+/// was moved by hand; the device that moved it does.
+#[test]
+fn a_block_moved_by_hand_survives_being_planned_over_its_damaged_record() {
+    let w = World::new("damaged-moved");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    let blocks = |d: &Device| -> Vec<kaboome_core::model::Block> {
+        let snap = d.vault.snapshot().unwrap();
+        snap.into_values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).collect()
+    };
+    let mut moved = blocks(&a).remove(0);
+    let day = SignedDuration::from_hours(6);
+    (moved.start, moved.end, moved.pinned) = (moved.start + day, moved.end + day, true);
+    a.vault.save_user_item(&Item::Block(moved.clone()), false).unwrap();
+    a.sync(&w, NOW);
+    damage(&w, &record_id(&a, &moved.uid));
+
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!(blocks(&a), blocks(&b));
+    assert!(blocks(&a).iter().any(|x| x.pinned && x.start == moved.start), "{:?}", blocks(&a));
+}
+
+/// Sealed with a key this device lacks is not damaged: a device that has not heard
+/// of a rotation must not write its old version over it.
+#[test]
+fn a_record_sealed_with_a_newer_key_is_never_written_over() {
+    let w = World::new("newer-key");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    // The other device rotated the key: the same IDs, another encryption.
+    let old = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap();
+    a.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from A"));
+    let before = std::mem::replace(&mut a.keys, old.rotated(&AwsLc).unwrap().derive(&AwsLc).unwrap());
+    Syncer { vault: &mut a.vault, api: &mut w.google(), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .reseal_own(&before)
+        .unwrap();
+    a.sync(&w, NOW);
+    let id = record_id(&a, "t1");
+    let sealed = |w: &World| w.google().events(Cal::Data).into_iter().find(|e| e.id == id).unwrap().description;
+    let before = sealed(&w);
+
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    let r = b.sync(&w, NOW);
+    assert_eq!(sealed(&w), before, "left alone");
+    assert!(r.skipped.iter().any(|s| s.contains(&id)), "named: {r:?}");
+    assert_eq!(b.task("t1").priority, 1, "the edit waits here");
+}
+
+/// Whole, but not understood (written by a newer version): skipped and named,
+/// neither stopping the sync nor written over.
+#[test]
+fn a_record_of_a_newer_version_is_skipped_and_left_alone() {
+    #[derive(serde::Serialize)]
+    struct Payload {
+        path: String,
+        ics: String,
+        hlc: String,
+    }
+    let w = World::new("newer-version");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    let id = record_id(&a, "t1");
+    let ics = "BEGIN:VCALENDAR\r\nBEGIN:VSOMETHING\r\nUID:t1\r\nEND:VSOMETHING\r\nEND:VCALENDAR\r\n";
+    let mut bytes = Vec::new();
+    let payload = Payload { path: "somethings/t1.ics".into(), ics: ics.into(), hlc: "9".into() };
+    ciborium::into_writer(&payload, &mut bytes).unwrap();
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+    let sealed = sealer.seal_compressed("record", &id, &bytes).unwrap();
+    let mut g = w.google();
+    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.id == id).unwrap();
+    let etag = rec.etag.clone();
+    rec.description.clone_from(&sealed);
+    g.update(Cal::Data, &rec, &etag).unwrap();
+
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    b.add(task("t2"));
+    let r = b.sync(&w, NOW);
+    assert!(r.skipped.iter().any(|s| s.contains(&id)), "named: {r:?}");
+    a.sync(&w, NOW);
+    assert_eq!(a.task("t2").summary, SECRET, "everything else goes on");
+    let now = w.google().events(Cal::Data).into_iter().find(|e| e.id == id).unwrap();
+    assert_eq!(now.description, sealed, "left alone");
+    assert_eq!(b.task("t1").priority, 1);
+}
+
 #[test]
 fn a_record_too_long_for_one_description_is_split_and_put_together_again() {
     let w = World::new("split");
@@ -2719,13 +2893,8 @@ fn a_protected_import_defers_only_its_own_remote_revision() {
     let mut report = Report::default();
     report.protected.insert(uid.into());
     let mut api = world.google();
-    let mut sync = Syncer {
-        vault: &mut phone.vault,
-        api: &mut api,
-        provider: &AwsLc,
-        keys: &phone.keys,
-        ivs: &phone.ivs,
-    };
+    let mut sync =
+        Syncer { vault: &mut phone.vault, api: &mut api, provider: &AwsLc, keys: &phone.keys, ivs: &phone.ivs };
     sync.pull(&mut report).unwrap();
     sync.push(ts(NOW), &mut report).unwrap();
     assert!(report.deferred > 0);

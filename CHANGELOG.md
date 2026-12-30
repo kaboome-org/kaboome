@@ -15,6 +15,11 @@ the versions follow [SemVer](https://semver.org).
 - On Android the mail widget can open an archive confirmation for eligible messages. Check the sender and subject
   before confirming.
 
+### Fixed
+
+- A damaged entry in the calendar no longer stops the sync, nor does one written by a newer version of Kaboome or with a
+  key this device does not have yet. It is named and left out, and no change another device made gets lost over it. (#60)
+
 **Testing note:** The mail client and widget have automated coverage. Live Gmail, Microsoft and IMAP/SMTP accounts
 and the widget on a physical Android device still need testing.
 
