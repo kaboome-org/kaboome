@@ -12,7 +12,8 @@ as a single word: `Blocked`.
 > last state is commit [`23fc246`](../../tree/23fc246e10d7969a5129b98d1097e12c238b954e).
 
 > **Using version 0.1.0?** Please install [0.2.0](../../releases/tag/v0.2.0) by hand, over the existing app. It fixes
-> privacy issues, and 0.1.0 cannot look for updates itself.
+> privacy issues, and 0.1.0 cannot look for updates itself. If Android says "App not installed", you have a test build from
+> before 27 December 2026 with another signature: sync, uninstall it once, and add the phone again with "Add device".
 
 Website: <https://kaboome-org.github.io/kaboome/>
 
