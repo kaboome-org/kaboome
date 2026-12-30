@@ -66,6 +66,7 @@ header.nav nav a:hover { color: var(--text); }
 header.nav nav a.lang { border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px; color: var(--text); }
 
 /* Hero */
+.notice { margin: 20px 0 0; padding: 12px 18px; border-radius: 14px; background: var(--accent-soft); }
 .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; padding: 48px 0 72px; }
 .eyebrow { display: inline-block; font-size: 13px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase;
            color: var(--accent); background: var(--accent-soft); padding: 4px 11px; border-radius: 999px; }
