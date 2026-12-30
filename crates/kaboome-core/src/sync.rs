@@ -61,8 +61,9 @@ type Opened = std::result::Result<Record, Unopened>;
 struct Record {
     item: Item,
     hlc: String,
-    /// It was written over a damaged one (see `Payload::over`).
-    over: Option<Option<Item>>,
+    /// It was written over a damaged one (see `Payload::over`): the version known
+    /// before that and its clock.
+    over: Option<Option<(Item, String)>>,
 }
 
 /// What became of an entry that was received.
@@ -242,8 +243,8 @@ struct Payload {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Over {
-    /// Path and ICS.
-    base: Option<(String, String)>,
+    /// Path, ICS and clock.
+    base: Option<(String, String, String)>,
 }
 
 /// Put before the clock of a `remote` row whose record is damaged at the provider.
@@ -1012,7 +1013,7 @@ impl Syncer<'_> {
             Err(e) => return Ok(Err(e)),
         };
         record.item = record.item.with_account(g);
-        record.over = record.over.map(|base| base.map(|b| b.with_account(g)));
+        record.over = record.over.map(|base| base.map(|(b, h)| (b.with_account(g), h)));
         // Only what belongs into a group comes from there.
         if self.group_of(&record.item)? != Some(g) {
             return Ok(Err(Unopened::Newer));
@@ -1091,7 +1092,7 @@ impl Syncer<'_> {
         &mut self,
         uid: &str,
         remote: Option<(Item, String)>,
-        over: Option<Option<Item>>,
+        over: Option<Option<(Item, String)>>,
         cal: Cal,
         ev: &RemoteEvent,
         report: &mut Report,
@@ -1103,13 +1104,26 @@ impl Syncer<'_> {
         // Local edits may arrive meanwhile on another connection (the app's).
         let _gate = self.vault.exclusive();
         let row = self.row(uid)?;
-        // Written over a damaged record by a device that did not know what was in it:
-        // what this device had sent before is an edit of its own, not the common base.
-        // (A device that never had the item just takes it.)
-        let known = row.is_some() || self.vault.item_with_clock(uid)?.is_some();
-        let over = over.filter(|_| known && row.as_ref().is_none_or(|r| r.etag != ev.etag));
-        let unknown_base = matches!(over, Some(None));
-        let base = over.unwrap_or_else(|| row.and_then(|r| r.base)).map(|b| without_acks(cal, b));
+        // What this device last knew to be at the provider. If the record was damaged and
+        // is whole again, that is the version before the damage; for a deletion it does
+        // not count, so that the item stays.
+        let whole = remote.is_some();
+        let had = row.is_some() || self.vault.item_with_clock(uid)?.is_some();
+        let written_over = had && row.as_ref().is_none_or(|r| r.etag != ev.etag);
+        let mine = row.and_then(|r| Some((r.base.or(r.over.flatten().filter(|_| whole))?, r.hlc)));
+        let (mut base, mut unknown_base) = (mine.as_ref().map(|(b, _)| b.clone()), false);
+        // Written over a damaged record by a device that did not know what was in it. The
+        // base both sides share is the older one of what either knew before: a newer one
+        // holds an edit the other side has not seen. (A device that never had the item
+        // just takes it.)
+        if let Some(over) = over.filter(|_| written_over) {
+            unknown_base = over.is_none();
+            base = match (over, mine) {
+                (Some((theirs, h)), Some((mine, mh))) => Some(if mh < h { mine } else { theirs }),
+                _ => None,
+            };
+        }
+        let base = base.map(|b| without_acks(cal, b));
         // Acknowledged reminders are the user's own: no change to a group's item.
         let mut acks = Vec::new();
         let local = self.vault.item_with_clock(uid)?.map(|(mut l, h)| {
@@ -1354,7 +1368,7 @@ impl Syncer<'_> {
                     Some(_) => b.with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
                     None => b,
                 };
-                (b.rel_path(), b.to_ics(self.vault.tz()))
+                (b.rel_path(), b.to_ics(self.vault.tz()), row.as_ref().map(|r| r.hlc.clone()).unwrap_or_default())
             }),
         });
         let ev = match over {
@@ -1639,7 +1653,7 @@ impl Syncer<'_> {
             return Ok(Err(Unopened::Damaged(CryptoError::Malformed("crypto.otherId"))));
         }
         self.set_newer(&ev.id, false)?;
-        let over = p.over.map(|o| o.base.and_then(|(path, ics)| parse(&path, &ics).ok()).map(Item::modernize));
+        let over = p.over.map(|o| o.base.and_then(|(path, ics, h)| Some((parse(&path, &ics).ok()?.modernize(), h))));
         // Copies written by older versions carry German account names in native UIDs.
         Ok(Ok(Record { item: item.modernize(), hlc: p.hlc, over }))
     }

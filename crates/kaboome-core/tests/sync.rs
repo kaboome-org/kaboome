@@ -1673,6 +1673,61 @@ fn a_block_moved_by_hand_survives_being_planned_over_its_damaged_record() {
     assert!(blocks(&a).iter().any(|x| x.pinned && x.start == moved.start), "{:?}", blocks(&a));
 }
 
+/// The device with the newer version is the one that repairs the record: one that
+/// still has the version before takes it, with or without an edit of its own.
+#[test]
+fn a_record_repaired_with_a_newer_version_reaches_a_device_that_was_behind() {
+    for a_edits_too in [false, true] {
+        let w = World::new("damaged-behind");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+        b.sync(&w, NOW);
+        damage(&w, &record_id(&a, "t1"));
+        b.sync(&w, NOW);
+        if a_edits_too {
+            a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+        }
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let priority = if a_edits_too { 1 } else { 3 };
+        for d in [&a, &b] {
+            assert_eq!((d.task("t1").summary.as_str(), d.task("t1").priority), ("Title from B", priority));
+        }
+    }
+}
+
+/// The other device repairs the record while this one is about to: still a merge of
+/// two edits of the same version, not one version instead of the other.
+#[test]
+fn a_record_repaired_meanwhile_is_merged_with_the_edit_made_here() {
+    let w = World::new("damaged-repaired");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+    b.sync(&w, NOW);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    damage(&w, &record_id(&a, "t1"));
+
+    let mut report = Report::default();
+    Syncer { vault: &mut a.vault, api: &mut w.google(), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .pull(&mut report)
+        .unwrap();
+    b.sync(&w, NOW);
+    Syncer { vault: &mut a.vault, api: &mut w.google(), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .push(ts(NOW), &mut report)
+        .unwrap();
+    b.sync(&w, NOW);
+    for d in [&a, &b] {
+        assert_eq!((d.task("t1").summary.as_str(), d.task("t1").priority), ("Title from B", 1));
+    }
+}
+
 /// Sealed with a key this device lacks is not damaged: a device that has not heard
 /// of a rotation must not write its old version over it.
 #[test]

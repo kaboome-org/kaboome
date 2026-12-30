@@ -548,8 +548,9 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      with its calendar, ID and length. A device that has the item sends its version again over it, also one that
      made the item itself (a block with a derived UID); one that does not skips it and lists it again next time.
      Nobody can tell what the damaged record held, so the version written over it says so and names, encrypted
-     like the rest, the version its device knew before (`over`). A device with a newer one merges against that
-     instead of taking its own for outdated. A deletion does not go over a damaged record: the item comes back
+     like the rest, the version its device knew before (`over`, with its clock). The other
+     devices merge against that one or the one they knew themselves, whichever is older: the newer one holds an
+     edit the other side has not seen. A deletion does not go over a damaged record: the item comes back
      and can be deleted again.
    - A record that is **whole but not readable here** is never written over: sealed with a key this device does not
      have (rotated elsewhere), or written by a newer version. It is skipped, and a change made here waits.
