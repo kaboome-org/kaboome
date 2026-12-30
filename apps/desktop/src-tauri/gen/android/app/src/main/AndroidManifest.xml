@@ -96,6 +96,18 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/kaboome_widget_info" />
         </receiver>
+        <!-- Home screen widget: today's tasks and habits (TodayWidget.kt). -->
+        <receiver
+            android:name=".TodayWidget"
+            android:label="@string/today_widget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/today_widget_info" />
+        </receiver>
         <activity
             android:name=".WidgetSyncActivity"
             android:exported="false"

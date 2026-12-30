@@ -79,7 +79,7 @@ fn proposals_only_create_pending_changes() {
         now(),
     )
     .unwrap();
-    assert!(out.proposed);
+    assert!(!out.proposals.is_empty());
     assert!(v.snapshot().unwrap().is_empty(), "nothing is approved");
     let changes = v.review().unwrap();
     let [Change::Added(Item::Task(t))] = changes.as_slice() else { panic!("{changes:?}") };
@@ -93,6 +93,30 @@ fn proposals_only_create_pending_changes() {
     execute(&mut v, "propose_task_change", &json!({ "uid": uid, "priority": "P1", "due": "" }), now()).unwrap();
     let Some(Item::Task(t)) = v.current(&uid).unwrap() else { panic!() };
     assert_eq!((t.priority, t.due), (1, None));
+}
+
+/// A file with a mistake in it is the user's edit: no tool overwrites or deletes it, and
+/// the answer names the file, so that the mistake can be found.
+#[test]
+fn a_file_with_a_mistake_is_left_alone_and_named() {
+    let (dir, mut v) = vault("mistake");
+    let task = json!({ "title": "Tax return", "duration_minutes": 180, "notes": "- [ ] Receipts" });
+    execute(&mut v, "propose_new_task", &task, now()).unwrap();
+    let uid = v.review().unwrap()[0].key().to_owned();
+    v.approve(std::slice::from_ref(&uid), false).unwrap();
+    let rel = v.snapshot().unwrap()[&uid].rel_path();
+    let path = dir.0.join("data").join(&rel);
+    let bad = std::fs::read_to_string(&path).unwrap().replace("END:VTODO", "EDN:VTODO");
+    std::fs::write(&path, &bad).unwrap();
+    for (tool, args) in [
+        ("propose_task_change", json!({ "uid": uid, "priority": "P1" })),
+        ("propose_checklist_change", json!({ "uid": uid, "add": ["Bank statements"] })),
+        ("propose_delete", json!({ "uid": uid })),
+    ] {
+        let err = execute(&mut v, tool, &args, now()).err();
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), bad, "{tool}");
+        assert!(err.as_ref().is_some_and(|e| e.contains(&rel)), "{tool}: {err:?}");
+    }
 }
 
 #[test]
@@ -161,10 +185,10 @@ fn live_ollama_turn() {
     )
     .unwrap();
     println!("Answer: {}", turn.messages.last().unwrap().content);
-    println!("Proposals: {}", turn.proposals);
+    println!("Proposals: {}", turn.proposals.len());
     let v = vault.lock().unwrap();
     let changes = v.as_ref().unwrap().review().unwrap();
-    assert!(turn.proposals >= 1 && !changes.is_empty(), "the agent should propose a task");
+    assert!(!turn.proposals.is_empty() && !changes.is_empty(), "the agent should propose a task");
     assert!(v.as_ref().unwrap().snapshot().unwrap().len() == 1, "only the event is approved, nothing else");
     assert!(
         !changes.iter().any(|c| matches!(c, Change::Deleted(_))),
@@ -208,7 +232,7 @@ fn checklists_are_listed_with_numbers_and_changed_line_by_line() {
         now(),
     )
     .unwrap();
-    assert!(out.proposed);
+    assert!(!out.proposals.is_empty());
     let list = execute(&mut v, "list_tasks", &json!({}), now()).unwrap().text;
     assert!(list.contains("1. [x] Revise chapter 3"), "{list}");
     assert!(list.contains("2. [ ] Approve cover"), "{list}");
@@ -278,7 +302,7 @@ fn days_are_only_proposed_and_yesterday_is_followed_up() {
         now(),
     )
     .unwrap();
-    assert!(out.proposed);
+    assert!(!out.proposals.is_empty());
     execute(
         &mut v,
         "propose_split_task",
@@ -435,10 +459,15 @@ fn invitations_are_declined_in_bulk_only_as_proposals() {
     ] {
         v.put_synced(&e, "0").unwrap();
     }
-    let out = execute(&mut v, "propose_decline_events", &json!({ "from": "2026-11-09", "to": "2026-11-13" }), now()).unwrap();
-    assert!(out.proposed);
+    let out =
+        execute(&mut v, "propose_decline_events", &json!({ "from": "2026-11-09", "to": "2026-11-13" }), now()).unwrap();
+    assert!(!out.proposals.is_empty());
     assert!(out.text.contains("Review") && out.text.contains("Retro"), "{}", out.text);
-    assert!(out.text.contains("Daily") && out.text.contains("recurring"), "series are named, not declined: {}", out.text);
+    assert!(
+        out.text.contains("Daily") && out.text.contains("recurring"),
+        "series are named, not declined: {}",
+        out.text
+    );
     let changes = v.review().unwrap();
     assert_eq!(changes.len(), 2, "{changes:?}");
     assert!(changes.iter().all(|c| matches!(c, Change::Deleted(Item::Event(e)) if e.invited)));
@@ -450,17 +479,17 @@ fn earlier_chats_are_kept_and_searchable() {
     use kaboome_agent::{Message, chats};
     let (_d, mut v) = vault("chats");
     let first = vec![Message::new("user", "Plan the trip to Lisbon"), Message::new("assistant", "Flights on Friday?")];
-    let id = chats::save(&v, None, &first, now()).unwrap();
+    let id = chats::save(&v, None, &first, &[], now()).unwrap();
     let mut more = first.clone();
     more.push(Message::new("user", "Yes, and book the hotel"));
-    assert_eq!(chats::save(&v, Some(&id), &more, now()).unwrap(), id, "same chat");
-    chats::save(&v, None, &[Message::new("user", "Groceries")], now()).unwrap();
+    assert_eq!(chats::save(&v, Some(&id), &more, &[], now()).unwrap(), id, "same chat");
+    chats::save(&v, None, &[Message::new("user", "Groceries")], &[], now()).unwrap();
     let found = chats::search(&v, "lisbon hotel", 10);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].title, "Plan the trip to Lisbon");
     assert_eq!(chats::search(&v, "", 10).len(), 2);
     let out = execute(&mut v, "search_chats", &json!({ "query": "Lisbon" }), now()).unwrap();
-    assert!(out.text.contains(&id) && !out.proposed);
+    assert!(out.text.contains(&id) && out.proposals.is_empty());
     let out = execute(&mut v, "read_chat", &json!({ "id": id }), now()).unwrap();
     assert!(out.text.contains("book the hotel"));
     assert!(execute(&mut v, "read_chat", &json!({ "id": "../../etc/passwd" }), now()).is_err());
@@ -524,6 +553,28 @@ fn the_ways_around_a_fixed_time_are_pointed_out() {
     assert!(told.contains("time of this event is fixed"), "the assistant is told");
     let changes = v.review().unwrap();
     assert!(matches!(&changes[..], [c @ Change::Deleted(_)] if c.moves_fixed()), "pointed out");
+}
+
+/// Kept with the chat, but never in the messages, which go to the model.
+#[test]
+fn a_chat_keeps_what_its_answers_proposed() {
+    use kaboome_agent::{Message, Proposal, chats};
+    use kaboome_core::vault::Shown;
+    let (_d, v) = vault("chat-keys");
+    let mut all = vec![Message::new("user", "Plan"), Message::new("assistant", "Proposed.")];
+    let proposed = ["a", "b"].map(|k| Proposal { shown: Shown { key: k.into(), stamp: "s".into() }, waited: None });
+    let id = chats::save(&v, None, &all, &proposed, now()).unwrap();
+    all.extend([Message::new("user", "Thanks"), Message::new("assistant", "Welcome.")]);
+    chats::save(&v, Some(&id), &all, &[], now()).unwrap();
+    let chat = chats::load(&v, &id).unwrap();
+    assert_eq!(chat.proposals, [(1, proposed.to_vec())].into());
+    assert!(!serde_json::to_string(&chat.messages).unwrap().contains("proposals"));
+    // A chat from before has none.
+    let path = v.data_dir().join("chats").join(format!("{id}.json"));
+    let mut old: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("proposals");
+    std::fs::write(&path, old.to_string()).unwrap();
+    assert!(chats::load(&v, &id).unwrap().proposals.is_empty());
 }
 
 /// A new tool must not reach MCP clients by accident, and none may be forgotten.

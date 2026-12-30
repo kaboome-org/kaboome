@@ -1129,6 +1129,40 @@ fn guests_are_saved_checked_and_suggested_from_the_calendar_and_address_book() {
 }
 
 #[test]
+fn someone_whose_calendar_is_connected_can_be_a_guest_but_not_the_user() {
+    let (_dir, mut v) = temp_vault("connected-guest");
+    let add = |name: &str| v.add_account(name, kaboome_core::accounts::Provider::Google).unwrap();
+    // A partner's calendar, and a second one of the user's own login.
+    let (kim, sports) = (add("Kim"), add("Sports"));
+    for (account, email) in [(Account::PRIVATE, "Me@x.org"), (kim, "Kim@x.org"), (sports, "me@x.org")] {
+        std::fs::write(kaboome_google::device::token_path(&v, account), "t").unwrap();
+        v.set_meta(&format!("login.email.{account}"), email.as_bytes()).unwrap();
+    }
+    let found: Vec<_> = people_for(&v, "").unwrap().into_iter().map(|p| (p.email, p.source)).collect();
+    assert_eq!(found, vec![("kim@x.org".to_owned(), kaboome_core::people::Source::Connected)]);
+    assert_eq!(people_for(&v, "kim@x.org").unwrap().len(), 1);
+    assert!(people_for(&v, "me@x.org").unwrap().is_empty());
+
+    // Known from an event: found by name.
+    let mut j = event_json("Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z");
+    j["attendees"] =
+        json!([{ "address": "kim@x.org", "name": "Kim Lee", "status": "", "resource": false, "optional": false }]);
+    save_event_in(&mut v, j, None).unwrap();
+    let found: Vec<_> = people_for(&v, "lee").unwrap().into_iter().map(|p| (p.email, p.name)).collect();
+    assert_eq!(found, vec![("kim@x.org".to_owned(), "Kim Lee".to_owned())]);
+
+    // The login of a group's calendar is the user's own.
+    v.set_meta("login.email.sports", b"me.too@x.org").unwrap();
+    assert_eq!(people_for(&v, "too").unwrap().len(), 1, "could be a partner's");
+    v.set_group_key(sports, Some("sealed".into())).unwrap();
+    assert!(people_for(&v, "too").unwrap().is_empty());
+
+    // Without a login for the private calendar, nobody knows whose the others are.
+    v.set_meta("login.email.private", b"").unwrap();
+    assert!(people_for(&v, "").unwrap().is_empty());
+}
+
+#[test]
 fn an_invitation_needs_guests_no_repetition_and_a_confirmation() {
     let (_dir, mut v) = temp_vault("invite");
     let mut j = event_json("Dinner", "2026-11-02T18:00:00Z", "2026-11-02T20:00:00Z");

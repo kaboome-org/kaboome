@@ -27,6 +27,7 @@ pub fn enabled(v: &Vault) -> Res<bool> {
 }
 
 pub fn set_enabled(v: &Vault, on: bool) -> Res<()> {
+    let _gate = v.exclusive();
     v.set_meta("widget.recent", if on { b"1" } else { b"0" })?;
     if !on {
         for &source in SOURCES {

@@ -418,6 +418,11 @@ impl Event {
         self.normalize_released();
     }
 
+    /// The title in the calendars that show this event: a neutral invitation hides it.
+    pub fn title_shown(&self) -> &str {
+        if self.invite == Invite::Neutral { "Kaboome" } else { &self.summary }
+    }
+
     /// Puts `also` in canonical form: sorted, one entry per calendar (the more
     /// private choice wins), without the home calendar.
     pub fn normalize_also(&mut self) {

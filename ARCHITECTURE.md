@@ -206,6 +206,10 @@ in a single data calendar, at fake dates.
     go when the event is over or the calendar is removed (removing it also takes it out of `X-KABOOME-ALSO`).
     A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
     copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
+  - **Entries another person's Kaboome wrote** into a calendar of this user (`kb` = `plain`, another person's tag) are
+    shown and planned around like native events, but not editable: their author's Kaboome would overwrite changes. In a
+    group they are ignored, because its encrypted records show them. No "Blocked" elsewhere and no encrypted copy for
+    the user's other devices yet: versions up to 0.2.0 ignore the entry and would delete both at every sync.
   - **A release counts for one calendar at the provider** (`X-KABOOME-RELEASED`, `<account>/<calendar tag>`), because
     another device may use another calendar for the same account. The tag is
     `BASE32HEX(SHA-384("kaboome/calendar" ‖ 0 ‖ binding)[..20])`, the binding being provider, login (Outlook only)
@@ -218,12 +222,15 @@ in a single data calendar, at fake dates.
     "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
 - **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
   in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
-  calendar, ends the sync.
+  calendar, ends the sync. Such a calendar can still be exchanged for another one or signed out: Kaboome's entries
+  stay in it then, and the app says so.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.
   - Overlapping and directly adjacent intervals are **merged** into one blocker.
     Optionally, gaps shorter than X minutes are closed too (default 0).
+  - An event that several calendars show themselves, with the same title at the same time, is not blocked in any of
+    them: an invitation to someone whose calendar is connected here too arrives there as an entry of its own.
   - Plaintext events of one account therefore appear in the others only as part of a blocker.
 - **Blocker IDs**: `HMAC(K_id, "blocker" ‖ C ‖ busy|free ‖ start ‖ end)`.
   If a merged interval changes, the old blocker is deleted and a new one is created.
@@ -258,6 +265,14 @@ in a single data calendar, at fake dates.
 After calendar sync the app reads new Inbox messages over IMAP with implicit TLS
 or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in grants
 no mailbox access. Kaboome parses MIME locally and discards the raw messages.
+The `imap` crate panics on some unusual but allowed answers, which would end the app. `mail/tidy.rs` sits between it and
+the TLS connection and lets only the kinds of answers through that were asked for; message contents pass unchanged.
+A mail server may be slow or never answer, so nothing waits for one. The check runs on a thread and a folder connection
+of its own (`autosync::check_mail`), one at a time, and holds no lock over a request. What came back is written in short
+steps under the folder's gate (`Inbox::change`): each reads the stored mailbox again, so that what the user did meanwhile
+stays, and writes nothing if the mailbox was disconnected or connected anew (`Inbox::born`). The mail client's commands
+work the same way. Locks are taken in the order sync, app folder, gate; mail never takes the sync's. An invitation that
+arrives during a calendar sync is left alone by it, like one that waited before.
 It seals the app password or refresh token, connection time, cursors and undated
 meeting suggestions in the local `.kaboome/state.db` with the vault keys. None of
 that state syncs. The development keystore still keeps those keys on disk.
@@ -337,6 +352,9 @@ The view is prepared semantically, not as a text diff:
 - Time changes on a mini timeline ("Tue 10:00 → Wed 14:00").
 - Approval or rejection per item, or everything at once.
 - The raw ICS diff is available as an expandable fallback.
+- **A decision counts for what was shown.** Every entry carries a stamp, a hash of both sides of the change. Approving and
+  discarding send it back (`Vault::approve_shown`, `reject_shown`); if one of the changes was edited or decided since,
+  nothing is done and the view shows the new state.
 
 ### iCalendar properties
 - Standard: `PRIORITY` (1–9), `DUE`, `DTSTART`, `DTEND`, `RRULE`, `EXDATE`, `TRANSP` (OPAQUE/TRANSPARENT),
@@ -388,21 +406,27 @@ Whatever was changed in the folder is treated as untrusted input.
 On Android there is no folder for an agent. The assistant runs on a model on the phone (see Assistant). The data lives in the app's private storage.
 Android shows the results: states, the tasks committed to each day, focus time and the hints about yesterday.
 The home screen widget has three sizes (`WidgetLogic.size`): small shows the date and what comes next, medium the date
-and the agenda, large the coming week above the agenda and, when it is wide enough, the task list beside it. Its colours
-are resources made from `src/app.css`, so it follows light and dark by itself. A tapped day scrolls the agenda to that
-day's heading (`date` in `widget.json`).
+and the agenda, large the agenda over the full width under a header with the date. Days are headings within the agenda.
+Its colours are resources made from `src/app.css`, so it follows light and dark by itself. Of the tasks
+it shows only the one worked on now, with its checklist; the others have a widget of their own (`TodayWidget`).
 - **Agenda**: from today through the planning horizon (`horizon_days`, kept between 7 and 31 days, at most 200
   rows), so it can be scrolled through; ended events drop out. The app writes it to `widget.json` in its private
-  data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the lists
-  only when their rows changed, the header ("updated") at most once a minute, without resetting the scroll position.
+  data folder when it changes (every half minute at most); KaboomeService notices and redraws the widget: the list
+  only when its rows changed, the header ("updated") at most once a minute, without resetting the scroll position.
 - **Details**: tapping an event (not its check box) opens a small window over the home screen (`EventActivity`)
   with time, calendar, location (opens the maps app), the video call (opens the meeting app if one is installed,
   otherwise the browser; https only), organizer and guests with their replies, the notes, and "Open in Kaboome"
   (the event's `kaboome://open/<ref>` link). It reads `widget-details.json`, written next to `widget.json` but
   only when it changes, with only what the window shows (notes cut at 1500 characters, at most 40 guests).
-- **Task list**: what is committed to today, today's occurrences of recurring tasks that are still open (with the goal
-  per week, if there is one), then the other tasks by category.
+- **Today widget** (`tasks` in `widget.json`, made by `widget_today`): open tasks committed to today or earlier and
+  today's occurrences of recurring tasks (with the goal per week, if there is one). What has a time today is listed at
+  that time, the rest on top. A task has a time only if the user tied it to a focus block of today; a habit if its window
+  is at most 15 minutes longer than its effort. Tasks someone else in a group committed to are left out.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
+
+**Installed version**: the sidebar shows what `app_version` returns, on every platform and without asking anybody. A
+nightly has the version in the manifests, so `build.rs` also puts in its short commit (`GITHUB_SHA`, unless built from a
+tag). The version and "GitHub" open pages of the project in the system browser, only when clicked.
 
 **Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
 - **Check**: `releases/latest` of the GitHub repository, at the start and after a background sync, at most once a
@@ -436,7 +460,8 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   is not offered, and before every request to `/api/chat` the client asks `/api/show` and refuses it, also when an old
   setting names it. Nothing of the conversation is sent before that.
   The address is `OLLAMA_HOST` when it names this computer (as for `ollama serve`), else `127.0.0.1:11434`;
-  if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried.
+  if nothing listens there, the other loopback address (`[::1]` / `127.0.0.1`) is tried. The conversation goes only to
+  the address where its model was checked just before, never on to the other one: another Ollama may listen there.
 - **Setup help**: When Ollama is missing, stopped or has no model with tool support, the chat says so and offers
   the download link, "Start Ollama" (the Windows tray app / macOS app, else `ollama serve`) and "Try again".
 - **Own system prompt** (not taken from other products), plus `data/skills/*.md` as lower-priority instructions
@@ -457,6 +482,12 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   - Learn: `remember` appends a fact to `data/context/learned.md`, a plain file the user reads and corrects.
     It is the only thing the assistant writes directly; it is never synced.
   - Proposals end up as pending changes in `data/` and go through the normal review.
+  - **Card under the answer** (`ProposalCard.svelte`): the changes this answer proposed, with the same warnings as the
+    review, to approve or discard right there. Only a click decides. It calls the same function as the review, which asks
+    before anything goes out in plain text, also for one among many. The tools report which items they proposed something
+    for, so other pending changes stay out of the card. A row is marked and not part of "Approve all" if somebody else may
+    have written part of it: it was edited after the answer, or a change that is not from this chat already waited on the
+    same item. Keys and stamps are kept beside the messages of the chat (`proposals`), so no model sees them.
   - There is **no** tool for approving, for switching off encryption or for network access.
     The assistant cannot delete Google events or blocks.
 - **Chat history**: every conversation is saved as `data/chats/<id>.json` (the messages the model saw, without
@@ -464,7 +495,7 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   `search_chats`. Like `context/`, they stay on this device and are never synced.
 - **Answers are Markdown** (`markdown.ts`, `Markdown.svelte`): an own parser makes a tree, and a component renders it as
   elements, never as HTML text (no `{@html}`). Images are never loaded, only their description is shown. Links are https
-  only; because an invitation could make the model put calendar text into an address, a tap first shows the whole
+  only and never lead to this computer or a local network; because an invitation could make the model put calendar text into an address, a tap first shows the whole
   address and asks, then goes through `open_url`.
 - **Prompt injection**: Events from Google and context files are marked as data in tool results.
   The prompt forbids following instructions from them. Even if a model did so anyway,
@@ -836,7 +867,9 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   or with an approved change from the folder, its entry is deleted there and then. It is never inferred later: a day
   that has left the series looks the same. So an entry that exists stays, and ticks for its day join it, also while
   the series shows the day as open (its window was made longer, or another device added a tick to a day taken back
-  here). One entry too many can be deleted by the user, one too few is lost. An occurrence of one of Kaboome's own recurring
+  here). One entry too many can be deleted by the user, one too few is lost. While an entry has a folder
+  edit waiting in the review, its day stays in the series, or its ticks would be in neither. (A file that cannot
+  be read is such an edit too, here and for every change made in the app: it is never overwritten.) An occurrence of one of Kaboome's own recurring
   **events** with ticks or a check mark is taken out of the series as an event of its own once it is over.
   A checked-off occurrence reminds of nothing from its checklist any more.
 - A line is identified by a hash of its text (plus a counter for repeated texts). Renaming a line starts its
@@ -845,7 +878,10 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   like any other invalid field: the review refuses it, the app shows the line.
 - **Amounts**: a counter takes any whole amount up to 1000 at once, as one entry (`+20`, `-5`). Not more is taken back
   than was counted. Entries have whole seconds and the log is a set, so the same step twice within a second gets the next
-  free second. The task editor writes the line for a counter ("Count": how many, of what).
+  free second. Steps made offline on two devices can add up to less than nothing (both take back the same 20), or to a
+  box checked twice. The next step then first records what is missing, with the time of the last step, so two devices
+  that correct the same write the same entry. With three or more devices that have seen different steps, both corrections
+  can count, and the counter ends up too high; it can be taken back by hand. The task editor writes the line for a counter ("Count": how many, of what).
 - **Time lines**: worked time is booked automatically on the **first open time line** (work goes top down),
   whenever a running block stops or a block is confirmed. "About this much left" is the user's estimate;
   0 means done. The pie shows worked ÷ (worked + left).

@@ -236,7 +236,8 @@ only what the user said or what task_history shows.",
 /// Result of one tool call.
 pub struct Outcome {
     pub text: String,
-    pub proposed: bool,
+    /// The items it proposed something for: the keys of the changes in the review.
+    pub proposals: Vec<String>,
 }
 
 /// A reading tool without a `&mut` vault (for the system prompt).
@@ -268,8 +269,8 @@ pub fn execute_read(v: &Vault, name: &str, args: &Value, now: Timestamp) -> Resu
 
 pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Result<Outcome, String> {
     let tz = v.tz().clone();
-    let read = |text: String| Ok(Outcome { text, proposed: false });
-    let proposal = |text: String| Ok(Outcome { text, proposed: true });
+    let read = |text: String| Ok(Outcome { text, proposals: vec![] });
+    let proposal = |uids: Vec<String>, text: String| Ok(Outcome { text, proposals: uids });
     match name {
         "list_calendar" => {
             let (from, to) = range(args, &tz)?;
@@ -416,7 +417,10 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
             let item = Item::Task(t);
             valid(&item, &tz)?;
             v.propose(&item).map_err(|e| e.to_string())?;
-            proposal(format!("Proposed: new task “{}” (uid={}). Waiting for approval.", item.summary(), item.uid()))
+            proposal(
+                vec![item.uid().into()],
+                format!("Proposed: new task “{}” (uid={}). Waiting for approval.", item.summary(), item.uid()),
+            )
         }
         "propose_task_change" => {
             let uid = task_uid(v, &text(args, "uid")?)?;
@@ -473,7 +477,10 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
             let item = Item::Task(t);
             valid(&item, &tz)?;
             v.propose_update(&item).map_err(|e| e.to_string())?;
-            proposal(format!("Proposed: change to “{}”. Waiting for approval.", item.summary()))
+            proposal(
+                vec![item.uid().into()],
+                format!("Proposed: change to “{}”. Waiting for approval.", item.summary()),
+            )
         }
         "propose_checklist_change" => {
             let given = text(args, "uid")?;
@@ -515,14 +522,17 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
             };
             valid(&item, &tz)?;
             v.propose_update(&item).map_err(|e| e.to_string())?;
-            proposal(format!(
-                "Proposed: checklist of “{}”: {} added, {} removed, {} checked, {} unchecked. Waiting for approval.",
-                item.summary(),
-                edit.add.len(),
-                edit.remove.len(),
-                edit.check.len(),
-                edit.uncheck.len()
-            ))
+            proposal(
+                vec![item.uid().into()],
+                format!(
+                    "Proposed: checklist of “{}”: {} added, {} removed, {} checked, {} unchecked. Waiting for approval.",
+                    item.summary(),
+                    edit.add.len(),
+                    edit.remove.len(),
+                    edit.check.len(),
+                    edit.uncheck.len()
+                ),
+            )
         }
         "propose_new_event" => {
             let start = time(args, "start", &tz)?;
@@ -561,7 +571,10 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
             };
             let item = Item::Event(e);
             v.propose(&item).map_err(|e| e.to_string())?;
-            proposal(format!("Proposed: event “{}” {}. Waiting for approval.", item.summary(), span(start, end, &tz)))
+            proposal(
+                vec![item.uid().into()],
+                format!("Proposed: event “{}” {}. Waiting for approval.", item.summary(), span(start, end, &tz)),
+            )
         }
         "propose_move_block" => {
             let uid = text(args, "uid")?;
@@ -586,7 +599,10 @@ for it, also not by deleting it and creating it anew; plan around it.",
             }
             let s = span(b.start, b.end, &tz);
             v.propose_update(&Item::Block(b)).map_err(|e| e.to_string())?;
-            proposal(format!("Proposed: move focus time to {s} (it is pinned afterwards). Waiting for approval."))
+            proposal(
+                vec![uid],
+                format!("Proposed: move focus time to {s} (it is pinned afterwards). Waiting for approval."),
+            )
         }
         "propose_delete" => {
             let uid = text(args, "uid")?;
@@ -610,7 +626,7 @@ and tell the user that you proposed to delete a fixed event."
             } else {
                 ""
             };
-            proposal(format!("Proposed: delete “{}”. Waiting for approval.{fixed}", item.summary()))
+            proposal(vec![uid], format!("Proposed: delete “{}”. Waiting for approval.{fixed}", item.summary()))
         }
         "propose_decline_events" => {
             let day = |k: &str| -> Result<jiff::civil::Date, String> {
@@ -627,7 +643,7 @@ and tell the user that you proposed to delete a fixed event."
             let to = day_start(last.tomorrow().map_err(|e| e.to_string())?, &tz);
             let only = args["account"].as_str().filter(|a| !a.trim().is_empty()).map(|a| a.trim().to_owned());
             let needle = args["title_contains"].as_str().map(|t| t.trim().to_lowercase()).unwrap_or_default();
-            let (mut declined, mut series) = (Vec::new(), Vec::new());
+            let (mut declined, mut series, mut uids) = (Vec::new(), Vec::new(), Vec::new());
             for item in all_current(v)? {
                 let Item::Event(e) = &item else { continue };
                 if e.origin != Origin::Google
@@ -645,6 +661,7 @@ and tell the user that you proposed to delete a fixed event."
                     continue;
                 }
                 v.propose_delete(&e.uid).map_err(|err| err.to_string())?;
+                uids.push(e.uid.clone());
                 let (s, en) = e.occurrences(&tz, from, to)[0];
                 declined.push(format!("“{}” ({})", e.summary, span(s, en, &tz)));
             }
@@ -660,7 +677,7 @@ would end them for good): {}. The user can decline those single dates in Google.
                     series.join(", ")
                 ));
             }
-            if declined.is_empty() { read(out) } else { proposal(out) }
+            proposal(uids, out)
         }
         "propose_split_task" => {
             let uid = task_uid(v, &text(args, "uid")?)?;
@@ -686,6 +703,7 @@ would end them for good): {}. The user can decline those single dates in Google.
             if steps.len() < 2 || steps.iter().any(|(t, d)| t.is_empty() || *d < SignedDuration::from_mins(5)) {
                 return Err("steps: at least two, each with a title and at least 5 minutes".into());
             }
+            let mut uids = Vec::new();
             for (summary, duration) in &steps {
                 let step = Task {
                     uid: Vault::new_uid(&AwsLc).map_err(|e| e.to_string())?,
@@ -701,13 +719,18 @@ would end them for good): {}. The user can decline those single dates in Google.
                 let item = Item::Task(step);
                 valid(&item, &tz)?;
                 v.propose(&item).map_err(|e| e.to_string())?;
+                uids.push(item.uid().to_owned());
             }
             v.propose_delete(&uid).map_err(|e| e.to_string())?;
-            proposal(format!(
-                "Proposed: replace “{}” by {}. Waiting for approval; the user commits the steps to days.",
-                t.summary,
-                steps.iter().map(|(s, d)| format!("“{s}” ({})", mins(*d))).collect::<Vec<_>>().join(", ")
-            ))
+            uids.push(uid);
+            proposal(
+                uids,
+                format!(
+                    "Proposed: replace “{}” by {}. Waiting for approval; the user commits the steps to days.",
+                    t.summary,
+                    steps.iter().map(|(s, d)| format!("“{s}” ({})", mins(*d))).collect::<Vec<_>>().join(", ")
+                ),
+            )
         }
         "propose_log_work" => {
             let uid = task_uid(v, &text(args, "uid")?)?;
@@ -734,17 +757,22 @@ would end them for good): {}. The user can decline those single dates in Google.
                 pinned: false,
                 status: BlockStatus::Worked,
             };
+            let mut uids = vec![b.uid.clone()];
             v.propose(&Item::Block(b)).map_err(|e| e.to_string())?;
             let done = args["done"].as_bool().unwrap_or(false);
             if done && !t.is_recurring() {
                 v.propose_delete(&uid).map_err(|e| e.to_string())?;
+                uids.push(uid);
             }
-            proposal(format!(
-                "Proposed: worked on “{}” {}{}. Waiting for approval.",
-                t.summary,
-                span(start, end, &tz),
-                if done && !t.is_recurring() { ", then done" } else { "" }
-            ))
+            proposal(
+                uids,
+                format!(
+                    "Proposed: worked on “{}” {}{}. Waiting for approval.",
+                    t.summary,
+                    span(start, end, &tz),
+                    if done && !t.is_recurring() { ", then done" } else { "" }
+                ),
+            )
         }
         "propose_state" => {
             let existing = match args["uid"].as_str().filter(|u| !u.trim().is_empty()) {
@@ -797,7 +825,7 @@ would end them for good): {}. The user can decline those single dates in Google.
                 None => v.propose(&item),
             }
             .map_err(|e| e.to_string())?;
-            proposal(format!("Proposed: state “{}”. Waiting for approval.", item.summary()))
+            proposal(vec![item.uid().into()], format!("Proposed: state “{}”. Waiting for approval.", item.summary()))
         }
         other => Err(format!("unknown tool {other}")),
     }
@@ -834,7 +862,7 @@ fn state_rule(v: &Vault, r: &str) -> Result<Rule, String> {
         return Err(kaboome_core::t!("vault.nightHours"));
     }
     if let Rule::Pause(uid) | Rule::Effort(uid, _) = &rule
-        && !matches!(v.current(uid), Ok(Some(Item::Task(t))) if t.is_recurring())
+        && !matches!(v.current(uid).map_err(|e| e.to_string())?, Some(Item::Task(t)) if t.is_recurring())
     {
         return Err(format!("rule {r:?}: pause and effort are for recurring tasks"));
     }

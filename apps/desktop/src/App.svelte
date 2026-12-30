@@ -42,11 +42,12 @@
   import ReleaseBanner from "./lib/ReleaseBanner.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import UpdateSettings from "./lib/UpdateSettings.svelte";
+  import { REPOSITORY, versionLabel, versionUrl } from "./lib/version";
   import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
-  import type { Planner } from "./lib/api";
+  import type { AppVersion, Planner } from "./lib/api";
   import { gigabytes } from "./lib/size";
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
@@ -294,10 +295,20 @@
   /** Re-encrypting after a new personal key: the dialog shows it is busy. */
   let rotating = $state(false);
   /** Our own "are you sure?": window.confirm() does not show in the app's web view. */
-  let asking = $state<{ title: string; text: string; ok: string; danger: boolean; resolve: (yes: boolean) => void } | null>(null);
-  function ask(title: string, text: string, ok: string, danger = false): Promise<boolean> {
+  let asking = $state<{ title: string; text: string; ok: string; danger: boolean; careful: boolean; notice?: boolean; resolve: (yes: boolean) => void } | null>(null);
+  /** `careful`: "Cancel" has the focus, so that a key held too long does not say yes. */
+  function ask(title: string, text: string, ok: string, danger = false, careful = false): Promise<boolean> {
     asking?.resolve(false);
-    return new Promise((resolve) => (asking = { title, text, ok, danger, resolve }));
+    return new Promise((resolve) => (asking = { title, text, ok, danger, careful, resolve }));
+  }
+  /** Something the user has to act on: stays until it is closed, unlike a toast. */
+  function tell(title: string, text: string) {
+    asking?.resolve(false);
+    asking = { title, text, ok: t("common.close"), danger: false, careful: false, notice: true, resolve: () => {} };
+  }
+  /** `autofocus` does nothing while something else has the focus, e.g. the link that was opened. */
+  function focusIf(button: HTMLButtonElement, yes: boolean | undefined) {
+    if (yes) button.focus();
   }
   function answer(yes: boolean) {
     asking?.resolve(yes);
@@ -306,9 +317,14 @@
   /** A link in the chat may carry calendar text to a stranger who got the model to write
    *  it (rule 5), so the whole address is shown before anything is opened. */
   async function openChatLink(url: string) {
-    if (!(await ask(t("chat.linkTitle"), `${t("chat.linkText")}\n\n${url}`, t("chat.linkOpen")))) return;
+    if (!(await ask(t("chat.linkTitle"), `${t("chat.linkText")}\n\n${url}`, t("chat.linkOpen"), false, true))) return;
     api.openUrl(url).catch((e) => toast(String(e), "error"));
   }
+  /** The installed version, for the bottom of the sidebar. */
+  let version = $state<AppVersion | null>(null);
+  api.appVersion().then((v) => (version = v), () => {});
+  /** A page of the project, in the system browser. */
+  const openPage = (url: string) => void api.openUrl(url).catch((e) => toast(String(e), "error"));
   /** Counts the "Plan my day" requests to the assistant. */
   let planChat = $state(0);
   const recurringTasks = $derived(tasks.filter((t) => t.repeat));
@@ -471,6 +487,12 @@
       lastAutoError = s.error;
       toast(t("toast.syncFailed", { error: s.error }), "error");
     }
+    void refresh();
+  }
+
+  // The mailboxes are checked after a sync, on their own: a slow mail server delays only this.
+  function onMailChecked(warnings: string[]) {
+    for (const w of warnings) toast(w, "error");
     void refresh();
   }
 
@@ -956,7 +978,7 @@
   async function finishGroup(account: AccountName, choice: CalendarChoice) {
     picking = null;
     try {
-      await api.setCalendar(account, choice);
+      tellLeft(await api.setCalendar(account, choice));
       await api.makeGroup(account);
       toast(t("group.made", { account: accountName(account) }), "ok");
       await refresh();
@@ -980,9 +1002,10 @@
   async function joinGroup() {
     if (!groupDialog) return;
     try {
-      const check = await api.groupJoin(groupDialog.account, groupDialog.code);
+      const { check, left } = await api.groupJoin(groupDialog.account, groupDialog.code);
       groupDialog = { ...groupDialog, check };
       toast(t("group.joined", { check }), "ok");
+      tellLeft(left);
       await refresh();
     } catch (e) {
       toast(String(e), "error");
@@ -1137,6 +1160,31 @@
     }
   }
 
+  /** Approves changes exactly as they were shown. The only way there, from the review and
+   *  from the chat: what sends plain text asks first, also as one of many (rule 1), and the
+   *  core refuses what was edited since. Whether it was done. */
+  async function approveChanges(list: ReviewItem[]): Promise<boolean> {
+    const plain = list.filter((i) => i.exposes_plaintext);
+    if (plain.length) {
+      const titles = plain.map((i) => `• ${i.title || t("common.untitledPlain")}`).join("\n");
+      if (!(await ask(t("review.plainTitle"), `${t("review.plainText")}\n\n${titles}`, t("review.yesApprove"), true, true))) return false;
+    }
+    return decided(() => api.approve(list, plain.length > 0), "toast.approved", list.length);
+  }
+  const rejectChanges = (list: ReviewItem[]): Promise<boolean> => decided(() => api.reject(list), "toast.rejected", list.length);
+
+  async function decided(what: () => Promise<void>, done: "toast.approved" | "toast.rejected", n: number): Promise<boolean> {
+    try {
+      await what();
+      toast(tn(done, n), "ok");
+      return true;
+    } finally {
+      // Also after a refusal: then something else is pending than what was shown.
+      await refresh();
+      reviewItems = await api.review();
+    }
+  }
+
   async function openReview() {
     reviewItems = await api.review();
     showReview = true;
@@ -1243,11 +1291,17 @@
     }
   }
 
+  /** The provider refused access to the calendar used before: Kaboome's entries stay there. */
+  function tellLeft(error: string | null) {
+    if (error) tell(t("left.title"), t("left.text", { error }));
+  }
+
   async function chooseCalendar(account: AccountName, choice: CalendarChoice) {
     picking = null;
     try {
-      await api.setCalendar(account, choice);
+      const left = await api.setCalendar(account, choice);
       toast(t("toast.calendarChosen", { account: accountName(account), calendar: choice.name }), "ok");
+      tellLeft(left);
       await refresh();
       await sync(true);
     } catch (e) {
@@ -1466,6 +1520,7 @@
     const poll = setInterval(refresh, 15_000);
     const tick = setInterval(() => (clock = Date.now()), 30_000);
     const unlistenSynced = listen<{ result: SyncResult | null; error: string | null }>("synced", (e) => onAutoSynced(e.payload));
+    const unlistenMail = listen<string[]>("mail-checked", (e) => onMailChecked(e.payload));
     const unlistenRunning = listen<boolean>("sync-running", (e) => (bgSyncing = e.payload));
     // Back in front (a phone waking up): sync right away if one is due.
     const unwatchUpdates = watchUpdates();
@@ -1487,6 +1542,7 @@
       document.removeEventListener("visibilitychange", visible);
       unwatchUpdates();
       unlistenSynced.then((f) => f());
+      unlistenMail.then((f) => f());
       unlistenRunning.then((f) => f());
       mq.removeEventListener("change", onNarrow);
       mqTight.removeEventListener("change", onTight);
@@ -1655,8 +1711,8 @@
           {/each}
         </ul>
       </section>
-      {#if status}
-        <div class="sideend">
+      <div class="sideend">
+        {#if status}
         <button class="sync" onclick={() => sync(false)} disabled={syncing || !status.open} aria-busy={syncing || bgSyncing} aria-label={syncing ? t("header.syncing") : t("header.syncLabel")} title={status.backend === "-" ? t("side.notConnected") : status.backend}>
           <span class:spin={syncing || bgSyncing}><Icon name="sync" size={17} /></span>
           {syncing ? t("header.syncing") : lastSync ? t("side.lastSyncAt", { time: fmtTime(lastSync) }) : t("side.neverSynced")}
@@ -1664,8 +1720,15 @@
             <span class="badge" title={tn("header.unsynced", changes.changed + changes.waiting)} aria-hidden="true">{changes.changed + changes.waiting}</span>
           {/if}
         </button>
+        {/if}
+        <div class="about">
+          {#if version}
+            <button onclick={() => openPage(versionUrl(version!))} title={t(version.commit ? "side.versionCommit" : "side.versionNotes")} aria-label={`Kaboome ${versionLabel(version)}. ${t(version.commit ? "side.versionCommit" : "side.versionNotes")}`}>Kaboome {versionLabel(version)}</button>
+            <span aria-hidden="true">·</span>
+          {/if}
+          <button onclick={() => openPage(REPOSITORY)} title={t("side.github")} aria-label={t("side.github")}>GitHub</button>
         </div>
-      {/if}
+      </div>
     </aside>
 
     {#if show.mail}
@@ -1781,6 +1844,10 @@
             }}
             fill={!show.calendar}
             onLink={openChatLink}
+            pending={reviewItems}
+            onApprove={approveChanges}
+            onReject={rejectChanges}
+            onReview={openReview}
           />
         {/if}
       </section>
@@ -2136,9 +2203,11 @@
 
   {#if asking}
     <Dialog role="alertdialog" label={asking.title} title={asking.title} width={480} above onClose={() => answer(false)}>
-      <p class="lead">{asking.text}</p>
+      <p class="lead asked">{asking.text}</p>
       {#snippet footer()}
-        <button class="btn text" onclick={() => answer(false)}>{t("common.cancel")}</button>
+        {#if !asking?.notice}
+          <button class="btn text" use:focusIf={asking?.careful} onclick={() => answer(false)}>{t("common.cancel")}</button>
+        {/if}
         <!-- svelte-ignore a11y_autofocus -->
         <button class="btn primary" class:danger={asking?.danger} autofocus onclick={() => answer(true)}>{asking?.ok}</button>
       {/snippet}
@@ -2203,18 +2272,8 @@
   {#if showReview}
     <ReviewDrawer
       items={reviewItems}
-      onApprove={async (keys, plain) => {
-        await api.approve(keys, plain);
-        toast(tn("toast.approved", keys.length), "ok");
-        await refresh();
-        reviewItems = await api.review();
-      }}
-      onReject={async (keys) => {
-        await api.reject(keys);
-        toast(tn("toast.rejected", keys.length), "ok");
-        await refresh();
-        reviewItems = await api.review();
-      }}
+      onApprove={approveChanges}
+      onReject={rejectChanges}
       onClose={() => (showReview = false)}
     />
   {/if}
@@ -2712,6 +2771,26 @@
   .sideend {
     margin-top: auto;
   }
+  .about {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 6px;
+    padding: 0 8px;
+    font-size: 12px;
+    color: var(--text-soft);
+  }
+  .about button {
+    min-height: 28px;
+    border: 0;
+    background: none;
+    padding: 0;
+    font-size: inherit;
+    color: inherit;
+  }
+  .about button:hover {
+    text-decoration: underline;
+  }
   .addcal {
     display: inline-flex;
     align-items: center;
@@ -2780,10 +2859,13 @@
   }
   .lead {
     margin: 0;
-    white-space: pre-line;
-    overflow-wrap: anywhere;
     color: var(--text-soft);
     line-height: 1.5;
+  }
+  /* A question may show an address or a list. */
+  .asked {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
   }
   .checkline {
     display: flex;
@@ -3594,6 +3676,9 @@
       transition:
         transform 0.2s,
         visibility 0.2s;
+    }
+    .about button {
+      min-height: 44px;
     }
     .side.open {
       transform: none;

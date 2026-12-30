@@ -520,6 +520,56 @@ fn an_amount_added_offline_to_a_day_taken_back_is_kept() {
     assert_eq!(a.sync(&w, now).pushed + b.sync(&w, now).pushed, 0, "nothing to correct");
 }
 
+/// Both devices take everything back while offline, so the steps add up to less than
+/// nothing. The next step counts in full, and once, also if both devices make one.
+/// The same for a box that both unchecked or both checked.
+#[test]
+fn a_step_counts_in_full_after_both_devices_took_everything_back() {
+    use kaboome_core::checklist::{self, Op};
+    let w = World::new("below-zero");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(t) = sport() else { unreachable!() };
+    a.add(Item::Task(Task { goal: None, description: "- [0/40] Lengths\n- [ ] Stretch".into(), ..t }));
+    let day = "sport~20261102T060000Z";
+    let lines = checklist::parse("- [0/40] Lengths\n- [ ] Stretch").unwrap();
+    let step = |d: &mut Device, line: usize, n: i32, now: &str| {
+        d.vault.check_line(day, &lines[line].key, Op::Add(n), ts(now)).unwrap();
+    };
+    let counts = |d: &Device| {
+        let snap = d.vault.snapshot().unwrap();
+        let Some(Item::Task(t)) = snap.get("sport") else { panic!("the task is gone") };
+        let of = |i: usize| checklist::state(&lines[i], &t.ticks, Some(ts("2026-11-02T07:00:00"))).count;
+        (of(0), of(1))
+    };
+    let both = |a: &mut Device, b: &mut Device| {
+        for _ in 0..2 {
+            a.sync(&w, NOW);
+            b.sync(&w, NOW);
+        }
+    };
+    step(&mut a, 0, 20, "2026-11-02T08:00:00");
+    step(&mut a, 1, 1, "2026-11-02T08:00:00");
+    both(&mut a, &mut b);
+    for (d, now) in [(&mut a, "2026-11-02T08:10:00"), (&mut b, "2026-11-02T08:11:00")] {
+        step(d, 0, -20, now);
+        step(d, 1, -1, now);
+    }
+    both(&mut a, &mut b);
+    assert_eq!((counts(&a), counts(&b)), ((0, 0), (0, 0)));
+
+    // Both go on, again without knowing of each other.
+    for (d, now) in [(&mut a, "2026-11-02T08:20:00"), (&mut b, "2026-11-02T08:21:00")] {
+        step(d, 0, 10, now);
+        step(d, 1, 1, now);
+        assert_eq!(counts(d), (10, 1), "on the device itself");
+    }
+    both(&mut a, &mut b);
+    assert_eq!((counts(&a), counts(&b)), ((20, 1), (20, 1)));
+    step(&mut a, 1, -1, "2026-11-02T08:30:00");
+    both(&mut a, &mut b);
+    assert_eq!((counts(&a), counts(&b)), ((20, 0), (20, 0)), "unchecked with one step");
+}
+
 /// A goal set later is kept when an older field changes elsewhere at the same time.
 #[test]
 fn a_goal_is_merged_like_any_other_field() {
@@ -1061,7 +1111,7 @@ fn signing_out_removes_kaboomes_entries_and_copies_of_that_calendar() {
 
     let mut api = w.google();
     let mut s = Syncer { vault: &mut mac.vault, api: &mut api, provider: &AwsLc, keys: &mac.keys, ivs: &mac.ivs };
-    s.forget_account(Account::WORK, true, false).unwrap();
+    s.leave_calendar(Account::WORK, true, false).unwrap();
     assert!(live(&w, Cal::Primary(Account::WORK)).iter().all(|e| e.marker().is_none()), "only the meeting stays");
     assert!(live(&w, Cal::Data).iter().all(|e| e.marker() != Some("mirror")));
     assert!(!mac.vault.snapshot().unwrap().values().any(|i| i.summary() == "Board meeting"));
@@ -1115,12 +1165,43 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
     let mut fresh = w.device("fresh");
     let mut api = w.google();
     let mut s = Syncer { vault: &mut fresh.vault, api: &mut api, provider: &AwsLc, keys: &fresh.keys, ivs: &fresh.ivs };
-    s.forget_account(Account::WORK, true, true).unwrap();
+    s.leave_calendar(Account::WORK, true, true).unwrap();
 
     let after = live(&w, Cal::Primary(Account::WORK));
     assert!(after.iter().all(|e| e.marker() != Some("blocker")), "{after:?}");
     assert!(after.iter().any(|e| e.summary == "Company run" && e.marker() == Some("plain")), "plain text stays");
     assert!(after.iter().any(|e| e.summary == "Board meeting"), "native meeting stays");
+}
+
+/// The way out of a calendar whose owner took the access away (#162) is another one.
+/// Kaboome says that entries are left there. Being offline is no reason to leave any.
+#[test]
+fn a_calendar_that_refuses_can_be_exchanged_for_another() {
+    use kaboome_core::google::ApiError;
+    let refused = ApiError::Refused("403 no access".into());
+    let cases = [(false, &refused), (true, &refused), (true, &ApiError::NotFound)];
+    for ((reading, refusal), keep_plain) in cases.iter().flat_map(|c| [(*c, false), (*c, true)]) {
+        let w = World::new("exchange");
+        let mut a = w.device("a");
+        a.add(event("dentist"));
+        w.invite(Account::WORK, "standup", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        a.sync(&w, NOW);
+        let count = |cal: Cal, kind: &str| live(&w, cal).iter().filter(|e| e.marker() == Some(kind)).count();
+        assert_eq!((count(Cal::Primary(Account::WORK), "blocker"), count(Cal::Data, "mirror")), (1, 1));
+        let mut forget =
+            |answer: ApiError| {
+                let mut api = Refusing { google: w.google(), account: Account::WORK, reading, answer };
+                Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+                    .leave_calendar(Account::WORK, true, keep_plain)
+            };
+
+        assert!(forget(ApiError::Other("offline".into())).is_err(), "tried again later");
+        assert_eq!(count(Cal::Data, "mirror"), 1, "nothing is forgotten until then");
+        assert!(forget(refusal.clone()).unwrap(), "the user hears that entries are left");
+        assert_eq!(count(Cal::Primary(Account::WORK), "blocker"), 1);
+        assert_eq!(count(Cal::Data, "mirror"), 0, "the copies of its events for other devices are gone");
+        assert!(!a.vault.snapshot().unwrap().values().any(|i| i.summary() == "Standup"), "and its events here");
+    }
 }
 
 #[test]
@@ -1520,6 +1601,9 @@ impl Person {
 impl CalendarApi for Person {
     fn connected(&self, a: Account) -> bool {
         a == self.local || a == Account::PRIVATE
+    }
+    fn binding(&self, a: Account) -> Option<String> {
+        self.own.binding(a)
     }
     fn list(
         &mut self,
@@ -3225,6 +3309,55 @@ fn guests_are_not_mailed_again_when_the_provider_stores_a_title_differently() {
     assert_eq!(w.google().notices().len(), 2, "{:?}", w.google().notices());
 }
 
+/// The guest's own calendar is connected too (#69): Kaboome writes the event into the
+/// home calendar only, from where the provider invites. Nothing readable goes into any
+/// other calendar by Kaboome's hand.
+#[test]
+fn inviting_someone_whose_calendar_is_connected_writes_only_to_the_home_calendar() {
+    let w = World::new("invite-connected");
+    let mut a = w.device("a");
+    let kim = a.vault.add_account("Kim", kaboome_core::accounts::Provider::Google).unwrap();
+    let all = [Account::PRIVATE, Account::WORK, kim];
+    let Item::Event(mut dinner) = event("dinner") else { unreachable!() };
+    (dinner.summary, dinner.location, dinner.description) =
+        ("Surprise dinner".into(), "Rooftop bar".into(), "Bring cake".into());
+    dinner.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    let secrets = ["Surprise dinner", "Rooftop bar", "Bring cake", "kim@x.org"];
+    let readable = || -> Vec<Cal> {
+        let cals = all.iter().map(|c| Cal::Primary(*c)).chain([Cal::Data]);
+        cals.filter(|c| secrets.iter().any(|s| format!("{:?}", live(&w, *c)).contains(s))).collect()
+    };
+
+    a.add(Item::Event(dinner));
+    a.sync_reaching(&w, NOW, &all);
+    assert_eq!(readable(), vec![], "a guest alone sends nothing");
+    assert!(w.google().notices().is_empty());
+
+    a.edit("calendars/private/dinner.ics", |t| {
+        t.replace("TRANSP:OPAQUE", "TRANSP:OPAQUE\r\nX-KABOOME-INVITE:OPEN-DETAILS")
+    });
+    a.sync_reaching(&w, NOW, &all);
+    assert_eq!(readable(), vec![Cal::Primary(Account::PRIVATE)]);
+    assert_eq!(w.google().notices().len(), 1, "one invitation");
+    for other in [Account::WORK, kim] {
+        assert!(live(&w, Cal::Primary(other)).iter().all(|e| e.marker() == Some("blocker")), "only Blocked");
+    }
+
+    // The provider delivers it to Kim's calendar: one entry in each calendar, as at the
+    // provider, but the time is taken once.
+    w.invite_as_guest(kim, "delivered", "Surprise dinner", "2026-11-02T15:00:00", "2026-11-02T16:00:00");
+    for _ in 0..2 {
+        a.sync_reaching(&w, NOW, &all);
+    }
+    let shown = a.vault.snapshot().unwrap();
+    assert_eq!(shown.values().filter(|i| i.summary() == "Surprise dinner").count(), 2);
+    for c in all {
+        let blocked = live(&w, Cal::Primary(c)).iter().filter(|e| e.marker() == Some("blocker")).count();
+        assert!(blocked <= 1, "the time is taken once per calendar");
+    }
+    assert_eq!(w.google().notices().len(), 1, "nobody is invited again");
+}
+
 #[test]
 fn an_invitation_cancelled_at_the_provider_is_not_sent_again() {
     let w = World::new("inv-cancel");
@@ -3324,7 +3457,7 @@ fn removing_a_calendar_never_invites_from_the_private_one() {
     a.sync(&w, NOW);
     let mut api = w.google();
     Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-        .forget_account(Account::WORK, true, false)
+        .leave_calendar(Account::WORK, true, false)
         .unwrap();
     drop(api);
     assert_eq!(a.vault.remove_account(Account::WORK).unwrap(), 1, "one invitation to tell the user about");
@@ -3360,7 +3493,7 @@ fn signing_out_and_in_does_not_send_an_invitation_again() {
     let id = invitation(&w, Account::WORK).unwrap().id;
     let mut api = w.google();
     Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-        .forget_account(Account::WORK, true, true)
+        .leave_calendar(Account::WORK, true, true)
         .unwrap();
     drop(api);
     // The next login leads to another calendar, which lacks the invitation.
@@ -3527,7 +3660,7 @@ fn switching_the_calendar_leaves_a_sent_invitation_where_it_is() {
     let switch = |a: &mut Device, from: Account| {
         let mut api = Bound { google: w.google(), to: from };
         Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-            .forget_account(Account::WORK, true, false)
+            .leave_calendar(Account::WORK, true, false)
             .unwrap();
     };
     switch(&mut a, office());
@@ -3684,7 +3817,7 @@ fn the_same_calendar_under_another_name_does_not_cancel_the_invitation() {
         sync_api(&mut b, &mut Renamed(w.google()));
     }
     Syncer { vault: &mut a.vault, api: &mut Renamed(w.google()), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-        .forget_account(Account::WORK, true, true)
+        .leave_calendar(Account::WORK, true, true)
         .unwrap();
     for _ in 0..2 {
         assert!(sync_api(&mut a, &mut Renamed(w.google())).skipped.is_empty());
@@ -3849,7 +3982,17 @@ fn two_claims_of_the_same_moment_leave_exactly_one_invitation() {
 
 #[test]
 fn a_protected_import_defers_only_its_own_remote_revision() {
-    let world = World::new("deferred");
+    deferred("deferred", true);
+}
+
+/// The mailboxes are checked beside the sync, which then did not know of it at the start.
+#[test]
+fn an_import_during_a_sync_defers_only_its_own_remote_revision() {
+    deferred("deferred-later", false);
+}
+
+fn deferred(name: &str, known: bool) {
+    let world = World::new(name);
     let mut phone = world.device("phone");
     let mut desktop = world.device("desktop");
     phone.sync(&world, NOW);
@@ -3861,7 +4004,9 @@ fn a_protected_import_defers_only_its_own_remote_revision() {
     desktop.add(event("unrelated"));
     desktop.sync(&world, NOW);
     let mut report = Report::default();
-    report.protected.insert(uid.into());
+    if known {
+        report.protected.insert(uid.into());
+    }
     let mut api = world.google();
     let mut sync = Syncer {
         vault: &mut phone.vault,
@@ -3879,6 +4024,91 @@ fn a_protected_import_defers_only_its_own_remote_revision() {
     phone.vault.reject(&[uid.into()]).unwrap();
     phone.sync(&world, NOW);
     assert_eq!(phone.vault.snapshot().unwrap()[uid].summary(), "Remote revision");
+}
+
+/// The phone changed the title of an accepted invitation, the desktop its place, and a mail
+/// with a new version of it arrives on the phone. Nothing of the three may get lost,
+/// also if the desktop's record was damaged and a tablet that did not know it wrote over it.
+#[test]
+fn an_import_during_a_sync_loses_no_edit_of_another_device() {
+    #[derive(Debug, PartialEq, Clone, Copy)]
+    enum Mail {
+        Known,
+        BeforePull,
+        BeforePush,
+    }
+    let mails = [(Mail::Known, false), (Mail::BeforePull, false), (Mail::BeforePush, false), (Mail::BeforePush, true)];
+    for ((mail, late), damaged) in mails.into_iter().flat_map(|m| [(m, false), (m, true)]) {
+        let w = World::new("deferred-both");
+        let (mut phone, mut desktop, mut tablet) = (w.device("phone"), w.device("desktop"), w.device("tablet"));
+        let uid = "invite-both";
+        let stored = |d: &Device| match d.vault.snapshot().unwrap().remove(uid) {
+            Some(Item::Event(e)) => e,
+            other => panic!("{other:?}"),
+        };
+        phone.add(event(uid));
+        phone.sync(&w, NOW);
+        desktop.sync(&w, NOW);
+        tablet.sync(&w, NOW);
+        let mut place = |desktop: &mut Device| {
+            let e = Event { location: "Room 7".into(), ..stored(desktop) };
+            desktop.vault.save_user_item(&Item::Event(e), false).unwrap();
+            desktop.sync(&w, NOW);
+            if damaged {
+                damage(&w, &record_id(desktop, uid));
+                tablet.sync(&w, NOW);
+            }
+        };
+        let e = Event { summary: "My title".into(), ..stored(&phone) };
+        phone.vault.save_user_item(&Item::Event(e), false).unwrap();
+        // Before the phone's pull, or only after it.
+        if !late {
+            place(&mut desktop);
+        }
+        let arrives = |v: &Vault| {
+            let Some(Item::Event(e)) = v.snapshot().unwrap().remove(uid) else { panic!() };
+            v.propose_update(&Item::Event(Event { description: "New agenda".into(), ..e })).unwrap();
+        };
+        let mut report = Report::default();
+        if mail == Mail::Known {
+            report.protected.insert(uid.into());
+        }
+        if mail != Mail::BeforePush {
+            arrives(&phone.vault);
+        }
+        let mut api = w.google();
+        let mut sync = Syncer {
+            vault: &mut phone.vault,
+            api: &mut api,
+            provider: &AwsLc,
+            keys: &phone.keys,
+            ivs: &phone.ivs,
+        };
+        sync.pull(&mut report).unwrap();
+        if late {
+            place(&mut desktop);
+        }
+        if mail == Mail::BeforePush {
+            arrives(sync.vault);
+        }
+        // With what the desktop has just written.
+        let mut api = w.google();
+        let mut sync = Syncer { api: &mut api, ..sync };
+        sync.push(ts(NOW), &mut report).unwrap();
+        assert_eq!(report.skipped, Vec::<String>::new(), "{mail:?}: waiting is nothing to report");
+        assert_eq!(phone.vault.review().unwrap().len(), 1, "{mail:?}: still waits");
+        phone.approve_all();
+        for _ in 0..3 {
+            phone.sync(&w, NOW);
+            desktop.sync(&w, NOW);
+            tablet.sync(&w, NOW);
+        }
+        for d in [&phone, &desktop, &tablet] {
+            let e = stored(d);
+            let all = (e.summary.as_str(), e.location.as_str(), e.description.as_str());
+            assert_eq!(all, ("My title", "Room 7", "New agenda"), "{mail:?}, late: {late}, damaged: {damaged}");
+        }
+    }
 }
 
 /// The planner settings are one record for all devices, merged setting by setting:
@@ -4282,7 +4512,7 @@ fn another_calendar_for_the_account_needs_a_new_confirmation() {
     // What choosing another calendar does: the entries in the old one go.
     let mut api = Bound { google: w.google(), to: office() };
     Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
-        .forget_account(Account::WORK, true, false)
+        .leave_calendar(Account::WORK, true, false)
         .unwrap();
     use_calendar(&a, projects());
     sync_bound(&mut a, &w, projects());
@@ -4551,4 +4781,165 @@ fn a_confirmation_releases_only_the_calendars_it_named() {
     }
     assert_eq!(readable_in(&w), vec![Cal::Primary(Account::PRIVATE), Cal::Primary(office())]);
     assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "now it is asked about");
+}
+
+/// Someone whose calendar is connected here is invited, and the provider delivers it: both
+/// calendars show the event, so neither gets a "Blocked" on top (#161). The others do.
+#[test]
+fn an_invitation_both_calendars_show_is_blocked_in_neither() {
+    for (invite, title) in [(Invite::Open, "Surprise dinner"), (Invite::Neutral, "Kaboome")] {
+        let w = World::new("delivered-once");
+        let mut a = w.device("a");
+        let kim = a.vault.add_account("Kim", kaboome_core::accounts::Provider::Google).unwrap();
+        let all = [Account::PRIVATE, Account::WORK, kim];
+        let Item::Event(mut dinner) = event("dinner") else { unreachable!() };
+        (dinner.summary, dinner.invite) = ("Surprise dinner".into(), invite);
+        dinner.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+        let (start, end) = (dinner.start, dinner.end);
+        a.add(Item::Event(dinner));
+        a.sync_reaching(&w, NOW, &all);
+        let blocked = |c: Account| -> Vec<(Timestamp, Timestamp)> {
+            let there = live(&w, Cal::Primary(c)).into_iter().filter(|e| e.marker() == Some("blocker"));
+            there.map(|e| (e.start, e.end)).collect()
+        };
+        assert_eq!(blocked(kim), vec![(start, end)], "not delivered yet");
+
+        w.invite_as_guest(kim, "delivered", title, "2026-11-02T15:00:00", "2026-11-02T16:00:00");
+        // Another event at the same time is a conflict, and stays visible as one.
+        w.invite_as_guest(kim, "other", "Team call", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        w.own_native(Account::WORK, "roadtrip", "Trip", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        for _ in 0..2 {
+            a.sync_reaching(&w, NOW, &all);
+        }
+        let call = (ts("2026-11-03T08:00:00"), ts("2026-11-03T09:00:00"));
+        assert_eq!(blocked(Account::PRIVATE), vec![call], "{invite:?}");
+        assert_eq!(blocked(kim), vec![call], "{invite:?}");
+        assert!(blocked(Account::WORK).contains(&(start, end)) && blocked(Account::WORK).contains(&call));
+
+        // A phone that does not reach Kim's calendar comes to the same result.
+        let mut phone = w.device("phone");
+        phone.sync_reaching(&w, NOW, &all[..2]);
+        assert_eq!(blocked(Account::PRIVATE), vec![call], "{invite:?}");
+    }
+}
+
+/// Someone else's Kaboome wrote an event into this person's calendar (#155).
+#[test]
+fn an_event_another_person_wrote_into_the_calendar_is_shown_and_planned_around() {
+    let w = World::new("foreign-copy");
+    let mut a = w.device("a");
+    let mut ev = RemoteEvent::new("0123456789abcdef".into(), ts("2026-11-02T15:00:00"), ts("2026-11-02T16:00:00"));
+    (ev.summary, ev.location, ev.busy) = ("Dinner at Kim's".into(), "Harbour".into(), true);
+    ev.private.insert("kb".into(), "plain".into());
+    ev.private.insert("kbo".into(), "someoneelse00000".into());
+    let written = w.google().insert(Cal::Primary(Account::WORK), &ev).unwrap();
+    a.sync(&w, NOW);
+
+    let shown = |d: &Device| -> Vec<Event> {
+        let items = d.vault.snapshot().unwrap().into_values();
+        items.filter_map(|i| if let Item::Event(e) = i { Some(e) } else { None }).collect()
+    };
+    let at_a = shown(&a);
+    assert_eq!(at_a.len(), 1, "{at_a:?}");
+    assert_eq!((at_a[0].summary.as_str(), at_a[0].location.as_str()), ("Dinner at Kim's", "Harbour"));
+    assert_eq!((at_a[0].account, at_a[0].origin, at_a[0].transp), (Account::WORK, Origin::Google, Transp::Busy));
+    assert!(!at_a[0].editable && !at_a[0].invited, "only the one who wrote it changes it");
+    // Nothing is written because of it: an older version would delete that again.
+    assert_eq!(live(&w, Cal::Primary(Account::WORK)), vec![written.clone()], "left alone");
+    assert_eq!(live(&w, Cal::Primary(Account::PRIVATE)), vec![]);
+    assert!(live(&w, Cal::Data).iter().all(|e| e.marker() != Some("mirror")));
+
+    // Moved and taken out by its author: both follow.
+    let moved = RemoteEvent { summary: "Lunch at Kim's".into(), ..written.clone() };
+    let moved = w.google().update(Cal::Primary(Account::WORK), &moved, &written.etag).unwrap();
+    a.sync(&w, NOW);
+    assert_eq!(shown(&a)[0].summary, "Lunch at Kim's");
+    w.google().delete(Cal::Primary(Account::WORK), &moved.id, &moved.etag).unwrap();
+    a.sync(&w, NOW);
+    assert!(shown(&a).is_empty());
+}
+
+/// What 0.2.0 made of such entries: nothing.
+struct Dropping(MockGoogle);
+
+impl CalendarApi for Dropping {
+    fn connected(&self, a: Account) -> bool {
+        self.0.connected(a)
+    }
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        let mut page = self.0.list(cal, token)?;
+        page.events.retain(|e| e.private.get("kbo").is_none_or(|t| t != "someoneelse00000"));
+        Ok(page)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+}
+
+/// A device that shows an entry of another person's Kaboome and one with 0.2.0, which
+/// drops it, do not undo each other's work: both are at rest after the first round.
+#[test]
+fn an_entry_of_another_person_does_not_set_devices_against_each_other() {
+    let w = World::new("foreign-copy-old");
+    let (mut new, mut old) = (w.device("new"), w.device("old"));
+    let mut ev = RemoteEvent::new("0123456789abcdef".into(), ts("2026-11-02T15:00:00"), ts("2026-11-02T16:00:00"));
+    (ev.summary, ev.busy) = ("Dinner at Kim's".into(), true);
+    ev.private.insert("kb".into(), "plain".into());
+    ev.private.insert("kbo".into(), "someoneelse00000".into());
+    let ev = w.google().insert(Cal::Primary(Account::WORK), &ev).unwrap();
+    w.invite(Account::WORK, "standup", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+    let at_rest = |new: &mut Device, old: &mut Device| {
+        for round in 0..4 {
+            let reports = [sync_with(new, &mut w.google()), sync_with(old, &mut Dropping(w.google()))];
+            let changes: Vec<_> = reports.iter().map(|r| (r.owned_written, r.owned_deleted)).collect();
+            assert!(round == 0 || changes == [(0, 0), (0, 0)], "round {round}: {changes:?}");
+        }
+    };
+    let titled = |d: &Device, title: &str| d.vault.snapshot().unwrap().into_values().find(|i| i.summary() == title);
+    at_rest(&mut new, &mut old);
+    assert!(titled(&new, "Dinner at Kim's").is_some() && titled(&old, "Dinner at Kim's").is_none());
+
+    // The user gives it a title of their own, then its author deletes it: the edit keeps it here.
+    new.edit("calendars/work/work-0123456789abcdef.ics", |t| t.replace("Dinner at Kim's", "My dinner"));
+    w.google().delete(Cal::Primary(Account::WORK), &ev.id, &ev.etag).unwrap();
+    at_rest(&mut new, &mut old);
+    assert!(titled(&new, "My dinner").is_some());
+}
+
+/// Two people, each with their own Kaboome and keys: what one writes into the other's
+/// calendar with details arrives there, and goes again when it is taken out.
+#[test]
+fn an_event_written_into_a_calendar_of_another_kaboome_user_arrives() {
+    let shared_dir = World::new("guest-kaboome");
+    let shared = shared_dir.root.join("shared.cbor");
+    let (mut host, mut guest) = (Member::new("gk-host", "kim"), Member::new("gk-guest", "mine"));
+    let Item::Event(mut e) = event("dinner") else { unreachable!() };
+    e.summary = "Anniversary dinner".into();
+    e.also = vec![(host.local, kaboome_core::model::Visibility::Details)];
+    host.device.add(Item::Event(e));
+    let sees = |m: &Member| m.items().iter().filter(|i| i.summary() == "Anniversary dinner").count();
+    for _ in 0..2 {
+        host.sync(&shared, NOW);
+        guest.sync(&shared, NOW);
+    }
+    assert_eq!((sees(&host), sees(&guest)), (1, 1), "once for each of them");
+
+    let Some(Item::Event(mut e)) = host.device.vault.snapshot().unwrap().remove("dinner") else { panic!() };
+    e.also = vec![];
+    host.device.vault.save_user_item(&Item::Event(e), false).unwrap();
+    host.sync(&shared, NOW);
+    guest.sync(&shared, NOW);
+    assert_eq!((sees(&host), sees(&guest)), (1, 0), "taken out again");
 }
