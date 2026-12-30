@@ -258,6 +258,8 @@ in a single data calendar, at fake dates.
 After calendar sync the app reads new Inbox messages over IMAP with implicit TLS
 or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in grants
 no mailbox access. Kaboome parses MIME locally and discards the raw messages.
+The `imap` crate panics on some unusual but allowed answers, which would end the app. `mail/tidy.rs` sits between it and
+the TLS connection and lets only the kinds of answers through that were asked for; message contents pass unchanged.
 It seals the app password or refresh token, connection time, cursors and undated
 meeting suggestions in the local `.kaboome/state.db` with the vault keys. None of
 that state syncs. The development keystore still keeps those keys on disk.

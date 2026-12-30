@@ -39,6 +39,8 @@ the versions follow [SemVer](https://semver.org).
 - A check mark or amount added to a finished day of a repeating task is no longer lost when a change from the folder to
   that day's calendar entry waits in the review until the day is over. 0.2.0 has this error too: as long as one of your
   devices runs it, approve or reject such changes on the same day. (#187)
+- With an IMAP mailbox, a warning from the mail server ("disk almost full"), a message without a date or some other
+  unusual answers no longer end the app. All earlier versions are affected. (#195)
 
 ## [0.2.0] - 2026-12-30
 

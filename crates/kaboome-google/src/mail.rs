@@ -13,6 +13,7 @@ pub mod client;
 #[cfg(test)]
 mod mock;
 pub mod send;
+mod tidy;
 mod web;
 pub mod widget;
 use kaboome_core::t;
@@ -169,12 +170,12 @@ impl std::error::Error for LoginRejected {}
 /// The connection to the server: TLS, in tests also the stand-in of `mock`.
 trait Stream: std::io::Read + std::io::Write {}
 impl<T: std::io::Read + std::io::Write> Stream for T {}
-type Session = imap::Session<Box<dyn Stream>>;
+type Session = imap::Session<tidy::Tidy<Box<dyn Stream>>>;
 
 fn connect(inbox: &Inbox) -> Res<Session> {
     #[cfg(test)]
     if inbox.host == mock::HOST {
-        return login(Box::new(mock::stream(inbox.port)?), inbox);
+        return login(mock::stream(inbox.port)?, inbox);
     }
     let name = rustls::pki_types::ServerName::try_from(inbox.host.clone())?;
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -194,7 +195,7 @@ fn connect(inbox: &Inbox) -> Res<Session> {
 }
 
 fn login(stream: Box<dyn Stream>, inbox: &Inbox) -> Res<Session> {
-    let mut client = imap::Client::new(stream);
+    let mut client = imap::Client::new(tidy::Tidy::new(stream));
     client.read_greeting()?;
     client.login(&inbox.user, inbox.secret.as_str()).map_err(|(error, _)| match error {
         imap::error::Error::No(_) => LoginRejected.into(),

@@ -13,10 +13,35 @@ use super::*;
 /// Not a name that can exist, so no test ever talks to a real server.
 pub(super) const HOST: &str = "mock.invalid";
 
-pub(super) fn stream(port: u16) -> std::io::Result<TcpStream> {
+pub(super) fn stream(port: u16) -> std::io::Result<Box<dyn Stream>> {
+    if port == 0 {
+        return Ok(Box::new(Tape(std::io::Cursor::new(TAPE.take()))));
+    }
     let s = TcpStream::connect(("127.0.0.1", port))?;
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
-    Ok(s)
+    Ok(Box::new(s))
+}
+
+thread_local! {
+    /// What the server on port 0 says, whatever it is asked.
+    /// Where the last panic was.
+    static PANIC: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static TAPE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+struct Tape(std::io::Cursor<Vec<u8>>);
+impl std::io::Read for Tape {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+impl Write for Tape {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Answers `command` (without its tag). `TAG` in the answer becomes the tag, `^` a line
@@ -104,7 +129,8 @@ const HEADERS: &str = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER]<0.16384>)";
 
 fn meeting(n: u32) -> Vec<u8> {
     // Bytes that are not UTF-8, a line that looks like an answer, and a closing bracket.
-    let mut m = format!("Subject: Call {n}\r\n\r\nhttps://zoom.us/j/10000000{n:02}\r\nTAG)\r\na1 OK done\r\n").into_bytes();
+    let mut m =
+        format!("Subject: Call {n}\r\n\r\nhttps://zoom.us/j/10000000{n:02}\r\nTAG)\r\na1 OK done\r\n").into_bytes();
     m.retain(|b| *b != b'T' || n != 0);
     m.extend([0xff, 0xfe, b'\r', b'\n']);
     m
@@ -162,10 +188,7 @@ fn detection_reads_new_mail_and_changes_nothing() {
 
     let fetch = |uid: u32| format!("UID FETCH {uid} {WHOLE}");
     assert_eq!(poll(&v, || true), Vec::<String>::new());
-    assert_eq!(
-        s.said(),
-        [LOGIN, "EXAMINE \"INBOX\"", "FETCH 1:* UID", &fetch(3), &fetch(5), &fetch(9), "LOGOUT"]
-    );
+    assert_eq!(s.said(), [LOGIN, "EXAMINE \"INBOX\"", "FETCH 1:* UID", &fetch(3), &fetch(5), &fetch(9), "LOGOUT"]);
     assert_eq!(links(&v), ["1000000003", "1000000005", "1000000009"]);
 
     // Nothing new, then one more.
@@ -192,8 +215,13 @@ const FOLDERS: &str = "* LIST (\\HasNoChildren) \"/\" INBOX^* LIST (\\HasNoChild
 * LIST () \"/\" archives^TAG OK done^";
 
 fn header(uid: u32, flags: &str) -> Vec<u8> {
-    let head = format!("From: Kim <kim@example.org>\r\nTo: lou@example.org\r\nSubject: =?utf-8?q?Gr=C3=BC=C3=9Fe_{uid}?=\r\nMessage-ID: <{uid}@x>\r\n\r\n");
-    let before = format!("* {uid} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \" 2-Nov-2026 09:0{}:00 +0100\" BODY[HEADER]<0> ", uid % 10);
+    let head = format!(
+        "From: Kim <kim@example.org>\r\nTo: lou@example.org\r\nSubject: =?utf-8?q?Gr=C3=BC=C3=9Fe_{uid}?=\r\nMessage-ID: <{uid}@x>\r\n\r\n"
+    );
+    let before = format!(
+        "* {uid} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \" 2-Nov-2026 09:0{}:00 +0100\" BODY[HEADER]<0> ",
+        uid % 10
+    );
     literal(&before, head.as_bytes(), ")^")
 }
 
@@ -210,7 +238,10 @@ fn client_server(folders: &'static str) -> Server {
             let (a, b): (u32, u32) = (a.parse().unwrap(), b.parse().unwrap_or(22));
             let mut out = text("* 23 EXISTS^");
             for uid in a..=b {
-                out.extend(header(uid, ["", "\\Seen", "$Forwarded \\Seen \\Flagged", "\\Recent NonJunk"][uid as usize % 4]));
+                out.extend(header(
+                    uid,
+                    ["", "\\Seen", "$Forwarded \\Seen \\Flagged", "\\Recent NonJunk"][uid as usize % 4],
+                ));
             }
             // Another program marks one as read meanwhile.
             out.extend(text("* 22 FETCH (FLAGS (\\Seen))^TAG OK done^"));
@@ -241,7 +272,15 @@ fn a_folder_is_listed_page_by_page() {
     assert_eq!(s.said(), [LOGIN, "EXAMINE \"INBOX\"", &format!("FETCH 3:22 {HEADERS}")]);
     let rows: Vec<_> = page.rows.iter().map(|r| (r.id.as_str(), r.title.as_str(), r.unread)).collect();
     assert_eq!(rows.len(), 20, "the change of a flag is no message");
-    assert_eq!(rows[..4], [("7:22", "Grüße 22", false), ("7:21", "Grüße 21", false), ("7:20", "Grüße 20", true), ("7:19", "Grüße 19", true)]);
+    assert_eq!(
+        rows[..4],
+        [
+            ("7:22", "Grüße 22", false),
+            ("7:21", "Grüße 21", false),
+            ("7:20", "Grüße 20", true),
+            ("7:19", "Grüße 19", true)
+        ]
+    );
     assert_eq!(page.rows[0].sender, "Kim <kim@example.org>");
     assert_eq!(page.rows[0].at, "2026-11-02T08:02:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond());
     assert_eq!(page.next.as_deref(), Some("2"));
@@ -333,7 +372,8 @@ fn refusals_and_broken_connections_are_errors() {
         });
         let (_d, v) = vault();
         save(&v, Source::Imap, &inbox(&s)).unwrap();
-        let expected = if kind == "login" { t!("mail.login", source = "IMAP") } else { t!("mail.failed", source = "IMAP") };
+        let expected =
+            if kind == "login" { t!("mail.login", source = "IMAP") } else { t!("mail.failed", source = "IMAP") };
         assert_eq!(poll(&v, || true), [expected], "{at} {answer}");
         assert!(status(&v).unwrap()[0].drafts.is_empty());
         let wrong = connect_imap(&v, HOST.into(), s.port, "a".into(), "b".into());
@@ -364,4 +404,192 @@ fn a_line_break_in_the_sign_in_is_refused() {
         assert!(connect_imap(&v, HOST.into(), s.port, user.into(), password.into()).is_err());
     }
     assert_eq!(s.said(), Vec::<String>::new());
+}
+
+/// Allowed by RFC 3501 at any time. The crate panics on it, and that would end the app.
+#[test]
+fn warnings_of_the_server_do_no_harm() {
+    let s = Server::start(HELLO, |c| {
+        let warning = "* NO Disk is 98% full, please delete unnecessary data^* BAD Hm^";
+        let answer = match c.split(' ').next().unwrap() {
+            "LOGIN" => text("TAG OK in^"),
+            "LIST" => text(FOLDERS),
+            "EXAMINE" | "SELECT" => text("* 2 EXISTS^* NO full^* OK [UIDVALIDITY 7] ok^TAG OK done^"),
+            "FETCH" if c.ends_with(" UID") => text("* 1 FETCH (UID 1)^* NO full^* 2 FETCH (UID 2)^TAG OK done^"),
+            "FETCH" => [
+                header(1, ""),
+                text("* 2 FETCH (UID 2 FLAGS () INTERNALDATE NIL BODY[HEADER]<0> {20}^Subject: No date^^)^"),
+                text("TAG OK done^"),
+            ]
+            .concat(),
+            "UID" if c.contains("FETCH") => {
+                let uid = c.split(' ').nth(2).unwrap();
+                let mail = format!("Subject: Call\r\n\r\n* NO https://zoom.us/j/100000000{uid}\r\n* BAD\r\n");
+                literal(&format!("* 1 FETCH (UID {uid} BODY[]<0> "), mail.as_bytes(), ")^TAG OK done^")
+            }
+            "UID" if c.contains("SEARCH") => text("* SEARCH^* NO full^TAG OK done^"),
+            _ => text("TAG OK done^"),
+        };
+        [text(warning), answer].concat()
+    });
+    let (_d, v) = full(&s);
+    for _ in 0..2 {
+        assert_eq!(poll(&v, || true), Vec::<String>::new());
+    }
+    let found: Vec<_> = status(&v).unwrap()[0].drafts.iter().map(|d| d.link.clone()).collect();
+    assert_eq!(
+        found,
+        ["https://zoom.us/j/1000000001", "https://zoom.us/j/1000000002"],
+        "a mail may contain such lines"
+    );
+    let page = list(&v, Source::Imap, Folder::Inbox, true, false).unwrap();
+    assert_eq!(page.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["7:1"], "one without a date is left out");
+    list(&v, Source::Imap, Folder::Sent, true, false).unwrap();
+    apply(&v, Source::Imap, Folder::Inbox, "7:1", Action::Read).unwrap();
+    apply(&v, Source::Imap, Folder::Inbox, "7:1", Action::Archive).unwrap();
+}
+
+/// Whole conversations with random damage: errors are fine, a panic would end the app.
+/// `KABOOME_IMAP_ROUNDS` for more than the usual number.
+#[test]
+fn damaged_answers_never_panic() {
+    let rounds: u64 = std::env::var("KABOOME_IMAP_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(1500);
+    let mail = "Message-ID: <1@x>\r\nSubject: Call\r\n\r\nhttps://zoom.us/j/1000000001\r\n";
+    let open = "* FLAGS (\\Answered \\Seen $Forwarded)^* 1 EXISTS^* 0 RECENT^* OK [UNSEEN 1] x^* OK [PERMANENTFLAGS (\\*)] x^\
+* OK [UIDVALIDITY 7] ok^* OK [UIDNEXT 9] ok^* OK [HIGHESTMODSEQ 715] ok^* OK [NOMODSEQ] x^";
+    let row = format!(
+        "* 1 FETCH (UID 1 FLAGS (\\Seen \\Recent) MODSEQ (12) RFC822.SIZE 70 ENVELOPE (NIL \"a\" ((\"K\" NIL \"k\" \"x\")) NIL NIL NIL NIL NIL NIL \"<1@x>\") \
+INTERNALDATE \" 2-Nov-2026 09:00:00 +0100\" BODY[HEADER]<0> {{{}}}^{mail})^",
+        mail.len()
+    );
+    let body = format!("* 1 FETCH (UID 1 RFC822.SIZE 70 BODY[]<0> {{{}}}^{mail})^", mail.len());
+    let done = |n: u32| format!("a{n} OK [READ-WRITE] done^");
+    let hi = format!("{HELLO}* CAPABILITY IMAP4rev1^{}", done(1));
+    let folders = FOLDERS.trim_end_matches("TAG OK done^");
+    let talks = [
+        format!("{hi}{open}{}{row}* SEARCH 1^{}{body}{}* BYE x^{}", done(2), done(3), done(4), done(5)),
+        format!("{hi}{open}{}{row}* 2 EXPUNGE^* STATUS INBOX (MESSAGES 3 UIDNEXT 4)^{}", done(2), done(3)),
+        format!("{hi}{folders}{}{open}{}{row}{}", done(2), done(3), done(4)),
+        format!(
+            "{hi}{open}{}{folders}{}* OK [COPYUID 7 1 41] x^* 1 EXPUNGE^* VANISHED 1^{}* BYE x^{}",
+            done(2),
+            done(3),
+            done(4),
+            done(5)
+        ),
+    ]
+    .map(|t| text(&t));
+    const PIECES: &[&[u8]] = &[
+        b"NIL",
+        b"\"\"",
+        b"\"",
+        b"\\",
+        b"(",
+        b")",
+        b"()",
+        b"[",
+        b"]",
+        b"{0}\r\n",
+        b"{5}\r\n",
+        b"{5}",
+        b"<0>",
+        b"*",
+        b"* ",
+        b" ",
+        b"\r\n",
+        b"\n",
+        b"\r",
+        b"0",
+        b"-1",
+        b"4294967296",
+        b"99999999999999999999999999",
+        b"\xff\xfe",
+        "ü".as_bytes(),
+        b"\0",
+        b"NO",
+        b"BAD",
+        b"OK",
+        b"BYE",
+        b"PREAUTH",
+        b"* NO x\r\n",
+        b"* BAD\r\n",
+        b"* PREAUTH x\r\n",
+        b"* OK\r\n",
+        b"* OK [X]\r\n",
+        b"+ \r\n",
+        b"a2 ",
+        b"a3 OK\r\n",
+        b"UID",
+        b"FETCH",
+        b"EXISTS",
+    ];
+    let (_d, v) = vault();
+    let account = Inbox {
+        full: true,
+        host: HOST.into(),
+        user: "u".into(),
+        secret: Zeroizing::new("p".into()),
+        ..Default::default()
+    };
+    save(&v, Source::Imap, &account).unwrap();
+    TAPE.set(talks[1].clone());
+    assert_eq!(list(&v, Source::Imap, Folder::Inbox, true, false).unwrap().rows.len(), 1, "undamaged it works");
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below.max(1) as u64) as usize
+    };
+    let mut found = std::collections::BTreeMap::new();
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|p| {
+        // Without the registry folder in front.
+        PANIC.set(
+            p.location().map(|l| l.to_string().rsplit("/index").next().unwrap_or_default().into()).unwrap_or_default(),
+        );
+    }));
+    for round in 0..rounds {
+        let which = (round % 4) as usize;
+        let mut talk = talks[which].clone();
+        for _ in 0..=next(3) {
+            // At the borders of words mostly, where a parser has to decide something.
+            let mut at = next(talk.len());
+            if next(4) > 0 {
+                at = talk[at..].iter().position(|b| b" ()[]\"\r".contains(b)).map_or(at, |i| at + i);
+            }
+            let end = (at + next(12)).min(talk.len());
+            let piece = PIECES[next(PIECES.len())];
+            match next(4) {
+                0 => drop(talk.splice(at..at, piece.iter().copied())),
+                1 => drop(talk.splice(at..end, piece.iter().copied())),
+                2 => drop(talk.drain(at..end)),
+                _ => {
+                    // A whole answer in another place.
+                    let from = talk[..at].iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+                    let to = talk[at..].iter().position(|b| *b == b'\n').map_or(talk.len(), |i| at + i + 1);
+                    let line: Vec<u8> = talk[from..to].to_vec();
+                    let other = next(talk.len());
+                    let other = talk[..other].iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+                    talk.splice(other..other, line);
+                }
+            }
+        }
+        TAPE.set(talk.clone());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match which {
+            0 => {
+                save(&v, Source::Imap, &account).unwrap();
+                poll(&v, || true);
+            }
+            1 => drop(list(&v, Source::Imap, Folder::Inbox, true, false)),
+            2 => drop(list(&v, Source::Imap, Folder::Sent, true, false)),
+            _ => drop(apply(&v, Source::Imap, Folder::Inbox, "7:1", Action::Archive)),
+        }));
+        if result.is_err() {
+            let n = found.entry(PANIC.take()).or_insert((0, String::from_utf8_lossy(&talk).into_owned()));
+            n.0 += 1;
+        }
+    }
+    std::panic::set_hook(before);
+    assert!(found.is_empty(), "place, how often, an example: {found:#?}");
 }
