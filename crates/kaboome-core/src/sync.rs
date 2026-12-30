@@ -207,14 +207,23 @@ pub struct Report {
     /// version (`None`: deleted). What is derived from the records follows it: this
     /// device's version is older and may show what was taken back since.
     put_off: BTreeMap<String, (Cal, Option<Item>)>,
-    /// Records deleted in one calendar and kept because of an edit here: the version both
-    /// sides had. If the record turns up in another calendar, it was moved there.
-    left: BTreeMap<String, (Item, String)>,
+    /// Records deleted in one calendar and kept because of an edit here. If the record
+    /// turns up in another calendar, it was moved there.
+    left: BTreeMap<String, Left>,
     /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
     pub held: bool,
     /// Calendars the provider refused in this sync: left out of the rest of it, tried
     /// again with the next one.
     pub refused: BTreeSet<Account>,
+}
+
+/// An item edited here and deleted elsewhere (see `Report::left`).
+#[derive(Debug)]
+struct Left {
+    /// The version both sides had, with its clock.
+    base: (Item, String),
+    /// Its details were taken back here: the version with them, and the one without.
+    hidden: Option<(Item, Item)>,
 }
 
 /// One record of the data calendar that all devices share as a whole, merged
@@ -640,6 +649,9 @@ impl Syncer<'_> {
             let pulled = self.pull_calendar(Cal::Primary(account), report);
             self.unless_refused(account, pulled, report)?;
         }
+        self.say_what_came_back(report)?;
+        let gone = report.put_off.iter().filter(|(_, (_, theirs))| theirs.is_none()).map(|(uid, _)| uid.as_str());
+        self.vault.set_deleted_elsewhere(gone)?;
         self.offer_suggestions(report)
     }
 
@@ -1349,7 +1361,19 @@ impl Syncer<'_> {
         let first_heard = had && over.as_ref().is_some_and(|o| !heard_of(o));
         let mine = match row {
             Some(r) => r.base.or(r.over.flatten().filter(|_| whole)).map(|b| (b, r.hlc)),
-            None => report.left.remove(uid).filter(|_| whole),
+            None => match report.left.remove(uid).filter(|_| whole) {
+                Some(left) => {
+                    // Moved, not deleted: whoever could read it still may.
+                    if let Some((shown, hidden)) = left.hidden
+                        && let Some((l, hlc)) = self.vault.item_with_clock(uid)?
+                        && l == hidden
+                    {
+                        self.vault.put_synced(&shown, &hlc)?;
+                    }
+                    Some(left.base)
+                }
+                None => None,
+            },
         };
         let (mut base, mut unknown_base) = (mine.as_ref().map(|(b, _)| b.clone()), false);
         let mine_left = mine.clone().filter(|_| !whole);
@@ -1373,7 +1397,9 @@ impl Syncer<'_> {
         let mut base = base.map(|b| without_acks(cal, b));
         // What the other version shows was confirmed after the damage, and counts.
         if first_heard {
-            self.hide_details(uid, report)?;
+            if let Some((shown, _)) = self.hide_details(uid)? {
+                self.say_hidden(&shown, "sync.hiddenInGroup", report)?;
+            }
             if let Some(b) = &mut base {
                 let group = self.group_of(b)?.is_some();
                 hide(b, group);
@@ -1389,9 +1415,9 @@ impl Syncer<'_> {
         });
         let remote = remote.map(|(r, rh)| (without_acks(cal, r), rh));
         let Some((r, rh)) = remote else {
-            self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
             // If it was edited here while deleted elsewhere, the edit wins and is sent
-            // again (reviving the event). A guest's marks in a group event are no such
+            // again (reviving the event), without its details: the user took them away
+            // with the event, and is asked again. A guest's marks in a group event are no such
             // edit: the host's cancellation reaches them.
             let me = self.member_tag();
             let only_marks = |l: &Item| match (l, &base) {
@@ -1403,9 +1429,11 @@ impl Syncer<'_> {
             {
                 self.vault.remove_synced(uid)?;
                 report.removed += 1;
-            } else if let Some(mine) = mine_left {
-                report.left.insert(uid.to_owned(), mine);
+            } else if let Some(base) = mine_left {
+                let hidden = self.hide_details(uid)?;
+                report.left.insert(uid.to_owned(), Left { base, hidden });
             }
+            self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
             return Ok(());
         };
         self.vault.observe(&rh)?;
@@ -1539,6 +1567,9 @@ impl Syncer<'_> {
                             if report.put_off.contains_key(uid) {
                                 return Ok(());
                             }
+                            if let Some((shown, _)) = self.hide_details(uid)? {
+                                self.say_hidden(&shown, "sync.backInGroup", report)?;
+                            }
                         }
                         // Deleted elsewhere: keep the tombstone's etag so the update revives it.
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
@@ -1604,6 +1635,7 @@ impl Syncer<'_> {
                 Cal::Data => pulled?,
             }
         }
+        self.say_what_came_back(report)?;
         Ok(self.row(uid)?.is_some_and(|r| (r.cal, r.event_id.as_str()) != (cal, id)))
     }
 
@@ -3391,18 +3423,34 @@ impl Syncer<'_> {
         Ok(())
     }
 
-    /// This device has just heard that the record of `uid` was damaged. Perhaps it said
-    /// that the user took the details back from a calendar, and nobody can tell any more:
-    /// they stay away until the user shows them again (see `hide`). The clock stays,
-    /// this is no newer version than it was.
-    fn hide_details(&mut self, uid: &str, report: &mut Report) -> Result<()> {
+    /// Takes the details of `uid` back until the user shows them again (see `hide`), and
+    /// returns the version with them and the one without. For an item whose newest version
+    /// is gone, and perhaps said the same: its record was damaged, or it was deleted
+    /// elsewhere while edited here. The clock stays, this is no newer version than it was.
+    fn hide_details(&mut self, uid: &str) -> Result<Option<(Item, Item)>> {
         let _gate = self.vault.exclusive();
-        let Some((mut item, hlc)) = self.vault.item_with_clock(uid)? else { return Ok(()) };
-        let group = self.group_of(&item)?.is_some();
-        if hide(&mut item, group) {
-            self.vault.put_synced(&item, &hlc)?;
-            if group {
-                report.skip(t!("sync.hiddenInGroup", title = item.summary()));
+        let Some((shown, hlc)) = self.vault.item_with_clock(uid)? else { return Ok(None) };
+        let mut item = shown.clone();
+        if !hide(&mut item, self.group_of(&shown)?.is_some()) {
+            return Ok(None);
+        }
+        self.vault.put_synced(&item, &hlc)?;
+        Ok(Some((shown, item)))
+    }
+
+    /// Groups have no list of events to confirm, so the sync says it.
+    fn say_hidden(&self, item: &Item, key: &str, report: &mut Report) -> Result<()> {
+        if self.group_of(item)?.is_some() {
+            report.skip(crate::i18n::tr(key, &[("title", item.summary().to_string())]));
+        }
+        Ok(())
+    }
+
+    /// What `Report::left` still holds after all calendars: deleted elsewhere, not moved.
+    fn say_what_came_back(&mut self, report: &mut Report) -> Result<()> {
+        for left in std::mem::take(&mut report.left).into_values() {
+            if let Some((shown, _)) = left.hidden {
+                self.say_hidden(&shown, "sync.backInGroup", report)?;
             }
         }
         Ok(())
@@ -3413,7 +3461,9 @@ impl Syncer<'_> {
     fn set_damaged(&mut self, uid: &str, cal: Cal, event_id: &str, etag: &str, report: &mut Report) -> Result<()> {
         let row = self.row(uid)?;
         if !row.as_ref().is_some_and(|r| r.over.is_some() && r.etag == etag) {
-            self.hide_details(uid, report)?;
+            if let Some((shown, _)) = self.hide_details(uid)? {
+                self.say_hidden(&shown, "sync.hiddenInGroup", report)?;
+            }
         }
         let known = row.filter(|r| r.cal == cal).map(|r| (r.base.or(r.over.flatten()), r.hlc));
         let (base, hlc) = known.unwrap_or_default();

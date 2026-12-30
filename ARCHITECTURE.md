@@ -604,6 +604,10 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      are listed again before the edit revives the record. A device that does not reach the new calendar just then
      takes the move for a deletion, and its edit brings the event back in the old one. When it reaches the calendar
      again, the move wins, and that edit is lost (#242).
+   - An event deleted elsewhere and edited here comes back, as an edit beats a deletion, but **without its details**: its
+     releases are taken back (in a group: it is encrypted, and the sync says so), and the user is asked again. An
+     invitation comes back as a private event. A moved event keeps its details. If the edit still waits in the review,
+     `Vault::comes_back` says that approving it would bring the event back.
 2. **Local changes** (from the app UI or review approval) go into the outbox and remember their base version.
 3. **Push of the records** to the Kaboome calendar with `If-Match: <etag>`. On `412`:
    - Fetch the remote version.
