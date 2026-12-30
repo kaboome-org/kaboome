@@ -8,8 +8,8 @@ the versions follow [SemVer](https://semver.org).
 ## [0.2.0] - DATE
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for
-the assistant. It also closes privacy leaks in the assistant of 0.1.0: **if you use the assistant with Ollama, please
-update.** This section sums up everything since 0.1.0; the details are in the sections of the release candidates.
+the assistant. It also closes privacy leaks of 0.1.0, in the assistant and in events shown with details: **please update
+all your devices.** This section sums up everything since 0.1.0; the details are in the sections of the release candidates.
 
 **Before you update:**
 - Keep a backup of your Kaboome folder, and update **all** your devices. A device that stays on 0.1.0 stops syncing as
@@ -32,14 +32,17 @@ update.** This section sums up everything since 0.1.0; the details are in the se
   models are not offered, and one chosen earlier is refused before anything is sent. (#145)
 - The same versions sent requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`,
   unless `NO_PROXY` made an exception for this computer. Such a proxy could read the same contents. (#145)
-- PENDING #156 (draft from its author's facts, final once the fix is reviewed): **Events you show with details now reach
-  only the calendar you confirmed.** In 0.1.0 and the release candidates up to 0.2.0-rc.3, if you showed an event with
-  details ("Also in calendar", or encryption off) and another of your devices used a different Google or Outlook calendar
-  for the same Kaboome calendar, that device wrote title, time, place and notes there too. The provider and everyone that
-  calendar is shared with could read them. Once updated and synced, that device replaces its copies with "Blocked"; what
-  others have already read cannot be taken back. If you have signed that device out of the calendar since, or no longer use
-  it, delete the copies there by hand: the update does not reach them. **Every event you showed with details before the
-  update appears as "Blocked" until you confirm it again**, also if you have only one device. Kaboome lists them. (#156)
+- PENDING #156, final once #177 is reviewed: **Details of an event could reach a calendar you had not confirmed.** This
+  concerns 0.1.0 and the release candidates up to 0.2.0-rc.3. You are affected if you showed an event with details in a
+  calendar ("Also in calendar", or encryption off), and that calendar in Kaboome belonged to different Google or Outlook
+  calendars: on two of your devices, or on one device because you switched it later. Title, time, place and notes were
+  then written to the other calendar too. Its provider, and everyone it is shared with, could read them. Now the
+  confirmation counts for exactly one calendar, and any other shows "Blocked". (#156)
+  - **Update all your devices and let each one sync.** A device then removes the copies from the calendar it uses now.
+    If it has been signed out of that calendar since, or you no longer use the device, delete them there by hand. What
+    others have already read cannot be taken back.
+  - **Every event you showed with details before the update appears as "Blocked" until you confirm it again**, also if
+    you were not affected. Kaboome lists them. As long as one device has an older version, the details may come and go.
 
 ### Added
 
