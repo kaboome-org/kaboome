@@ -5,6 +5,11 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- Before an event is shown with details, Kaboome names exactly which calendar gets them: the calendar at Google or Outlook
+  and the login, for example "Work: Projects (Google, kim@example.org)". (#180)
+
 ## [0.2.0] - 2026-12-30
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for

@@ -3,7 +3,7 @@
 // and notifications.
 import { afterEach, describe, expect, test } from "vitest";
 import type { AccountInfo } from "./api";
-import { STATES, accountLabel, accountSlot, accountStyle, accounts } from "./accounts.svelte";
+import { STATES, accountLabel, accountSlot, accountStyle, accountWithProvider, accounts } from "./accounts.svelte";
 import { i18n } from "./i18n/index.svelte";
 
 afterEach(() => {
@@ -142,5 +142,29 @@ describe("accounts", () => {
     const next = [info("private", ""), info("team", "Team")];
     accounts.set(next);
     expect(accounts.list).toBe(next);
+  });
+});
+
+describe("accountWithProvider", () => {
+  const work = { ...info("work", "Work"), email: "kim@example.org" };
+
+  test("names the provider's calendar and the login, so two calendars never look the same", () => {
+    accounts.set([{ ...work, calendar: "Projects" }]);
+    expect(accountWithProvider("work")).toBe("Work: Projects (Google, kim@example.org)");
+    accounts.set([{ ...work, calendar: "Team", provider: "outlook" }]);
+    expect(accountWithProvider("work")).toBe("Work: Team (Outlook, kim@example.org)");
+  });
+
+  test("the default calendar of a login has no name of its own, and none is said twice", () => {
+    accounts.set([work]);
+    expect(accountWithProvider("work")).toBe("Work (Google, kim@example.org)");
+    accounts.set([{ ...work, calendar: "Work" }]);
+    expect(accountWithProvider("work")).toBe("Work (Google, kim@example.org)");
+  });
+
+  test("a device that is not signed in only knows the provider", () => {
+    accounts.set([{ ...work, email: null, bound: false }]);
+    expect(accountWithProvider("work")).toBe("Work (Google)");
+    expect(accountWithProvider("gone")).toBe("gone");
   });
 });

@@ -21,10 +21,16 @@ export function accountLabel(id: string): string {
   return list.find((a) => a.account === id)?.name || id;
 }
 
-/** "Work (Google)": the calendar and who can read what is in it. */
+/** "Work: Projects (Google, kim@example.org)": the calendar, and which one at the provider
+ *  this device uses for it. Another device may use a different one, so a confirmation
+ *  has to name it. Without a chosen calendar it is the default one of that login. */
 export function accountWithProvider(id: string): string {
-  const p = list.find((a) => a.account === id)?.provider;
-  return p ? `${accountLabel(id)} (${t(p === "outlook" ? "side.outlook" : "side.google")})` : accountLabel(id);
+  const a = list.find((a) => a.account === id);
+  const label = accountLabel(id);
+  if (!a?.provider) return label;
+  const name = a.email && a.calendar && a.calendar !== label ? `${label}: ${a.calendar}` : label;
+  const provider = t(a.provider === "outlook" ? "side.outlook" : "side.google");
+  return `${name} (${a.email ? `${provider}, ${a.email}` : provider})`;
 }
 
 /** Colour slots (app.css `--cal-0` … `--cal-7`). Stable per id: private and work
