@@ -39,6 +39,8 @@ the versions follow [SemVer](https://semver.org).
   before a link opens and before a change goes out in plain text start on "Cancel". (#170)
 - On the phone, the row of days above the calendar is gone, so there is more room for the calendar itself. Swipe the
   calendar to get to other days, or tap the month at the top. (#212)
+- On the phone, Day, 3 days, Week and Agenda are now in the side menu: tap the month at the top. "Today" is a button in the
+  header, with today's date on it. (#213)
 
 ### Fixed
 
