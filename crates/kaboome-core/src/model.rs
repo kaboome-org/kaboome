@@ -1242,6 +1242,11 @@ impl Item {
         }
     }
 
+    /// An event that belongs to Google or Outlook itself, which only the provider can create.
+    pub fn is_native(&self) -> bool {
+        matches!(self, Item::Event(e) if e.origin == Origin::Google)
+    }
+
     /// The same item in another calendar (states stay where they are). Into or out of
     /// a group's record: which calendars it was released for is nobody else's business.
     pub fn with_account(mut self, a: Account) -> Item {

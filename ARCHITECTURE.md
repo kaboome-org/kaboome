@@ -608,8 +608,10 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - An event deleted elsewhere and edited here comes back, as an edit beats a deletion, but **without its details**: its
      releases are taken back (in a group: it is encrypted, and the sync says so), and the user is asked again. An
      invitation comes back as a private event. A moved event keeps its details. If the edit still waits in the review,
-     `Vault::comes_back` says that approving it would bring the event back, if the device knows: on a computer and
-     iOS most waiting changes stop the sync, so it hears of the deletion only after the decision.
+     `Vault::comes_back` says that approving it would bring the event back. The review, the chat card and `kb status`
+     show that before the decision; for a native event they say that it stays deleted, as only the provider can create
+     it. A computer (and iOS) mostly learns of the deletion too late for it: a change from the folder or the assistant
+     holds up its whole sync, only changes from mails do not.
 2. **Local changes** (from the app UI or review approval) go into the outbox and remember their base version.
 3. **Push of the records** to the Kaboome calendar with `If-Match: <etag>`. On `412`:
    - Fetch the remote version.
