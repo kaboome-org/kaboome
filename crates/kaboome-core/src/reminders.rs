@@ -191,7 +191,7 @@ pub fn pending<'a>(
     due(items, tz, busy, (now - PENDING_FOR).min(after), now)
         .into_iter()
         .filter(|a| a.until.is_none_or(|u| now < u))
-        .filter(|a| match unacknowledged(&by_uid, a) {
+        .filter(|a| match unacknowledged(&by_uid, a, now) {
             Some(open) => open,
             // Native events: once, in the interval asked for.
             None => after < a.at,
@@ -201,15 +201,15 @@ pub fn pending<'a>(
 
 /// Whether an alert of one of Kaboome's own items is still unacknowledged;
 /// `None` for native events (Google, Outlook), which keep no acknowledgements.
-fn unacknowledged(by_uid: &std::collections::HashMap<&str, &Item>, a: &Alert) -> Option<bool> {
+fn unacknowledged(by_uid: &std::collections::HashMap<&str, &Item>, a: &Alert, now: Timestamp) -> Option<bool> {
     let (uid, occurrence) = match crate::model::split_occurrence(&a.task_uid) {
         Some((u, o)) => (u, Some(o)),
         None => (a.task_uid.as_str(), None),
     };
     match by_uid.get(uid) {
-        Some(Item::Task(t)) => Some(!acknowledged(&t.ticks, occurrence, &a.key, a.at)),
+        Some(Item::Task(t)) => Some(!acknowledged(&t.ticks, occurrence, &a.key, a.at, now)),
         Some(Item::Event(e)) if e.origin == crate::model::Origin::Local => {
-            Some(!acknowledged(&e.ticks, occurrence, &a.key, a.at))
+            Some(!acknowledged(&e.ticks, occurrence, &a.key, a.at, now))
         }
         _ => None,
     }
@@ -222,13 +222,32 @@ pub const COOLDOWN: SignedDuration = SignedDuration::from_mins(5);
 
 /// Whether the line `key` (of `occurrence`) was acknowledged or ticked at or
 /// after `at`, or shortly before it: an acknowledgement covers what the alarm
-/// took along, up to `COOLDOWN` ahead.
-fn acknowledged(ticks: &[checklist::Tick], occurrence: Option<Timestamp>, key: &str, at: Timestamp) -> bool {
-    ticks.iter().any(|t| t.key == key && t.occurrence == occurrence && t.at + COOLDOWN >= at)
+/// took along, up to `COOLDOWN` ahead. One from a clock that is ahead covers nothing:
+/// it would silence what only comes due until then.
+fn acknowledged(
+    ticks: &[checklist::Tick],
+    occurrence: Option<Timestamp>,
+    key: &str,
+    at: Timestamp,
+    now: Timestamp,
+) -> bool {
+    ticks
+        .iter()
+        .filter(|t| has_happened(t.at, now))
+        .any(|t| t.key == key && t.occurrence == occurrence && t.at + COOLDOWN >= at)
+}
+
+/// How far ahead of now an answer may be: a sync counts from its start, and clocks differ.
+pub(crate) const CLOCKS_APART: SignedDuration = SignedDuration::from_mins(10);
+
+/// Whether an answer given at `at` counts at `now`: not if that is still to come, from a
+/// device whose clock is ahead. It would hold back every alarm until then.
+pub(crate) fn has_happened(at: Timestamp, now: Timestamp) -> bool {
+    at <= now + CLOCKS_APART
 }
 
 /// When a reminder was last acknowledged, on any device (the `ack` ticks sync).
-pub fn last_ack<'a>(items: impl IntoIterator<Item = &'a Item>) -> Option<Timestamp> {
+pub fn last_ack<'a>(items: impl IntoIterator<Item = &'a Item>, now: Timestamp) -> Option<Timestamp> {
     items
         .into_iter()
         .flat_map(|i| match i {
@@ -236,7 +255,7 @@ pub fn last_ack<'a>(items: impl IntoIterator<Item = &'a Item>) -> Option<Timesta
             Item::Event(e) => e.ticks.as_slice(),
             _ => &[],
         })
-        .filter(|t| t.op == checklist::Op::Ack)
+        .filter(|t| t.op == checklist::Op::Ack && has_happened(t.at, now))
         .map(|t| t.at)
         .max()
 }
@@ -294,20 +313,20 @@ impl Bell {
         let by_uid: std::collections::HashMap<&str, &Item> = items.clone().into_iter().map(|i| (i.uid(), i)).collect();
         let mut out = Vec::new();
         for a in pending(items.clone(), tz, busy, after, now) {
-            if unacknowledged(&by_uid, &a).is_some() {
+            if unacknowledged(&by_uid, &a, now).is_some() {
                 out.push(a);
             } else if !self.natives.iter().any(|n| n.task_uid == a.task_uid && n.key == a.key && n.at == a.at) {
                 self.natives.push(a);
             }
         }
-        self.native_acks.retain(|(_, _, t)| now.duration_since(*t) < PENDING_FOR);
+        self.native_acks.retain(|(_, _, t)| now.duration_since(*t) < PENDING_FOR && has_happened(*t, now));
         let acks = &self.native_acks;
         let native_acked = |a: &Alert| acks.iter().any(|(u, k, t)| *u == a.task_uid && *k == a.key && *t + COOLDOWN >= a.at);
         self.natives.retain(|a| a.until.is_none_or(|u| now < u) && now.duration_since(a.at) < PENDING_FOR && !native_acked(a));
         out.extend(self.natives.iter().cloned());
         let soon = due(items, tz, busy, now, now + COOLDOWN)
             .into_iter()
-            .filter(|a| a.at > now && unacknowledged(&by_uid, a).unwrap_or_else(|| !native_acked(a)));
+            .filter(|a| a.at > now && unacknowledged(&by_uid, a, now).unwrap_or_else(|| !native_acked(a)));
         out.extend(soon);
         out.sort_by(|a, b| (&a.task_uid, &a.key, a.at).cmp(&(&b.task_uid, &b.key, b.at)));
         out.dedup_by(|a, b| a.task_uid == b.task_uid && a.key == b.key);
@@ -340,6 +359,8 @@ impl Bell {
         if self.ringing {
             return Ring::Ring { new: false };
         }
+        // The own clock may have been set right since.
+        self.answered = self.answered.filter(|t| has_happened(*t, now));
         let calm = self.answered.max(last_ack).map(|t| t + COOLDOWN);
         match calm {
             Some(until) if now < until => Ring::Wait(until),
@@ -512,7 +533,12 @@ fn fire(
     busy: &[Interval],
     now: Timestamp,
 ) -> Option<(Timestamp, Reason)> {
-    let state = checklist::state(e, ticks, ctx.occurrence);
+    let mut state = checklist::state(e, ticks, ctx.occurrence);
+    // What was counted counts, but when is only taken from a clock that is right.
+    if state.last.is_some_and(|l| !has_happened(l, now)) {
+        let before: Vec<_> = ticks.iter().filter(|t| has_happened(t.at, now)).cloned().collect();
+        state.last = checklist::state(e, &before, ctx.occurrence).last;
+    }
     let (at, reason) = match *r {
         Reminder::Target { count, by } => {
             let target = match e.kind {
@@ -858,7 +884,7 @@ mod tests {
         assert!(round(&mut bell, &items(&t), "2026-12-02T18:01:00").is_empty());
         assert_eq!(round(&mut bell, &items(&t), "2026-12-02T18:04:00"), vec!["Call mum"]);
         // Call mum is there, but it was answered moments ago: it waits.
-        let last = last_ack(items(&t).iter());
+        let last = last_ack(items(&t).iter(), ts("2026-12-02T18:04:00"));
         assert_eq!(last, Some(ts("2026-12-02T18:00:30")));
         assert_eq!(bell.ring(true, last, ts("2026-12-02T18:04:00")), Ring::Wait(ts("2026-12-02T18:05:30")));
         assert_eq!(bell.ring(true, last, ts("2026-12-02T18:05:30")), Ring::Ring { new: true });
@@ -909,16 +935,60 @@ mod tests {
         assert!(round(&mut bell, &items, "2026-12-02T14:29:30").is_empty());
     }
 
+    /// An answer from a device whose clock is three hours ahead holds nothing back here:
+    /// not the bell, not a later reminder of the same line, not "nothing for 90 minutes".
+    #[test]
+    fn an_answer_from_a_clock_that_is_ahead_silences_nothing() {
+        let mut t = habit("- [ ] Pills ⏰18:00\n- [ ] Plants ⏰18:30\n- [ ] Ointment ⏰18:20");
+        let items = |t: &Task| [Item::Task(t.clone())];
+        // Pills answered there at 18:01, stamped 21:01; so was Plants, which is not due yet.
+        ack(&mut t, 0, "2026-12-02T21:01:00");
+        ack(&mut t, 1, "2026-12-02T21:01:00");
+        let now = "2026-12-02T18:30:00";
+        assert_eq!(last_ack(items(&t).iter(), ts(now)), None);
+        assert_eq!(round(&mut Bell::new(), &items(&t), now), vec!["Pills", "Ointment", "Plants"]);
+        let mut bell = Bell::new();
+        assert_eq!(bell.ring(true, last_ack(items(&t).iter(), ts(now)), ts(now)), Ring::Ring { new: true });
+        // An answer here is enough, and a few minutes ahead are no matter.
+        ack(&mut t, 0, "2026-12-02T18:30:30");
+        ack(&mut t, 1, "2026-12-02T18:38:00");
+        assert_eq!(round(&mut Bell::new(), &items(&t), "2026-12-02T18:31:00"), vec!["Ointment"]);
+
+        let mut t = habit("- [0/8] Water ⏰90m");
+        let mut glass = |at: &str| {
+            ack(&mut t, 0, at);
+            t.ticks.last_mut().unwrap().op = checklist::Op::Add(1);
+            items(&t)
+        };
+        glass("2026-12-02T12:00:00");
+        let now = "2026-12-02T14:00:00";
+        assert_eq!(round(&mut Bell::new(), &glass("2026-12-02T16:00:00"), now), vec!["Water"]);
+        assert!(round(&mut Bell::new(), &glass("2026-12-02T13:55:00"), now).is_empty(), "a real one is enough");
+    }
+
+    /// The clock of this device itself was three hours ahead and is set right while the app
+    /// runs: what was answered before holds nothing back afterwards.
+    #[test]
+    fn an_answer_given_before_the_own_clock_was_set_right_silences_nothing() {
+        let items = [Item::Event(event("", crate::model::Origin::Google))];
+        let mut bell = Bell::new();
+        let got = bell.reminders(items.iter(), &tz(), &[], ts("2026-12-02T14:24:30"), ts("2026-12-02T14:25:00"));
+        bell.ack(&got[0].task_uid, &got[0].key, ts("2026-12-02T17:25:00"));
+        let now = ts("2026-12-02T14:28:00");
+        assert_eq!(bell.ring(true, None, now), Ring::Ring { new: true });
+        assert_eq!(round(&mut bell, &items, "2026-12-02T14:29:00").len(), 1, "the event is still to come");
+    }
+
     #[test]
     fn last_ack_is_the_latest_acknowledgement_of_any_item() {
         let mut a = habit("- [ ] Pills ⏰18:00");
         let mut b = Task { uid: "b".into(), ..habit("- [ ] Plants ⏰18:00") };
-        assert_eq!(last_ack([Item::Task(a.clone())].iter()), None);
+        assert_eq!(last_ack([Item::Task(a.clone())].iter(), ts("2026-12-02T19:00:00")), None);
         ack(&mut a, 0, "2026-12-02T18:01:00");
         ack(&mut b, 0, "2026-12-02T18:03:00");
         // A check mark is no acknowledgement.
         tick(&mut b, "2026-12-02T18:09:00");
         let items = [Item::Task(a), Item::Task(b)];
-        assert_eq!(last_ack(items.iter()), Some(ts("2026-12-02T18:03:00")));
+        assert_eq!(last_ack(items.iter(), ts("2026-12-02T19:00:00")), Some(ts("2026-12-02T18:03:00")));
     }
 }

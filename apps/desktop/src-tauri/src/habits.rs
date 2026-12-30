@@ -294,7 +294,7 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option
         Some(_) => Some(kaboome_core::schedule::work_day(&v.states().map_err(err)?, now, v.tz()).to_string()),
         None => None,
     };
-    let answered = reminders::last_ack(snap.values()).max(v.free_window_dismissed(now).map_err(err)?);
+    let answered = reminders::last_ack(snap.values(), now).max(v.free_window_dismissed(now).map_err(err)?);
     Ok((Alarms { reminders, free_window, free_day, overrun }, answered))
 }
 
@@ -725,19 +725,28 @@ fn day_label(d: jiff::civil::Date, today: jiff::civil::Date) -> String {
     }
 }
 
+/// The time zone of this device, for what is shown. jiff notices within minutes if it changes.
+fn device_zone(v: &Vault) -> TimeZone {
+    TimeZone::try_system().unwrap_or_else(|_| v.tz().clone())
+}
+
 /// The widget's agenda and task list, and the details of the events in it.
-/// `link` gives an item's deep link (it needs the keys).
+/// `link` gives an item's deep link (it needs the keys). Days and times are those of
+/// `here`, the zone of the device, like in the app. What repeats, and weekly goals, are
+/// worked out in the zone of the planning, as everywhere.
 fn widget_data(
     v: &Vault,
     now: Timestamp,
+    here: &TimeZone,
     link: &dyn Fn(&str) -> Option<String>,
 ) -> Option<(WidgetData, std::collections::BTreeMap<String, WidgetDetail>)> {
     use kaboome_core::model::{BlockStatus, Item, Origin};
+    use kaboome_core::schedule::day_of;
     let snap = v.snapshot_shared().ok()?;
     let tz = v.tz().clone();
-    let hm = |t: Timestamp| t.to_zoned_datetime(tz.clone()).strftime("%H:%M").to_string();
-    let today = now.to_zoned_datetime(tz.clone()).date();
-    let from = today.to_zoned_datetime(tz.clone()).ok()?.timestamp();
+    let hm = |t: Timestamp| t.to_zoned_datetime(here.clone()).strftime("%H:%M").to_string();
+    let today = day_of(now, here);
+    let from = today.to_zoned_datetime(here.clone()).ok()?.timestamp();
     let to = from + SignedDuration::from_hours(24 * widget_days(v));
     let mut details = std::collections::BTreeMap::new();
     let mut rows = Vec::new();
@@ -782,14 +791,17 @@ fn widget_data(
         }
     }
 
-    // (start, end, all day, row)
-    let mut items: Vec<(Timestamp, bool, WidgetRow)> = Vec::new();
+    // (day, all day, start, row)
+    let mut items: Vec<(jiff::civil::Date, bool, Timestamp, WidgetRow)> = Vec::new();
     for item in snap.values() {
         match item {
             Item::Event(e) => {
                 let mut listed = false;
                 for (s, end) in e.occurrences(&tz, from, to) {
-                    if end <= now && !e.all_day {
+                    // A whole day is kept as a date and read as from midnight in the planning's zone.
+                    let day = day_of(s, if e.all_day { &tz } else { here });
+                    let over = if e.all_day { day_of(end, &tz) <= today } else { end <= now };
+                    if over {
                         continue;
                     }
                     listed = true;
@@ -814,7 +826,7 @@ fn widget_data(
                         detail: Some(e.uid.clone()),
                         ..Default::default()
                     };
-                    items.push((s, e.all_day, row));
+                    items.push((day.max(today), e.all_day, s, row));
                 }
                 if listed {
                     details.insert(e.uid.clone(), widget_detail(v, e, link));
@@ -830,20 +842,19 @@ fn widget_data(
                     task: true,
                     ..Default::default()
                 };
-                items.push((b.start, false, row));
+                items.push((day_of(b.start, here).max(today), false, b.start, row));
             }
             _ => {}
         }
     }
-    items.sort_by(|a, b| (a.0, !a.1, &a.2.text).cmp(&(b.0, !b.1, &b.2.text)));
+    items.sort_by(|a, b| (a.0, !a.1, a.2, &a.3.text).cmp(&(b.0, !b.1, b.2, &b.3.text)));
     let mut current: Option<jiff::civil::Date> = None;
     if items.len() > WIDGET_ROWS {
         items.truncate(WIDGET_ROWS);
-        let keep: std::collections::BTreeSet<&str> = items.iter().filter_map(|i| i.2.detail.as_deref()).collect();
+        let keep: std::collections::BTreeSet<&str> = items.iter().filter_map(|i| i.3.detail.as_deref()).collect();
         details.retain(|uid, _| keep.contains(uid.as_str()));
     }
-    for (s, _, row) in items {
-        let day = s.to_zoned_datetime(tz.clone()).date().max(today);
+    for (day, _, _, row) in items {
         if current != Some(day) {
             current = Some(day);
             rows.push(WidgetRow {
@@ -859,7 +870,7 @@ fn widget_data(
         title: today.strftime("%-d").to_string(),
         updated: hm(now),
         rows,
-        tasks: widget_today(v, &snap, today, now),
+        tasks: widget_today(v, &snap, today, now, here),
     };
     Some((data, details))
 }
@@ -907,11 +918,15 @@ fn widget_today(
     snap: &std::collections::BTreeMap<String, Item>,
     today: jiff::civil::Date,
     now: Timestamp,
+    here: &TimeZone,
 ) -> Vec<WidgetRow> {
     use kaboome_core::schedule::day_of;
     let tz = v.tz().clone();
+    // Which occurrence of a habit is today's is up to the planning; elsewhere its days
+    // begin at another hour.
+    let planned_today = day_of(now, &tz);
     let me = v.member().ok().flatten();
-    let hm = |t: Timestamp| t.to_zoned_datetime(tz.clone()).strftime("%H:%M").to_string();
+    let hm = |t: Timestamp| t.to_zoned_datetime(here.clone()).strftime("%H:%M").to_string();
     let row = |t: &Task, uid: String, time: String| WidgetRow {
         kind: "item",
         text: t.summary.clone(),
@@ -930,7 +945,7 @@ fn widget_today(
         if !t.is_recurring() {
             if t.day.is_some_and(|d| d <= today) {
                 let block = t.block.as_ref().and_then(|b| snap.get(b)).and_then(|i| match i {
-                    Item::Block(b) if day_of(b.start, &tz) == today => Some((b.start, b.end)),
+                    Item::Block(b) if day_of(b.start, here) == today => Some((b.start, b.end)),
                     _ => None,
                 });
                 tasks.push((t, block));
@@ -941,12 +956,12 @@ fn widget_today(
         for (key, start, end) in t.planned_windows(&tz, now, now + SignedDuration::from_hours(24)) {
             // One under way since yesterday (over midnight) is still up.
             let day = day_of(start, &tz);
-            if day > today || t.done_at.binary_search(&key).is_ok() {
+            if day > planned_today || t.done_at.binary_search(&key).is_ok() {
                 continue;
             }
-            let window = window_label(start, end, today, &tz);
+            let window = window_label(start, end, today, here);
             let time = [window, goal_label(&t, key, snap, &tz)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-            let fixed = day == today && end.duration_since(start) <= t.duration + FIXED_TIME_SLACK;
+            let fixed = day == planned_today && end.duration_since(start) <= t.duration + FIXED_TIME_SLACK;
             habits.push((start, fixed, row(&t, occurrence_uid(&t.uid, key), time)));
         }
     }
@@ -963,7 +978,7 @@ fn widget_today(
                 let time = match (t.day, t.due) {
                     (Some(d), _) if d != today => day_label(d, today),
                     (_, Some(due)) => {
-                        format!("{} {}", if de() { "fällig" } else { "due" }, day_label(day_of(due, &tz), today))
+                        format!("{} {}", if de() { "fällig" } else { "due" }, day_label(day_of(due, here), today))
                     }
                     _ => String::new(),
                 };
@@ -1025,7 +1040,7 @@ pub fn write_widget(app: &tauri::AppHandle, v: &Vault, last: &mut WidgetFiles) {
         last.mail_failed = false;
         let _ = std::fs::remove_file(dir.join("mail-widget.json"));
     }
-    let Some((data, details)) = widget_data(v, Timestamp::now(), &link) else { return };
+    let Some((data, details)) = widget_data(v, Timestamp::now(), &device_zone(v), &link) else { return };
     // The details first: a row never points to details not written yet.
     if let Ok(json) = serde_json::to_string(&details) {
         write("widget-details.json", json, &mut last.details);
@@ -1444,7 +1459,7 @@ mod tests {
         let now = Timestamp::now();
         let start = now + SignedDuration::from_hours(1);
         v.save_user_item(&Item::Event(event("e", Origin::Local, start)), false).unwrap();
-        let (w, details) = widget_data(v, now, &|uid| Some(format!("kaboome://open/{uid}"))).unwrap();
+        let (w, details) = widget_data(v, now, &tz(), &|uid| Some(format!("kaboome://open/{uid}"))).unwrap();
         let dentist = w.rows.iter().find(|r| r.text == "Dentist").expect("the event is listed");
         assert_eq!(dentist.kind, "item");
         assert!(
@@ -1459,6 +1474,101 @@ mod tests {
         );
         let d = &details[dentist.detail.as_deref().expect("tapping it shows its details")];
         assert_eq!((d.title.as_str(), d.open.as_str()), ("Dentist", "kaboome://open/e"));
+    }
+
+    /// The planning is that of Berlin, the phone is in New York, on the day before the clocks
+    /// change there (March 14; Berlin follows two weeks later).
+    #[test]
+    fn the_widgets_show_the_time_of_the_phone() {
+        use kaboome_core::model::{Block, BlockStatus};
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let york = TimeZone::get("America/New_York").unwrap();
+        let utc = |s: &str| s.parse::<Timestamp>().unwrap();
+        let mut add = |uid: &str, start: &str, hours: i64, all_day: bool| {
+            let mut e = event(&uid.replace(' ', "-"), Origin::Local, utc(start));
+            (e.summary, e.end, e.all_day) = (uid.into(), utc(start) + SignedDuration::from_hours(hours), all_day);
+            v.save_user_item(&Item::Event(e), false).unwrap();
+        };
+        // 13th, 22:00 in New York: in Berlin it is the 14th already.
+        add("late", "2027-03-14T03:00:00Z", 1, false);
+        add("after the change", "2027-03-14T14:00:00Z", 1, false);
+        // The whole 13th: from midnight there, and from midnight in Berlin. And the 14th.
+        add("made here", "2027-03-13T05:00:00Z", 24, true);
+        add("made in Berlin", "2027-03-12T23:00:00Z", 24, true);
+        add("tomorrow", "2027-03-13T23:00:00Z", 24, true);
+        add("yesterday", "2027-03-11T23:00:00Z", 24, true);
+        let mut paint = task("paint", "");
+        (paint.summary, paint.day) = ("Paint".into(), Some("2027-03-13".parse().unwrap()));
+        paint.block = Some("b".into());
+        v.save_user_item(&Item::Task(paint), false).unwrap();
+        let block = Block {
+            uid: "b".into(),
+            task_uid: Some("paint".into()),
+            account: kaboome_core::model::Account::PRIVATE,
+            summary: String::new(),
+            start: utc("2027-03-14T01:00:00Z"),
+            end: utc("2027-03-14T02:00:00Z"),
+            transp: kaboome_core::model::Transp::Free,
+            pinned: true,
+            status: BlockStatus::Planned,
+        };
+        v.put_synced(&Item::Block(block), "1.0.later").unwrap();
+
+        // 19:30 in New York, 00:30 on the 14th in Berlin.
+        let w = widget_data(v, utc("2027-03-14T00:30:00Z"), &york, &|_| None).unwrap().0;
+        assert_eq!((w.title.as_str(), w.updated.as_str()), ("13", "19:30"));
+        let mut day = String::new();
+        let mut agenda = Vec::new();
+        for r in &w.rows {
+            match &r.date {
+                Some(d) => day = d[8..].to_owned(),
+                None if r.detail.is_some() => agenda.push(format!("{day} {} {}", r.text, r.time)),
+                None => {}
+            }
+        }
+        let all_day = if de() { "ganztägig" } else { "all day" };
+        assert_eq!(
+            agenda,
+            [
+                format!("13 made here {all_day}"),
+                format!("13 made in Berlin {all_day}"),
+                "13 late 22:00–23:00".to_owned(),
+                format!("14 tomorrow {all_day}"),
+                "14 after the change 10:00–11:00".to_owned(),
+            ]
+        );
+        let paint = w.tasks.iter().find(|r| r.text == "Paint").expect("committed to the 13th, which it still is");
+        assert_eq!(paint.time, "20:00–21:00");
+    }
+
+    /// West of Berlin its next day begins in the evening. That is not today's habit twice.
+    #[test]
+    fn a_habit_is_listed_once_wherever_the_phone_is() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let utc = |s: &str| s.parse::<Timestamp>().unwrap();
+        let mut water = task("water", "");
+        water.summary = "Water".into();
+        // From midnight to midnight in Berlin.
+        (water.earliest, water.due) = (Some(utc("2026-12-01T23:00:00Z")), Some(utc("2026-12-02T23:00:00Z")));
+        water.rrule = Some("FREQ=DAILY".into());
+        v.put_synced(&Item::Task(water), "1.0.later").unwrap();
+        let until = if de() { "bis" } else { "until" };
+        let day = |s: &str| s.parse::<jiff::civil::Date>().unwrap();
+        for (zone, time) in [
+            ("Europe/Berlin", String::new()),
+            ("Europe/London", format!("{until} 23:00")),
+            ("America/New_York", format!("{until} 18:00")),
+            ("Asia/Tokyo", format!("{until} {}, 08:00", day_label(day("2026-12-11"), day("2026-12-10")))),
+        ] {
+            let here = TimeZone::get(zone).unwrap();
+            // Noon in Berlin, on the 10th everywhere here.
+            let tasks = widget_data(v, utc("2026-12-10T11:00:00Z"), &here, &|_| None).unwrap().0.tasks;
+            let listed: Vec<_> = tasks.iter().map(|r| (r.check.as_ref().unwrap().uid.as_str(), &r.time)).collect();
+            let today = occurrence_uid("water", utc("2026-12-09T23:00:00Z"));
+            assert_eq!(listed, [(today.as_str(), &time)], "{zone}");
+        }
     }
 
     #[test]
@@ -1476,7 +1586,7 @@ mod tests {
         sport.goal = Some(1);
         v.put_synced(&Item::Task(sport), "1.0.later").unwrap();
         let rows = |v: &Vault| {
-            let tasks = widget_data(v, at(12), &|_| None).unwrap().0.tasks;
+            let tasks = widget_data(v, at(12), &tz, &|_| None).unwrap().0.tasks;
             tasks.into_iter().filter(|r| r.text == "Sport").collect::<Vec<_>>()
         };
         let row = &rows(v)[..];
@@ -1535,7 +1645,7 @@ mod tests {
                 ..named(name, None, None)
             }));
         }
-        let rows = widget_data(v, at(day, 12, 0), &|_| None).unwrap().0.tasks;
+        let rows = widget_data(v, at(day, 12, 0), &tz, &|_| None).unwrap().0.tasks;
         let rows: Vec<_> = rows.iter().map(|r| (r.text.as_str(), r.time.as_str())).collect();
         assert_eq!(
             rows,
@@ -1602,7 +1712,7 @@ mod tests {
         ];
         v.save_user_item(&Item::Event(meeting), false).unwrap();
         // Without the keys there is no deep link; the rest stays.
-        let (w, details) = widget_data(v, now, &|_| None).unwrap();
+        let (w, details) = widget_data(v, now, &tz(), &|_| None).unwrap();
         let row = w.rows.iter().find(|r| r.text == "Review").expect("twelve days ahead is listed");
         let d = &details[row.detail.as_deref().unwrap()];
         assert_eq!(d.location, "Room 4, Berlin");
@@ -1633,7 +1743,7 @@ mod tests {
         let mut e = event("e", Origin::Google, now + SignedDuration::from_hours(1));
         e.conference = Some("javascript:alert(1)".into());
         v.save_user_item(&Item::Event(e), false).unwrap();
-        let (_, details) = widget_data(v, now, &|_| None).unwrap();
+        let (_, details) = widget_data(v, now, &tz(), &|_| None).unwrap();
         assert_eq!(details["e"].meet, "");
     }
 }

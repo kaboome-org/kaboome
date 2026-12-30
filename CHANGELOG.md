@@ -5,6 +5,14 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- The Android widgets show days and times in the time zone of the phone, like the app. Before, it was always that of Berlin.
+  Working hours and what repeats are still planned in that zone. (#230)
+- If you answered a reminder, or counted a step, on a device whose clock was ahead, your other devices stayed silent until
+  that time, for other reminders as well. Now only an answer from a clock that is about right counts for them. You may
+  have to answer such a reminder on a second device. (#223)
+
 ## [0.3.0] - 2026-12-30
 
 Kaboome counts what you do in a repeating task, gets a "Today" widget and more room for the calendar on the phone, and lets

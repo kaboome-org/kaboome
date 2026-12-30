@@ -473,6 +473,11 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
                 t.description = n.to_owned();
             }
             if let Some(d) = args["done"].as_bool() {
+                if d && t.is_recurring() {
+                    return Err("this is a repeating task: done would end all of it, not one day. The user checks \
+off a day in the app; for time worked on it use propose_log_work"
+                        .into());
+                }
                 if d && !t.is_recurring() {
                     return Err(
                         "to finish a task, use propose_delete (done tasks disappear) or propose_log_work with done"
@@ -777,7 +782,11 @@ would end them for good): {}. The user can decline those single dates in Google.
                     "Proposed: worked on “{}” {}{}. Waiting for approval.",
                     t.summary,
                     span(start, end, &tz),
-                    if done && !t.is_recurring() { ", then done" } else { "" }
+                    match (done, t.is_recurring()) {
+                        (true, false) => ", then done",
+                        (true, true) => " (the day is not checked off: the user does that in the app)",
+                        _ => "",
+                    }
                 ),
             )
         }

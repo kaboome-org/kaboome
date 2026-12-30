@@ -139,6 +139,25 @@ fn a_goal_per_week_can_be_proposed() {
     }
 }
 
+/// "Sport is done" about a routine means a day: no proposal may end all of it (#246).
+#[test]
+fn a_routine_cannot_be_ended_by_mistake() {
+    let (_d, mut v) = vault("routine-done");
+    let new = json!({ "title": "Sport", "duration_minutes": 45, "repeat": "daily",
+                      "earliest": "2026-11-02T07:00", "due": "2026-11-02T21:00" });
+    execute(&mut v, "propose_new_task", &new, now()).unwrap();
+    let uid = v.review().unwrap()[0].key().to_owned();
+    v.approve(std::slice::from_ref(&uid), false).unwrap();
+    for given in [uid.clone(), format!("{uid}~20261102T060000Z")] {
+        let e = execute(&mut v, "propose_task_change", &json!({ "uid": given, "done": true }), now()).err().unwrap();
+        assert!(e.contains("repeating") && e.contains("propose_log_work"), "{e}");
+    }
+    assert!(v.review().unwrap().is_empty());
+    let log = json!({ "uid": uid, "start": "2026-11-02T07:00", "end": "2026-11-02T07:30", "done": true });
+    let out = execute(&mut v, "propose_log_work", &log, now()).unwrap().text;
+    assert!(out.contains("not checked off"), "{out}");
+}
+
 /// A file with a mistake in it is the user's edit: no tool overwrites or deletes it, and
 /// the answer names the file, so that the mistake can be found.
 #[test]

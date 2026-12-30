@@ -856,6 +856,9 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
   Occurrences that worked time refers to stay known, so it remains on record.
 - Checking an occurrence off stores its window start in `X-KABOOME-DONE`; the series itself goes on.
   Start, pause and done work on occurrences like on tasks (`work.rs`).
+  Given the series itself, as `kb` does, they take the day whose window is open, else the nearest of that date, open
+  ones first, and refuse if there is none (`day_of_routine`). Only the task's editor or its file ends a series, never a
+  check mark or a proposal of the assistant.
 - The app shows the series once, acting on its current occurrence (open window, else the next one).
 - The effort is the same for every occurrence. "About this much left" is for plain tasks only.
 - **Goal per week** (`goal.rs`, `X-KABOOME-GOAL:3/WEEK`, 1 to 7): done on that many days of a week, Monday to Sunday,
@@ -961,6 +964,10 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
 - **Five minutes of calm** (`reminders::Bell`, `COOLDOWN`): a ringing alarm takes along every reminder due
   within the next five minutes, and acknowledging covers those too. After an alarm was answered (here, or an
   `ack` from another device) nothing new rings for five minutes; what comes meanwhile rings together after that.
+- **Wrong clocks**: an answer stamped more than ten minutes ahead of now (`reminders::has_happened`) is from a device whose
+  clock is ahead. It holds nothing back here, neither the bell nor other reminders of its line, and a counter's "nothing
+  for 90 minutes" goes by the last step before it. The amount itself counts. Such a reminder has to be answered here, too.
+  The same if the clock of this device is behind: right answers from the others count only once it gets there.
 - **Free window**: every gap of at least 15 minutes between busy events (sleep is one) in which nothing is
   running. While it lasts and there are open tasks, Kaboome alerts the same way, offering the tasks committed
   to today, until one is started. Whoever wants quiet enters a "free time" event ("Take a break"), or

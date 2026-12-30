@@ -179,6 +179,16 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("vault.tooLarge", "larger than {kib} KiB", "größer als {kib} KiB"),
     ("vault.notUtf8", "not valid UTF-8", "kein gültiges UTF-8"),
+    (
+        "vault.routineNotOnDay",
+        "“{title}” is a repeating task and has no time on {day}. Nothing was changed",
+        "„{title}“ ist eine wiederkehrende Aufgabe und hat am {day} keinen Termin. Nichts wurde geändert",
+    ),
+    (
+        "vault.routineNeedsDay",
+        "“{title}” is a repeating task: check off one of its days, not all of it",
+        "„{title}“ ist eine wiederkehrende Aufgabe: Hake einen ihrer Tage ab, nicht die ganze Aufgabe",
+    ),
     ("vault.taskNotFound", "This task does not exist (anymore)", "Diesen Task gibt es nicht (mehr)"),
     (
         "vault.notOwnEventLines",
