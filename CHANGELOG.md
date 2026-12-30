@@ -167,9 +167,10 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
   real Gmail, Outlook, IMAP and SMTP accounts. Your reports help.
 - After an entry in Kaboome's own calendar was damaged, withdrawn details can be readable until the device that withdrew
   them syncs. (#224) If the same entry is damaged twice, a change made on another device can get lost. (#226)
-- If you move an event to another calendar, or into a group, while another device edits the same event, the move can be
-  lost, with whatever you changed along with it. If you also encrypted the event, it is then readable in the old
-  calendar again. Look at the event after the next sync, and move or encrypt it again. (#239)
+- If you move an event into a group while another of your devices changes the same event before it has synced, the move
+  can be lost: the event is back in its old calendar, with the settings it had there. If you encrypted it along with the
+  move, it is then readable there again. Sync your other devices after such a move, before you change the event on them.
+  If it has happened, move or encrypt the event again. (#239)
 - If the clock of a device is ahead and you answer a reminder there, your other devices hold back their reminders until
   that time. (#223)
 - "Undo" right after you removed an account can bring one of its events back in Kaboome. Delete it by hand. (#228)
