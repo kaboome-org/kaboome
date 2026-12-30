@@ -233,11 +233,19 @@ impl Inbox {
             self.last = 0;
             self.validity = validity;
         }
-        if widget::enabled(v)?
-            && let Ok(recent) = widget::imap_headers(&mut session, folder.exists, validity)
-        {
-            self.recent = recent;
-            save(v, Source::Imap, self)?;
+        if widget::enabled(v)? {
+            match widget::imap_headers(&mut session, folder.exists, validity) {
+                Ok(recent) => {
+                    self.recent = recent;
+                    save(v, Source::Imap, self)?;
+                }
+                // The widget must not stop the check for mail, but who knows how much of the
+                // answer is still to come: with a new connection.
+                Err(_) => {
+                    session = connect(self)?;
+                    session.examine("INBOX")?;
+                }
+            }
         }
         if folder.exists == 0 {
             return Ok(());

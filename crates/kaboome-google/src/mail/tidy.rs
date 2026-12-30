@@ -36,6 +36,9 @@ pub(super) struct Tidy<S> {
     literals: usize,
     /// How much may still come for this command.
     left: u64,
+    /// After an error nothing more comes through or is sent. Whoever goes on with the
+    /// connection must not get with the next command what was refused with this one.
+    broken: bool,
 }
 
 /// Brackets within brackets in one answer. What Kaboome asks for needs three.
@@ -86,6 +89,7 @@ impl<S: Read + Write> Tidy<S> {
             depth: 0,
             literals: 0,
             left: MOST,
+            broken: false,
         }
     }
 
@@ -164,6 +168,17 @@ impl<S: Read + Write> Tidy<S> {
 
 impl<S: Read + Write> Read for Tidy<S> {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        if self.broken {
+            return Err(unexpected());
+        }
+        let result = self.pass_on(buf);
+        self.broken = result.as_ref().is_err_and(|e| e.kind() != ErrorKind::Interrupted);
+        result
+    }
+}
+
+impl<S: Read + Write> Tidy<S> {
+    fn pass_on(&mut self, buf: &mut [u8]) -> Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
@@ -186,6 +201,13 @@ impl<S: Read + Write> Read for Tidy<S> {
 
 impl<S: Write> Write for Tidy<S> {
     fn write(&mut self, buf: &[u8]) -> Result<usize> {
+        // The crate may give up in the middle of an answer. Its rest, perhaps the contents of
+        // a mail, would then be read as the answer to this command.
+        let unread = self.literal > 0 || self.within || self.at < self.line.len();
+        self.broken |= unread && self.sending.is_some() && !buf.is_empty();
+        if self.broken {
+            return Err(unexpected());
+        }
         let n = self.server.get_mut().server.write(buf)?;
         for &b in &buf[..n] {
             match (&mut self.sending, b) {
@@ -203,7 +225,7 @@ impl<S: Write> Write for Tidy<S> {
     }
 
     fn flush(&mut self) -> Result<()> {
-        self.server.get_mut().server.flush()
+        if self.broken { Err(unexpected()) } else { self.server.get_mut().server.flush() }
     }
 }
 
@@ -354,6 +376,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_command_within_an_answer_ends_the_connection() {
+        for (text, read) in [
+            (&b"* 1 FETCH (X {12}\r\na9 OK boo\r\n)\r\n"[..], 19),
+            (b"* 1 FETCH (X {12}\r\na9 OK boo\r\n)\r\n", 25),
+            (b"* 1 FETCH (X {0}\r\n)\r\n", 18),
+            (b"* 1 EXISTS\r\n", 5),
+        ] {
+            let mut t = Tidy::new(Server(text, 1000));
+            t.greeted = true;
+            // One command in several pieces is one.
+            for part in [&b"a1"[..], b" X", b"\r\n"] {
+                t.write_all(part).unwrap();
+            }
+            t.read_exact(&mut vec![0; read]).unwrap();
+            assert!(t.write_all(b"a2 X\r\n").is_err() && t.read(&mut [0; 99]).is_err());
+        }
+        // Read to its end, it is no hindrance.
+        let mut t = Tidy::new(Server(b"* 1 FETCH (X {2}\r\nab)\r\na1 OK\r\n", 1000));
+        (t.greeted, t.tag) = (true, b"a1".to_vec());
+        t.read_to_end(&mut vec![]).unwrap();
+        t.write_all(b"a2 X\r\n").unwrap();
+    }
+
     /// Says the same for ever, and counts.
     struct Endless(&'static [u8], usize);
     impl Read for Endless {
@@ -384,9 +430,11 @@ mod tests {
             t.left = 100_000;
             assert!(std::io::copy(&mut t, &mut std::io::sink()).is_err());
             assert!(t.server.get_ref().server.1 <= 100_000 + 64 * 1024);
-            t.write_all(b"a2 X\r\n").unwrap();
-            assert_eq!(t.left, MOST, "anew for each command");
         }
+        let mut t = Tidy::new(Server(b"", 1));
+        t.left = 1;
+        t.write_all(b"a2 X\r\n").unwrap();
+        assert_eq!(t.left, MOST, "anew for each command");
     }
 
     /// The crate reads an answer from its beginning again after each literal.
@@ -421,8 +469,7 @@ mod tests {
         t.server.get_mut().until = Instant::now() + Duration::from_millis(30);
         t.write_all(b"a1 X\r\n").unwrap();
         assert_eq!(t.read(&mut [0; 99]).unwrap_err().kind(), ErrorKind::TimedOut);
-        t.write_all(b"a2 X\r\n").unwrap();
-        assert!(t.read(&mut [0; 99]).is_err(), "another command does not extend it");
+        assert!(t.write_all(b"a2 X\r\n").is_err(), "and there is no next command");
     }
 
     #[test]
@@ -430,6 +477,14 @@ mod tests {
         for text in [&b"a0 OK SECRET\r\n"[..], b"a7 OK SECRET\r\n", b"SECRET\r\n", b" SECRET\r\n", b"\r\n"] {
             let error = through(text).unwrap_err();
             assert!(!error.contains("SECRET"), "{error}");
+            let all = [HI, text, b"* 1 EXISTS\r\n"].concat();
+            let mut t = Tidy::new(Server(&all, 1000));
+            t.write_all(b"a1 X\r\n").unwrap();
+            assert_eq!(t.read(&mut [0; 99]).unwrap(), HI.len());
+            for _ in 0..3 {
+                assert!(t.read(&mut [0; 99]).is_err(), "and nothing comes after it");
+                assert!(t.write_all(b"a2 X\r\n").is_err() && t.flush().is_err());
+            }
         }
     }
 }

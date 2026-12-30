@@ -482,6 +482,8 @@ INTERNALDATE \" 2-Nov-2026 09:00:00 +0100\" BODY[HEADER]<0> {{{}}}^{mail})^",
             done(4),
             done(5)
         ),
+        // With the widget on, its headers come first.
+        format!("{hi}{open}{}{row}{}* SEARCH 1^{}{body}{}* BYE x^{}", done(2), done(3), done(4), done(5), done(6)),
     ]
     .map(|t| text(&t));
     const PIECES: &[&[u8]] = &[
@@ -560,7 +562,7 @@ INTERNALDATE \" 2-Nov-2026 09:00:00 +0100\" BODY[HEADER]<0> {{{}}}^{mail})^",
         );
     }));
     for round in 0..rounds {
-        let which = (round % 4) as usize;
+        let which = (round % 5) as usize;
         let mut talk = talks[which].clone();
         for _ in 0..=next(3) {
             // At the borders of words mostly, where a parser has to decide something.
@@ -587,7 +589,8 @@ INTERNALDATE \" 2-Nov-2026 09:00:00 +0100\" BODY[HEADER]<0> {{{}}}^{mail})^",
         }
         TAPE.set(talk.clone());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match which {
-            0 => {
+            0 | 4 => {
+                widget::set_enabled(&v, which == 4).unwrap();
                 save(&v, Source::Imap, &account).unwrap();
                 poll(&v, || true);
             }
@@ -628,4 +631,48 @@ fn nothing_gets_past_the_filter() {
         TAPE.set(text(&format!("* OK hi^a1 OK in^{talk}")));
         assert!(list(&v, Source::Imap, folder, true, false).is_err());
     }
+}
+
+/// The headers for the widget may fail, and the check for mail goes on with the same connection.
+#[test]
+fn nothing_gets_through_after_an_error() {
+    let (_d, v) = vault();
+    widget::set_enabled(&v, true).unwrap();
+    let secret = Zeroizing::new(made_up());
+    let account = Inbox { full: true, host: HOST.into(), user: "u".into(), secret, ..Default::default() };
+    // The last three: the crate gives up at the first line and leaves the rest of it.
+    let left = |hidden: &str| format!("* 1 FETCH (NONSENSE {{{}}}^{hidden})^", text(hidden).len());
+    let lefts = [left("a9 OK boo^"), left("* OK [X]\u{fc}^"), left("* 1 FETCH (UID 1 INTERNALDATE NIL)^")];
+    let bad = ["a9 OK boo^", "* LIST () \"/\" \"x{9}^a9 OK x^^\"^a9 OK boo^", "* 1 FETCH (UID 1 X \"^a9 OK boo^"];
+    for bad in bad.map(String::from).iter().chain(&lefts) {
+        save(&v, Source::Imap, &account).unwrap();
+        let open = "* 1 EXISTS^* OK [UIDVALIDITY 7] x^a2 OK done^";
+        TAPE.set(text(&format!("* OK hi^a1 OK in^{open}{bad}* NO full^a4 OK done^a5 OK done^")));
+        assert_eq!(poll(&v, || true), [t!("mail.failed", source = "IMAP")], "{bad}");
+    }
+}
+
+/// Then the check for mail starts over with a new connection, and finds the mail all the same.
+#[test]
+fn unreadable_headers_for_the_widget_do_not_stop_the_check() {
+    let s = Server::start(HELLO, |c| match c.split(' ').next().unwrap() {
+        "LOGIN" => text("TAG OK in^"),
+        "EXAMINE" => text("* 1 EXISTS^* OK [UIDVALIDITY 7] ok^TAG OK done^"),
+        "FETCH" if c.contains("HEADER") => text("* 1 FETCH (NONSENSE {5}^TAG  )^TAG OK done^"),
+        "FETCH" => text("* 1 FETCH (UID 3)^TAG OK done^"),
+        "UID" => {
+            let mail = meeting(3);
+            let mail: Vec<u8> = String::from_utf8_lossy(&mail).replace("TAG", "tag").into_bytes();
+            literal("* 1 FETCH (UID 3 BODY[]<0> ", &mail, ")^TAG OK done^")
+        }
+        _ => text("* BYE bye^TAG OK done^"),
+    });
+    let (_d, v) = vault();
+    widget::set_enabled(&v, true).unwrap();
+    save(&v, Source::Imap, &inbox(&s)).unwrap();
+    assert_eq!(poll(&v, || true), Vec::<String>::new());
+    assert_eq!(status(&v).unwrap()[0].drafts.len(), 1);
+    let said = s.said();
+    let commands: Vec<_> = said.iter().map(|c| c.split(' ').next().unwrap()).collect();
+    assert_eq!(commands, ["LOGIN", "EXAMINE", "FETCH", "LOGIN", "EXAMINE", "FETCH", "UID", "LOGOUT"]);
 }
