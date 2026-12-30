@@ -33,6 +33,8 @@ the versions follow [SemVer](https://semver.org).
 ### Fixed
 
 - Two clicks on a counter within one second count twice. (#144)
+- After two devices took back the same amount while offline, the next step on that counter counts in full again. The same
+  for a box that both checked or unchecked: one click is enough. (#173)
 - A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
 - A finished day of a repeating task no longer disappears from the calendar, with its amounts, when you make the task's
   time longer that evening and check off another line. (#179)

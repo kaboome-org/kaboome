@@ -845,7 +845,9 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   like any other invalid field: the review refuses it, the app shows the line.
 - **Amounts**: a counter takes any whole amount up to 1000 at once, as one entry (`+20`, `-5`). Not more is taken back
   than was counted. Entries have whole seconds and the log is a set, so the same step twice within a second gets the next
-  free second. The task editor writes the line for a counter ("Count": how many, of what).
+  free second. Steps made offline on two devices can add up to less than nothing (both take back the same 20), or to a
+  box checked twice. The next step then first records what is missing, with the time of the last step, so two devices
+  that correct the same write the same entry. The task editor writes the line for a counter ("Count": how many, of what).
 - **Time lines**: worked time is booked automatically on the **first open time line** (work goes top down),
   whenever a running block stops or a block is confirmed. "About this much left" is the user's estimate;
   0 means done. The pie shows worked ÷ (worked + left).

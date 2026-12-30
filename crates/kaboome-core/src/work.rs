@@ -183,8 +183,11 @@ impl Vault {
     pub fn check_line(&mut self, task_uid: &str, key: &str, op: Op, now: Timestamp) -> Result<()> {
         let (mut t, occurrence) = self.stored_task(task_uid)?;
         let entries = checklist::parse(&t.description).map_err(|e| VaultError::Invalid(e.to_string()))?;
-        let Some(op) = countable(&entries, &t.ticks, occurrence, key, op)? else { return Ok(()) };
-        push_tick(&mut t.ticks, Tick { at: whole_second(now), occurrence, key: key.to_owned(), op });
+        let new = countable(&entries, &t.ticks, occurrence, key, op, now)?;
+        if new.is_empty() {
+            return Ok(());
+        }
+        new.into_iter().for_each(|tick| push_tick(&mut t.ticks, tick));
         if t.is_recurring() {
             // Old occurrences only matter for a while (history, statistics).
             let keep_from = now - KEEP_TICKS;
@@ -254,8 +257,11 @@ impl Vault {
             _ => return Err(VaultError::Invalid(t!("vault.notOwnEventLines"))),
         };
         let entries = checklist::parse(&e.description).map_err(|x| VaultError::Invalid(x.to_string()))?;
-        let Some(op) = countable(&entries, &e.ticks, Some(start), key, op)? else { return Ok(()) };
-        push_tick(&mut e.ticks, Tick { at: whole_second(now), occurrence: Some(start), key: key.to_owned(), op });
+        let new = countable(&entries, &e.ticks, Some(start), key, op, now)?;
+        if new.is_empty() {
+            return Ok(());
+        }
+        new.into_iter().for_each(|tick| push_tick(&mut e.ticks, tick));
         if e.rrule.is_some() {
             let keep_from = now - KEEP_TICKS;
             e.ticks.retain(|x| x.occurrence.is_none_or(|o| o >= keep_from));
@@ -607,27 +613,51 @@ fn is_plaintext(uid: &str, v: &Vault) -> Result<bool> {
 }
 
 /// What to record on the line `key` for `op`: only counters take more than one at a
-/// time, and nothing is taken back that was not counted (`None`: nothing to record).
+/// time, and nothing is taken back that was not counted (empty: nothing to record).
+///
+/// Steps made offline on two devices can add up to less than nothing, or to a box
+/// checked twice. Then `op` alone would not show, so what is missing comes first. It
+/// has the time of the last step: two devices that correct the same write the same
+/// tick, and the log is a set.
 fn countable(
     entries: &[checklist::Entry],
     ticks: &[Tick],
     occurrence: Option<Timestamp>,
     key: &str,
     op: Op,
-) -> Result<Option<Op>> {
+    now: Timestamp,
+) -> Result<Vec<Tick>> {
     let entry = entries.iter().find(|e| e.key == key).ok_or_else(|| VaultError::Invalid(t!("vault.lineNotFound")))?;
-    let (Op::Add(n), checklist::EntryKind::Count { .. }) = (op, entry.kind) else {
-        return match op {
-            Op::Add(n) if n.abs() != 1 => Err(VaultError::Invalid(t!("vault.countAmount"))),
-            op => Ok(Some(op)),
-        };
+    let tick = |at: Timestamp, op: Op| Tick { at, occurrence, key: key.to_owned(), op };
+    let now = whole_second(now);
+    let Op::Add(n) = op else { return Ok(vec![tick(now, op)]) };
+    let (start, most, max_step) = match entry.kind {
+        checklist::EntryKind::Count { done, .. } => (done as i64, i64::MAX, checklist::MAX_ADD),
+        checklist::EntryKind::Check { checked } => (checked as i64, 1, 1),
+        checklist::EntryKind::Time { .. } => (0, 1, 1),
     };
-    if n == 0 || n.abs() > checklist::MAX_ADD {
+    if n == 0 || n.abs() > max_step {
         return Err(VaultError::Invalid(t!("vault.countAmount")));
     }
-    let counted = checklist::state(entry, ticks, occurrence).count;
-    let n = n.max(-(counted.min(i32::MAX as u32) as i32));
-    Ok((n != 0).then_some(Op::Add(n)))
+    let steps = ticks.iter().filter(|t| t.key == key && t.occurrence == occurrence);
+    let steps: Vec<_> =
+        steps.filter_map(|t| if let Op::Add(n) = t.op { Some((t.at, n as i64)) } else { None }).collect();
+    let sum = start + steps.iter().map(|(_, n)| n).sum::<i64>();
+    let last = steps.iter().map(|(at, _)| *at).max().unwrap_or(now);
+    let counted = sum.clamp(0, most);
+    let step = (counted + n as i64).clamp(0, most) - counted;
+    if step == 0 {
+        return Ok(vec![]);
+    }
+    let mut out = vec![];
+    let mut missing = counted - sum;
+    while missing != 0 {
+        let part = missing.clamp(-(checklist::MAX_ADD as i64), checklist::MAX_ADD as i64);
+        out.push(tick(last, Op::Add(part as i32)));
+        missing -= part;
+    }
+    out.push(tick(now, Op::Add(step as i32)));
+    Ok(out)
 }
 
 /// Records `tick`. The log is a set with whole seconds: the same step twice within a
