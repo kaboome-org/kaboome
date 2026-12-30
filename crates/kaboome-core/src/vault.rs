@@ -7,7 +7,7 @@
 //! a file that has unreviewed edits.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -654,9 +654,13 @@ impl Vault {
                         e.account = Account::PRIVATE;
                         e.also.retain(|(a, _)| *a != id);
                         e.normalize_also();
+                        e.normalize_released();
                     }
                     // The removed calendar no longer gets copies.
-                    Item::Event(e) if e.also.iter().any(|(a, _)| *a == id) => e.also.retain(|(a, _)| *a != id),
+                    Item::Event(e) if e.also.iter().any(|(a, _)| *a == id) => {
+                        e.also.retain(|(a, _)| *a != id);
+                        e.normalize_released();
+                    }
                     Item::Task(t) if t.account == id => (t.account, t.encrypt) = (Account::PRIVATE, true),
                     Item::Block(b) if b.account == id => b.account = Account::PRIVATE,
                     _ => return None,
@@ -861,9 +865,11 @@ impl Vault {
                 continue;
             }
             match before {
-                Some(b) if b == item => {}
                 Some(b) if b.uid() == item.uid() => {
-                    changes.push(Change::Modified { before: b.clone(), after: item.clone() })
+                    let after = from_folder(item, Some(b));
+                    if *b != after {
+                        changes.push(Change::Modified { before: b.clone(), after });
+                    }
                 }
                 // Same path, different UID: the old item is gone, a new one appeared.
                 Some(_) | None => added.push(item.clone()),
@@ -877,7 +883,7 @@ impl Vault {
             }
             // An event moved between account folders shows up as delete + add with the same UID.
             if let Some(pos) = added.iter().position(|a| a.uid() == uid) {
-                let after = added.remove(pos);
+                let after = from_folder(&added.remove(pos), Some(item));
                 changes.push(Change::Modified { before: item.clone(), after });
             } else if !changes.iter().any(|c| matches!(c, Change::Invalid { before: Some(b), .. } if b.uid() == uid)) {
                 changes.push(Change::Deleted(item.clone()));
@@ -893,6 +899,7 @@ impl Vault {
             }
         }
         for a in added {
+            let a = from_folder(&a, None);
             if adds_night_hours(&a, None) {
                 changes.push(Change::Invalid { path: a.rel_path(), error: t!("vault.nightHours"), before: None });
                 continue;
@@ -914,12 +921,45 @@ impl Vault {
     /// Takes over the given changes into the snapshot. Returns the keys approved.
     /// Plaintext exposure needs `allow_plaintext`; invalid files cannot be approved.
     pub fn approve(&mut self, keys: &[String], allow_plaintext: bool) -> Result<Vec<String>> {
-        let changes = self.select(keys)?;
+        self.approve_as(keys, allow_plaintext, None)
+    }
+
+    /// `released`: which calendars the app's own change is released for, already
+    /// decided (see `release`). Without it, allowing plaintext releases the calendars
+    /// that are new, as this device uses them.
+    fn approve_as(
+        &mut self,
+        keys: &[String],
+        allow_plaintext: bool,
+        released: Option<&[(Account, String)]>,
+    ) -> Result<Vec<String>> {
+        let mut changes = self.select(keys)?;
         if let Some(c) = changes.iter().find(|c| matches!(c, Change::Invalid { .. })) {
             return Err(VaultError::Invalid(t!("vault.invalidOnlyReject", key = c.key())));
         }
         if !allow_plaintext && let Some(c) = changes.iter().find(|c| c.exposes_plaintext()) {
             return Err(VaultError::Invalid(t!("vault.plaintextNeedsConfirm", key = c.key())));
+        }
+        for c in &mut changes {
+            let (before, after) = match c {
+                Change::Added(Item::Event(a)) => (vec![], a),
+                Change::Modified { before, after: Item::Event(a) } => (before.plaintext_targets(), a),
+                _ => continue,
+            };
+            match released {
+                Some(r) => a_released(after, r),
+                None if allow_plaintext => {
+                    for t in after.release_targets().into_iter().filter(|t| !before.contains(t)) {
+                        if let Some(tag) = self.calendar_tag(t)? {
+                            after.release_to(t, tag);
+                        }
+                    }
+                }
+                None => {}
+            }
+            if self.is_group(after.account)? {
+                after.released.clear();
+            }
         }
         let hlc = self.tick()?;
         let tx = self.db.transaction()?;
@@ -1067,6 +1107,138 @@ impl Vault {
         Ok(skipped)
     }
 
+    /// Which calendar of which login this device uses for the account (see
+    /// `CalendarApi::binding`). `None`: not signed in here, or none chosen yet.
+    pub fn calendar_binding(&self, account: Account) -> Result<Option<String>> {
+        let text = |key: String| -> Result<Option<String>> {
+            Ok(self.meta(&key)?.map(|v| String::from_utf8_lossy(&v).into_owned()))
+        };
+        let chosen = text(format!("login.calendar.{account}"))?.filter(|c| c != "primary");
+        if self.meta("google")?.is_some_and(|c| c.starts_with(b"mock:")) {
+            return Ok(Some(format!("mock/{}", chosen.as_deref().unwrap_or(account.as_str()))));
+        }
+        if !self.token_path(account).exists() {
+            return Ok(None);
+        }
+        let Some(email) = text(format!("login.email.{account}"))? else { return Ok(None) };
+        let cal = chosen.unwrap_or_else(|| email.clone());
+        // Without a chosen calendar there is nothing to tell apart.
+        if cal.is_empty() {
+            return Ok(None);
+        }
+        let provider = self.account_list()?.get(account).map(|i| i.provider).unwrap_or_default();
+        // Google's calendar IDs are unique (the default one's is the address),
+        // whatever login reaches them. Outlook's belong to a mailbox.
+        let login =
+            if provider == crate::accounts::Provider::Google { String::new() } else { email.to_lowercase() };
+        Ok(Some(format!("{}\n{login}\n{cal}", provider.as_str())))
+    }
+
+    /// The account's login on this device.
+    pub fn token_path(&self, account: Account) -> PathBuf {
+        self.state_dir().join(format!("dev-token-{account}"))
+    }
+
+    fn calendar_tag(&self, account: Account) -> Result<Option<String>> {
+        Ok(self.calendar_binding(account)?.map(|b| crate::model::calendar_tag(&AwsLc, &b)))
+    }
+
+    /// Sets which calendars at the provider `e` is released for: those from `before`
+    /// that still get details and, if the user has just `confirmed` it, all it goes to
+    /// as this device uses them. Not for a calendar this device does not reach: which
+    /// one that is, only the device that does can say.
+    pub fn release(&self, e: &mut Event, before: Option<&Event>, confirmed: bool) -> Result<()> {
+        e.keep_released(before);
+        if self.is_group(e.account)? {
+            e.released.clear();
+        } else if confirmed {
+            for account in e.release_targets() {
+                if let Some(tag) = self.calendar_tag(account)? {
+                    e.release_to(account, tag);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Calendars this device reaches that show "Blocked" although the event is to be
+    /// shown there with details: not confirmed for the calendar this device uses.
+    pub fn unconfirmed(&self, e: &Event) -> Result<Vec<Account>> {
+        let mut out = Vec::new();
+        if self.is_group(e.account)? {
+            return Ok(out);
+        }
+        for a in e.release_targets() {
+            // The invitation itself shows it in the home calendar.
+            if a == e.account && e.invite.is_native() {
+                continue;
+            }
+            if let Some(tag) = self.calendar_tag(a)?
+                && !e.is_released_to(a, Some(&tag))
+            {
+                out.push(a);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Events still ahead with calendars in `unconfirmed`, without those the user
+    /// decided to leave at "Blocked" (`keep_blocked`). By start.
+    pub fn to_confirm(&self, now: jiff::Timestamp) -> Result<Vec<(Event, Vec<Account>)>> {
+        let kept = self.kept_blocked()?;
+        let until = now + SignedDuration::from_hours(24 * 366);
+        let mut out = Vec::new();
+        for item in self.snapshot_shared()?.values() {
+            let Item::Event(e) = item else { continue };
+            let mut open = self.unconfirmed(e)?;
+            if !open.is_empty() {
+                let keys: Vec<String> = open.iter().map(|a| self.kept_key(&e.uid, *a)).collect::<Result<_>>()?;
+                let mut keys = keys.iter();
+                open.retain(|_| keys.next().is_some_and(|k| !kept.contains(k)));
+            }
+            if open.is_empty() {
+                continue;
+            }
+            if let Some((start, end)) = e.occurrences(&self.tz, now, until).first() {
+                out.push((Event { start: *start, end: *end, ..e.clone() }, open));
+            }
+        }
+        out.sort_by(|(a, _), (b, _)| (a.start, &a.uid).cmp(&(b.start, &b.uid)));
+        Ok(out)
+    }
+
+    /// The user confirmed again that these calendars show the event with details.
+    pub fn confirm_details(&mut self, uid: &str, accounts: &[Account]) -> Result<()> {
+        let Some((Item::Event(mut e), _)) = self.item_with_clock(uid)? else { return Ok(()) };
+        for a in self.unconfirmed(&e)?.into_iter().filter(|a| accounts.contains(a)) {
+            if let Some(tag) = self.calendar_tag(a)? {
+                e.release_to(a, tag);
+            }
+        }
+        self.save_user_item(&Item::Event(e), true)
+    }
+
+    /// The user leaves these calendars at "Blocked": this device does not ask again.
+    pub fn keep_blocked(&mut self, uid: &str, accounts: &[Account]) -> Result<()> {
+        let mut kept = self.kept_blocked()?;
+        for a in accounts {
+            kept.insert(self.kept_key(uid, *a)?);
+        }
+        let snapshot = self.snapshot_shared()?;
+        kept.retain(|k| k.split_once('\t').is_some_and(|(_, uid)| snapshot.contains_key(uid)));
+        self.set_meta("release.kept_blocked", kept.into_iter().collect::<Vec<_>>().join("\n").as_bytes())
+    }
+
+    fn kept_blocked(&self) -> Result<BTreeSet<String>> {
+        let text = self.meta("release.kept_blocked")?.unwrap_or_default();
+        Ok(String::from_utf8_lossy(&text).lines().map(str::to_owned).collect())
+    }
+
+    /// The calendar comes along: another one is asked about again.
+    fn kept_key(&self, uid: &str, account: Account) -> Result<String> {
+        Ok(format!("{account}/{}\t{uid}", self.calendar_tag(account)?.unwrap_or_default()))
+    }
+
     /// A change made by the user in the app: written and approved in one step.
     /// Refused if the item has unreviewed edits from the folder, so nothing a
     /// harness wrote gets overwritten unseen.
@@ -1085,8 +1257,20 @@ impl Vault {
             return Err(VaultError::Invalid(t!("vault.nightHours")));
         }
         self.write_item(item)?;
+        let released = if let Item::Event(e) = item { e.released.as_slice() } else { &[] };
         if self.review()?.iter().any(|c| c.key() == item.uid()) {
-            self.approve(&[item.uid().to_owned()], allow_plaintext)?;
+            self.approve_as(&[item.uid().to_owned()], allow_plaintext, Some(released))?;
+        } else if let Some((Item::Event(mut e), _)) = self.item_with_clock(item.uid())?
+            && e.released != released
+            && !self.is_group(e.account)?
+        {
+            // Nothing else changed: the review does not look at `released`.
+            a_released(&mut e, released);
+            let (e, hlc) = (Item::Event(e), self.tick()?);
+            let tx = self.db.transaction()?;
+            upsert(&tx, &e, &self.tz, &hlc)?;
+            tx.commit()?;
+            self.write_item(&e)?;
         }
         Ok(())
     }
@@ -1293,6 +1477,21 @@ impl Vault {
             _ => Ok(()),
         }
     }
+}
+
+/// An item as the folder has it. Which calendars an event is released for is no
+/// file's to say: that stays as approved.
+fn from_folder(item: &Item, before: Option<&Item>) -> Item {
+    let mut item = item.clone();
+    if let Item::Event(e) = &mut item {
+        e.keep_released(before.and_then(|b| if let Item::Event(b) = b { Some(b) } else { None }));
+    }
+    item
+}
+
+fn a_released(e: &mut Event, released: &[(Account, String)]) {
+    e.released = released.to_vec();
+    e.normalize_released();
 }
 
 /// A block whose time was changed by hand stays where it was put.
@@ -1670,6 +1869,7 @@ mod tests {
             ticks: vec![],
             done: vec![],
             also: vec![],
+            released: vec![],
             invite: crate::model::Invite::Private,
             host: None,
             fixed: false,
