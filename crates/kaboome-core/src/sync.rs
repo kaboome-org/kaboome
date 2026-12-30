@@ -701,9 +701,12 @@ impl Syncer<'_> {
     /// Removes Kaboome's entries from a calendar, see `forget_account`. One it may not
     /// remove does not spare the others.
     fn clear_calendar(&mut self, cal: Cal, keep_plain: bool) -> Result<()> {
+        // Also where the entries are known: a calendar that is gone answers "not found" for
+        // each of them, which would pass for "deleted already".
+        let there = self.api.list(cal, None)?.events;
         let entries: Vec<(String, String)> = if keep_plain {
             let tag = self.member_tag();
-            let blockers = self.api.list(cal, None)?.events.into_iter().filter(|e| {
+            let blockers = there.into_iter().filter(|e| {
                 !e.cancelled && e.marker() == Some(BLOCKER) && e.private.get(OWNER).is_none_or(|t| *t == tag)
             });
             blockers.map(|e| (e.id, e.etag)).collect()

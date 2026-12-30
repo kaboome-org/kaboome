@@ -1178,7 +1178,9 @@ fn signing_out_removes_all_blocked_entries_but_keeps_what_google_could_read() {
 #[test]
 fn a_calendar_that_refuses_can_be_exchanged_for_another() {
     use kaboome_core::google::ApiError;
-    for (reading, keep_plain) in [(false, false), (true, false), (false, true), (true, true)] {
+    let refused = ApiError::Refused("403 no access".into());
+    let cases = [(false, &refused), (true, &refused), (true, &ApiError::NotFound)];
+    for ((reading, refusal), keep_plain) in cases.iter().flat_map(|c| [(*c, false), (*c, true)]) {
         let w = World::new("exchange");
         let mut a = w.device("a");
         a.add(event("dentist"));
@@ -1195,8 +1197,8 @@ fn a_calendar_that_refuses_can_be_exchanged_for_another() {
 
         assert!(forget(ApiError::Other("offline".into())).is_err(), "tried again later");
         assert_eq!(count(Cal::Data, "mirror"), 1, "nothing is forgotten until then");
-        let left = forget(ApiError::Refused("403 no access".into())).unwrap();
-        assert!(left.is_some_and(|e| e.contains("403")), "the user hears that entries are left");
+        let left = forget(refusal.clone()).unwrap();
+        assert_eq!(left, Some(refusal.to_string()), "the user hears that entries are left");
         assert_eq!(count(Cal::Primary(Account::WORK), "blocker"), 1);
         assert_eq!(count(Cal::Data, "mirror"), 0, "the copies of its events for other devices are gone");
         assert!(!a.vault.snapshot().unwrap().values().any(|i| i.summary() == "Standup"), "and its events here");
