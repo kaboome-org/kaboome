@@ -5,6 +5,7 @@ pub mod actions;
 use super::{widget::Header, *};
 use crate::http::url_encode;
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
+use imap_proto::NameAttribute;
 use mailparse::MailHeaderMap;
 use std::cell::RefCell;
 
@@ -86,20 +87,15 @@ fn mailbox(session: &mut Session, folder: Folder) -> Res<String> {
     if folder == Folder::Inbox {
         return Ok("INBOX".into());
     }
-    let names = match folder {
-        Folder::Sent => ["Sent", "Sent Items", "Sent Messages"],
-        Folder::Trash => ["Trash", "Deleted Items", "Deleted Messages"],
-        _ => ["Archive", "Archives", "All Mail"],
+    let (mark, names) = match folder {
+        Folder::Sent => (NameAttribute::Sent, ["Sent", "Sent Items", "Sent Messages"]),
+        Folder::Trash => (NameAttribute::Trash, ["Trash", "Deleted Items", "Deleted Messages"]),
+        _ => (NameAttribute::Archive, ["Archive", "Archives", "All Mail"]),
     };
     let list = session.list(None, Some("*"))?;
-    let attr = format!("\\{}", names[0]);
     let found = list
         .iter()
-        .find(|f| {
-            f.attributes()
-                .iter()
-                .any(|a| matches!(a,imap::types::NameAttribute::Custom(s) if s.eq_ignore_ascii_case(&attr)))
-        })
+        .find(|f| f.attributes().contains(&mark))
         .or_else(|| list.iter().find(|f| names.iter().any(|n| n.eq_ignore_ascii_case(f.name()))));
     Ok(found.ok_or_else(|| t!("mail.folder"))?.name().to_owned())
 }

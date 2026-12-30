@@ -8,7 +8,9 @@ repository.workspace = true
 [dependencies]
 data-encoding = "2.11.1"
 html5ever = "0.40.1"
-imap = { version = "2.4.1", default-features = false }
+# 2.4.1, the last stable version, needs a `nom` with a known flaw (#175).
+imap = { version = "=3.0.0-alpha.15", default-features = false }
+imap-proto = "0.16.7"
 jiff = "1.0.3"
 lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "rustls", "aws-lc-rs", "webpki-roots"] }
 kaboome-core = { version = "0.2.0", path = "../kaboome-core" }
