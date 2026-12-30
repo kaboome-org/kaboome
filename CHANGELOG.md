@@ -23,6 +23,9 @@ the versions follow [SemVer](https://semver.org).
   and shows "Update to …" beside the version at the bottom of the sidebar. A click shows what is new and leads to the
   release page; on Android it brings the update banner back after "Later". GitHub sees your IP address and the version of
   the app. You can turn the check off in the settings under "General". (#214)
+- "Not now" for free time: the reminder "Free time until …" can be dismissed, in the app and on the phone's alarm screen.
+  It then stays quiet until after your next appointment, on all your devices with this version. Before, only starting a
+  task or entering a break ended it. (#211)
 
 ### Changed
 
@@ -51,6 +54,10 @@ the versions follow [SemVer](https://semver.org).
 
 ### Fixed
 
+- While a change to an event waits in the review, what the calendars show follows the newest version from your other
+  devices, not the older one on this device.
+- "Busy for a moment, please try again" no longer appears by itself, for example right after the start on a slow phone, and
+  no longer keeps a chat with the assistant from being saved. 0.2.0 has this error too. (#225)
 - A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
   key this device does not have yet. It is named, and changes from other devices are far less likely to get lost over
   it. (#60)

@@ -202,6 +202,9 @@ pub struct Report {
     pub unreadable: usize,
     /// Entry IDs of the records a newer version wrote (see `Unopened::Newer`).
     pub newer: BTreeSet<String>,
+    /// Per record whose version at the provider was put off: that version, if there is
+    /// one. This device's older one must not show anything that version does not.
+    put_off: BTreeMap<String, Option<Item>>,
     /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
     pub held: bool,
     /// Calendars the provider refused in this sync: left out of the rest of it, tried
@@ -256,6 +259,12 @@ impl SharedRecord for Shared {
 }
 
 impl Report {
+    /// The version at the provider (`None`: deleted there) waits for the user's review.
+    fn put_off(&mut self, uid: &str, remote: Option<&Item>) {
+        self.deferred += 1;
+        self.put_off.insert(uid.to_owned(), remote.cloned());
+    }
+
     /// Names what was left out, once: pulling and pushing may meet the same entry.
     fn skip(&mut self, why: String) {
         if !self.skipped.contains(&why) {
@@ -1285,14 +1294,14 @@ impl Syncer<'_> {
         report: &mut Report,
     ) -> Result<()> {
         if report.protected.contains(uid) {
-            report.deferred += 1;
+            report.put_off(uid, remote.as_ref().map(|(r, _)| r));
             return Ok(());
         }
         // Local edits may arrive meanwhile on another connection (the app's).
         let _gate = self.vault.exclusive();
         // So may a mail with an invitation or its new version.
         if uid.starts_with("invite-") && self.vault.is_pending(uid)? {
-            report.deferred += 1;
+            report.put_off(uid, remote.as_ref().map(|(r, _)| r));
             return Ok(());
         }
         let row = self.row(uid)?;
@@ -1708,7 +1717,14 @@ impl Syncer<'_> {
     /// Makes the blockers and plaintext copies at Google match what the snapshot implies.
     fn reconcile_owned(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
-        let snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
+        let mut snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
+        for (uid, theirs) in &report.put_off {
+            if let Some(Item::Event(e)) = snapshot.get_mut(uid) {
+                let theirs = if let Some(Item::Event(t)) = theirs { Some(t) } else { None };
+                e.encrypt |= theirs.is_none_or(|t| t.encrypt);
+                e.released.retain(|r| theirs.is_some_and(|t| t.released.contains(r)));
+            }
+        }
         let settings = self.vault.settings().clone();
         let gap = SignedDuration::from_mins(settings.blocker_merge_gap_mins as i64);
         // Only what is still ahead: the past is Kaboome's alone. Whatever Kaboome

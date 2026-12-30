@@ -5141,6 +5141,104 @@ fn details_taken_back_have_to_be_confirmed_again() {
     assert!(a.vault.approve(&["party".into()], false).is_err());
 }
 
+/// A change of the event waits in the review of B, so B puts off what A sends: that the
+/// details are taken back, or the event is deleted. B must not show them again from its
+/// older version, and the time stays busy.
+#[test]
+fn details_taken_back_stay_away_while_a_change_waits_for_the_review() {
+    for (i, ev) in released_both_ways().into_iter().enumerate() {
+        for (known, deleted) in [(true, false), (false, false), (true, true)] {
+            let case = format!("way {i}, known at the start: {known}, deleted: {deleted}");
+            let w = World::new(&format!("released-waits-{i}-{known}-{deleted}"));
+            let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+            // Only what came from a mail is looked for during the sync.
+            let uid = "invite-party";
+            a.add(Item::Event(Event { uid: uid.into(), ..ev.clone() }));
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+            assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "{case}");
+
+            if deleted {
+                a.vault.delete_user_item(uid).unwrap();
+            } else {
+                let mut e = Event { also: vec![], encrypt: true, ..stored(&a, uid) };
+                e.normalize_released();
+                a.vault.save_user_item(&Item::Event(e), false).unwrap();
+            }
+            sync_bound(&mut a, &w, office());
+            let e = Event { location: "Cellar".into(), ..stored(&b, uid) };
+            b.vault.propose_update(&Item::Event(e)).unwrap();
+            for round in 0..2 {
+                let mut api = Bound { google: w.google(), to: office() };
+                let mut report = Report::default();
+                if known {
+                    report.protected.insert(uid.into());
+                }
+                let mut s =
+                    Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                s.pull(&mut report).unwrap();
+                s.push(ts(NOW), &mut report).unwrap();
+                assert!(report.deferred > 0, "{case}");
+                assert_eq!(readable_in(&w), vec![], "{case}, round {round}, after B");
+                sync_bound(&mut a, &w, office());
+                assert_eq!(readable_in(&w), vec![], "{case}, round {round}, after A");
+                assert!(deleted || blocked_in(&w, office()) == 1, "{case}, round {round}: still busy");
+            }
+            // The user decides: the change is taken over, the details stay away.
+            b.vault.approve(&[uid.into()], true).unwrap();
+            for _ in 0..2 {
+                sync_bound(&mut b, &w, office());
+                assert!(deleted || readable_in(&w).is_empty(), "{case}, after the review");
+                sync_bound(&mut a, &w, office());
+            }
+            assert_eq!(stored(&a, uid).location, "Cellar", "{case}: no edit is lost");
+        }
+    }
+}
+
+/// The same for an event the user showed in a group's calendar and encrypted again.
+#[test]
+fn a_group_event_encrypted_again_stays_so_while_a_change_waits_for_the_review() {
+    let shared_dir = World::new("group-waits-circle");
+    let shared = shared_dir.root.join("shared.cbor");
+    let w = World::new("group-waits");
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    let local = shared_id();
+    let [mut a, mut b] = ["a", "b"].map(|name| {
+        let d = w.device(name);
+        d.vault.update_account(local, Some("family"), None).unwrap();
+        let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, local, &key).unwrap();
+        d.vault.set_group_key(local, Some(sealed)).unwrap();
+        d
+    });
+    // Whether the group's calendar has something of the event to read afterwards.
+    let readable_after = |d: &mut Device, waits: bool| {
+        let mut api = Person { own: w.google(), shared: MockGoogle::open(&shared).unwrap(), local };
+        let mut report = Report::default();
+        if waits {
+            report.protected.insert("party".into());
+        }
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        s.pull(&mut report).unwrap();
+        s.push(ts(NOW), &mut report).unwrap();
+        assert_eq!(report.deferred > 0, waits);
+        let events = MockGoogle::open(&shared).unwrap().events(Cal::Primary(shared_id()));
+        let text = format!("{:?}", events.iter().filter(|e| !e.cancelled).collect::<Vec<_>>());
+        DETAILS.iter().any(|s| text.contains(s))
+    };
+    a.add(Item::Event(Event { account: local, encrypt: false, ..party() }));
+    assert!(readable_after(&mut a, false) && readable_after(&mut b, false));
+    let e = Event { encrypt: true, ..stored(&a, "party") };
+    a.vault.save_user_item(&Item::Event(e), false).unwrap();
+    assert!(!readable_after(&mut a, false));
+    let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+    b.vault.propose_update(&Item::Event(e)).unwrap();
+    for _ in 0..2 {
+        assert!(!readable_after(&mut b, true), "after B");
+        assert!(!readable_after(&mut a, false), "after A");
+    }
+}
+
 /// The record that took the release back is damaged, and a device that has not heard
 /// of it writes its own version over it: the details stay away all the same.
 #[test]
