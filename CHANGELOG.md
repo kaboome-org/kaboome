@@ -54,6 +54,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Fixed
 
+- An event you move into a group no longer returns to its old calendar when another of your devices edits it before it
+  hears of the move. Both changes stay. (#239)
 - While a change to an event waits in the review, what the calendars show follows the newest version from your other
   devices, not the older one on this device.
 - "Busy for a moment, please try again" no longer appears by itself, for example right after the start on a slow phone, and

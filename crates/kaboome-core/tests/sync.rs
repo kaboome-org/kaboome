@@ -5762,3 +5762,65 @@ fn an_event_written_into_a_calendar_of_another_kaboome_user_arrives() {
     guest.sync(&shared, NOW);
     assert_eq!((sees(&host), sees(&guest)), (1, 0), "taken out again");
 }
+
+/// A moves an event to another calendar and encrypts it, B changes its place before it
+/// hears of that. Whichever calendar B lists first, both edits stay, and nothing of the
+/// event is readable after any single sync.
+#[test]
+fn a_move_and_an_edit_on_another_device_both_stay() {
+    let (private, work) = (Account::PRIVATE, Account::WORK);
+    for (from, to, groups) in [
+        (private, work, vec![work]),
+        (work, private, vec![work]),
+        (private, work, vec![private, work]),
+        (work, private, vec![private, work]),
+        (private, work, vec![]),
+    ] {
+        for moved_first in [true, false] {
+            let case = format!("{from} to {to}, groups {groups:?}, moved first: {moved_first}");
+            let w = World::new("moved-and-edited");
+            let key = MasterKeys::generate(&AwsLc).unwrap();
+            let [mut a, mut b] = ["a", "b"].map(|name| {
+                let d = w.device(name);
+                for g in &groups {
+                    let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, *g, &key).unwrap();
+                    d.vault.set_group_key(*g, Some(sealed)).unwrap();
+                }
+                d
+            });
+            a.add(Item::Event(Event { account: from, encrypt: false, ..party() }));
+            a.sync(&w, NOW);
+            b.sync(&w, NOW);
+            let [old, new] = [from, to].map(|g| a.file(&format!("calendars/{g}/party.ics")));
+            fs::create_dir_all(new.parent().unwrap()).unwrap();
+            let text = fs::read_to_string(&old).unwrap().replace("X-KABOOME-ENCRYPT:FALSE", "X-KABOOME-ENCRYPT:TRUE");
+            fs::remove_file(old).unwrap();
+            fs::write(new, text).unwrap();
+            a.vault.approve(&["party".into()], true).unwrap();
+            if moved_first {
+                a.sync(&w, NOW);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+            b.vault.save_user_item(&Item::Event(e), true).unwrap();
+            if !moved_first {
+                b.sync(&w, NOW);
+                a.sync(&w, NOW);
+            }
+            let readable = || {
+                let text = [private, work].map(|c| format!("{:?}", live(&w, Cal::Primary(c)))).concat();
+                DETAILS.iter().any(|s| text.contains(s)) || text.contains("Cellar")
+            };
+            for round in 0..3 {
+                b.sync(&w, NOW);
+                assert!(!readable(), "{case}, round {round}, after B");
+                a.sync(&w, NOW);
+                assert!(!readable(), "{case}, round {round}, after A");
+            }
+            for d in [&a, &b] {
+                let e = stored(d, "party");
+                assert_eq!((e.account, e.encrypt, e.location.as_str()), (to, true, "Cellar"), "{case}");
+            }
+        }
+    }
+}

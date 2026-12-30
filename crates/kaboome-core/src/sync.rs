@@ -207,6 +207,9 @@ pub struct Report {
     /// version (`None`: deleted). What is derived from the records follows it: this
     /// device's version is older and may show what was taken back since.
     put_off: BTreeMap<String, (Cal, Option<Item>)>,
+    /// Records deleted in one calendar and kept because of an edit here: the version both
+    /// sides had. If the record turns up in another calendar, it was moved there.
+    left: BTreeMap<String, (Item, String)>,
     /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
     pub held: bool,
     /// Calendars the provider refused in this sync: left out of the rest of it, tried
@@ -1329,8 +1332,12 @@ impl Syncer<'_> {
             row.as_ref().and_then(|r| r.written_over.as_ref()).is_some_and(|mine| mine.damage == o.damage)
         };
         let first_heard = had && over.as_ref().is_some_and(|o| !heard_of(o));
-        let mine = row.and_then(|r| Some((r.base.or(r.over.flatten().filter(|_| whole))?, r.hlc)));
+        let mine = match row {
+            Some(r) => r.base.or(r.over.flatten().filter(|_| whole)).map(|b| (b, r.hlc)),
+            None => report.left.remove(uid).filter(|_| whole),
+        };
         let (mut base, mut unknown_base) = (mine.as_ref().map(|(b, _)| b.clone()), false);
+        let mine_left = mine.clone().filter(|_| !whole);
         let mut over = over;
         // Written over a damaged record by a device that did not know what was in it. The
         // base both sides share is the older one of what either knew before: a newer one
@@ -1373,6 +1380,8 @@ impl Syncer<'_> {
             {
                 self.vault.remove_synced(uid)?;
                 report.removed += 1;
+            } else if let Some(mine) = mine_left {
+                report.left.insert(uid.to_owned(), mine);
             }
             return Ok(());
         };
