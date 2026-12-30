@@ -8,6 +8,7 @@
   import ClaudeSetup from "./ClaudeSetup.svelte";
   import DeviceSetup from "./DeviceSetup.svelte";
   import Icon from "./Icon.svelte";
+  import Markdown from "./Markdown.svelte";
 
   let {
     onProposals,
@@ -16,6 +17,7 @@
     fill = false,
     backend,
     onBackend,
+    onLink,
   }: {
     onProposals: (n: number) => void;
     /** Counts up with every "Plan my day": the planning routine starts right away. */
@@ -28,6 +30,8 @@
     backend: AgentBackend;
     /** Opens the choice. */
     onBackend: () => void;
+    /** A link in an answer: asks, then opens it. */
+    onLink: (url: string) => void;
   } = $props();
 
   /** The saved chat this conversation continues (data/chats/<id>.json). */
@@ -258,29 +262,6 @@
       send();
     }
   }
-
-  /** Escapes everything, then allows **bold**, lists and line breaks. Model output
-   *  may contain text from other people's events, so no HTML ever passes through. */
-  function md(text: string): string {
-    const esc = text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-    const lines = esc.split("\n");
-    let html = "";
-    let inList = false;
-    for (const raw of lines) {
-      const bullet = raw.match(/^\s*[*-]\s+(.*)$/);
-      const line = (bullet ? bullet[1] : raw).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-      if (bullet && !inList) {
-        html += "<ul>";
-        inList = true;
-      }
-      if (!bullet && inList) {
-        html += "</ul>";
-        inList = false;
-      }
-      html += bullet ? `<li>${line}</li>` : line ? `<p>${line}</p>` : "";
-    }
-    return inList ? html + "</ul>" : html;
-  }
 </script>
 
 <aside class="chat" hidden={!shown} class:fill aria-labelledby="chat-title">
@@ -345,7 +326,7 @@
         </div>
       {:else}
         <div class="bubble {f.kind}">
-          {#if f.kind === "assistant"}{@html md(f.text)}{:else}{f.text}{/if}
+          {#if f.kind === "assistant"}<Markdown text={f.text} {onLink} />{:else}{f.text}{/if}
           {#if f.kind === "assistant" && f.proposals}
             <div class="proposals">{tn("chat.proposals", f.proposals)}</div>
           {/if}
@@ -584,16 +565,6 @@
     background: var(--bg-hover);
     border-bottom-left-radius: 6px;
     white-space: normal;
-  }
-  .bubble :global(p) {
-    margin: 0 0 6px;
-  }
-  .bubble :global(p:last-child) {
-    margin-bottom: 0;
-  }
-  .bubble :global(ul) {
-    margin: 4px 0;
-    padding-left: 18px;
   }
   .proposals {
     margin-top: 8px;
