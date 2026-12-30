@@ -839,7 +839,8 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   that has left the series looks the same. So an entry that exists stays, and ticks for its day join it, also while
   the series shows the day as open (its window was made longer, or another device added a tick to a day taken back
   here). One entry too many can be deleted by the user, one too few is lost. While an entry has a folder
-  edit waiting in the review, its day stays in the series, or its ticks would be in neither. An occurrence of one of Kaboome's own recurring
+  edit waiting in the review, its day stays in the series, or its ticks would be in neither. (A file that cannot
+  be read is such an edit too, here and for every change made in the app: it is never overwritten.) An occurrence of one of Kaboome's own recurring
   **events** with ticks or a check mark is taken out of the series as an event of its own once it is over.
   A checked-off occurrence reminds of nothing from its checklist any more.
 - A line is identified by a hash of its text (plus a counter for repeated texts). Renaming a line starts its
@@ -850,7 +851,8 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   than was counted. Entries have whole seconds and the log is a set, so the same step twice within a second gets the next
   free second. Steps made offline on two devices can add up to less than nothing (both take back the same 20), or to a
   box checked twice. The next step then first records what is missing, with the time of the last step, so two devices
-  that correct the same write the same entry. The task editor writes the line for a counter ("Count": how many, of what).
+  that correct the same write the same entry. With three or more devices that have seen different steps, both corrections
+  can count, and the counter ends up too high; it can be taken back by hand. The task editor writes the line for a counter ("Count": how many, of what).
 - **Time lines**: worked time is booked automatically on the **first open time line** (work goes top down),
   whenever a running block stops or a block is confirmed. "About this much left" is the user's estimate;
   0 means done. The pie shows worked ÷ (worked + left).

@@ -291,6 +291,7 @@ export const en = {
   "people.source.calendar": "from your calendar",
   "people.source.group": "group member",
   "people.source.contacts": "contacts",
+  "people.source.connected": "calendar connected",
   "people.source.typed": "new address",
   "people.accepted": "accepted",
   "people.declined": "declined",
