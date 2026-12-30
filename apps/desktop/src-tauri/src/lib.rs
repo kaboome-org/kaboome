@@ -182,6 +182,8 @@ struct AccountStatus {
     calendar: Option<String>,
     /// Signed in, but no calendar chosen yet.
     needs_calendar: bool,
+    /// This device reaches the calendar and knows which one it is.
+    bound: bool,
     /// Signed in, but the provider rejected the login: sign in again.
     expired: bool,
     /// A group: a calendar shared with others, its tasks synced through it.
@@ -235,6 +237,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                 provider: info.provider.as_str(),
                 private: a.is_private(),
                 needs_calendar: email.is_some() && chosen.as_deref() == Some(""),
+                bound: v.calendar_binding(a).is_ok_and(|b| b.is_some()),
                 expired: email.is_some() && kaboome_google::device::login_expired(v, a),
                 group: info.group_key.is_some(),
                 contacts: kaboome_google::device::contacts_enabled(v, a).unwrap_or(false),
@@ -1274,6 +1277,10 @@ struct EventDto {
     /// details (a plaintext copy there).
     #[serde(default)]
     also: Vec<AlsoDto>,
+    /// Calendars that are to show details, but were not confirmed for the calendar
+    /// this device uses: they show "Blocked", and saving asks again.
+    #[serde(default, skip_deserializing)]
+    unconfirmed: Vec<String>,
     /// Kaboome's own events: the assistant does not move it.
     #[serde(default)]
     fixed: bool,
@@ -1375,6 +1382,7 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
         .or_else(|| meeting::find(&e.location))
         .or_else(|| meeting::find(&e.description))
         .or_else(|| meeting::find(&e.summary));
+    let unconfirmed = v.unconfirmed(&e).map_err(err)?.iter().map(|a| a.to_string()).collect();
     let (host_other, my_answer) = (e.hosted_by_other(&me), v.rsvp(&e.uid).map_err(err)?);
     let mut meeting = conference.as_deref().map(|link| {
         meeting::details(link, &format!("{}\n{}", e.location, e.description))
@@ -1412,6 +1420,7 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
             .iter()
             .map(|(a, v)| AlsoDto { account: a.as_str().into(), details: *v == Visibility::Details })
             .collect(),
+        unconfirmed,
         fixed: e.fixed,
         invite: e.invite.as_str().to_ascii_lowercase(),
         host_other,
@@ -1425,6 +1434,52 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
 fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, only_this: Option<bool>) -> Res<String> {
     let (span, occurrence) = check_event(&event)?;
     with_vault_wait(&state, |v| store_event(v, event, span, occurrence, allow_plaintext, only_this))
+}
+
+/// An event whose details some calendars are to show, but do not until confirmed.
+#[derive(Serialize)]
+struct UnconfirmedDto {
+    uid: String,
+    title: String,
+    start: String,
+    all_day: bool,
+    accounts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct UnconfirmedAnswer {
+    uid: String,
+    accounts: Vec<String>,
+}
+
+#[tauri::command(async)]
+fn unconfirmed_details(state: State<AppState>) -> Res<Vec<UnconfirmedDto>> {
+    with_vault_wait(&state, |v| {
+        let open = v.to_confirm(Timestamp::now()).map_err(err)?;
+        Ok(open
+            .into_iter()
+            .map(|(e, accounts)| UnconfirmedDto {
+                uid: e.uid,
+                title: e.summary,
+                start: e.start.to_string(),
+                all_day: e.all_day,
+                accounts: accounts.iter().map(|a| a.to_string()).collect(),
+            })
+            .collect())
+    })
+}
+
+/// The user's answer for the events listed: show the details (`show`), or leave
+/// those calendars at "Blocked".
+#[tauri::command(async)]
+fn answer_unconfirmed(state: State<AppState>, events: Vec<UnconfirmedAnswer>, show: bool) -> Res<()> {
+    with_vault_wait(&state, |v| {
+        for e in &events {
+            let accounts = e.accounts.iter().map(|a| account_of(v, a)).collect::<Res<Vec<_>>>()?;
+            if show { v.confirm_details(&e.uid, &accounts) } else { v.keep_blocked(&e.uid, &accounts) }.map_err(err)?;
+        }
+        Ok(())
+    })
 }
 
 /// What `save_event` checks before it takes the folder: (start, end) and the occurrence.
@@ -1496,6 +1551,7 @@ fn store_event(
             one.account = account_of(v, &event.account)?;
             one.also = also_of(v, &event.also, one.account)?;
             one.attendees = attendees_of(&event.attendees, &one.attendees)?;
+            v.release(&mut one, Some(&series), allow_plaintext).map_err(err)?;
             // Checked and tagged like any other guests, or the occurrence would reach none of them.
             one.host = group_guests(v, one.account, one.host.take(), event.whole_group, &mut one.attendees)?;
             if one.is_done_at(occurrence.unwrap_or(start)) {
@@ -1514,6 +1570,7 @@ fn store_event(
         Some(_) => return Err(t!("app.notEvent")),
         None => (Vault::new_uid(&AwsLc).map_err(err)?, None),
     };
+    let before = old.clone();
     let conference = old.as_ref().and_then(|e| e.conference.clone());
     let organizer = old.as_ref().and_then(|e| e.organizer.clone());
     let dial_in = old.as_ref().map(|e| e.dial_in.clone()).unwrap_or_default();
@@ -1555,7 +1612,7 @@ fn store_event(
     if invite.is_native() && rrule.is_some() {
         return Err(t!("item.inviteRecurring"));
     }
-    let e = Event {
+    let mut e = Event {
         uid: uid.clone(),
         account,
         origin: Origin::Local,
@@ -1579,10 +1636,12 @@ fn store_event(
         done,
         ticks,
         also: also_of(v, &event.also, account)?,
+        released: vec![],
         invite,
         host,
         fixed: event.fixed,
     };
+    v.release(&mut e, before.as_ref(), allow_plaintext).map_err(err)?;
     v.save_user_item(&Item::Event(e), allow_plaintext).map_err(err)?;
     v.replan(Timestamp::now()).map_err(err)?;
     Ok(uid)
@@ -2910,6 +2969,8 @@ pub fn run() {
             calendar,
             tasks,
             save_task,
+            unconfirmed_details,
+            answer_unconfirmed,
             delete_task,
             mcp::mcp_info,
             mcp::mcp_allow,

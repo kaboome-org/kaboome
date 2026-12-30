@@ -39,6 +39,7 @@
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
   import { THEMES, theme } from "./lib/theme.svelte";
+  import ReleaseBanner from "./lib/ReleaseBanner.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import UpdateSettings from "./lib/UpdateSettings.svelte";
   import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
@@ -47,7 +48,7 @@
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
   import type { Planner } from "./lib/api";
   import { gigabytes } from "./lib/size";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto } from "./lib/api";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
 
 
@@ -345,6 +346,8 @@
     if (json !== tasksJson) [tasksJson, tasks] = [json, next];
   }
 
+  let unconfirmed = $state<Unconfirmed[]>([]);
+
   async function refresh() {
     try {
       status = await api.status();
@@ -356,11 +359,12 @@
       if (!status.open || onboarding) return;
       const seq = ++loadSeq;
       const [from, to] = range;
-      const [nextItems, nextTasks, nextStates, nextAlarms] = await Promise.all([api.calendar(from, to), api.tasks(), api.states(), api.alarms()]);
+      const [nextItems, nextTasks, nextStates, nextAlarms, nextUnconfirmed] = await Promise.all([api.calendar(from, to), api.tasks(), api.states(), api.alarms(), api.unconfirmedDetails()]);
       if (seq === loadSeq) setItems(nextItems);
       setTasks(nextTasks);
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
+      if (JSON.stringify(nextUnconfirmed) !== JSON.stringify(unconfirmed)) unconfirmed = nextUnconfirmed;
       // The open settings follow what a sync brings.
       if (settings && planner) planner = await api.planner();
       if (showReview || status.pending > 0) reviewItems = await api.review();
@@ -1622,6 +1626,7 @@
   {/if}
 
   <UpdateBanner />
+  <ReleaseBanner events={unconfirmed} onDone={refresh} />
 
   <div class="main">
     {#if showSide}

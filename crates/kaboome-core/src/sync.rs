@@ -1574,6 +1574,12 @@ impl Syncer<'_> {
         let known = self.accounts()?;
         let groups = self.groups()?;
 
+        // The calendars at the provider this device uses for the accounts.
+        let tags: BTreeMap<Account, String> = known
+            .iter()
+            .filter_map(|a| Some((*a, crate::model::calendar_tag(self.provider, &self.api.binding(*a)?))))
+            .collect();
+
         // What makes a calendar look busy or (for tasks) planned-but-free, with the
         // item behind each piece so the entry can link back to it. Worked and
         // running blocks are what happened, not what is planned: never shown.
@@ -1584,7 +1590,7 @@ impl Syncer<'_> {
         for item in snapshot.values() {
             match item {
                 Item::Event(e) if e.transp == Transp::Busy => {
-                    let shown = if e.origin == Origin::Google { vec![e.account] } else { plaintext_targets(e, &known, &groups) };
+                    let shown = if e.origin == Origin::Google { vec![e.account] } else { plaintext_targets(e, &known, &groups, &tags) };
                     for occ in e.occurrences(&tz, lo, hi) {
                         busy.push((shown.clone(), occ, e.uid.clone()));
                     }
@@ -1637,7 +1643,7 @@ impl Syncer<'_> {
             // Plaintext copies: in the home calendar of a released event, and in every
             // calendar it is also shown in with details. Derived like blockers: edits
             // and deletions follow, edits made in a copy at the provider are overwritten.
-            for target in plaintext_targets(e, &known, &groups) {
+            for target in plaintext_targets(e, &known, &groups, &tags) {
                 if !self.api.connected(target) {
                     continue;
                 }
@@ -3091,11 +3097,21 @@ fn merge_runs(mut v: Vec<(Interval, String)>, gap: SignedDuration) -> Vec<(Inter
 /// `private` exist on all of them: `X-KABOOME-ALSO` and a native invitation are
 /// one member's choice and never count there. Only the event's own release
 /// (`encrypt` off, in the group's calendar) does.
-fn plaintext_targets(e: &Event, known: &[Account], groups: &[Account]) -> Vec<Account> {
+///
+/// Everywhere else the user released the details for one calendar at the provider.
+/// If this device uses another one for the account (`tags`), it stays with "Blocked".
+fn plaintext_targets(
+    e: &Event,
+    known: &[Account],
+    groups: &[Account],
+    tags: &BTreeMap<Account, String>,
+) -> Vec<Account> {
     if groups.contains(&e.account) {
         return (!e.encrypt && known.contains(&e.account)).then_some(e.account).into_iter().collect();
     }
-    e.plaintext_targets().into_iter().filter(|a| known.contains(a)).collect()
+    let invited = |a: Account| a == e.account && e.invite.is_native();
+    let shown = |a: Account| invited(a) || e.is_released_to(a, tags.get(&a).map(String::as_str));
+    e.plaintext_targets().into_iter().filter(|a| known.contains(a) && shown(*a)).collect()
 }
 
 /// A refusal of the data calendar while working on another one: ends the sync.
@@ -3141,6 +3157,7 @@ fn native_event(account: Account, ev: &RemoteEvent, uid: &str) -> Event {
         ticks: vec![],
         done: vec![],
         also: vec![],
+        released: vec![],
         invite: crate::model::Invite::Private,
         host: None,
         fixed: false,
