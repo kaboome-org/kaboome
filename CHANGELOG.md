@@ -15,16 +15,24 @@ the versions follow [SemVer](https://semver.org).
 - "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
   code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
   code as text. (#149)
+- The assistant's answers show Markdown: tables, headings, numbered and nested lists, check boxes, quotes and code. A
+  link shows its whole address and asks before it opens. Images are not loaded. (#166)
+
+### Changed
+
+- The list at the top of the assistant's chat now holds everything that can answer on this computer: your local models and
+  Claude. The separate switch in the settings is gone. Kaboome still asks before it goes from a local model to Claude. (#140)
 
 ### Security
 
 - **Details of an event could reach a calendar you had not confirmed.** This concerns 0.1.0 and all release candidates of
-  0.2.0 so far. If you showed an event with details in a calendar ("Also in calendar", or encryption off), and another of
-  your devices used a different Google or Outlook calendar under the same name in Kaboome, that device wrote title, time,
-  place and notes there too. Its provider, and everyone that calendar is shared with, could read them. Now the
-  confirmation counts for exactly one calendar, and any other shows "Blocked". (#156)
-  - **Please update all your devices.** The device that wrote such copies removes them with its next sync. What others have
-    already read cannot be taken back.
+  0.2.0 so far. You are affected if you showed an event with details in a calendar ("Also in calendar", or encryption
+  off), and that calendar in Kaboome belonged to different Google or Outlook calendars: on two of your devices, or on one
+  device because you switched it later. Then title, time, place and notes were written there too, without a new question.
+  The provider, and everyone that calendar is shared with, could read them. Now the confirmation counts for exactly one
+  calendar, and any other shows "Blocked". (#156)
+  - **Please update all your devices.** The device that wrote such copies removes them with its next sync. If you have
+    signed it out of that calendar since, delete them there yourself. What others have already read cannot be taken back.
   - Kaboome does not know which calendar you meant with events released before. They show as "Blocked" until you confirm
     them again: the app lists them. As long as one device has an older version, the details may come and go.
 

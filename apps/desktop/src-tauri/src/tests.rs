@@ -357,6 +357,34 @@ fn agent_model_falls_back_to_the_default_until_one_is_chosen() {
     assert!(BackendKind::load(&v).is_local());
 }
 
+#[test]
+fn choosing_a_model_in_the_chat_needs_consent_only_on_the_way_to_claude() {
+    use kaboome_agent::BackendKind::{self, Claude, Ollama};
+    let (_dir, v) = temp_vault("choose");
+    choose_model(&v, Ollama, "qwen3:8b", false).unwrap();
+    let chosen = |v: &Vault| (BackendKind::load(v), current_model(v, BackendKind::load(v)));
+
+    // Without consent nothing changes, not even the model remembered for Claude.
+    assert_eq!(choose_model(&v, Claude, "opus", false).unwrap_err(), t!("agent.claudeConsent"));
+    assert_eq!(chosen(&v), (Ollama, "qwen3:8b".into()));
+    assert_eq!(current_model(&v, Claude), "default");
+
+    choose_model(&v, Claude, "opus", true).unwrap();
+    assert_eq!(chosen(&v), (Claude, "opus".into()));
+    // From one Claude model to another nothing new is sent to anyone.
+    choose_model(&v, Claude, "haiku", false).unwrap();
+    assert_eq!(chosen(&v), (Claude, "haiku".into()));
+    assert!(choose_model(&v, Claude, "--settings=x", true).is_err());
+    // A cloud model of Ollama is not a local one, whatever was agreed to.
+    assert!(choose_model(&v, Ollama, "gpt-oss:120b-cloud", true).is_err());
+    assert_eq!(chosen(&v), (Claude, "haiku".into()));
+
+    // Back and forth: the way back is free, the way to Claude asks again.
+    choose_model(&v, Ollama, "qwen3:8b", false).unwrap();
+    assert_eq!(chosen(&v), (Ollama, "qwen3:8b".into()));
+    assert!(choose_model(&v, Claude, "haiku", false).is_err());
+}
+
 // ---------------------------------------------------------------- tasks
 
 #[test]

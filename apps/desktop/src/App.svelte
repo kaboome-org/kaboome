@@ -190,8 +190,10 @@
   let deviceModel = $state<DeviceModelStatus | null>(null);
   /** Who answers in the assistant on this device. */
   let agentBackend = $state<AgentBackend>("ollama");
-  /** The question whether what the assistant sees may go to Anthropic. */
-  let askingClaude = $state(false);
+  /** The model of the assistant last chosen; the chat shows it before it has asked. */
+  let agentModel = $state("");
+  /** The Claude model waiting for the answer whether what the assistant sees may go to Anthropic. */
+  let askingClaude = $state<string | null>(null);
   /** Other AI programs: the question before, and a counter that makes the settings look again. */
   let askingMcp = $state(false);
   let mcpVersion = $state(0);
@@ -223,15 +225,16 @@
     }
   }
 
-  async function setBackend(backend: AgentBackend, consent = false) {
-    if (backend === agentBackend) return;
-    if (backend === "claude" && !consent) {
-      askingClaude = true;
+  /** The one way to choose who answers: from the list in the chat. */
+  async function chooseModel(backend: AgentBackend, model: string, consent = false) {
+    if (backend === "claude" && agentBackend !== "claude" && !consent) {
+      askingClaude = model;
       return;
     }
-    askingClaude = false;
+    askingClaude = null;
     try {
-      await api.agentSetBackend(backend, consent);
+      await api.agentChoose(backend, model, consent);
+      agentModel = model;
       agentBackend = backend;
     } catch (e) {
       toast(String(e), "error");
@@ -299,6 +302,12 @@
   function answer(yes: boolean) {
     asking?.resolve(yes);
     asking = null;
+  }
+  /** A link in the chat may carry calendar text to a stranger who got the model to write
+   *  it (rule 5), so the whole address is shown before anything is opened. */
+  async function openChatLink(url: string) {
+    if (!(await ask(t("chat.linkTitle"), `${t("chat.linkText")}\n\n${url}`, t("chat.linkOpen")))) return;
+    api.openUrl(url).catch((e) => toast(String(e), "error"));
   }
   /** Counts the "Plan my day" requests to the assistant. */
   let planChat = $state(0);
@@ -1362,7 +1371,7 @@
   const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
   const layers = $derived(
     [
-      !!archiveToken, !!asking, updates.asking, askingClaude, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, askingClaude !== null, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1385,7 +1394,7 @@
     if (archiveToken) archiveToken = "";
     else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
-    else if (askingClaude) askingClaude = false;
+    else if (askingClaude !== null) askingClaude = null;
     else if (askingMcp) askingMcp = false;
     else if (searching) searching = null;
     else if (editingEvent) closeEditor();
@@ -1762,7 +1771,8 @@
         {#if hasAssistant && chatUsed}
           <ChatPanel
             backend={agentBackend}
-            onBackend={() => (settings = "assistant")}
+            chosen={agentModel}
+            onChoose={chooseModel}
             plan={planChat}
             shown={show.chat}
             onProposals={async () => {
@@ -1770,6 +1780,7 @@
               reviewItems = await api.review();
             }}
             fill={!show.calendar}
+            onLink={openChatLink}
           />
         {/if}
       </section>
@@ -2216,8 +2227,8 @@
   </div>
 </div>
 
+{#if askingClaude !== null}<ClaudeConsent onYes={() => chooseModel("claude", askingClaude ?? "default", true)} onClose={() => (askingClaude = null)} />{/if}
 {#if askingMcp}<McpConsent onYes={() => allowMcp(true)} onClose={() => (askingMcp = false)} />{/if}
-{#if askingClaude}<ClaudeConsent onYes={() => setBackend("claude", true)} onClose={() => (askingClaude = false)} />{/if}
 
 {#snippet settingsPage(tab: SettingsTab)}
   {#if tab === "general"}
@@ -2438,11 +2449,8 @@
     </SettingRow>
   {:else if tab === "assistant"}
     {#if status?.open && planner}<PlannerSettings value={planner} />{/if}
-    <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")} stacked>
-      <div class="segmented" role="radiogroup" aria-label={t("settings.backend")}>
-        <button role="radio" aria-checked={agentBackend === "ollama"} class:on={agentBackend === "ollama"} onclick={() => setBackend("ollama")} disabled={!status?.open}>{t("settings.local")}</button>
-        <button role="radio" aria-checked={agentBackend === "claude"} class:on={agentBackend === "claude"} onclick={() => setBackend("claude")} disabled={!status?.open}>{t("settings.claude")}</button>
-      </div>
+    <SettingRow title={t("settings.backend")} hint={t(agentBackend === "claude" ? "settings.backendClaude" : "settings.backendLocal")}>
+      <button class="btn text" onclick={() => { settings = null; openPanel("chat"); }} disabled={!status?.open}>{t("settings.chooseModel")}</button>
     </SettingRow>
     {#if status?.open}<McpSettings version={mcpVersion} onAsk={() => (askingMcp = true)} onDeny={() => allowMcp(false)} />{/if}
     <SettingRow title={t("header.vscode")} hint={t("settings.vscodeHint")}>
@@ -2772,6 +2780,8 @@
   }
   .lead {
     margin: 0;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
     color: var(--text-soft);
     line-height: 1.5;
   }
