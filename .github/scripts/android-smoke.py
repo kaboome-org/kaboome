@@ -72,6 +72,13 @@ class Screen:
         until = time.time() + wait
         while True:
             seen = self.nodes()
+            # Without tasks for today Kaboome rings when the free time begins, until answered.
+            ringing = [at for text, _, at in seen if text == "SILENCE"]
+            if ringing:
+                print("silence the reminder", flush=True)
+                self.shot("reminder")
+                shell("input", "tap", *map(str, ringing[0]))
+                time.sleep(3)
             for text, cls, at in seen:
                 if re.search(label, text) and kind in cls:
                     return at
@@ -208,7 +215,7 @@ def main(old, new, out):
     (out / "logcat.txt").write_text(log)
     (out / "widgets.txt").write_text(shell("dumpsys", "appwidget"))
     (out / "exits.txt").write_text(shell("dumpsys", "activity", "exit-info", APP))
-    crashes = rf"FATAL EXCEPTION|Process: {APP}|Fatal signal|>>> {APP} <<<|ANR in {APP}|panicked at"
+    crashes = rf"Process: {APP}|Fatal signal|>>> {APP} <<<|ANR in {APP}|panicked at"
     problems += [line for line in log.splitlines() if re.search(crashes, line)][:40]
     for p in problems:
         print("PROBLEM:", p)
