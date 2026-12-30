@@ -89,6 +89,7 @@ the start, hours over midnight cannot be set yet; the state with the UID
 | `X-KABOOME-ACCOUNT` | Calendar ID, e.g. `private` or `work` (like the folders under `calendars/`) |
 | `STATUS` | `NEEDS-ACTION`; a plain task that is done is deleted (its worked time stays) |
 | `RRULE` | Recurring task (habit), e.g. `FREQ=DAILY`. Then `DTSTART`–`DUE` is the window of the first day (e.g. 07:00–21:00), repeated by the rule |
+| `X-KABOOME-GOAL` | Recurring tasks: on how many days of a week it is enough, e.g. `3/WEEK`. Leave it as it is; it cannot be set yet |
 | `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED` | Written by Kaboome (checked-off occurrences, checklist log, occurrences moved to another day). Do not edit |
 
 Times in UTC (`20261102T090000Z`) or with `TZID=Europe/Berlin`.

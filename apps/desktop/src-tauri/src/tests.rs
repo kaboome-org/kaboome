@@ -1397,6 +1397,41 @@ fn a_fixed_time_is_kept_by_the_editor_and_does_not_hold_the_user_back() {
     assert!(!stored_event(&v, &uid).fixed);
 }
 
+#[test]
+fn a_habit_shows_its_week_and_leaves_the_list_once_the_goal_is_reached() {
+    let (_dir, mut v) = temp_vault("goal");
+    let mut j = task_json("Sport");
+    j["repeat"] = json!("FREQ=DAILY");
+    // Monday, 6 January 2031.
+    (j["earliest"], j["due"]) = (json!("2031-01-06T07:00:00Z"), json!("2031-01-06T20:00:00Z"));
+    let mut t = task_from_dto(serde_json::from_value(j).unwrap()).unwrap();
+    t.goal = Some(2);
+    let uid = t.uid.clone();
+    v.put_synced(&Item::Task(t.clone()), "1.0.later").unwrap();
+    let of = |day: &str| habits::occurrence_uid(&uid, format!("2031-01-{day}T07:00:00Z").parse().unwrap());
+    let rows = |v: &Vault, now: &str| -> Vec<(String, u8, bool)> {
+        let rows = task_rows(v, now.parse().unwrap()).unwrap();
+        rows.into_iter().map(|r| (r.work_uid, r.goal.unwrap().progress.done, r.goal.unwrap().this_week)).collect()
+    };
+    v.set_task_done(&of("06"), true).unwrap();
+    assert_eq!(rows(&v, "2031-01-07T10:00:00Z"), [(of("07"), 1, true), (of("08"), 1, true)]);
+    v.set_task_done(&of("07"), true).unwrap();
+    assert_eq!(rows(&v, "2031-01-08T10:00:00Z"), [(of("13"), 0, false)], "back next Monday");
+
+    // The dialog does not carry the goal; saving keeps it, and without a rule it goes.
+    t.goal = None;
+    t.summary = "Swimming".into();
+    store_task(&mut v, t.clone(), false).unwrap();
+    let goal = |v: &Vault| match v.snapshot_shared().unwrap().get(&uid) {
+        Some(Item::Task(t)) => t.goal,
+        _ => panic!("the task is gone"),
+    };
+    assert_eq!(goal(&v), Some(2));
+    t.rrule = None;
+    store_task(&mut v, t, false).unwrap();
+    assert_eq!(goal(&v), None);
+}
+
 /// Details confirmed on another device, for another calendar: the editor learns of it,
 /// saving something else confirms nothing, and the answer to the note does.
 #[test]
