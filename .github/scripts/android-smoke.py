@@ -187,7 +187,9 @@ def main(old, new, out):
     # The emulator is slow and its own apps may hang: no dialogs about that. If Kaboome does,
     # the log says so.
     shell("settings", "put", "global", "hide_error_dialogs", "1")
-    time.sleep(20)
+    # Online, Google's services update themselves, and Android ends the apps that use them.
+    shell("cmd", "connectivity", "airplane-mode", "enable")
+    time.sleep(30)
     adb("logcat", "-G", "16M")
     adb("logcat", "-c")
     try:
