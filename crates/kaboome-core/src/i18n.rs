@@ -480,7 +480,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Google events cannot be moved between accounts",
         "Google-Termine können nicht zwischen Accounts verschoben werden",
     ),
-    ("sync.record", "Record {id}: {error}", "Datensatz {id}: {error}"),
     ("sync.entry", "{cal}, entry {id} ({kind}, {len} characters)", "{cal}, Eintrag {id} ({kind}, {len} Zeichen)"),
     (
         "sync.refused",
@@ -566,6 +565,7 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("crypto.keyIdMissing", "key ID missing", "Schlüssel-ID fehlt"),
     ("crypto.base64", "Base64", "Base64"),
     ("crypto.tooShort", "too short", "zu kurz"),
+    ("crypto.otherId", "belongs to another entry", "gehört zu einem anderen Eintrag"),
     ("crypto.padding", "padding", "Padding"),
     ("crypto.inflate", "compressed content", "komprimierter Inhalt"),
     (
@@ -584,9 +584,39 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{entry} ist nicht lesbar ({error}) und wird übersprungen",
     ),
     (
+        "sync.damagedKept",
+        "{entry} cannot be read ({error}) and may have held a newer edit, so what you deleted is back; delete it again if it should go",
+        "{entry} ist nicht lesbar ({error}) und enthielt vielleicht eine neuere Änderung; das Gelöschte ist deshalb wieder da und lässt sich erneut löschen",
+    ),
+    (
+        "sync.deletionWaits",
+        "its record in the calendar was damaged and may have held a newer edit, so it is back; delete it again if it should go",
+        "der Datensatz im Kalender war beschädigt und enthielt vielleicht eine neuere Änderung; der Eintrag ist deshalb wieder da und lässt sich erneut löschen",
+    ),
+    (
+        "sync.waits",
+        "{entry} cannot be read on this device; the change made here waits until it can",
+        "{entry} ist auf diesem Gerät nicht lesbar; die Änderung von hier wartet, bis das möglich ist",
+    ),
+    (
         "sync.newer",
         "{entry} was written by a newer version of Kaboome and is skipped. Update Kaboome on this device",
         "{entry} stammt von einer neueren Kaboome-Version und wird übersprungen. Aktualisiere Kaboome auf diesem Gerät",
+    ),
+    (
+        "undo.late",
+        "Too late to undo: the change may have been sent already",
+        "Zu spät zum Rückgängigmachen: Die Änderung wurde vielleicht schon gesendet",
+    ),
+    (
+        "undo.changed",
+        "“{what}” was changed since then, so this cannot be undone",
+        "„{what}“ wurde seitdem geändert, deshalb lässt sich das nicht rückgängig machen",
+    ),
+    (
+        "undo.gone",
+        "“{what}” was deleted meanwhile, so this cannot be undone",
+        "„{what}“ wurde inzwischen gelöscht, deshalb lässt sich das nicht rückgängig machen",
     ),
     ("keys.notFound", "Key not found ({path}): {error}", "Schlüssel nicht gefunden ({path}): {error}"),
     // Calendar API
@@ -876,11 +906,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Die heruntergeladene Datei ist keine neuere Version dieser App. Kaboome installiert sie nicht.",
     ),
     ("update.storage", "Not enough storage for the update", "Zu wenig Speicherplatz für das Update"),
-    (
-        "update.blocked",
-        "This device does not allow the installation (for example because of a policy)",
-        "Dieses Gerät erlaubt die Installation nicht (zum Beispiel wegen einer Richtlinie)",
-    ),
     (
         "update.install",
         "Android could not install the update: {error}",

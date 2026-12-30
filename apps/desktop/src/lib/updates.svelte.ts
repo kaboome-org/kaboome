@@ -1,8 +1,9 @@
-// New versions of the app: what the banner and the settings show, and the way
+// New versions of the app: what the hint, the banner and the settings show, and the way
 // from "Download and install" over Android's permission to the installation.
 // The work is done in Rust (updates.rs); nothing here depends on Android.
 import { listen } from "@tauri-apps/api/event";
 import { api, type UpdateStatus } from "./api";
+import { versionUrl } from "./version";
 
 export const updates = $state({
   status: null as UpdateStatus | null,
@@ -10,6 +11,10 @@ export const updates = $state({
   percent: null as number | null,
   /** The dialog about "Install unknown apps" is open. */
   asking: false,
+  /** The desktop's dialog with the release notes is open. */
+  reading: false,
+  /** Android has not installed it: the user said no, or a protection blocked it. */
+  refused: null as "cancelled" | "blocked" | null,
   error: "",
 });
 
@@ -31,10 +36,13 @@ export async function installUpdate(version: string) {
   const mine = ++attempt;
   updates.percent = 0;
   updates.error = "";
+  updates.refused = null;
   updates.asking = false;
   try {
     const result = await api.updateInstall(version);
-    if (mine === attempt && result === "permission") updates.asking = true;
+    if (mine !== attempt) return;
+    if (result === "permission") updates.asking = true;
+    else if (result !== "done") updates.refused = result;
   } catch (e) {
     if (mine === attempt) updates.error = String(e);
   } finally {
@@ -66,10 +74,24 @@ export async function resumeUpdate() {
 /** "Later" or "Skip this version". */
 export async function dismissUpdate(version: string, skip: boolean) {
   updates.error = "";
+  updates.refused = null;
   try {
     updates.status = await api.updateDismiss(version, skip);
+    updates.reading = false;
   } catch (e) {
     updates.error = String(e);
+  }
+}
+
+/** The hint beside the version was clicked: the banner on Android, the page on iOS, the notes on the desktop. */
+export async function openHint(openPage: (url: string) => void) {
+  const { way, newer } = updates.status ?? {};
+  if (!newer) return;
+  if (way === "install") updates.status = await api.updateShow();
+  else if (way === "page") openPage(versionUrl({ version: newer.version, commit: "" }));
+  else {
+    updates.error = "";
+    updates.reading = true;
   }
 }
 

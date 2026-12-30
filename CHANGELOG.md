@@ -7,6 +7,9 @@ the versions follow [SemVer](https://semver.org).
 
 ### Added
 
+- "Undo" for deleting, declining, finishing, checking off, splitting and saving changes, and now for every move and every
+  day you choose, routines and focus time included. It is offered for a few seconds. Until then nothing is sent: no
+  invitation is declined, no guest gets a mail. "Sync" sends at once and ends the offer. (#101)
 - Count what you do in a repeating task, for example 60 push-ups or 5 km each time: set it up under "Count" in the task.
   Click the number of a counter to add any amount at once, or a negative one to take some back. Whole numbers only. (#144)
 - **New Android widget "Today"**: the tasks you committed to today and today's repeating tasks, to be checked off there.
@@ -16,6 +19,10 @@ the versions follow [SemVer](https://semver.org).
   phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
 - The installed version and a link to Kaboome on GitHub are at the bottom of the sidebar, on the phone at the bottom of
   the side menu. Click the version for its release notes; they open in your browser. (#208)
+- Kaboome tells you about a new version on the desktop and on iOS too: once a day it asks GitHub, as the Android app does,
+  and shows "Update to …" beside the version at the bottom of the sidebar. A click shows what is new and leads to the
+  release page; on Android it brings the update banner back after "Later". GitHub sees your IP address and the version of
+  the app. You can turn the check off in the settings under "General". (#214)
 - "Not now" for free time: the reminder "Free time until …" can be dismissed, in the app and on the phone's alarm screen.
   It then stays quiet until after your next appointment, on all your devices with this version. Before, only starting a
   task or entering a break ended it. (#211)
@@ -40,9 +47,20 @@ the versions follow [SemVer](https://semver.org).
   the new state. (#169)
 - Links in the assistant's answers no longer lead to addresses on your computer or in your local network. The questions
   before a link opens and before a change goes out in plain text start on "Cancel". (#170)
+- On the phone, the row of days above the calendar is gone, so there is more room for the calendar itself. Swipe the
+  calendar to get to other days, or tap the month at the top. (#212)
+- On the phone, Day, 3 days, Week and Agenda are now in the side menu: tap the month at the top. "Today" is a button in the
+  header, with today's date on it. (#213)
 
 ### Fixed
 
+- A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
+  key this device does not have yet. It is named, and changes from other devices are far less likely to get lost over
+  it. (#60)
+- Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
+  the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
+- If you invite someone whose calendar is connected in your Kaboome, neither calendar gets a "Blocked" on top of the
+  event any more. Update all your devices: an older version keeps adding it again. (#161)
 - If Google or Outlook refuses access to a calendar, you can now choose another one for it. Before, that failed as long as
   Kaboome's entries in the old one could not be removed. Kaboome now says that they are left there. (#162)
 - The assistant sends a conversation only to the Ollama it has just asked whether the model runs on this computer. Before,

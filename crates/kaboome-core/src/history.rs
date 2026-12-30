@@ -217,6 +217,10 @@ impl Vault {
     /// Moves finished days out of their series (see the module). Items with
     /// unreviewed folder edits are left alone until those are decided.
     pub fn settle_history(&mut self, now: Timestamp) -> Result<()> {
+        // What can still be undone settles nothing yet: the entry would outlive the undo.
+        if !self.held(now)?.is_empty() {
+            return Ok(());
+        }
         let snap = self.snapshot_shared()?;
         let pending = self.pending()?;
         let tz = self.tz().clone();

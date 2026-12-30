@@ -34,8 +34,6 @@
   import Icon from "./lib/Icon.svelte";
   import MiniMonth from "./lib/MiniMonth.svelte";
   import TaskList from "./lib/TaskList.svelte";
-  import WeekStrip from "./lib/WeekStrip.svelte";
-  import { canUndoCommit } from "./lib/tasks";
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
   import { THEMES, theme } from "./lib/theme.svelte";
@@ -43,7 +41,7 @@
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import UpdateSettings from "./lib/UpdateSettings.svelte";
   import { REPOSITORY, versionLabel, versionUrl } from "./lib/version";
-  import { cancelPermission, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
+  import { cancelPermission, openHint, resumeUpdate, updates, watchUpdates } from "./lib/updates.svelte";
   import { changes, onChange, synced } from "./lib/changes.svelte";
   import Cheer, { cheer, cheerLine } from "./lib/Cheer.svelte";
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
@@ -88,7 +86,7 @@
   /** The background sync is running (the folder answers "busy" meanwhile). */
   let bgSyncing = $state(false);
   let lastSync = $state<Date | null>(null);
-  let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info"; undo?: () => void }[]>([]);
+  let toasts = $state<{ id: number; text: string; kind: "ok" | "error" | "info"; undo: number | null }[]>([]);
   let hidden = $state<Record<string, boolean>>({});
   let hasEditor = $state(false);
   // Beside the calendar: the task list or the assistant. On phones and in narrow
@@ -338,11 +336,23 @@
 
   let toastId = 0;
   const undoLabel = $derived(t("common.undo"));
-  /** `undo`: offered as a button, for changes that can be taken back exactly. */
-  function toast(text: string, kind: "ok" | "error" | "info" = "info", undo?: () => void) {
+  /** `undo`: the number of the action (see `Done`), offered as a button. It goes a
+   *  little before the action can no longer be undone. */
+  function toast(text: string, kind: "ok" | "error" | "info" = "info", undo: number | null = null) {
     const id = ++toastId;
     toasts = [...toasts, { id, text, kind, undo }];
-    setTimeout(() => dismiss(id), kind === "error" || undo ? 9000 : 4500);
+    setTimeout(() => dismiss(id), kind === "error" || undo !== null ? 9000 : 4500);
+  }
+  async function undoAction(id: number) {
+    selected = null;
+    try {
+      await api.undo(id);
+      toast(t("toast.undone"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      await refresh();
+    }
   }
   function dismiss(id: number) {
     toasts = toasts.filter((t) => t.id !== id);
@@ -411,7 +421,8 @@
   function syncSoon() {
     clearTimeout(syncTimer);
     syncTimer = setTimeout(() => {
-      if (syncing || changes.waiting > 0) syncSoon();
+      // What can still be undone is not sent yet.
+      if (syncing || changes.waiting > 0 || toasts.some((x) => x.undo !== null)) syncSoon();
       else void sync(true);
     }, SYNC_DEBOUNCE_MS);
   }
@@ -441,13 +452,18 @@
     }
     syncing = true;
     try {
+      if (!auto) {
+        // "Send now": what was offered to be undone goes along.
+        await api.undoEnd();
+        toasts = toasts.filter((x) => x.undo === null);
+      }
       const r = await api.sync();
       if (r.offline) {
         // Without a connection an automatic attempt stays quiet.
         if (!auto) toast(t("toast.offline"), "info");
         return;
       }
-      synced(taken);
+      if (!r.held) synced(taken);
       report(r, auto);
     } catch (e) {
       toast(t("toast.syncFailed", { error: String(e) }), "error");
@@ -500,7 +516,7 @@
     start = view.startFor(new Date());
   }
 
-  /** A day picked in the month or in the week strip. */
+  /** A day picked in the month. */
   function goTo(day: Date) {
     start = view.startFor(day);
     showSide = false;
@@ -514,6 +530,8 @@
     view = v;
     rememberView(v);
     start = v.startFor(showsToday ? today : start);
+    // On the phone the switch is in the side menu.
+    showSide = false;
   }
 
   function move(dir: number) {
@@ -622,15 +640,15 @@
   }
 
   async function saveFocus(account: string, from: Date, to: Date) {
-    const uid = await api.addFocus(account, from, to);
-    toast(t("toast.focusCreated"), "ok", () => void removeFocus(uid));
+    const { undo } = await api.addFocus(account, from, to);
+    toast(t("toast.focusCreated"), "ok", undo);
     await refresh();
   }
   async function removeFocus(uid: string) {
     selected = null;
     try {
-      await api.removeFocus(uid);
-      toast(t("toast.focusRemoved"), "ok");
+      const { undo } = await api.removeFocus(uid);
+      toast(t("toast.focusRemoved"), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -639,12 +657,9 @@
   }
 
   /** Drag and drop in a view. */
-  async function reschedule(item: CalItem, s: Date, e: Date, undoable = true) {
+  async function reschedule(item: CalItem, s: Date, e: Date) {
     try {
-      await api.reschedule(item.uid, s, e, item.recurring ? item.start : null);
-      // A moved block stays pinned and a moved occurrence leaves its series:
-      // moving those back would not restore what was there.
-      const undo = undoable && item.kind === "event" && !item.recurring ? () => void reschedule(item, new Date(item.start), new Date(item.end), false) : undefined;
+      const { undo } = await api.reschedule(item.uid, s, e, item.recurring ? item.start : null);
       toast(t(item.kind === "block" ? "toast.blockMoved" : "toast.eventMoved"), "ok", undo);
     } catch (err) {
       toast(String(err), "error");
@@ -654,8 +669,8 @@
   }
 
   async function saveEvent(e: EventDto, allowPlaintext: boolean, onlyThis = false) {
-    await api.saveEvent(e, allowPlaintext, onlyThis);
-    toast(t(e.host_other ? "toast.suggested" : e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok");
+    const { undo } = await api.saveEvent(e, allowPlaintext, onlyThis);
+    toast(t(e.host_other ? "toast.suggested" : e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok", undo);
     await refresh();
   }
 
@@ -689,10 +704,10 @@
     }
   }
 
-  /** Native events are removed at the provider right away (declined if they are an invitation). */
+  /** Native events are removed at the provider once undo is over (declined if they are an invitation). */
   async function deleteEvent(ev: EventDto, onlyThis = false) {
-    await api.deleteEvent(ev.uid, onlyThis ? (ev.occurrence ?? null) : null);
-    toast(t(ev.invited ? "toast.eventDeclined" : "toast.eventDeleted"), "ok");
+    const { undo } = await api.deleteEvent(ev.uid, onlyThis ? (ev.occurrence ?? null) : null);
+    toast(t(ev.invited ? "toast.eventDeclined" : "toast.eventDeleted"), "ok", undo);
     await refresh();
   }
 
@@ -710,14 +725,14 @@
   }
 
   async function saveTask(task: TaskDto, allowPlaintext: boolean) {
-    await api.saveTask(task, allowPlaintext);
-    toast(t(task.uid ? "toast.taskSaved" : "toast.taskCreated"), "ok");
+    const { undo } = await api.saveTask(task, allowPlaintext);
+    toast(t(task.uid ? "toast.taskSaved" : "toast.taskCreated"), "ok", undo);
     await refresh();
   }
 
   async function deleteTask(uid: string) {
-    await api.deleteTask(uid);
-    toast(t("toast.taskDeleted"), "ok");
+    const { undo } = await api.deleteTask(uid);
+    toast(t("toast.taskDeleted"), "ok", undo);
     await refresh();
   }
 
@@ -751,12 +766,13 @@
   /** `block`: the calendar block it was checked in (counts as worked up to now if under way). */
   async function finishTask(task: { uid: string; title: string }, anchor?: DOMRect, block: string | null = null) {
     try {
-      const min = await api.finishTask(task.uid, block);
+      const { value: min, undo } = await api.finishTask(task.uid, block);
       cheer("done", anchor);
       const line = t(cheerLine("done"));
       toast(
         min > 0 ? t("toast.finishedWorked", { title: task.title, time: fmtMinutes(min), cheer: line }) : t("toast.finished", { title: task.title, cheer: line }),
         "ok",
+        undo,
       );
     } catch (e) {
       toast(String(e), "error");
@@ -788,10 +804,10 @@
     if (item.kind === "block" && !item.task_uid) return selectItem(item, anchor);
     if (item.kind === "block" && item.task_uid) return finishTask({ uid: item.task_uid, title: item.title }, anchor, item.uid);
     try {
-      await api.setEventDone(item.uid, at, !item.done);
+      const { undo } = await api.setEventDone(item.uid, at, !item.done);
       if (!item.done) {
         cheer("done", anchor);
-        toast(t("toast.checked", { title: item.title, cheer: t(cheerLine("done")) }), "ok");
+        toast(t("toast.checked", { title: item.title, cheer: t(cheerLine("done")) }), "ok", undo);
       }
     } catch (e) {
       toast(String(e), "error");
@@ -872,13 +888,11 @@
     await commit(task, blockDay(item), on ? item.uid : null);
   }
 
-  async function commit(task: TaskDto, day: Date | null, block: string | null = null, undoable = true) {
-    const before = { day: task.day ? parseDay(task.day) : null, block: task.block };
+  async function commit(task: TaskDto, day: Date | null, block: string | null = null) {
     try {
       // For a routine: only this occurrence moves.
-      await api.commitTask(task.work_uid, day ? dayKey(day) : null, block);
-      toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok",
-        undoable && canUndoCommit(task) ? () => void commit(task, before.day, before.block, false) : undefined);
+      const { undo } = await api.commitTask(task.work_uid, day ? dayKey(day) : null, block);
+      toast(day ? t("toast.committed", { title: task.title, day: fmtDay(day) }) : t("toast.uncommitted", { title: task.title }), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -894,8 +908,8 @@
   async function confirmFocus(item: CalItem, task: TaskDto, done: boolean) {
     selected = null;
     try {
-      await api.confirmBlock(item.uid, task.work_uid, done);
-      toast(t("toast.confirmed"), "ok");
+      const { undo } = await api.confirmBlock(item.uid, task.work_uid, done);
+      toast(t("toast.confirmed"), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -916,9 +930,9 @@
     if (!logging) return;
     const { task, from, to, done } = logging;
     try {
-      await api.logWork(task.work_uid, new Date(fromLocalInput(from)!), new Date(fromLocalInput(to)!), done);
+      const { undo } = await api.logWork(task.work_uid, new Date(fromLocalInput(from)!), new Date(fromLocalInput(to)!), done);
       logging = null;
-      toast(t("toast.logged"), "ok");
+      toast(t("toast.logged"), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -935,8 +949,8 @@
     if (!splitting) return;
     const steps = splitting.steps.filter((x) => x.title.trim()).map((x) => [x.title.trim(), x.min] as [string, number]);
     try {
-      await api.splitTask(splitting.task.uid, steps);
-      toast(t("toast.split", { n: steps.length }), "ok");
+      const { undo } = await api.splitTask(splitting.task.uid, steps);
+      toast(t("toast.split", { n: steps.length }), "ok", undo);
       splitting = null;
     } catch (e) {
       toast(String(e), "error");
@@ -950,16 +964,17 @@
   }
 
   async function saveState(item: StateDto) {
-    await api.saveState(item);
-    toast(t("toast.stateSaved"), "ok");
+    const { undo } = await api.saveState(item);
+    toast(t("toast.stateSaved"), "ok", undo);
     await refresh();
   }
 
   async function deleteState(item: StateDto) {
     if (!(await ask(t("state.deleteTitle"), t("state.deleteConfirm", { title: item.title }), t("common.delete"), true))) return;
     try {
-      await api.deleteState(item.uid);
+      const { undo } = await api.deleteState(item.uid);
       stateEdit = null;
+      toast(t("toast.stateDeleted"), "ok", undo);
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -1432,10 +1447,10 @@
 
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
-  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking));
+  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking || updates.reading));
   const layers = $derived(
     [
-      !!archiveToken, !!asking, updates.asking, askingClaude !== null, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
+      !!archiveToken, !!asking, updates.asking, updates.reading, askingClaude !== null, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
       !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
@@ -1458,6 +1473,7 @@
     if (archiveToken) archiveToken = "";
     else if (asking) answer(false);
     else if (updates.asking) void cancelPermission();
+    else if (updates.reading) updates.reading = false;
     else if (askingClaude !== null) askingClaude = null;
     else if (askingMcp) askingMcp = false;
     else if (searching) searching = null;
@@ -1611,6 +1627,9 @@
     {/if}
     <span class="spacer"></span>
 
+    {#if narrow && solo === "calendar"}
+      <button class="icon-btn todaybtn" onclick={goToday} aria-label={t("header.todayLabel")} title={t("header.todayLabel")}><Icon name="calendar" size={24} /><span aria-hidden="true">{new Date(clock).getDate()}</span></button>
+    {/if}
     <button class="icon-btn" class:on={!!searching} onclick={() => (searching ? (searching = null) : void openSearch())} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
     {#if reviewButton(hasEditor, pending, fromMail)}
       <!-- Changes in the data folder (agents, VS Code) on the desktop, what the assistant proposed on a phone. -->
@@ -1692,7 +1711,7 @@
     </div>
   {/if}
 
-  <UpdateBanner />
+  <UpdateBanner {openPage} />
   <ReleaseBanner events={unconfirmed} onDone={refresh} />
 
   <div class="main">
@@ -1702,6 +1721,12 @@
     <aside class="side" hidden={show.mail} class:open={showSide} id="sidebar" aria-label={t("side.label")}>
       {#if !narrow}
         <button class="btn tonal create" onclick={() => (creating = true)} aria-haspopup="menu" aria-expanded={creating} title={t("side.newEventKey")} disabled={!status?.open}><Icon name="plus" size={24} />{t("create.open")}</button>
+      {/if}
+      {#if narrow}
+        <section class="viewpick">
+          <h3>{t("view.label")}</h3>
+          {@render viewSwitch()}
+        </section>
       {/if}
       <MiniMonth {start} days={view.days} now={new Date(clock)} big={narrow} onPick={goTo} />
 
@@ -1738,6 +1763,9 @@
             <span aria-hidden="true">·</span>
           {/if}
           <button onclick={() => openPage(REPOSITORY)} title={t("side.github")} aria-label={t("side.github")}>GitHub</button>
+          {#if updates.status?.newer}
+            <button class="newer" onclick={() => { showSide = false; openHint(openPage).catch((e) => toast(String(e), "error")); }}><i aria-hidden="true"></i>{t("update.hint", { version: updates.status.newer.version })}</button>
+          {/if}
         </div>
       </div>
     </aside>
@@ -1753,9 +1781,6 @@
     {/if}
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
-      {#if narrow && status?.open}
-        <WeekStrip {start} now={new Date(clock)} items={visible} onPick={(d) => (start = d)} />
-      {/if}
       <div class="card">
       {#if status && !status.open}
         <div class="setup">
@@ -1769,9 +1794,6 @@
             <span>{t("banner.notConnected")}</span>
             <button class="btn small primary" onclick={openConnect}>{t("banner.connect")}</button>
           </div>
-        {/if}
-        {#if narrow}
-          <div class="viewbar">{@render viewSwitch()}<button class="btn text" onclick={goToday} aria-label={t("header.todayLabel")}>{t("header.today")}</button></div>
         {/if}
         <div class="calview">
         <view.component
@@ -2292,7 +2314,7 @@
   <Cheer />
   <div class="toasts" role="status" aria-live="polite">
     {#each toasts as t (t.id)}
-      <div class="toast {t.kind}" role={t.kind === "error" ? "alert" : undefined}><span>{t.text}</span>{#if t.undo}<button onclick={() => { t.undo?.(); dismiss(t.id); }}>{undoLabel}</button>{/if}</div>
+      <div class="toast {t.kind}" role={t.kind === "error" ? "alert" : undefined}><span>{t.text}</span>{#if t.undo !== null}<button onclick={() => { void undoAction(t.undo!); dismiss(t.id); }}>{undoLabel}</button>{/if}</div>
     {/each}
   </div>
 </div>
@@ -2798,6 +2820,19 @@
     padding: 0;
     font-size: inherit;
     color: inherit;
+  }
+  .about .newer {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .newer i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
   }
   .about button:hover {
     text-decoration: underline;
@@ -3508,23 +3543,18 @@
     background: var(--scrim);
   }
   /* Phones: what is beside the calendar moves into the bar at the bottom. */
-  .viewbar {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 12px 12px 8px;
+  /* Today's date in the calendar sheet. */
+  .todaybtn {
+    position: relative;
   }
-  .viewbar :global(.segmented) {
-    flex: 1;
-    min-width: 0;
-  }
-  .viewbar :global(.segmented > button) {
-    padding: 0 4px;
-    font-size: 13px;
-  }
-  .viewbar .btn {
-    padding-inline: 10px;
+  .todaybtn span {
+    position: absolute;
+    top: 63%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
   }
   .month-btn {
     display: flex;
@@ -3690,6 +3720,10 @@
     }
     .about button {
       min-height: 44px;
+    }
+    /* On the line of the version: a line below it would lie outside the sheet. */
+    .about .newer {
+      margin-left: auto;
     }
     .side.open {
       transform: none;

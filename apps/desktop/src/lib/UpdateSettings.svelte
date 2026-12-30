@@ -1,4 +1,4 @@
-<!-- Updates in the settings: the daily check on or off, and "Check now". Only where the app updates itself. -->
+<!-- Updates in the settings: the daily check on or off, and "Check now". -->
 <script lang="ts">
   import { api } from "./api";
   import { t } from "./i18n/index.svelte";
@@ -21,7 +21,7 @@
     try {
       const status = await api.updateCheck();
       updates.status = status;
-      // A new version shows up in the banner.
+      // A new version shows up in the banner or beside the version.
       onResult(t(status.offer ? "update.available" : "update.upToDate", { version: status.offer?.version ?? status.current }), "ok");
     } catch (e) {
       onResult(String(e), "error");
@@ -31,7 +31,7 @@
   }
 </script>
 
-{#if updates.status?.supported}
+{#if updates.status}
   <SettingRow title={t("update.auto")} hint={t("update.autoHint")}>
     <input type="checkbox" class="switch" checked={updates.status.enabled} onchange={(e) => enable(e.currentTarget.checked)} aria-label={t("update.auto")} />
   </SettingRow>

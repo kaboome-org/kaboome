@@ -65,11 +65,6 @@ export function groupByCategory(open: TaskDto[]): TaskGroup[] {
   return list;
 }
 
-/** Whether committing a task can be taken back exactly. A routine's occurrence has
- *  a day of its own, and choosing a day for a group's task makes it one's own:
- *  the old day would come back, but not whoever had taken it on. */
-export const canUndoCommit = (task: TaskDto): boolean => !task.repeat && !task.taken_by_other;
-
 /** P1 (most urgent) to P4; empty without a priority. */
 export function prioLabel(p: number): string {
   if (p === 0) return "";

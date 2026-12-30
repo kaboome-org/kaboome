@@ -1959,6 +1959,285 @@ fn a_damaged_record_of_an_item_both_devices_make_is_written_over() {
     assert!(a.sync(&w, NOW).skipped.is_empty());
 }
 
+/// Cuts the end off a sealed record, as it stands at the provider.
+fn damage(w: &World, id: &str) {
+    let mut g = w.google();
+    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.id == id).expect("the record");
+    let etag = rec.etag.clone();
+    rec.description.truncate(rec.description.len() - 8);
+    rec.private.retain(|k, _| k == "kb");
+    g.update(Cal::Data, &rec, &etag).unwrap();
+}
+
+fn record_id(d: &Device, uid: &str) -> String {
+    d.keys.opaque_id(&AwsLc, "record", &[uid])
+}
+
+/// b edited the task and sent it, then the record was damaged. a, which still has
+/// the version before, writes over it. Neither b's edit nor an own one of a is lost.
+#[test]
+fn writing_over_a_damaged_record_does_not_undo_an_edit_of_another_device() {
+    for a_edits_too in [false, true] {
+        let w = World::new("damaged-newer");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+        b.sync(&w, NOW);
+        if a_edits_too {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+        }
+        let id = record_id(&a, "t1");
+        damage(&w, &id);
+
+        let r = a.sync(&w, NOW);
+        assert!(r.skipped.iter().any(|s| s.contains(&id)), "named: {r:?}");
+        b.sync(&w, NOW);
+        a.sync(&w, NOW);
+        let priority = if a_edits_too { 1 } else { 3 };
+        for d in [&a, &b] {
+            let t = d.task("t1");
+            assert_eq!((t.summary.as_str(), t.priority), ("Title from B", priority));
+        }
+        assert!(b.sync(&w, NOW).skipped.is_empty() && a.sync(&w, NOW).skipped.is_empty());
+    }
+}
+
+/// v0 is known to X, v1 to Y, v2 only to Z, whose record gets damaged. X writes over it.
+/// Whoever syncs next, and whatever X changes before or after that: Z's title stays, and
+/// so does X's priority. Then the sync comes to rest.
+#[test]
+fn no_edit_is_lost_among_three_devices_and_a_damaged_record() {
+    for order in [["y", "z"], ["z", "y"]] {
+        for (before, after) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("{order:?}, x edits before: {before}, after: {after}");
+            let w = World::new("damaged-three");
+            let [mut x, mut y, mut z] = ["x", "y", "z"].map(|n| w.device(n));
+            x.add(task("t1"));
+            for d in [&mut x, &mut y, &mut z] {
+                d.sync(&w, NOW);
+            }
+            z.edit("tasks/t1.ics", |t| t.replace(SECRET, "First title"));
+            z.sync(&w, NOW);
+            y.sync(&w, NOW);
+            z.edit("tasks/t1.ics", |t| t.replace("First title", "Second title"));
+            z.sync(&w, NOW);
+            damage(&w, &record_id(&x, "t1"));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+
+            if before {
+                x.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:2"));
+            }
+            x.sync(&w, NOW);
+            if after {
+                // Another write before anyone else heard of the damage.
+                let was = if before { "PRIORITY:2" } else { "PRIORITY:3" };
+                x.edit("tasks/t1.ics", |t| t.replace(was, "PRIORITY:1"));
+                x.sync(&w, NOW);
+            }
+            for _ in 0..3 {
+                for d in order.into_iter().chain(["x"]) {
+                    match d {
+                        "x" => &mut x,
+                        "y" => &mut y,
+                        _ => &mut z,
+                    }
+                    .sync(&w, NOW);
+                }
+            }
+            let priority = if after {
+                1
+            } else if before {
+                2
+            } else {
+                3
+            };
+            for d in [&x, &y, &z] {
+                let t = d.task("t1");
+                assert_eq!((t.summary.as_str(), t.priority), ("Second title", priority), "{case}");
+            }
+            for d in [&mut x, &mut y, &mut z] {
+                let r = d.sync(&w, NOW);
+                assert!(r.pushed == 0 && r.received == 0 && r.merged == 0 && r.skipped.is_empty(), "{case}: {r:?}");
+            }
+        }
+    }
+}
+
+/// What the damaged record held may have been an edit, and an edit beats a deletion.
+#[test]
+fn a_deletion_does_not_go_over_a_damaged_record() {
+    let w = World::new("damaged-deleted");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    b.sync(&w, NOW);
+    let id = record_id(&a, "t1");
+    damage(&w, &id);
+
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    let r = a.sync(&w, NOW);
+    assert!(r.skipped.iter().any(|s| s.contains(&id)), "{r:?}");
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!((a.task("t1").priority, b.task("t1").priority), (1, 1), "the edit survives");
+
+    // On its own, the device repairs the record; deleting again then goes through.
+    damage(&w, &id);
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    let r = a.sync(&w, NOW);
+    assert!(r.pushed == 1 && a.vault.snapshot().unwrap().contains_key("t1"), "back and repaired at once: {r:?}");
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    a.sync(&w, NOW);
+    assert!(live(&w, Cal::Data).iter().all(|e| e.id != id), "deleted the second time");
+    b.sync(&w, NOW);
+    assert!(!a.vault.snapshot().unwrap().contains_key("t1") && !b.vault.snapshot().unwrap().contains_key("t1"));
+}
+
+/// The block of a task that is gone, with a damaged record.
+#[test]
+fn a_dropped_block_with_a_damaged_record_goes_away() {
+    let w = World::new("damaged-dropped");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let block =
+        a.vault.snapshot().unwrap().into_values().find(|i| matches!(i, Item::Block(_))).unwrap().uid().to_owned();
+    damage(&w, &record_id(&a, &block));
+    fs::remove_file(a.file("tasks/t1.ics")).unwrap();
+    a.approve_all();
+    a.vault.replan(ts(NOW)).unwrap();
+    for n in 0..2 {
+        let r = a.sync(&w, NOW);
+        let q = b.sync(&w, NOW);
+        let has = [&a, &b].map(|d| d.vault.snapshot().unwrap().contains_key(&block));
+        assert_eq!(has, [false; 2], "round {n}: {r:?} {q:?}");
+        assert_eq!((r.unreadable, q.unreadable), (0, 0), "round {n}: known, and removed: {r:?} {q:?}");
+        // The damage is reported once, by the device that found it.
+        assert!((n == 0 || r.skipped.is_empty()) && q.skipped.is_empty(), "round {n}: {r:?} {q:?}");
+    }
+    assert!(live(&w, Cal::Data).iter().all(|e| e.id != record_id(&a, &block)), "the record is gone");
+}
+
+/// A device that plans a block anew over the damaged record does not know that it
+/// was moved by hand; the device that moved it does.
+#[test]
+fn a_block_moved_by_hand_survives_being_planned_over_its_damaged_record() {
+    let w = World::new("damaged-moved");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    let blocks = |d: &Device| -> Vec<kaboome_core::model::Block> {
+        let snap = d.vault.snapshot().unwrap();
+        snap.into_values().filter_map(|i| if let Item::Block(b) = i { Some(b) } else { None }).collect()
+    };
+    let mut moved = blocks(&a).remove(0);
+    let day = SignedDuration::from_hours(6);
+    (moved.start, moved.end, moved.pinned) = (moved.start + day, moved.end + day, true);
+    a.vault.save_user_item(&Item::Block(moved.clone()), false).unwrap();
+    a.sync(&w, NOW);
+    damage(&w, &record_id(&a, &moved.uid));
+
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    a.sync(&w, NOW);
+    assert_eq!(blocks(&a), blocks(&b));
+    assert!(blocks(&a).iter().any(|x| x.pinned && x.start == moved.start), "{:?}", blocks(&a));
+}
+
+/// The device with the newer version is the one that repairs the record: one that
+/// still has the version before takes it, with or without an edit of its own.
+#[test]
+fn a_record_repaired_with_a_newer_version_reaches_a_device_that_was_behind() {
+    for a_edits_too in [false, true] {
+        let w = World::new("damaged-behind");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+        b.sync(&w, NOW);
+        damage(&w, &record_id(&a, "t1"));
+        b.sync(&w, NOW);
+        if a_edits_too {
+            a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+        }
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let priority = if a_edits_too { 1 } else { 3 };
+        for d in [&a, &b] {
+            assert_eq!((d.task("t1").summary.as_str(), d.task("t1").priority), ("Title from B", priority));
+        }
+    }
+}
+
+/// The other device repairs the record while this one is about to: still a merge of
+/// two edits of the same version, not one version instead of the other.
+#[test]
+fn a_record_repaired_meanwhile_is_merged_with_the_edit_made_here() {
+    let w = World::new("damaged-repaired");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from B"));
+    b.sync(&w, NOW);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    a.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    damage(&w, &record_id(&a, "t1"));
+
+    let mut report = Report::default();
+    Syncer { vault: &mut a.vault, api: &mut w.google(), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .pull(&mut report)
+        .unwrap();
+    b.sync(&w, NOW);
+    Syncer { vault: &mut a.vault, api: &mut w.google(), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .push(ts(NOW), &mut report)
+        .unwrap();
+    b.sync(&w, NOW);
+    for d in [&a, &b] {
+        assert_eq!((d.task("t1").summary.as_str(), d.task("t1").priority), ("Title from B", 1));
+    }
+}
+
+/// Sealed with a key this device lacks is not damaged: a device that has not heard
+/// of a rotation must not write its old version over it.
+#[test]
+fn a_record_sealed_with_a_newer_key_is_never_written_over() {
+    let w = World::new("newer-key");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+
+    // The other device rotated the key: the same IDs, another encryption.
+    let old = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap();
+    a.edit("tasks/t1.ics", |t| t.replace(SECRET, "Title from A"));
+    let before = std::mem::replace(&mut a.keys, old.rotated(&AwsLc).unwrap().derive(&AwsLc).unwrap());
+    Syncer { vault: &mut a.vault, api: &mut w.google(), provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+        .reseal_own(&before)
+        .unwrap();
+    a.sync(&w, NOW);
+    let id = record_id(&a, "t1");
+    let sealed = |w: &World| w.google().events(Cal::Data).into_iter().find(|e| e.id == id).unwrap().description;
+    let before = sealed(&w);
+
+    b.edit("tasks/t1.ics", |t| t.replace("PRIORITY:3", "PRIORITY:1"));
+    let r = b.sync(&w, NOW);
+    assert_eq!(sealed(&w), before, "left alone");
+    assert!(r.skipped.iter().any(|s| s.contains(&id)), "named: {r:?}");
+    assert_eq!(b.task("t1").priority, 1, "the edit waits here");
+}
+
 #[test]
 fn a_record_too_long_for_one_description_is_split_and_put_together_again() {
     let w = World::new("split");
@@ -3853,7 +4132,8 @@ fn deferred(name: &str, known: bool) {
 }
 
 /// The phone changed the title of an accepted invitation, the desktop its place, and a mail
-/// with a new version of it arrives on the phone. Nothing of the three may get lost.
+/// with a new version of it arrives on the phone. Nothing of the three may get lost,
+/// also if the desktop's record was damaged and a tablet that did not know it wrote over it.
 #[test]
 fn an_import_during_a_sync_loses_no_edit_of_another_device() {
     #[derive(Debug, PartialEq, Clone, Copy)]
@@ -3862,11 +4142,10 @@ fn an_import_during_a_sync_loses_no_edit_of_another_device() {
         BeforePull,
         BeforePush,
     }
-    for (mail, late) in
-        [(Mail::Known, false), (Mail::BeforePull, false), (Mail::BeforePush, false), (Mail::BeforePush, true)]
-    {
+    let mails = [(Mail::Known, false), (Mail::BeforePull, false), (Mail::BeforePush, false), (Mail::BeforePush, true)];
+    for ((mail, late), damaged) in mails.into_iter().flat_map(|m| [(m, false), (m, true)]) {
         let w = World::new("deferred-both");
-        let (mut phone, mut desktop) = (w.device("phone"), w.device("desktop"));
+        let (mut phone, mut desktop, mut tablet) = (w.device("phone"), w.device("desktop"), w.device("tablet"));
         let uid = "invite-both";
         let stored = |d: &Device| match d.vault.snapshot().unwrap().remove(uid) {
             Some(Item::Event(e)) => e,
@@ -3875,10 +4154,15 @@ fn an_import_during_a_sync_loses_no_edit_of_another_device() {
         phone.add(event(uid));
         phone.sync(&w, NOW);
         desktop.sync(&w, NOW);
-        let place = |desktop: &mut Device| {
+        tablet.sync(&w, NOW);
+        let mut place = |desktop: &mut Device| {
             let e = Event { location: "Room 7".into(), ..stored(desktop) };
             desktop.vault.save_user_item(&Item::Event(e), false).unwrap();
             desktop.sync(&w, NOW);
+            if damaged {
+                damage(&w, &record_id(desktop, uid));
+                tablet.sync(&w, NOW);
+            }
         };
         let e = Event { summary: "My title".into(), ..stored(&phone) };
         phone.vault.save_user_item(&Item::Event(e), false).unwrap();
@@ -3916,16 +4200,18 @@ fn an_import_during_a_sync_loses_no_edit_of_another_device() {
         let mut api = w.google();
         let mut sync = Syncer { api: &mut api, ..sync };
         sync.push(ts(NOW), &mut report).unwrap();
+        assert_eq!(report.skipped, Vec::<String>::new(), "{mail:?}: waiting is nothing to report");
         assert_eq!(phone.vault.review().unwrap().len(), 1, "{mail:?}: still waits");
         phone.approve_all();
         for _ in 0..3 {
             phone.sync(&w, NOW);
             desktop.sync(&w, NOW);
+            tablet.sync(&w, NOW);
         }
-        for d in [&phone, &desktop] {
+        for d in [&phone, &desktop, &tablet] {
             let e = stored(d);
             let all = (e.summary.as_str(), e.location.as_str(), e.description.as_str());
-            assert_eq!(all, ("My title", "Room 7", "New agenda"), "{mail:?}, late: {late}");
+            assert_eq!(all, ("My title", "Room 7", "New agenda"), "{mail:?}, late: {late}, damaged: {damaged}");
         }
     }
 }
@@ -4163,6 +4449,560 @@ fn an_open_settings_page_does_not_take_back_what_was_synced() {
     for d in [&a, &b] {
         let p = d.vault.planner().unwrap();
         assert_eq!((p.focus_break_mins, p.focus_max_mins), (45, 60));
+    }
+}
+
+/// A deletion over a damaged record brings the item back, but not while its calendar
+/// cannot be asked: then the deletion waits as it is, and nothing is reported as back.
+#[test]
+fn a_damaged_record_is_not_brought_back_while_its_calendar_refuses() {
+    for refuses_in_pull in [true, false] {
+        let w = World::new("refused-damaged");
+        let shared = w.root.join("shared.cbor");
+        let (mut a, mut b) = (Member::new("refused-c", "family"), Member::new("refused-d", "home"));
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        a.set_key(&key);
+        b.set_key(&key);
+        let Item::Task(shop) = task("shop") else { unreachable!() };
+        a.device.add(Item::Task(Task { account: a.local, day: None, ..shop }));
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        let has = |m: &Member| m.items().iter().any(|i| i.uid() == "shop");
+
+        let group = Cal::Primary(shared_id());
+        let mut g = MockGoogle::open(&shared).unwrap();
+        let mut rec = g.events(group).into_iter().find(|e| e.marker() == Some("record")).expect("the record");
+        let etag = rec.etag.clone();
+        rec.description.truncate(rec.description.len() - 8);
+        g.update(group, &rec, &etag).unwrap();
+        drop(g);
+        // Found damaged, but it may not be written over yet.
+        let refusing = |m: &Member, reading: bool| Refusing {
+            google: m.api(&shared),
+            account: m.local,
+            reading,
+            answer: kaboome_core::google::ApiError::NotFound,
+        };
+        let mut api = refusing(&a, false);
+        sync_with(&mut a.device, &mut api);
+        assert!(has(&a));
+
+        a.device.vault.delete_user_item("shop").unwrap();
+        let mut api = refusing(&a, true);
+        let r = if refuses_in_pull {
+            sync_with(&mut a.device, &mut api)
+        } else {
+            let (d, mut r) = (&mut a.device, Report::default());
+            Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs }
+                .push(ts(NOW), &mut r)
+                .unwrap();
+            r
+        };
+        assert!(!has(&a) && r.deleted_remote == 0 && r.skipped.len() == 1, "in pull: {refuses_in_pull}: {r:?}");
+
+        // The calendar is back: the item, too, once and repaired. Then it can go.
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        assert!(has(&a) && has(&b), "in pull: {refuses_in_pull}");
+        a.device.vault.delete_user_item("shop").unwrap();
+        a.sync(&shared, NOW);
+        b.sync(&shared, NOW);
+        assert!(!has(&a) && !has(&b), "in pull: {refuses_in_pull}");
+    }
+}
+
+// ---- Undo --------------------------------------------------------------------
+
+/// Still within the undo window of an action at `NOW`, and after it.
+const WITHIN: &str = "2026-11-02T08:00:05";
+const AFTER: &str = "2026-11-02T08:00:11";
+
+/// An action of the app at `NOW` (see the command wrapper `with_undo`).
+fn act(d: &mut Device, f: impl FnOnce(&mut Vault)) -> kaboome_core::undo::Undo {
+    let before = d.vault.undo_begin(ts(NOW)).unwrap();
+    f(&mut d.vault);
+    d.vault.undo_note(before, ts(NOW)).unwrap().expect("something changed")
+}
+
+fn delete(d: &mut Device, uid: &str) -> kaboome_core::undo::Undo {
+    act(d, |v| {
+        v.delete_user_item(uid).unwrap();
+        v.replan(ts(NOW)).unwrap();
+    })
+}
+
+/// The provider's side of removing an event: an invitation is declined (its
+/// organizer hears of it), an own one deleted. Neither happens while it can be undone.
+#[test]
+fn a_removed_native_event_waits_at_the_provider_until_undo_is_over() {
+    let w = World::new("undo-native");
+    let mut a = w.device("a");
+    w.invite_as_guest(Account::WORK, "meeting1", "Board meeting", "2026-11-02T10:00:00", "2026-11-02T11:00:00");
+    w.own_native(Account::WORK, "lunch", "Lunch", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
+    a.sync(&w, NOW);
+    let state = |id: &str| {
+        let e = w.google().get(Cal::Primary(Account::WORK), id).unwrap();
+        (e.cancelled, e.declined)
+    };
+    let uids: Vec<String> = a.vault.snapshot().unwrap().into_keys().collect();
+    let native = |id: &str| uids.iter().find(|u| u.ends_with(id)).unwrap().clone();
+    let (meeting, lunch) = (native("meeting1"), native("lunch"));
+
+    let undo = delete(&mut a, &meeting);
+    let _ = delete(&mut a, &lunch);
+    // Anything else goes out meanwhile.
+    a.add(task("t1"));
+    let r = a.sync(&w, WITHIN);
+    assert!(r.held && r.pushed >= 1, "{r:?}");
+    assert_eq!((state("meeting1"), state("lunch")), ((false, false), (false, false)));
+
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert!(a.vault.snapshot().unwrap().contains_key(&meeting));
+    let r = a.sync(&w, AFTER);
+    assert!(!r.held);
+    assert_eq!(state("meeting1"), (false, false), "never declined");
+    assert_eq!(state("lunch"), (true, false), "not undone: deleted after the window");
+    assert!(a.vault.snapshot().unwrap().contains_key(&meeting));
+}
+
+/// Guests the provider invited hear nothing of a deletion or a change that is undone.
+#[test]
+fn guests_hear_nothing_of_what_is_undone() {
+    let w = World::new("undo-invite");
+    let mut a = w.device("a");
+    a.add(Item::Event(open_event("workshop", Account::PRIVATE)));
+    a.sync(&w, NOW);
+    let notices = w.google().notices().len();
+    assert_eq!(notices, 1, "invited");
+
+    let undo = delete(&mut a, "workshop");
+    assert!(a.sync(&w, WITHIN).held);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    let undo = act(&mut a, |v| {
+        let mut e = open_event("workshop", Account::PRIVATE);
+        e.start = ts("2026-11-04T11:00:00");
+        v.save_user_item(&Item::Event(e), true).unwrap();
+    });
+    assert!(a.sync(&w, WITHIN).held);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    assert_eq!(w.google().notices().len(), notices, "{:?}", w.google().notices());
+
+    delete(&mut a, "workshop");
+    a.sync(&w, AFTER);
+    assert!(w.google().notices().last().unwrap().starts_with("cancel:"));
+}
+
+/// Making an event readable cannot be taken back once a provider has seen it. So
+/// until undo is over, no calendar holds a word of it.
+#[test]
+fn what_was_made_readable_and_undone_was_never_readable() {
+    let w = World::new("undo-plain");
+    let mut a = w.device("a");
+    let Item::Event(mut e) = event("dentist") else { unreachable!() };
+    e.summary = SECRET.into();
+    a.add(Item::Event(e.clone()));
+    a.sync(&w, NOW);
+    let readable = |a: &mut Device, e: &Event| {
+        let mut new = Event { encrypt: false, also: vec![(Account::WORK, Visibility::Details)], ..e.clone() };
+        act(a, |v| {
+            v.release(&mut new, Some(e), true).unwrap();
+            v.save_user_item(&Item::Event(new), true).unwrap()
+        })
+    };
+    let undo = readable(&mut a, &e);
+    assert!(a.sync(&w, WITHIN).held);
+    assert!(!w.google_text().contains("Phoenix"), "{}", w.google_text());
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    assert!(!w.google_text().contains("Phoenix"), "{}", w.google_text());
+
+    readable(&mut a, &e);
+    a.sync(&w, AFTER);
+    assert!(w.google_text().contains("Phoenix"), "sent once undo is over");
+}
+
+/// Another device's edit arrives while the undo is offered.
+#[test]
+fn undo_keeps_what_another_device_changed_meanwhile() {
+    let w = World::new("undo-concurrent");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    for uid in ["t1", "t2", "t3"] {
+        a.add(task(uid));
+    }
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let edit = |v: &mut Vault, uid: &str, f: &dyn Fn(&mut Task)| {
+        let Some(Item::Task(mut t)) = v.snapshot().unwrap().remove(uid) else { panic!("no {uid}") };
+        f(&mut t);
+        v.save_user_item(&Item::Task(t), false).unwrap();
+    };
+    let changed = act(&mut a, |v| {
+        edit(v, "t1", &|t| t.summary = "Wrong title".into());
+        edit(v, "t2", &|t| (t.summary, t.priority) = ("Wrong title".into(), 5));
+    });
+    let deleted = delete(&mut a, "t3");
+    // Later than a's edits: another field of t1, the same one of t2, and t3.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    edit(&mut b.vault, "t1", &|t| t.priority = 1);
+    edit(&mut b.vault, "t2", &|t| t.summary = "Title from B".into());
+    edit(&mut b.vault, "t3", &|t| t.priority = 2);
+    b.sync(&w, WITHIN);
+    a.sync(&w, WITHIN);
+
+    a.vault.undo(&deleted, ts(WITHIN)).unwrap();
+    a.vault.undo(&changed, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    b.sync(&w, AFTER);
+    a.sync(&w, AFTER);
+    for d in [&a, &b] {
+        let is = |uid: &str| (d.task(uid).summary, d.task(uid).priority);
+        assert_eq!(is("t1"), (SECRET.into(), 1), "only the title goes back");
+        assert_eq!(is("t2"), ("Title from B".into(), 3), "b's title came later");
+        assert_eq!(is("t3"), (SECRET.into(), 2), "back with b's edit");
+    }
+}
+
+/// Deleted on another device meanwhile: an undone edit does not bring it back, an
+/// undone deletion does, as an edit made now.
+#[test]
+fn undo_and_a_deletion_on_another_device() {
+    let w = World::new("undo-deleted");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let undo = delete(&mut a, "t1");
+    b.vault.delete_user_item("t1").unwrap();
+    b.sync(&w, WITHIN);
+    a.sync(&w, WITHIN);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    b.sync(&w, AFTER);
+    assert_eq!((a.task("t1").summary, b.task("t1").summary), (SECRET.into(), SECRET.into()));
+
+    let undo = act(&mut a, |v| {
+        let Some(Item::Task(t)) = v.snapshot().unwrap().remove("t1") else { unreachable!() };
+        v.save_user_item(&Item::Task(Task { priority: 1, ..t }), false).unwrap();
+    });
+    a.vault.delete_user_item("t1").unwrap();
+    assert!(a.vault.undo(&undo, ts(WITHIN)).is_err());
+    assert!(!a.vault.snapshot().unwrap().contains_key("t1"));
+}
+
+/// After the window the change may be at the provider: refused, not half undone.
+#[test]
+fn undo_is_refused_once_the_change_may_have_been_sent() {
+    let w = World::new("undo-late");
+    let mut a = w.device("a");
+    a.add(task("t1"));
+    a.sync(&w, NOW);
+    let undo = delete(&mut a, "t1");
+    assert!(a.vault.undo(&undo, ts(AFTER)).is_err());
+    assert!(!a.vault.snapshot().unwrap().contains_key("t1"));
+
+    // The user wants to send now.
+    a.add(task("t2"));
+    a.sync(&w, AFTER);
+    let _ = delete(&mut a, "t2");
+    a.vault.release_held().unwrap();
+    assert!(!a.sync(&w, WITHIN).held);
+    // A clock set back does not hold a change for ever.
+    a.add(task("t3"));
+    let _ = delete(&mut a, "t3");
+    let undo = act(&mut a, |v| v.save_user_item(&task("t4"), false).unwrap());
+    let earlier = ts("2026-11-02T07:59:00");
+    assert!(a.vault.held(earlier).unwrap().is_empty());
+    assert!(a.vault.undo(&undo, earlier).is_err(), "it may have been sent");
+}
+
+/// "Done" pressed by mistake: the task is back and its work runs on.
+#[test]
+fn undoing_done_lets_the_work_run_on() {
+    let w = World::new("undo-done");
+    let mut a = w.device("a");
+    a.add(task("t1"));
+    a.add(task("t2"));
+    a.vault.start_work("t1", ts("2026-11-02T07:00:00")).unwrap();
+    let running = a.vault.running().unwrap().unwrap();
+    let before = a.vault.snapshot().unwrap();
+    let finish = |a: &mut Device| {
+        act(a, |v| {
+            let _ = v.finish_task("t1", None, ts(NOW)).unwrap();
+        })
+    };
+
+    let undo = finish(&mut a);
+    assert!(!a.vault.snapshot().unwrap().contains_key("t1") && a.vault.running().unwrap().is_none());
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert_eq!(a.vault.running().unwrap().unwrap(), running);
+    assert_eq!(before.get("t1"), a.vault.snapshot().unwrap().get("t1"));
+
+    // Other work was started since: that one stays the only one running.
+    let undo = finish(&mut a);
+    a.vault.start_work("t2", ts(WITHIN)).unwrap();
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert!(a.vault.running().unwrap().unwrap().is_for("t2"));
+    let snap = a.vault.snapshot().unwrap();
+    assert!(snap.contains_key("t1"));
+    assert!(matches!(snap.get(&running.uid), Some(Item::Block(b)) if b.status == BlockStatus::Worked));
+}
+
+/// All or nothing: what an action created and somebody changed since is not thrown away.
+#[test]
+fn undoing_a_split_removes_the_steps_unless_one_was_changed() {
+    let w = World::new("undo-split");
+    let mut a = w.device("a");
+    a.add(task("t1"));
+    let split = |a: &mut Device| {
+        let steps =
+            [("One".to_owned(), SignedDuration::from_hours(1)), ("Two".to_owned(), SignedDuration::from_hours(1))];
+        act(a, |v| drop(v.split_task("t1", &steps, ts(NOW)).unwrap()))
+    };
+    let tasks = |a: &Device| -> Vec<String> {
+        a.vault
+            .snapshot()
+            .unwrap()
+            .into_values()
+            .filter(|i| matches!(i, Item::Task(_)))
+            .map(|i| i.summary().to_owned())
+            .collect()
+    };
+    let undo = split(&mut a);
+    assert_eq!(tasks(&a).len(), 2);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert_eq!(tasks(&a), [SECRET]);
+
+    let undo = split(&mut a);
+    let one = a.vault.snapshot().unwrap().into_values().find(|i| i.summary() == "One").unwrap();
+    let Item::Task(one) = one else { unreachable!() };
+    a.vault.save_user_item(&Item::Task(Task { priority: 1, ..one }), false).unwrap();
+    let e = a.vault.undo(&undo, ts(WITHIN)).unwrap_err().to_string();
+    assert!(e.contains("One"), "{e}");
+    assert_eq!(tasks(&a).len(), 2, "nothing happened");
+}
+
+/// A focus block moved by hand goes back to where the planner had it, and is the planner's again.
+#[test]
+fn undoing_a_move_gives_focus_time_back_to_the_planner() {
+    let w = World::new("undo-move");
+    let mut a = w.device("a");
+    // Tomorrow's: a block of today would be under way.
+    let Item::Task(t) = task("t1") else { unreachable!() };
+    a.add(Item::Task(Task { day: Some("2026-11-03".parse().unwrap()), ..t }));
+    a.vault.replan(ts(NOW)).unwrap();
+    let before = a.vault.snapshot().unwrap();
+    let block = before.values().find_map(|i| if let Item::Block(b) = i { Some(b.clone()) } else { None }).unwrap();
+    let undo = act(&mut a, |v| {
+        let day = SignedDuration::from_hours(5);
+        let moved =
+            kaboome_core::model::Block { start: block.start + day, end: block.end + day, pinned: true, ..block };
+        v.save_user_item(&Item::Block(moved), false).unwrap();
+        v.replan(ts(NOW)).unwrap();
+    });
+    assert_ne!(a.vault.snapshot().unwrap(), before);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    assert_eq!(a.vault.snapshot().unwrap(), before);
+}
+
+/// What follows from a held change waits with it: another device must not see focus
+/// time vanish while the finished task is still there.
+#[test]
+fn focus_time_dropped_by_a_held_change_waits_with_it() {
+    let w = World::new("undo-derived");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(t) = task("t1") else { unreachable!() };
+    a.add(Item::Task(Task { day: Some("2026-11-03".parse().unwrap()), ..t }));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let records = |w: &World| live(w, Cal::Data).into_iter().map(|e| (e.id, e.etag)).collect::<Vec<_>>();
+    let (sent, before) = (records(&w), b.vault.snapshot().unwrap());
+    assert!(before.values().any(|i| matches!(i, Item::Block(_))));
+
+    let undo = act(&mut a, |v| {
+        let _ = v.finish_task("t1", None, ts(NOW)).unwrap();
+        v.replan(ts(NOW)).unwrap();
+    });
+    assert!(a.vault.snapshot().unwrap().values().all(|i| !matches!(i, Item::Block(_))));
+    assert!(a.sync(&w, WITHIN).held);
+    b.sync(&w, WITHIN);
+    assert_eq!(records(&w), sent);
+    assert_eq!(b.vault.snapshot().unwrap(), before);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    a.sync(&w, AFTER);
+    b.sync(&w, AFTER);
+    assert_eq!(a.vault.snapshot().unwrap(), before);
+    assert_eq!(b.vault.snapshot().unwrap(), before);
+}
+
+/// Both devices withdraw an invitation. Undoing it here must not send it again, although
+/// the other device's version looks exactly like this one's.
+#[test]
+fn undo_does_not_reopen_what_another_device_closed_too() {
+    for delete in [false, true] {
+        let w = World::new("undo-consent");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(Item::Event(open_event("workshop", Account::PRIVATE)));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let close = |v: &mut Vault| {
+            if delete {
+                v.delete_user_item("workshop").unwrap();
+            } else {
+                let Some(Item::Event(e)) = v.snapshot().unwrap().remove("workshop") else { unreachable!() };
+                v.save_user_item(&Item::Event(Event { invite: Invite::Private, ..e }), false).unwrap();
+            }
+        };
+        let undo = act(&mut a, close);
+        close(&mut b.vault);
+        b.sync(&w, WITHIN);
+        a.sync(&w, WITHIN);
+        let before = a.vault.snapshot().unwrap();
+        assert!(a.vault.undo(&undo, ts(WITHIN)).is_err(), "delete: {delete}");
+        assert_eq!(a.vault.snapshot().unwrap(), before);
+        a.sync(&w, AFTER);
+        assert!(w.google().notices().last().unwrap().starts_with("cancel:"), "{:?}", w.google().notices());
+    }
+}
+
+/// The same with an event the provider could read, encrypted or deleted on both devices:
+/// the text must not come back without a new confirmation.
+#[test]
+fn undo_does_not_make_readable_again_what_another_device_took_back() {
+    for delete in [false, true] {
+        let w = World::new("undo-readable");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        let Item::Event(e) = event("dentist") else { unreachable!() };
+        let mut e = Event { summary: SECRET.into(), encrypt: false, ..e };
+        a.vault.release(&mut e, None, true).unwrap();
+        a.vault.save_user_item(&Item::Event(e), true).unwrap();
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        // A deleted entry keeps its title in the mock.
+        let readable = |w: &World| {
+            [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)]
+                .into_iter()
+                .any(|c| live(w, c).iter().any(|e| format!("{e:?}").contains("Phoenix")))
+        };
+        assert!(readable(&w), "readable at first");
+        let close = |v: &mut Vault| {
+            if delete {
+                v.delete_user_item("dentist").unwrap();
+            } else {
+                let Some(Item::Event(e)) = v.snapshot().unwrap().remove("dentist") else { unreachable!() };
+                v.save_user_item(&Item::Event(Event { encrypt: true, ..e }), false).unwrap();
+            }
+        };
+        let undo = act(&mut a, close);
+        close(&mut b.vault);
+        b.sync(&w, WITHIN);
+        a.sync(&w, WITHIN);
+        assert!(!readable(&w), "b took it back");
+        assert!(a.vault.undo(&undo, ts(WITHIN)).is_err(), "delete: {delete}");
+        a.sync(&w, AFTER);
+        b.sync(&w, AFTER);
+        assert!(!readable(&w), "delete: {delete}");
+    }
+}
+
+/// The same where nothing but the release for one calendar is gone (#156), as when an
+/// older version changes the event.
+#[test]
+fn undo_does_not_bring_back_a_release_another_device_withdrew() {
+    for other_withdraws in [true, false] {
+        let w = World::new(&format!("undo-release-{other_withdraws}"));
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+        a.add(Item::Event(also_at_work()));
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+        let withdraw = |v: &mut Vault| {
+            let Some(Item::Event(e)) = v.snapshot().unwrap().remove("party") else { unreachable!() };
+            v.save_user_item(&Item::Event(Event { released: vec![], ..e }), false).unwrap();
+        };
+        let undo = act(&mut a, withdraw);
+        assert!(stored(&a, "party").released.is_empty());
+        if other_withdraws {
+            withdraw(&mut b.vault);
+        }
+        sync_bound(&mut b, &w, office());
+        sync_bound(&mut a, &w, office());
+        // Only this device's own withdrawal can be undone.
+        assert_eq!(a.vault.undo(&undo, ts(WITHIN)).is_err(), other_withdraws);
+        a.vault.release_held().unwrap();
+        for _ in 0..2 {
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+        }
+        let shown = if other_withdraws { vec![] } else { vec![Cal::Primary(office())] };
+        assert_eq!(readable_in(&w), shown, "other: {other_withdraws}");
+    }
+}
+
+/// A habit's day finished, synced while it can be undone, then undone.
+#[test]
+fn an_undone_day_of_a_habit_leaves_no_entry_anywhere() {
+    let w = World::new("p-habit");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(t) = task("h") else { unreachable!() };
+    a.add(Item::Task(Task {
+        day: None,
+        earliest: Some(ts("2026-11-02T07:00:00")),
+        due: Some(ts("2026-11-02T21:00:00")),
+        rrule: Some("FREQ=DAILY".into()),
+        duration: SignedDuration::from_mins(30),
+        ..t
+    }));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let uid = format!("h~{}", kaboome_core::model::fmt_utc(ts("2026-11-02T07:00:00")));
+    let undo = act(&mut a, |v| {
+        let _ = v.finish_task(&uid, None, ts(NOW)).unwrap();
+    });
+    a.sync(&w, WITHIN);
+    b.sync(&w, WITHIN);
+    a.vault.undo(&undo, ts(WITHIN)).unwrap();
+    for _ in 0..3 {
+        a.sync(&w, AFTER);
+        b.sync(&w, AFTER);
+    }
+    let entry = kaboome_core::history::day_entry_uid("h", ts("2026-11-02T07:00:00"));
+    for d in [&a, &b] {
+        assert!(d.task("h").done_at.is_empty());
+        assert!(!d.vault.snapshot().unwrap().contains_key(&entry));
+    }
+    assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+}
+
+/// A task finished, both devices sync within the window, undone (or not): both settle.
+#[test]
+fn both_devices_settle_after_a_sync_within_the_window() {
+    for undone in [true, false] {
+        let w = World::new("p-settles");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(task("t1"));
+        a.add(task("t2"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let undo = act(&mut a, |v| {
+            let _ = v.finish_task("t1", None, ts(NOW)).unwrap();
+        });
+        for _ in 0..2 {
+            a.sync(&w, WITHIN);
+            b.sync(&w, WITHIN);
+        }
+        if undone {
+            a.vault.undo(&undo, ts(WITHIN)).unwrap();
+        }
+        let mut last = 9;
+        for _ in 0..5 {
+            let (r, q) = (a.sync(&w, AFTER), b.sync(&w, AFTER));
+            last = r.pushed + r.deleted_remote + q.pushed + q.deleted_remote;
+        }
+        assert_eq!(last, 0);
+        assert_eq!(a.vault.snapshot().unwrap(), b.vault.snapshot().unwrap());
+        assert_eq!(b.vault.snapshot().unwrap().contains_key("t1"), undone);
     }
 }
 
@@ -4406,6 +5246,94 @@ fn details_taken_back_have_to_be_confirmed_again() {
     assert!(a.vault.approve(&["party".into()], false).is_err());
 }
 
+/// The record that took the release back is damaged, and a device that has not heard
+/// of it writes its own version over it: the details stay away all the same.
+#[test]
+fn a_damaged_record_does_not_bring_a_release_back() {
+    for edited in [false, true] {
+        let w = World::new(&format!("released-damaged-{edited}"));
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", office()));
+        a.add(Item::Event(also_at_work()));
+        sync_bound(&mut a, &w, office());
+        sync_bound(&mut b, &w, office());
+        assert_eq!(readable_in(&w), vec![Cal::Primary(office())]);
+
+        let mut e = stored(&a, "party");
+        e.also = vec![(Account::WORK, Visibility::Busy)];
+        e.normalize_released();
+        a.vault.save_user_item(&Item::Event(e), false).unwrap();
+        sync_bound(&mut a, &w, office());
+        assert_eq!(readable_in(&w), vec![]);
+        damage(&w, &record_id(&b, "party"));
+        if edited {
+            let mut e = stored(&b, "party");
+            e.location = "Cellar".into();
+            b.vault.save_user_item(&Item::Event(e), false).unwrap();
+        }
+        // B, which still has the release, repairs the record; A hears of it after that.
+        sync_bound(&mut b, &w, office());
+        for _ in 0..2 {
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+        }
+        for d in [&a, &b] {
+            assert!(stored(d, "party").released.is_empty(), "edited: {edited}");
+        }
+        assert_eq!(readable_in(&w), vec![], "edited: {edited}");
+        assert_eq!(stored(&a, "party").location == "Cellar", edited, "and no edit is lost");
+    }
+}
+
+/// The same with three devices: Z released the details and took that back, but only the
+/// release reached Y. X knows neither, and writes over the damaged record.
+#[test]
+fn a_release_taken_back_stays_so_among_three_devices_and_a_damaged_record() {
+    for z_first in [false, true] {
+        for x_edits in [false, true] {
+            let case = format!("z first: {z_first}, x edits: {x_edits}");
+            let w = World::new(&format!("released-three-{z_first}-{x_edits}"));
+            let [mut x, mut y, mut z] = ["x", "y", "z"].map(|n| device_at(&w, n, office()));
+            let busy =
+                |e: &Event| Event { also: vec![(Account::WORK, Visibility::Busy)], released: vec![], ..e.clone() };
+            x.add(Item::Event(busy(&party())));
+            for d in [&mut x, &mut y, &mut z] {
+                sync_bound(d, &w, office());
+            }
+            let before = stored(&z, "party");
+            let mut e = Event { also: also_at_work().also, ..before.clone() };
+            z.vault.release(&mut e, Some(&before), true).unwrap();
+            z.vault.save_user_item(&Item::Event(e), true).unwrap();
+            sync_bound(&mut z, &w, office());
+            sync_bound(&mut y, &w, office());
+            assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "{case}");
+            let e = busy(&stored(&z, "party"));
+            z.vault.save_user_item(&Item::Event(e), false).unwrap();
+            sync_bound(&mut z, &w, office());
+            assert_eq!(readable_in(&w), vec![], "{case}");
+            damage(&w, &record_id(&z, "party"));
+
+            if x_edits {
+                let e = Event { location: "Cellar".into(), ..stored(&x, "party") };
+                x.vault.save_user_item(&Item::Event(e), false).unwrap();
+            }
+            sync_bound(&mut x, &w, office());
+            if z_first {
+                sync_bound(&mut z, &w, office());
+            }
+            for _ in 0..3 {
+                for d in [&mut y, &mut z, &mut x] {
+                    sync_bound(d, &w, office());
+                }
+            }
+            assert_eq!(readable_in(&w), vec![], "{case}");
+            for d in [&x, &y, &z] {
+                let e = stored(d, "party");
+                assert!(e.released.is_empty() && e.location == if x_edits { "Cellar" } else { DETAILS[1] }, "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_group_never_learns_what_an_event_was_released_for() {
     let mut m = Member::new("released-group", "family");
@@ -4453,6 +5381,46 @@ fn a_confirmation_releases_only_the_calendars_it_named() {
     }
     assert_eq!(readable_in(&w), vec![Cal::Primary(Account::PRIVATE), Cal::Primary(office())]);
     assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "now it is asked about");
+}
+
+/// Someone whose calendar is connected here is invited, and the provider delivers it: both
+/// calendars show the event, so neither gets a "Blocked" on top (#161). The others do.
+#[test]
+fn an_invitation_both_calendars_show_is_blocked_in_neither() {
+    for (invite, title) in [(Invite::Open, "Surprise dinner"), (Invite::Neutral, "Kaboome")] {
+        let w = World::new("delivered-once");
+        let mut a = w.device("a");
+        let kim = a.vault.add_account("Kim", kaboome_core::accounts::Provider::Google).unwrap();
+        let all = [Account::PRIVATE, Account::WORK, kim];
+        let Item::Event(mut dinner) = event("dinner") else { unreachable!() };
+        (dinner.summary, dinner.invite) = ("Surprise dinner".into(), invite);
+        dinner.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+        let (start, end) = (dinner.start, dinner.end);
+        a.add(Item::Event(dinner));
+        a.sync_reaching(&w, NOW, &all);
+        let blocked = |c: Account| -> Vec<(Timestamp, Timestamp)> {
+            let there = live(&w, Cal::Primary(c)).into_iter().filter(|e| e.marker() == Some("blocker"));
+            there.map(|e| (e.start, e.end)).collect()
+        };
+        assert_eq!(blocked(kim), vec![(start, end)], "not delivered yet");
+
+        w.invite_as_guest(kim, "delivered", title, "2026-11-02T15:00:00", "2026-11-02T16:00:00");
+        // Another event at the same time is a conflict, and stays visible as one.
+        w.invite_as_guest(kim, "other", "Team call", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        w.own_native(Account::WORK, "roadtrip", "Trip", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        for _ in 0..2 {
+            a.sync_reaching(&w, NOW, &all);
+        }
+        let call = (ts("2026-11-03T08:00:00"), ts("2026-11-03T09:00:00"));
+        assert_eq!(blocked(Account::PRIVATE), vec![call], "{invite:?}");
+        assert_eq!(blocked(kim), vec![call], "{invite:?}");
+        assert!(blocked(Account::WORK).contains(&(start, end)) && blocked(Account::WORK).contains(&call));
+
+        // A phone that does not reach Kim's calendar comes to the same result.
+        let mut phone = w.device("phone");
+        phone.sync_reaching(&w, NOW, &all[..2]);
+        assert_eq!(blocked(Account::PRIVATE), vec![call], "{invite:?}");
+    }
 }
 
 /// Someone else's Kaboome wrote an event into this person's calendar (#155).

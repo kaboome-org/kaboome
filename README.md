@@ -103,12 +103,18 @@ builds are meant for sideloading, not for the app stores.
 2. Android asks whether your browser (or file manager) may install apps, because the file does not come from a store.
    Allow it, go back and install. You can turn that permission off again afterwards.
 
-From the version with the updater on, Kaboome looks for a new release once a day and offers it with its release
+Kaboome looks for a new release once a day and offers it with its release
 notes. Nothing is installed without your confirmation. For its first update, Kaboome itself needs the permission
 to install apps; it shows the way: **Settings → Apps → Kaboome → Install unknown apps → Allow** (the names differ
 a little between devices). Before it installs, it compares the file with the release's `SHA256SUMS` and checks
 that it is signed with the same key as the installed app. Open Kaboome once after an update, so that syncing and
 reminders go on.
+
+### Learning about new versions
+
+On every platform Kaboome asks GitHub at most once a day which finished version is the latest (never a pre-release) and
+shows a quiet hint beside the version at the bottom of the sidebar. On Android it can install the update, see above; on
+the desktop it shows the release notes and opens the release page in your browser, on iOS it opens the page.
 
 **What GitHub sees:** your IP address and the app's version (`User-Agent: Kaboome/<version>`), at most once a day,
 and when you download an update. No calendar or account data. In the settings under **General** you can turn

@@ -77,8 +77,35 @@ impl From<ApiError> for SyncError {
 }
 
 type Result<T> = std::result::Result<T, SyncError>;
+/// Every item with its clock, none of them still to be undone (see `Syncer::settled`).
+type Settled = BTreeMap<String, (Item, String)>;
 /// An opened entry, or why a damaged one could not be opened.
-type Opened = std::result::Result<(Item, String), Unopened>;
+type Opened = std::result::Result<Record, Unopened>;
+
+/// A record as it was opened.
+struct Record {
+    item: Item,
+    hlc: String,
+    over: Option<WrittenOver>,
+}
+
+/// A record that was once written over a damaged one, see `Over`.
+struct WrittenOver {
+    damage: String,
+    known: Option<(Item, String)>,
+    /// `known` is newer than what the record says. The others must hear of that, even if
+    /// nothing else has changed: one of them may take an old version for a new one.
+    unsent: bool,
+}
+
+/// What became of an entry that was received.
+#[derive(PartialEq)]
+enum Taken {
+    Yes,
+    Damaged,
+    /// Whole, but this device lacks the key or does not understand it.
+    Foreign,
+}
 
 /// An opened suggestion, if it is one this device can read and trust.
 type OpenedSuggestion = std::result::Result<Option<SuggestPayload>, Unopened>;
@@ -176,6 +203,8 @@ pub struct Report {
     pub unreadable: usize,
     /// Entry IDs of the records a newer version wrote (see `Unopened::Newer`).
     pub newer: BTreeSet<String>,
+    /// Something waits because it can still be undone (see `undo.rs`): sync again soon.
+    pub held: bool,
     /// Calendars the provider refused in this sync: left out of the rest of it, tried
     /// again with the next one.
     pub refused: BTreeSet<Account>,
@@ -227,13 +256,41 @@ impl SharedRecord for Shared {
     }
 }
 
+impl Report {
+    /// Names what was left out, once: pulling and pushing may meet the same entry.
+    fn skip(&mut self, why: String) {
+        if !self.skipped.contains(&why) {
+            self.skipped.push(why);
+        }
+    }
+}
+
 /// What a record's ciphertext contains.
 #[derive(Serialize, Deserialize)]
 struct Payload {
     path: String,
     ics: String,
     hlc: String,
+    /// See `Over`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    over: Option<Over>,
 }
+
+/// Once this record was damaged and written over by a device that could not read it, and
+/// so may have missed edits. Every later version carries this on: a device that hears of
+/// the damage for the first time must not take what is missing for taken back.
+#[derive(Serialize, Deserialize)]
+struct Over {
+    /// Which damage: the etag of the damaged entry.
+    damage: String,
+    /// The newest version from before it that is contained in this one: path, ICS and
+    /// clock. `None`: not known.
+    known: Option<(String, String, String)>,
+}
+
+/// Put before the clock of a `remote` row whose record is damaged at the provider.
+/// The row then still holds the last version known, which is no longer there.
+const DAMAGED_TAG: &str = "!";
 
 const RECORD: &str = "record";
 const BLOCKER: &str = "blocker";
@@ -507,14 +564,31 @@ fn dummy_day() -> (Timestamp, Timestamp) {
     (start, start + SignedDuration::from_hours(24))
 }
 
-/// calendar, event_id, etag, path, ics
-type RawRow = (String, String, String, Option<String>, Option<String>);
+/// calendar, event_id, etag, path, ics, hlc
+type RawRow = (String, String, String, Option<String>, Option<String>, String);
 
 struct Row {
     cal: Cal,
     event_id: String,
     etag: String,
+    /// What stands at the provider. `None`: unknown, or not readable there.
     base: Option<Item>,
+    hlc: String,
+    /// The record is damaged: the last version known before that, if any.
+    over: Option<Option<Item>>,
+    /// What stands at the provider was once written over a damaged record.
+    written_over: Option<WrittenOver>,
+}
+
+impl Row {
+    fn last_known(&self) -> Option<&Item> {
+        self.base.as_ref().or(self.over.as_ref().and_then(Option::as_ref))
+    }
+}
+
+/// Focus time as the planner put it, not moved by hand.
+fn is_planned(i: &Item) -> bool {
+    matches!(i, Item::Block(b) if b.status == BlockStatus::Planned && !b.pinned)
 }
 
 enum Outcome {
@@ -621,7 +695,13 @@ impl Syncer<'_> {
     }
 
     /// Sends local changes, then reconciles blockers and plaintext copies.
+    ///
+    /// Nothing is sent about a record whose last change can still be undone, and
+    /// nothing derived from the records (which cannot be told apart by record).
     pub fn push(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        // Holds end by the clock, and a sync can take longer than one lasts.
+        let began = std::time::Instant::now();
+        let clock = || now + SignedDuration::try_from(began.elapsed()).unwrap_or_default();
         self.push_shared::<AccountList>(report)?;
         self.push_shared::<Shared>(report)?;
         let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
@@ -640,7 +720,7 @@ impl Syncer<'_> {
             if calendars.iter().any(|a| report.refused.contains(a)) {
                 continue;
             }
-            match self.push_item(&uid, report) {
+            match self.push_item(&uid, clock(), report) {
                 // Perhaps just this event: the rest of that calendar is still tried.
                 Err(e) if e.refused && !calendars.is_empty() => {
                     let names: Vec<String> = calendars.iter().map(|a| self.vault.account_label(*a)).collect();
@@ -649,12 +729,24 @@ impl Syncer<'_> {
                 done => done?,
             }
         }
-        self.reconcile_owned(now, report)?;
-        self.reconcile_mirrors(now, report)?;
-        self.reconcile_invites(now, report)?;
-        self.reconcile_group_records(report)?;
-        self.reconcile_dismissed(now, report)?;
-        self.reconcile_marks(now, report)
+        self.reconcile_owned(clock(), report)?;
+        self.reconcile_mirrors(clock(), report)?;
+        self.reconcile_invites(clock(), report)?;
+        self.reconcile_group_records(clock(), report)?;
+        self.reconcile_dismissed(clock(), report)?;
+        self.reconcile_marks(clock(), report)
+    }
+
+    /// The items to derive entries at the provider from; `None` while the last change
+    /// of any can still be undone.
+    fn settled(&mut self, now: Timestamp, report: &mut Report) -> Result<Option<Settled>> {
+        // Both in one step: a change after it is not seen, one before it is held.
+        let _gate = self.vault.exclusive();
+        if !self.vault.held(now)?.is_empty() {
+            report.held = true;
+            return Ok(None);
+        }
+        Ok(Some(self.vault.snapshot_with_clock()?))
     }
 
     /// Before an account is signed out or bound to another calendar: removes
@@ -833,12 +925,12 @@ impl Syncer<'_> {
     /// Takes over one entry of a calendar. An error names the entry (calendar,
     /// ID, kind and the length of its description), so a record that cannot be
     /// read can be found again in the calendar.
-    fn receive(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<()> {
+    fn receive(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<Taken> {
         let context = entry_context(cal, &ev);
         self.receive_entry(cal, ev, report).map_err(|e| e.within(&context))
     }
 
-    fn receive_entry(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<()> {
+    fn receive_entry(&mut self, cal: Cal, ev: RemoteEvent, report: &mut Report) -> Result<Taken> {
         if ev.cancelled {
             self.set_newer(&ev.id, false)?;
         }
@@ -847,7 +939,8 @@ impl Syncer<'_> {
             && let Cal::Primary(account) = cal
             && self.owned_by(&invite_key(account))?.contains_key(&ev.id)
         {
-            return self.invite_cancelled(account, &ev.id, &ev.etag, report);
+            self.invite_cancelled(account, &ev.id, &ev.etag, report)?;
+            return Ok(Taken::Yes);
         }
         match (cal, ev.marker()) {
             (Cal::Data, Some(RECORD)) if ev.cancelled => {
@@ -857,14 +950,13 @@ impl Syncer<'_> {
             }
             (Cal::Data, Some(RECORD)) => {
                 if self.unknown_key(&ev, None, report)? {
-                    return Ok(());
+                    return Ok(Taken::Foreign);
                 }
-                let (item, hlc) = match self.try_open_with(self.keys, RECORD, &ev)? {
+                let record = match self.try_open_with(self.keys, RECORD, &ev)? {
                     Ok(x) => x,
                     Err(e) => return self.unopened_record(cal, &ev, &e, report),
                 };
-                let uid = item.uid().to_owned();
-                self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
+                self.apply_record(record, cal, &ev, report)?;
             }
             (Cal::Data, Some(MIRROR)) => self.receive_mirror(&ev, report)?,
             (Cal::Data, Some(MARKS)) => {
@@ -884,24 +976,25 @@ impl Syncer<'_> {
                     if let Some(uid) = self.uid_for(cal, &ev.id)? {
                         self.apply(&uid, None, cal, &ev, report)?;
                     }
-                    return Ok(());
+                    return Ok(Taken::Yes);
                 }
                 if self.unknown_key(&ev, Some(g), report)? {
-                    return Ok(());
+                    return Ok(Taken::Foreign);
                 }
-                let (item, hlc) = match self.open_group_record(g, &ev)? {
+                let record = match self.open_group_record(g, &ev)? {
                     Ok(x) => x,
                     Err(e) => return self.unopened_record(cal, &ev, &e, report),
                 };
-                let uid = item.uid().to_owned();
                 // An event some members are invited to: the others only see the
                 // host's busy time (their blockers), not the event.
-                if let Item::Event(e) = &item
+                if let Item::Event(e) = &record.item
                     && !e.concerns(&self.member_tag())
                 {
-                    return self.apply(&uid, None, cal, &ev, report);
+                    let uid = record.item.uid().to_owned();
+                    self.apply(&uid, None, cal, &ev, report)?;
+                    return Ok(Taken::Yes);
                 }
-                self.apply(&uid, Some((item, hlc)), cal, &ev, report)?;
+                self.apply_record(record, cal, &ev, report)?;
             }
             (Cal::Primary(account), Some(INVITE)) => {
                 if ev.private.get(OWNER).is_none_or(|t| *t == self.member_tag()) {
@@ -953,38 +1046,70 @@ impl Syncer<'_> {
                 self.apply(&uid, remote, cal, &ev, report)?;
             }
         }
-        Ok(())
+        Ok(Taken::Yes)
     }
 
-    /// A record that cannot be opened as it stands at the provider. If this device
-    /// has the item, its version is sent again over it (the next push); otherwise
-    /// the entry is skipped and listed again next time.
+    /// A record that cannot be taken over as it stands at the provider.
+    ///
+    /// Damaged: if this device has the item, its version is sent again over it (the
+    /// next push). If it deleted the item, the item comes back: what cannot be read
+    /// any more may have been an edit, and an edit beats a deletion. Otherwise the
+    /// entry is skipped and listed again next time.
     ///
     /// One written by a newer version is left alone: this device keeps what it has.
-    fn unopened_record(&mut self, cal: Cal, ev: &RemoteEvent, why: &Unopened, report: &mut Report) -> Result<()> {
+    fn unopened_record(&mut self, cal: Cal, ev: &RemoteEvent, why: &Unopened, report: &mut Report) -> Result<Taken> {
         let entry = entry_context(cal, ev);
-        let e = match why {
+        let error = match why {
             Unopened::Damaged(e) => e,
             Unopened::Newer => {
                 self.set_newer(&ev.id, true)?;
                 if report.newer.insert(ev.id.clone()) {
                     report.unreadable += 1;
-                    report.skipped.push(t!("sync.newer", entry = entry));
+                    report.skip(t!("sync.newer", entry = entry));
                 }
-                return Ok(());
+                return Ok(Taken::Foreign);
             }
         };
-        match self.uid_for(cal, &ev.id)? {
-            Some(uid) if self.vault.item_with_clock(&uid)?.is_some() => {
-                self.set_row(&uid, cal, &ev.id, &ev.etag, None, "")?;
-                report.skipped.push(t!("sync.damaged", entry = entry, error = e));
+        let uid = self.uid_for(cal, &ev.id)?.filter(|uid| !report.protected.contains(uid));
+        let mut dropped = None;
+        if let Some(uid) = uid {
+            let known = self.vault.item_with_clock(&uid)?.is_some();
+            if known || self.bring_back(&uid)? {
+                self.set_damaged(&uid, cal, &ev.id, &ev.etag)?;
+                report.skip(if known {
+                    t!("sync.damaged", entry = entry, error = error)
+                } else {
+                    t!("sync.damagedKept", entry = entry, error = error)
+                });
+                return Ok(Taken::Damaged);
             }
-            _ => {
-                report.unreadable += 1;
-                report.skipped.push(t!("sync.damagedUnknown", entry = entry, error = e));
-            }
+            dropped = self.row(&uid)?.is_some_and(|r| r.last_known().is_some_and(is_planned)).then_some(uid);
         }
-        Ok(())
+        if let Some(uid) = dropped {
+            // Gone here: the push removes the record.
+            self.set_damaged(&uid, cal, &ev.id, &ev.etag)?;
+            return Ok(Taken::Damaged);
+        }
+        report.unreadable += 1;
+        report.skip(t!("sync.damagedUnknown", entry = entry, error = error));
+        Ok(Taken::Damaged)
+    }
+
+    /// Restores an item deleted here from the last version known to be at the provider.
+    ///
+    /// Not focus time the planner dropped: no edit of the user's can be lost with it,
+    /// and the planner would only drop it again.
+    fn bring_back(&mut self, uid: &str) -> Result<bool> {
+        let Some(row) = self.row(uid)? else { return Ok(false) };
+        let Some(item) = row.base.or(row.over.flatten()).filter(|i| !is_planned(i)) else { return Ok(false) };
+        let _gate = self.vault.exclusive();
+        self.vault.put_synced(&item, &row.hlc)?;
+        Ok(true)
+    }
+
+    /// An entry other than an item's record that a newer version wrote.
+    fn leave_newer(&mut self, cal: Cal, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        self.unopened_record(cal, ev, &Unopened::Newer, report).map(|_| ())
     }
 
     fn newer_records(&self) -> Result<BTreeSet<String>> {
@@ -1077,16 +1202,19 @@ impl Syncer<'_> {
 
     fn open_group_record(&self, g: Account, ev: &RemoteEvent) -> Result<Opened> {
         let keys = self.group_keys(g)?.ok_or_else(|| SyncError::new(t!("sync.noGroupKey", account = g.as_str())))?;
-        let (item, hlc) = match self.try_open_with(&keys, RECORD, ev)? {
+        let mut record = match self.try_open_with(&keys, RECORD, ev)? {
             Ok(x) => x,
             Err(e) => return Ok(Err(e)),
         };
-        let item = item.with_account(g);
-        // Only what belongs into a group comes from there.
-        if self.group_of(&item)? != Some(g) {
-            return Err(SyncError::new(t!("sync.recordId", id = ev.id)));
+        record.item = record.item.with_account(g);
+        if let Some(over) = &mut record.over {
+            over.known = over.known.take().map(|(b, h)| (b.with_account(g), h));
         }
-        Ok(Ok((item, hlc)))
+        // Only what belongs into a group comes from there.
+        if self.group_of(&record.item)? != Some(g) {
+            return Ok(Err(Unopened::Newer));
+        }
+        Ok(Ok(record))
     }
 
     /// A copy of another calendar's event. Taken over only if this device does not
@@ -1111,8 +1239,8 @@ impl Syncer<'_> {
             return Ok(());
         }
         let (item, hlc) = match self.try_open_with(self.keys, MIRROR, ev)? {
-            Ok(x) => x,
-            Err(Unopened::Newer) => return self.unopened_record(Cal::Data, ev, &Unopened::Newer, report),
+            Ok(Record { item, hlc, .. }) => (item, hlc),
+            Err(Unopened::Newer) => return self.leave_newer(Cal::Data, ev, report),
             Err(Unopened::Damaged(e)) => {
                 // Whoever reaches that calendar writes the copy again (see `reconcile_mirrors`).
                 self.vault
@@ -1125,7 +1253,10 @@ impl Syncer<'_> {
         };
         let account = match &item {
             Item::Event(e) if e.origin == Origin::Google => e.account,
-            _ => return Err(SyncError::new(t!("sync.mirrorNotEvent", id = ev.id))),
+            _ => {
+                report.skip(t!("sync.mirrorNotEvent", id = ev.id));
+                return Ok(());
+            }
         };
         if self.api.connected(account) {
             let fp = self.item_fingerprint(&item);
@@ -1135,11 +1266,29 @@ impl Syncer<'_> {
         self.apply(&uid, Some((item, hlc)), Cal::Data, ev, report)
     }
 
+    fn apply_record(&mut self, r: Record, cal: Cal, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        let uid = r.item.uid().to_owned();
+        self.apply_over(&uid, Some((r.item, r.hlc)), r.over, cal, ev, report)
+    }
+
     /// Takes over a remote version (or deletion) of `uid`, merging with local edits.
     fn apply(
         &mut self,
         uid: &str,
         remote: Option<(Item, String)>,
+        cal: Cal,
+        ev: &RemoteEvent,
+        report: &mut Report,
+    ) -> Result<()> {
+        self.apply_over(uid, remote, None, cal, ev, report)
+    }
+
+    /// `over`: see `Over`.
+    fn apply_over(
+        &mut self,
+        uid: &str,
+        remote: Option<(Item, String)>,
+        over: Option<WrittenOver>,
         cal: Cal,
         ev: &RemoteEvent,
         report: &mut Report,
@@ -1155,7 +1304,36 @@ impl Syncer<'_> {
             report.deferred += 1;
             return Ok(());
         }
-        let base = self.row(uid)?.and_then(|r| r.base).map(|b| without_acks(cal, b));
+        let row = self.row(uid)?;
+        // What this device last knew to be at the provider. If the record was damaged and
+        // is whole again, that is the version before the damage; for a deletion it does
+        // not count, so that the item stays.
+        let whole = remote.is_some();
+        let had = row.is_some() || self.vault.item_with_clock(uid)?.is_some();
+        let heard_of = |o: &WrittenOver| {
+            row.as_ref().and_then(|r| r.written_over.as_ref()).is_some_and(|mine| mine.damage == o.damage)
+        };
+        let first_heard = had && over.as_ref().is_some_and(|o| !heard_of(o));
+        let mine = row.and_then(|r| Some((r.base.or(r.over.flatten().filter(|_| whole))?, r.hlc)));
+        let (mut base, mut unknown_base) = (mine.as_ref().map(|(b, _)| b.clone()), false);
+        let mut over = over;
+        // Written over a damaged record by a device that did not know what was in it. The
+        // base both sides share is the older one of what either knew before: a newer one
+        // holds an edit the other side has not seen. What comes of it contains the newer
+        // one, too. (A device that never had the item just takes it. One that has heard of
+        // the damage has its usual base: every version since then builds on the one before.)
+        if let Some(over) = over.as_mut().filter(|_| first_heard) {
+            unknown_base = over.known.is_none();
+            (base, over.known) = match (over.known.take(), mine) {
+                (Some(theirs), Some(mine)) => {
+                    over.unsent = mine.1 > theirs.1;
+                    let (older, newer) = if over.unsent { (theirs, mine) } else { (mine, theirs) };
+                    (Some(older.0), Some(newer))
+                }
+                _ => (None, None),
+            };
+        }
+        let base = base.map(|b| without_acks(cal, b));
         // Acknowledged reminders are the user's own: no change to a group's item.
         let mut acks = Vec::new();
         let local = self.vault.item_with_clock(uid)?.map(|(mut l, h)| {
@@ -1199,24 +1377,54 @@ impl Syncer<'_> {
             }
             // Only changed here: pushed later.
             Some(_) if base.as_ref() == Some(&r) => {}
+            // Planned on another device without having seen this one, which may have been
+            // moved by hand.
+            Some((l, _)) if unknown_base && matches!(l, Item::Block(_)) => {
+                let hlc = self.vault.tick()?;
+                self.vault.put_synced(&with_acks(l, acks), &hlc)?;
+                report.merged += 1;
+            }
             Some((l, lh)) => {
                 let merged = merge(base.as_ref(), (&l, &lh), (&r, &rh), self.vault.tz());
-                let hlc = self.vault.tick()?;
+                // Without a base the newer version stays as it is, and as old as it is: with
+                // a new clock it would win over one that is newer still.
+                let hlc = if base.is_none() { lh.max(rh.clone()) } else { self.vault.tick()? };
                 self.vault.put_synced(&with_acks(merged, acks), &hlc)?;
                 report.merged += 1;
             }
         }
-        self.set_row(uid, cal, &ev.id, &ev.etag, Some(&r), &rh)
+        self.set_row(uid, cal, &ev.id, &ev.etag, Some(&r), &rh)?;
+        self.set_written_over(uid, over.as_ref())
     }
 
-    fn push_item(&mut self, uid: &str, report: &mut Report) -> Result<()> {
+    fn push_item(&mut self, uid: &str, now: Timestamp, report: &mut Report) -> Result<()> {
         for _ in 0..4 {
+            // The app holds a record in the same step that changes it.
+            let gate = self.vault.exclusive();
+            let held = self.vault.held(now)?;
+            if held.contains(uid) {
+                report.held = true;
+                return Ok(());
+            }
             let newer = self.newer_records()?;
             let local = self.vault.item_with_clock(uid)?;
             let row = self.row(uid)?;
+            drop(gate);
+            // Focus time follows from the rest: another device would see it change without
+            // the reason, and plan it anew.
+            let block = |i: Option<&Item>| matches!(i, Some(Item::Block(_)));
+            if !held.is_empty()
+                && (block(local.as_ref().map(|(i, _)| i)) || block(row.as_ref().and_then(|r| r.last_known())))
+            {
+                report.held = true;
+                return Ok(());
+            }
             let in_sync = match (&local, &row) {
                 (None, None) => true,
-                (Some((l, _)), Some(r)) => r.base.as_ref() == Some(&without_acks(r.cal, l.clone())),
+                (Some((l, _)), Some(r)) => {
+                    r.base.as_ref() == Some(&without_acks(r.cal, l.clone()))
+                        && !r.written_over.as_ref().is_some_and(|o| o.unsent)
+                }
                 _ => false,
             };
             if in_sync {
@@ -1246,6 +1454,22 @@ impl Syncer<'_> {
                 && r.event_id != native_event_id(g_of(r.cal), uid));
             let native = matches!(&local, Some((Item::Event(e), _)) if e.origin == Origin::Google)
                 || (matches!(&row, Some(r) if r.cal != Cal::Data) && !group_row);
+            let mut local = local;
+            // Deleted since the record was found damaged (see `unopened_record`): it is
+            // back, and sent at once, so that this happens only once.
+            if !native
+                && local.is_none()
+                && let Some(r) = row.as_ref().filter(|r| r.over.is_some())
+            {
+                // Not while its calendar refuses: then the deletion waits as it is.
+                if r.cal != Cal::Data {
+                    self.api.get(r.cal, &r.event_id)?;
+                }
+                if self.bring_back(uid)? {
+                    report.skip(format!("{uid}: {}", t!("sync.deletionWaits")));
+                    local = self.vault.item_with_clock(uid)?;
+                }
+            }
             let outcome = if native { self.push_native(uid, local, row)? } else { self.push_record(uid, local, row)? };
             match outcome {
                 Outcome::Pushed => report.pushed += 1,
@@ -1259,9 +1483,12 @@ impl Syncer<'_> {
                         // Deleted elsewhere: keep the tombstone's etag so the update revives it.
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
                     } else {
-                        let (etag, record) = (current.etag.clone(), current.marker() == Some(RECORD));
+                        let etag = current.etag.clone();
+                        let entry = entry_context(cal, &current);
+                        let record = current.marker() == Some(RECORD);
+                        let retired = cal == Cal::Data && self.retired_key(&current)?;
                         let deferred = report.deferred;
-                        self.receive(cal, current, report)?;
+                        let taken = self.receive(cal, current, report)?;
                         // An invitation for it arrived meanwhile: both sides wait until
                         // the user has decided. The row is not damaged, just not merged.
                         if report.deferred > deferred {
@@ -1272,11 +1499,26 @@ impl Syncer<'_> {
                         if self.newer_records()?.contains(&id) {
                             return Ok(());
                         }
-                        // A damaged record where this device's item belongs (one it
-                        // made itself, like a block with a derived UID): this device's
-                        // version goes over it instead of trying again and again.
-                        if record && self.row(uid)?.is_none_or(|r| r.etag != etag) {
-                            self.set_row(uid, cal, &id, &etag, None, "")?;
+                        let here = self.vault.item_with_clock(uid)?.is_some();
+                        match taken {
+                            // Where this device's own item belongs (one it made itself,
+                            // like a block with a derived UID): its version goes over it.
+                            Taken::Damaged if here => self.set_damaged(uid, cal, &id, &etag)?,
+                            Taken::Foreign if here && retired => self.set_damaged(uid, cal, &id, &etag)?,
+                            // Focus time dropped here: its record goes, damaged or not.
+                            Taken::Damaged if self.row(uid)?.is_some_and(|r| r.over.is_some()) => {}
+                            Taken::Damaged => return Ok(()),
+                            // A version this device cannot read stays: the change waits here.
+                            Taken::Foreign => {
+                                report.skip(t!("sync.waits", entry = entry));
+                                return Ok(());
+                            }
+                            // A group event that no longer concerns this person.
+                            Taken::Yes if record && here && self.row(uid)?.is_none() => {
+                                report.skip(format!("{uid}: {}", t!("sync.notHost")));
+                                return Ok(());
+                            }
+                            Taken::Yes => {}
                         }
                     }
                     continue;
@@ -1284,7 +1526,9 @@ impl Syncer<'_> {
             }
             return Ok(());
         }
-        Err(SyncError::new(t!("sync.tooManyEdits", uid = uid)))
+        // Only this item waits, everything else goes on.
+        report.skip(t!("sync.tooManyEdits", uid = uid));
+        Ok(())
     }
 
     /// The entry ID of an item's record: in the data calendar, or in its group's.
@@ -1373,7 +1617,30 @@ impl Syncer<'_> {
             Some(_) => item.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
             None => item.clone(),
         };
-        let ev = self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc)?;
+        let written_over = row.as_mut().and_then(|r| match r.over.take() {
+            Some(known) => {
+                Some(WrittenOver { damage: r.etag.clone(), known: known.map(|k| (k, r.hlc.clone())), unsent: false })
+            }
+            None => r.written_over.take().map(|o| WrittenOver { unsent: false, ..o }),
+        });
+        let ev = match &written_over {
+            Some(o) => {
+                let known = o.known.clone().map(|(k, h)| {
+                    let k = match group {
+                        Some(_) => k.with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
+                        None => k,
+                    };
+                    (k.rel_path(), k.to_ics(self.vault.tz()), h)
+                });
+                let seal = |known| {
+                    let over = Over { damage: o.damage.clone(), known };
+                    self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, Some(over))
+                };
+                // Both versions may be too long for one entry: then without the older one.
+                seal(known).or_else(|_| seal(None))?
+            }
+            None => self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, None)?,
+        };
         let res = match &row {
             Some(r) => self.api.update(cal, &ev, &r.etag),
             None => self.api.insert(cal, &ev),
@@ -1381,6 +1648,7 @@ impl Syncer<'_> {
         match res {
             Ok(saved) => {
                 self.set_row(uid, cal, &id, &saved.etag, Some(&item), &hlc)?;
+                self.set_written_over(uid, written_over.as_ref())?;
                 Ok(Outcome::Pushed)
             }
             Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => Ok(Outcome::Retry(cal, id)),
@@ -1448,7 +1716,8 @@ impl Syncer<'_> {
 
     /// Makes the blockers and plaintext copies at Google match what the snapshot implies.
     fn reconcile_owned(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
-        let snapshot = self.vault.snapshot()?;
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
+        let snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
         let settings = self.vault.settings().clone();
         let gap = SignedDuration::from_mins(settings.blocker_merge_gap_mins as i64);
         // Only what is still ahead: the past is Kaboome's alone. Whatever Kaboome
@@ -1471,12 +1740,19 @@ impl Syncer<'_> {
         // as a plaintext copy) and get no "Blocked" on top.
         let mut busy: Vec<(Vec<Account>, Interval, String)> = Vec::new();
         let mut free: Vec<(Account, Interval, String)> = Vec::new();
+        // Who shows what: an invitation to someone whose calendar is connected here too
+        // is delivered there, so one event comes as two entries. Told by title and time,
+        // which every device knows, also one that does not reach both calendars.
+        let mut showing: BTreeMap<(&str, Interval), BTreeSet<Account>> = BTreeMap::new();
         let others = self.written_by_others()?;
         for item in snapshot.values().filter(|i| !others.contains(i.uid())) {
             match item {
                 Item::Event(e) if e.transp == Transp::Busy => {
                     let shown = if e.origin == Origin::Google { vec![e.account] } else { plaintext_targets(e, &known, &groups, &tags) };
                     for occ in e.occurrences(&tz, lo, hi) {
+                        if !groups.contains(&e.account) && !shown.is_empty() {
+                            showing.entry((e.title_shown(), occ)).or_default().extend(&shown);
+                        }
                         busy.push((shown.clone(), occ, e.uid.clone()));
                     }
                 }
@@ -1485,6 +1761,14 @@ impl Syncer<'_> {
                     Transp::Free => free.push((b.account, (b.start, b.end), b.uid.clone())),
                 },
                 _ => {}
+            }
+        }
+
+        for (shown, occ, uid) in busy.iter_mut().filter(|(shown, ..)| !shown.is_empty()) {
+            if let Some(Item::Event(e)) = snapshot.get(uid)
+                && let Some(all) = showing.get(&(e.title_shown(), *occ))
+            {
+                *shown = all.iter().copied().collect();
             }
         }
 
@@ -1606,7 +1890,7 @@ impl Syncer<'_> {
 
     /// An encrypted entry for the data calendar: a record or a mirror (`marker`).
     fn seal_event(&self, marker: &str, id: &str, item: &Item, hlc: &str) -> Result<RemoteEvent> {
-        self.seal_event_with(self.keys, marker, id, item, hlc)
+        self.seal_event_with(self.keys, marker, id, item, hlc, None)
     }
 
     fn seal_event_with(
@@ -1616,8 +1900,9 @@ impl Syncer<'_> {
         id: &str,
         item: &Item,
         hlc: &str,
+        over: Option<Over>,
     ) -> Result<RemoteEvent> {
-        let payload = Payload { path: item.rel_path(), ics: item.to_ics(self.vault.tz()), hlc: hlc.to_owned() };
+        let payload = Payload { path: item.rel_path(), ics: item.to_ics(self.vault.tz()), hlc: hlc.to_owned(), over };
         let mut bytes = zeroize::Zeroizing::new(Vec::new());
         ciborium::into_writer(&payload, &mut *bytes).map_err(|e| SyncError::new(e.to_string()))?;
         self.seal_bytes_with(keys, marker, id, &bytes)
@@ -1641,8 +1926,8 @@ impl Syncer<'_> {
         Ok(ev)
     }
 
-    /// Opens a sealed entry. One that is damaged at the provider (see
-    /// `is_damaged`) comes back as the inner error instead of stopping the sync.
+    /// Opens a sealed entry. One that is damaged at the provider (see `is_damaged`)
+    /// or not understood comes back as the inner error instead of stopping the sync.
     fn try_open_with(&self, keys: &WorkingKeys, marker: &str, ev: &RemoteEvent) -> Result<Opened> {
         let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
         let bytes = match sealer.open(marker, &ev.id, &joined_envelope(ev)) {
@@ -1650,19 +1935,22 @@ impl Syncer<'_> {
             Err(e) if is_damaged(&e) => return Ok(Err(Unopened::Damaged(e))),
             Err(e) => return Err(e.into()),
         };
-        let p: Payload = ciborium::from_reader(bytes.as_slice())
-            .map_err(|e| SyncError::new(t!("sync.record", id = ev.id, error = e)))?;
-        // Authentic, so a Kaboome wrote it: one that knows more than this one.
-        let Ok(item) = Item::from_ics(&p.ics, &p.path, self.vault.tz()) else {
-            return Ok(Err(Unopened::Newer));
-        };
+        // Authentic, so a Kaboome wrote it: if it does not parse, one that knows more than this one.
+        let Ok(p) = ciborium::from_reader::<Payload, _>(bytes.as_slice()) else { return Ok(Err(Unopened::Newer)) };
+        let parse = |path: &str, ics: &str| Item::from_ics(ics, path, self.vault.tz());
+        let Ok(item) = parse(&p.path, &p.ics) else { return Ok(Err(Unopened::Newer)) };
         // The ID is bound to the UID; an entry moved under another ID is rejected.
         if keys.opaque_id(self.provider, marker, &[item.uid()]) != ev.id {
-            return Err(SyncError::new(t!("sync.recordId", id = ev.id)));
+            return Ok(Err(Unopened::Damaged(CryptoError::Malformed("crypto.otherId"))));
         }
         self.set_newer(&ev.id, false)?;
+        let over = p.over.map(|o| WrittenOver {
+            damage: o.damage,
+            known: o.known.and_then(|(path, ics, h)| Some((parse(&path, &ics).ok()?.modernize(), h))),
+            unsent: false,
+        });
         // Copies written by older versions carry German account names in native UIDs.
-        Ok(Ok((item.modernize(), p.hlc)))
+        Ok(Ok(Record { item: item.modernize(), hlc: p.hlc, over }))
     }
 
     /// Keeps the encrypted copies of every reachable calendar's events (except the
@@ -1674,7 +1962,7 @@ impl Syncer<'_> {
         let horizon = self.vault.settings().horizon_days as i64;
         let (lo, hi) =
             (now - SignedDuration::from_hours(24 * MIRROR_PAST_DAYS), now + SignedDuration::from_hours(24 * horizon));
-        let snapshot = self.vault.snapshot_with_clock()?;
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         // Another device reaches the calendar with a newer version: its copy stays.
         let newer = self.newer_records()?;
         let others = self.written_by_others()?;
@@ -1724,7 +2012,7 @@ impl Syncer<'_> {
         let mut ev = RemoteEvent::new(id.to_owned(), e.start, e.end);
         match e.invite {
             Invite::Neutral => {
-                ev.summary = "Kaboome".into();
+                ev.summary = e.title_shown().into();
                 ev.description = link_text(&self.vault.settings().link_base, self.keys, self.provider, &e.uid);
             }
             Invite::OpenDetails => {
@@ -1761,7 +2049,7 @@ impl Syncer<'_> {
     /// is over (deleting it would tell the guests it was cancelled).
     fn reconcile_invites(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         self.reseal_claims(report)?;
-        let snapshot = self.vault.snapshot_with_clock()?;
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let known = self.accounts()?;
         let groups = self.groups()?;
         // id → (event, its clock, still to come)
@@ -2240,13 +2528,14 @@ impl Syncer<'_> {
         if !self.api.connected(Cal::Data.account()) {
             return Ok(());
         }
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let me = self.member_tag();
         // Only in events of another host: everywhere else check marks are shared.
         let acks_only = |i: &Item| !matches!(i, Item::Event(e) if e.hosted_by_other(&me));
         let (mut known, mut bases) = (self.owned_by(MARKS)?, self.owned_by(MARKS_BASE)?);
         let mut ids = BTreeSet::new();
         let mut uids = Vec::new();
-        for i in self.vault.snapshot_shared()?.values() {
+        for (i, _) in snapshot.values() {
             if matches!(i, Item::Task(_) | Item::Event(_)) && self.group_of(i)?.is_some() {
                 let id = self.keys.opaque_id(self.provider, MARKS, &[i.uid()]);
                 if known.contains_key(&id) || bases.contains_key(&id) || !marks_of(i, acks_only(i)).is_empty() {
@@ -2411,9 +2700,10 @@ impl Syncer<'_> {
 
     /// Per group: this person's member record (address and name, so others can
     /// invite them) and their answers to events others host (RSVP records).
-    fn reconcile_group_records(&mut self, report: &mut Report) -> Result<()> {
+    fn reconcile_group_records(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let me = self.member_tag();
-        let snapshot = self.vault.snapshot()?;
+        let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
+        let snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
         for g in self.accounts()? {
             if self.is_group(g)? && self.reaches(g, report) {
                 let done = self.reconcile_records_of(g, &me, &snapshot, report);
@@ -2510,12 +2800,14 @@ impl Syncer<'_> {
             return Ok(());
         }
         let Some(bytes) = self.open_group_bytes(g, MEMBER, ev, report)? else { return Ok(()) };
-        let m: MemberPayload = ciborium::from_reader(bytes.as_slice())
-            .map_err(|e| SyncError::new(t!("sync.record", id = ev.id, error = e)))?;
+        let Ok(m) = ciborium::from_reader::<MemberPayload, _>(bytes.as_slice()) else {
+            return self.leave_newer(Cal::Primary(g), ev, report);
+        };
         let keys = self.group_keys(g)?.expect("opened with it");
         // The ID is bound to the tag: nobody files a record under someone else's.
         if keys.opaque_id(self.provider, MEMBER, &[&m.tag]) != ev.id {
-            return Err(SyncError::new(t!("sync.recordId", id = ev.id)));
+            report.skip(t!("sync.recordId", id = ev.id));
+            return Ok(());
         }
         if m.tag == self.member_tag() {
             return self.set_owned_key(&key, &ev.id, &ev.etag, &format!("{}\0{}", m.email, m.name));
@@ -2534,11 +2826,13 @@ impl Syncer<'_> {
             return Ok(());
         }
         let Some(bytes) = self.open_group_bytes(g, RSVP, ev, report)? else { return Ok(()) };
-        let r: RsvpPayload = ciborium::from_reader(bytes.as_slice())
-            .map_err(|e| SyncError::new(t!("sync.record", id = ev.id, error = e)))?;
+        let Ok(r) = ciborium::from_reader::<RsvpPayload, _>(bytes.as_slice()) else {
+            return self.leave_newer(Cal::Primary(g), ev, report);
+        };
         let keys = self.group_keys(g)?.expect("opened with it");
         if keys.opaque_id(self.provider, RSVP, &[&r.uid, &r.tag]) != ev.id {
-            return Err(SyncError::new(t!("sync.recordId", id = ev.id)));
+            report.skip(t!("sync.recordId", id = ev.id));
+            return Ok(());
         }
         let me = self.member_tag();
         if r.tag == me {
@@ -2740,6 +3034,7 @@ impl Syncer<'_> {
 
     /// A shared record another device wrote: merged entry by entry.
     fn receive_shared<T: SharedRecord>(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        // Another one than this key's: the wrong recovery code, not a damaged entry.
         if ev.id != self.shared_id::<T>() {
             return Err(SyncError::new(t!("sync.recordId", id = ev.id)));
         }
@@ -2763,7 +3058,7 @@ impl Syncer<'_> {
             Err(e) => return Err(e.into()),
         };
         let Ok(theirs) = ciborium::from_reader::<T, _>(bytes.as_slice()) else {
-            return self.unopened_record(Cal::Data, ev, &Unopened::Newer, report);
+            return self.leave_newer(Cal::Data, ev, report);
         };
         self.set_newer(&ev.id, false)?;
         for hlc in theirs.clocks() {
@@ -2949,11 +3244,13 @@ impl Syncer<'_> {
         let raw: Option<RawRow> = self
             .vault
             .db()
-            .query_row("SELECT calendar, event_id, etag, path, ics FROM remote WHERE uid = ?1", params![uid], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })
+            .query_row(
+                "SELECT calendar, event_id, etag, path, ics, hlc FROM remote WHERE uid = ?1",
+                params![uid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
             .optional()?;
-        let Some((cal, event_id, etag, path, ics)) = raw else { return Ok(None) };
+        let Some((cal, event_id, etag, path, ics, hlc)) = raw else { return Ok(None) };
         let cal = Cal::from_key(&cal).ok_or_else(|| SyncError::new(t!("sync.unknownCalendar", cal = cal)))?;
         let base = match (path, ics) {
             (Some(path), Some(ics)) => {
@@ -2961,7 +3258,61 @@ impl Syncer<'_> {
             }
             _ => None,
         };
-        Ok(Some(Row { cal, event_id, etag, base }))
+        let written_over = self.written_over(uid)?;
+        Ok(Some(match hlc.strip_prefix(DAMAGED_TAG) {
+            Some(hlc) => Row { cal, event_id, etag, base: None, hlc: hlc.to_owned(), over: Some(base), written_over },
+            None => Row { cal, event_id, etag, base, hlc, over: None, written_over },
+        }))
+    }
+
+    fn written_over(&self, uid: &str) -> Result<Option<WrittenOver>> {
+        type Raw = (String, Option<String>, Option<String>, Option<String>, bool);
+        let raw: Option<Raw> = self
+            .vault
+            .db()
+            .query_row("SELECT damage, path, ics, hlc, unsent FROM written_over WHERE uid = ?1", params![uid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .optional()?;
+        Ok(raw.map(|(damage, path, ics, hlc, unsent)| WrittenOver {
+            damage,
+            known: path
+                .zip(ics)
+                .zip(hlc)
+                .and_then(|((path, ics), hlc)| Some((Item::from_ics(&ics, &path, self.vault.tz()).ok()?, hlc))),
+            unsent,
+        }))
+    }
+
+    /// Notes with the row of `uid` what its record says about a damage.
+    fn set_written_over(&self, uid: &str, over: Option<&WrittenOver>) -> Result<()> {
+        let db = self.vault.db();
+        let Some(o) = over else {
+            db.execute("DELETE FROM written_over WHERE uid = ?1", params![uid])?;
+            return Ok(());
+        };
+        let known = o.known.as_ref();
+        db.execute(
+            "INSERT OR REPLACE INTO written_over (uid, damage, path, ics, hlc, unsent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                uid,
+                o.damage,
+                known.map(|(i, _)| i.rel_path()),
+                known.map(|(i, _)| i.to_ics(self.vault.tz())),
+                known.map(|(_, h)| h),
+                o.unsent
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The record of `uid` is damaged at the provider: this device's version goes over
+    /// it, naming the last version known (see `Over`).
+    fn set_damaged(&self, uid: &str, cal: Cal, event_id: &str, etag: &str) -> Result<()> {
+        let known = self.row(uid)?.filter(|r| r.cal == cal).map(|r| (r.base.or(r.over.flatten()), r.hlc));
+        let (base, hlc) = known.unwrap_or_default();
+        self.set_row(uid, cal, event_id, etag, base.as_ref(), &format!("{DAMAGED_TAG}{hlc}"))
     }
 
     fn set_row(&self, uid: &str, cal: Cal, event_id: &str, etag: &str, base: Option<&Item>, hlc: &str) -> Result<()> {
