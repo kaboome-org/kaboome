@@ -25,8 +25,8 @@ Website: <https://kaboome-org.github.io/kaboome/>
   deadline gets tight, focus time turns from *free* to *busy*. See [docs/PRINCIPLES.md](docs/PRINCIPLES.md).
 - **Done means gone.** A finished task disappears; only the time you actually worked on it stays in the
   calendar.
-- **Loud until acted on.** When free time begins, Kaboome keeps reminding you until you start a task (or
-  enter a break). Reminders like "drink water" repeat until you acknowledge them, on every device.
+- **Loud until acted on.** When free time begins, Kaboome keeps reminding you until you start a task,
+  enter a break or say "Not now". Reminders like "drink water" repeat until you acknowledge them, on every device.
 - **Groups.** Share a calendar with your partner or household: a common task list (groceries, chores),
   encrypted with a group key you exchange in person by QR code. Members see each other's busy times.
 - **No fixed working hours.** Any time not covered by a busy event is available. Sleep, meals or commutes

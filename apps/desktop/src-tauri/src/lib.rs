@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use jiff::{SignedDuration, Timestamp};
 use kaboome_core::accounts::Provider;
@@ -59,12 +59,10 @@ struct AppState {
     undo: Mutex<Vec<(u32, kaboome_core::undo::Undo)>>,
 }
 
-fn lock(state: &AppState) -> Res<MutexGuard<'_, Option<Vault>>> {
-    match state.vault.try_lock() {
-        Ok(g) => Ok(g),
-        Err(TryLockError::WouldBlock) => Err(t!("app.busy")),
-        Err(TryLockError::Poisoned(_)) => Err(t!("app.internal")),
-    }
+/// Waits until no other command uses the folder. Never on the main thread, or the window
+/// hangs meanwhile: such a command is `async` or `#[tauri::command(async)]`.
+fn lock(vault: &Mutex<Option<Vault>>) -> Res<MutexGuard<'_, Option<Vault>>> {
+    vault.lock().map_err(|_| t!("app.internal"))
 }
 
 /// The folder the app works on. On a phone: inside the app's private storage.
@@ -130,13 +128,16 @@ fn move_legacy_vault(app: &tauri::AppHandle) {
     }
 }
 
-/// Like `with_vault`, but waits for another command instead of giving up: for
-/// changes the user made, which must not get lost. Only for commands that run
-/// off the main thread (`#[tauri::command(async)]`), so the window stays responsive.
-/// A running sync does not hold the folder; at most its current local step
-/// (a merge, the plan) is waited for.
+/// For commands that work on the folder. They wait for each other: the window loads much at
+/// once, and the reminders look into the folder too, which is nothing to tell the user.
+/// See `lock` for the thread. A running sync does not hold the folder; at most its current
+/// local step (a merge, the plan) is waited for.
 fn with_vault_wait<T>(state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
-    let mut guard = state.vault.lock().map_err(|_| t!("app.internal"))?;
+    in_folder(&state.vault, f)
+}
+
+fn in_folder<T>(vault: &Mutex<Option<Vault>>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
+    let mut guard = lock(vault)?;
     let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
     let _gate = v.exclusive();
     f(v)
@@ -194,13 +195,6 @@ fn undo_end(state: State<AppState>) -> Res<()> {
     })
 }
 
-fn with_vault<T>(state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
-    let mut guard = lock(state)?;
-    let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
-    let _gate = v.exclusive();
-    f(v)
-}
-
 #[derive(Serialize)]
 struct Status {
     dir: String,
@@ -246,10 +240,10 @@ struct AccountStatus {
     contacts: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
     let dir = vault_dir(&app);
-    let mut guard = lock(&state)?;
+    let mut guard = lock(&state.vault)?;
     if guard.is_none() {
         match Vault::open(&dir) {
             Ok(v) => *guard = Some(v),
@@ -425,9 +419,9 @@ fn link_allowed(url: &str) -> bool {
 
 /// First start on this device: a new folder with a new key. Returns the
 /// recovery code, which the UI shows exactly once.
-#[tauri::command]
+#[tauri::command(async)]
 fn setup_create(app: tauri::AppHandle, state: State<AppState>) -> Res<String> {
-    let mut guard = lock(&state)?;
+    let mut guard = lock(&state.vault)?;
     if guard.is_some() {
         return Err(t!("app.alreadySetUp"));
     }
@@ -437,9 +431,9 @@ fn setup_create(app: tauri::AppHandle, state: State<AppState>) -> Res<String> {
 }
 
 /// First start on another device: same key as an existing one.
-#[tauri::command]
+#[tauri::command(async)]
 fn setup_join(app: tauri::AppHandle, state: State<AppState>, code: String) -> Res<()> {
-    let mut guard = lock(&state)?;
+    let mut guard = lock(&state.vault)?;
     if guard.is_some() {
         return Err(t!("app.alreadySetUp"));
     }
@@ -840,10 +834,10 @@ struct CalItem {
     day: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<CalItem>> {
     let (from, to): (Timestamp, Timestamp) = (from.parse().map_err(err)?, to.parse().map_err(err)?);
-    with_vault(&state, |v| calendar_items(v, from, to, Timestamp::now()))
+    with_vault_wait(&state, |v| calendar_items(v, from, to, Timestamp::now()))
 }
 
 /// What the calendar view shows between `from` and `to`.
@@ -981,13 +975,13 @@ struct EventHit {
 /// Events (and states) whose title, place or notes contain every word of
 /// `query`: upcoming ones first (recurring ones at their next time), then the
 /// past, newest first.
-#[tauri::command]
+#[tauri::command(async)]
 fn search_events(state: State<AppState>, query: String) -> Res<Vec<EventHit>> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return Ok(vec![]);
     }
-    with_vault(&state, |v| find_events(v, &words, Timestamp::now()))
+    with_vault_wait(&state, |v| find_events(v, &words, Timestamp::now()))
 }
 
 /// The body of `search_events`: `words` are lowercase and not empty.
@@ -1189,9 +1183,9 @@ fn goal_dto(
     Some(GoalDto { progress, this_week: week == goal::week_of(today) })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
-    with_vault(&state, |v| task_rows(v, Timestamp::now()))
+    with_vault_wait(&state, |v| task_rows(v, Timestamp::now()))
 }
 
 /// The task list: tasks, and routines once per current occurrence.
@@ -2515,9 +2509,9 @@ fn remove_context_calendar(state: State<AppState>, id: String) -> Res<()> {
 /// Expert mode: opens the data folder in VS Code. Desktop only; the command and
 /// its argument are fixed, nothing from the UI reaches the shell.
 #[cfg(desktop)]
-#[tauri::command]
+#[tauri::command(async)]
 fn open_in_editor(state: State<AppState>) -> Res<()> {
-    let dir = with_vault(&state, |v| Ok(v.data_dir().to_owned()))?;
+    let dir = with_vault_wait(&state, |v| Ok(v.data_dir().to_owned()))?;
     #[cfg(target_os = "macos")]
     let status = std::process::Command::new("/usr/bin/open").args(["-b", "com.microsoft.VSCode"]).arg(&dir).status();
     #[cfg(not(target_os = "macos"))]
@@ -2529,7 +2523,7 @@ fn open_in_editor(state: State<AppState>) -> Res<()> {
 }
 
 #[cfg(not(desktop))]
-#[tauri::command]
+#[tauri::command(async)]
 fn open_in_editor() -> Res<()> {
     Err(t!("app.desktopOnly"))
 }
@@ -2609,7 +2603,7 @@ fn chosen_backend(app: &tauri::AppHandle, v: &Vault) -> Res<Box<dyn kaboome_agen
 #[tauri::command]
 async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
     use kaboome_agent::{BackendKind, Ollama, OllamaState, claude, launch};
-    let (backend, current, local_model, path) = with_vault(&state, |v| {
+    let (backend, current, local_model, path) = with_vault_wait(&state, |v| {
         let backend = BackendKind::load(v);
         Ok((backend, current_model(v, backend), current_model(v, BackendKind::default()), claude_path(v)))
     })?;
@@ -2853,7 +2847,7 @@ async fn agent_chat(
     text: String,
     chat_id: Option<String>,
 ) -> Res<ChatTurn> {
-    let backend = with_vault(&state, |v| chosen_backend(&app, v))?;
+    let backend = with_vault_wait(&state, |v| chosen_backend(&app, v))?;
     let shared = Arc::clone(&state.vault);
     let turn = tauri::async_runtime::spawn_blocking(move || {
         kaboome_agent::run_turn(&*backend, &shared, &history, &text, &|step| {
@@ -2865,26 +2859,26 @@ async fn agent_chat(
     .map_err(err)??;
     let (turn, mut all) = turn;
     all.extend(turn.messages.iter().cloned());
-    let chat_id = with_vault(&state, |v| {
+    let chat_id = with_vault_wait(&state, |v| {
         kaboome_agent::chats::save(v, chat_id.as_deref(), &all, &turn.proposals, Timestamp::now())
     })?;
     Ok(ChatTurn { turn, chat_id })
 }
 
 /// Earlier chats, newest first; with a query those containing all its words.
-#[tauri::command]
+#[tauri::command(async)]
 fn chats(state: State<AppState>, query: String) -> Res<Vec<kaboome_agent::chats::Summary>> {
-    with_vault(&state, |v| Ok(kaboome_agent::chats::search(v, &query, 200)))
+    with_vault_wait(&state, |v| Ok(kaboome_agent::chats::search(v, &query, 200)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_chat(state: State<AppState>, id: String) -> Res<kaboome_agent::chats::Chat> {
-    with_vault(&state, |v| kaboome_agent::chats::load(v, &id))
+    with_vault_wait(&state, |v| kaboome_agent::chats::load(v, &id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_chat(state: State<AppState>, id: String) -> Res<()> {
-    with_vault(&state, |v| kaboome_agent::chats::delete(v, &id))
+    with_vault_wait(&state, |v| kaboome_agent::chats::delete(v, &id))
 }
 
 /// `kaboome://open/<ref>` → `<ref>`, strictly: anything else is ignored.
@@ -3216,6 +3210,7 @@ pub fn run() {
             habits::ack_reminder,
             habits::extend_overrun,
             habits::mute_overrun,
+            habits::dismiss_free_window,
             habits::device_alerts,
             habits::set_device_alerts,
             set_event_done,

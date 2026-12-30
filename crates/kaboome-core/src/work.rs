@@ -21,6 +21,20 @@ const KEEP_TICKS: SignedDuration = SignedDuration::from_hours(24 * 62);
 /// block uid> <until>` or `<running block uid> run`.
 const OVERRUN_QUIET: &str = "overrun.quiet";
 
+/// When a free window was last dismissed on any of the person's devices (table
+/// `meta`; synced, see `Syncer::reconcile_dismissed`).
+const FREE_DISMISSED: &str = "free-window.dismissed";
+/// How long that counts in a window that does not end.
+const DISMISSED_FOR: SignedDuration = SignedDuration::from_hours(24);
+/// How far ahead of now it may be: a sync counts from its start, and clocks differ.
+const CLOCKS_APART: SignedDuration = SignedDuration::from_mins(10);
+
+/// Whether a free window dismissed at `at` counts at `now`: not if that is still to
+/// come, from a device whose clock is ahead. It would silence everything until then.
+pub(crate) fn dismissal_counts(at: Timestamp, now: Timestamp) -> bool {
+    at <= now + CLOCKS_APART
+}
+
 /// A running task past its estimate (see `Vault::overrun`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Overrun {
@@ -246,7 +260,25 @@ impl Vault {
         }
         let running = snap.values().any(|i| matches!(i, Item::Block(b) if b.status == BlockStatus::Running));
         let min = SignedDuration::from_mins(self.planner()?.free_window_mins as i64);
-        Ok(crate::schedule::free_window(&busy, running, now, min))
+        let window = crate::schedule::free_window(&busy, running, now, min);
+        // Dismissed since it began: quiet until the next one.
+        let dismissed = self.free_window_dismissed(now)?.filter(|t| now.duration_since(*t) < DISMISSED_FOR);
+        Ok(window.filter(|(from, _)| dismissed.is_none_or(|t| t < *from)))
+    }
+
+    /// "Not now": the free window that has begun stays quiet until something else has
+    /// come in between, on all of the person's devices. `at` is when the user said so;
+    /// of two answers the later one counts.
+    pub fn dismiss_free_window(&mut self, at: Timestamp, now: Timestamp) -> Result<()> {
+        let at =
+            whole_second(at.min(now + CLOCKS_APART)).max(self.free_window_dismissed(now)?.unwrap_or(Timestamp::MIN));
+        self.set_meta(FREE_DISMISSED, at.to_string().as_bytes())
+    }
+
+    /// When a free window was last dismissed, see `dismissal_counts`.
+    pub fn free_window_dismissed(&self, now: Timestamp) -> Result<Option<Timestamp>> {
+        let at: Option<Timestamp> = self.meta(FREE_DISMISSED)?.and_then(|b| String::from_utf8(b).ok()?.parse().ok());
+        Ok(at.filter(|t| dismissal_counts(*t, now)))
     }
 
     /// Records something in the checklist of one of Kaboome's own events, for

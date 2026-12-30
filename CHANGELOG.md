@@ -5,7 +5,7 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
-## [0.3.0] - PENDING
+## [0.3.0] - 2026-12-30
 
 Kaboome counts what you do in a repeating task, gets a "Today" widget and more room for the calendar on the phone, and lets
 you approve the assistant's suggestions right in the chat. It also fixes errors that lost finished days, amounts or edits
@@ -30,6 +30,9 @@ in some rare cases, and one that could make withdrawn event details readable aga
 - **New Android widget "Today"**: the tasks you committed to today and today's repeating tasks, to be checked off there.
   What has a time is listed at that time, the rest on top. Add "Kaboome · Today" from the widget list of your phone.
   (#144, #192)
+- **"Not now" for free time:** the reminder "Free time until …" can be dismissed, in the app and on the phone's alarm
+  screen. It then stays quiet until after your next appointment, for 24 hours at most, on all your devices that have this
+  version; one with 0.2.0 goes on reminding you. Until now only starting a task or entering a break ended it. (#211)
 - The installed version and a link to Kaboome on GitHub are at the bottom of the sidebar, on the phone at the bottom of
   the side menu. Click the version for its release notes; they open in your browser. (#208)
 - Kaboome tells you about a new version on the desktop and on iOS too: once a day it asks GitHub, as the Android app does,
@@ -109,6 +112,8 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
 - After two devices took back the same amount while offline, the next steps on that counter did not show. The same with a
   box that both checked or unchecked. (#173)
   - *With 0.2.0:* repeat the step until it shows.
+- "Busy for a moment, please try again" appeared by itself, for example right after the start on a slow phone, and in rare
+  cases a chat with the assistant was not saved because of it. (#225)
 - Two clicks on a counter within one second counted only once. (#144)
   - *With 0.2.0:* click more slowly.
 - A day of a repeating task that you checked off and then took back could stay in the calendar as done. (#144)
@@ -132,10 +137,8 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
 
 ### Known limitations
 
-PENDING: check once more on the day of the release.
-
 - **Hardly tried on real devices or accounts yet.** What is new was tested automatically, with simulated calendars and in a
-  browser. The update from 0.2.0 was tried in an Android emulator only. Not tried for real: the widgets, updating from
+  browser. The update from 0.2.0 and the widgets were tried in an Android emulator only. Not tried for real: updating from
   within the app, inviting a guest whose calendar is connected, the assistant on a phone, a complete sign-in to Claude, and
   real Gmail, Outlook, IMAP and SMTP accounts. Your reports help.
 - After an entry in Kaboome's own calendar was damaged, withdrawn details can be readable until the device that withdrew
@@ -143,6 +146,8 @@ PENDING: check once more on the day of the release.
 - If the clock of a device is ahead and you answer a reminder there, your other devices hold back their reminders until
   that time. (#223)
 - "Undo" right after you removed an account can bring one of its events back in Kaboome. Delete it by hand. (#228)
+- **Outside Central European Time:** the times in the Android widgets, working hours and planned focus time follow Berlin,
+  not your device. The calendar in the app shows the right times. (#230)
 - Goals per week for repeating tasks are understood but cannot be set yet. (#164)
 - **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
   shows a warning.
