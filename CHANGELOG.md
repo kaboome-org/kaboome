@@ -5,6 +5,11 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- The Android widget "Today" also lists the task you are working on if it is not planned for today, as the app does. It
+  comes first. Before, the widget could say "Nothing left for today" while a task was running. (#232)
+
 ## [0.3.0] - 2026-12-30
 
 Kaboome counts what you do in a repeating task, gets a "Today" widget and more room for the calendar on the phone, and lets
