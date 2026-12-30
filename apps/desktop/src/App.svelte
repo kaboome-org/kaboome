@@ -1137,6 +1137,31 @@
     }
   }
 
+  /** Approves changes exactly as they were shown. The only way there, from the review and
+   *  from the chat: what sends plain text asks first, also as one of many (rule 1), and the
+   *  core refuses what was edited since. Whether it was done. */
+  async function approveChanges(list: ReviewItem[]): Promise<boolean> {
+    const plain = list.filter((i) => i.exposes_plaintext);
+    if (plain.length) {
+      const titles = plain.map((i) => `• ${i.title || t("common.untitledPlain")}`).join("\n");
+      if (!(await ask(t("review.plainTitle"), `${t("review.plainText")}\n\n${titles}`, t("review.yesApprove"), true))) return false;
+    }
+    return decided(() => api.approve(list, plain.length > 0), "toast.approved", list.length);
+  }
+  const rejectChanges = (list: ReviewItem[]): Promise<boolean> => decided(() => api.reject(list), "toast.rejected", list.length);
+
+  async function decided(what: () => Promise<void>, done: "toast.approved" | "toast.rejected", n: number): Promise<boolean> {
+    try {
+      await what();
+      toast(tn(done, n), "ok");
+      return true;
+    } finally {
+      // Also after a refusal: then something else is pending than what was shown.
+      await refresh();
+      reviewItems = await api.review();
+    }
+  }
+
   async function openReview() {
     reviewItems = await api.review();
     showReview = true;
@@ -1781,6 +1806,10 @@
             }}
             fill={!show.calendar}
             onLink={openChatLink}
+            pending={reviewItems}
+            onApprove={approveChanges}
+            onReject={rejectChanges}
+            onReview={openReview}
           />
         {/if}
       </section>
@@ -2203,18 +2232,8 @@
   {#if showReview}
     <ReviewDrawer
       items={reviewItems}
-      onApprove={async (keys, plain) => {
-        await api.approve(keys, plain);
-        toast(tn("toast.approved", keys.length), "ok");
-        await refresh();
-        reviewItems = await api.review();
-      }}
-      onReject={async (keys) => {
-        await api.reject(keys);
-        toast(tn("toast.rejected", keys.length), "ok");
-        await refresh();
-        reviewItems = await api.review();
-      }}
+      onApprove={approveChanges}
+      onReject={rejectChanges}
       onClose={() => (showReview = false)}
     />
   {/if}

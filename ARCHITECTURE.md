@@ -337,6 +337,9 @@ The view is prepared semantically, not as a text diff:
 - Time changes on a mini timeline ("Tue 10:00 → Wed 14:00").
 - Approval or rejection per item, or everything at once.
 - The raw ICS diff is available as an expandable fallback.
+- **A decision counts for what was shown.** Every entry carries a stamp, a hash of both sides of the change. Approving and
+  discarding send it back (`Vault::approve_shown`, `reject_shown`); if one of the changes was edited or decided since,
+  nothing is done and the view shows the new state.
 
 ### iCalendar properties
 - Standard: `PRIORITY` (1–9), `DUE`, `DTSTART`, `DTEND`, `RRULE`, `EXDATE`, `TRANSP` (OPAQUE/TRANSPARENT),
@@ -457,6 +460,12 @@ A chat assistant in the app, crate `crates/kaboome-agent`. It helps plan; the us
   - Learn: `remember` appends a fact to `data/context/learned.md`, a plain file the user reads and corrects.
     It is the only thing the assistant writes directly; it is never synced.
   - Proposals end up as pending changes in `data/` and go through the normal review.
+  - **Card under the answer** (`ProposalCard.svelte`): the changes this answer proposed, with the same warnings as the
+    review, to approve or discard right there. Only a click decides. It calls the same function as the review, which asks
+    before anything goes out in plain text, also for one among many. The tools report which items they proposed something
+    for, so other pending changes stay out of the card. A row is marked and not part of "Approve all" if somebody else may
+    have written part of it: it was edited after the answer, or a change that is not from this chat already waited on the
+    same item. Keys and stamps are kept beside the messages of the chat (`proposals`), so no model sees them.
   - There is **no** tool for approving, for switching off encryption or for network access.
     The assistant cannot delete Google events or blocks.
 - **Chat history**: every conversation is saved as `data/chats/<id>.json` (the messages the model saw, without

@@ -242,8 +242,19 @@ export interface Attendee {
   optional: boolean;
 }
 
-export interface ReviewItem {
+/** A change as it was shown: a decision counts only for exactly that. */
+export interface Shown {
   key: string;
+  stamp: string;
+}
+
+/** A change the assistant proposed. */
+export interface Proposal extends Shown {
+  /** Stamp of a change that already waited on the same item and is now part of this one. */
+  waited?: string;
+}
+
+export interface ReviewItem extends Shown {
   change: "added" | "modified" | "deleted" | "invalid";
   item_kind: "event" | "task" | "block" | "state";
   title: string;
@@ -336,7 +347,8 @@ export interface AgentStep {
 export interface AgentTurn {
   messages: AgentMessage[];
   steps: AgentStep[];
-  proposals: number;
+  /** The changes proposed in this turn. */
+  proposals: Proposal[];
   /** The chat it was saved in (data/chats/<id>.json). */
   chat_id: string;
 }
@@ -367,6 +379,8 @@ export interface Chat {
   started: string;
   updated: string;
   messages: AgentMessage[];
+  /** What an answer proposed: index of the message → the changes. */
+  proposals?: Record<string, Proposal[]>;
 }
 
 /** The hours focus time is kept to; days: 0 is Monday, times `HH:MM` up to `24:00`. */
@@ -471,6 +485,8 @@ export interface UpdateStatus {
   waiting: boolean;
 }
 
+const asShown = (items: Shown[]): Shown[] => items.map(({ key, stamp }) => ({ key, stamp }));
+
 export const api = {
   status: () => invoke<Status>("status"),
   calendar: (from: Date, to: Date) =>
@@ -507,9 +523,8 @@ export const api = {
   /** Puts a link with a time into the review; false if it is there already. */
   scheduleInvitation: (draft: MailDraft, start: string, end: string) => invoke<boolean>("schedule_invitation", { draft, start, end }),
   review: () => invoke<ReviewItem[]>("review"),
-  approve: (keys: string[], allowPlaintext: boolean) =>
-    change(() => invoke<void>("approve", { keys, allowPlaintext })),
-  reject: (keys: string[]) => change(() => invoke<void>("reject", { keys })),
+  approve: (items: Shown[], allowPlaintext: boolean) => change(() => invoke<void>("approve", { shown: asShown(items), allowPlaintext })),
+  reject: (items: Shown[]) => change(() => invoke<void>("reject", { shown: asShown(items) })),
   sync: () => invoke<SyncResult>("sync"),
   /** Whether this device rings for reminders (else only the banner). */
   deviceAlerts: () => invoke<boolean>("device_alerts"),

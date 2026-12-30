@@ -2,6 +2,7 @@
   import Icon from "./Icon.svelte";
   import { t } from "./i18n/index.svelte";
   import type { ReviewItem } from "./api";
+  import ReviewWarnings from "./ReviewWarnings.svelte";
   import { fmtDayMonth, fmtRange, fmtTime } from "./dates";
 
   let {
@@ -11,15 +12,14 @@
     onClose,
   }: {
     items: ReviewItem[];
-    onApprove: (keys: string[], allowPlaintext: boolean) => Promise<void>;
-    onReject: (keys: string[]) => Promise<void>;
+    /** Both ask what has to be asked first (App: `approveChanges`). */
+    onApprove: (items: ReviewItem[]) => Promise<boolean>;
+    onReject: (items: ReviewItem[]) => Promise<boolean>;
     onClose: () => void;
   } = $props();
 
   let busy = $state(false);
   let error = $state("");
-  /** Keys waiting for the extra plaintext confirmation. */
-  let confirmPlain = $state<string[] | null>(null);
 
   const labels = {
     added: () => t("review.added"),
@@ -29,7 +29,7 @@
   };
   const kinds = { event: () => t("review.kindEvent"), task: () => t("review.kindTask"), block: () => t("review.kindBlock"), state: () => t("review.kindState") };
 
-  async function run(f: () => Promise<void>) {
+  async function run(f: () => Promise<boolean>) {
     busy = true;
     error = "";
     try {
@@ -41,17 +41,7 @@
     }
   }
 
-  function approve(keys: string[]) {
-    const plain = items.filter((i) => keys.includes(i.key) && i.exposes_plaintext).map((i) => i.key);
-    if (plain.length && confirmPlain === null) {
-      confirmPlain = keys;
-      return;
-    }
-    confirmPlain = null;
-    run(() => onApprove(keys, plain.length > 0));
-  }
-
-  const valid = $derived(items.filter((i) => i.change !== "invalid").map((i) => i.key));
+  const valid = $derived(items.filter((i) => i.change !== "invalid"));
 
   /** Position of a time span on a 24 h bar, in percent. */
   function bar(span: [string, string]): { left: number; width: number } {
@@ -79,25 +69,15 @@
     <div class="empty">{t("review.none")}</div>
   {:else}
     <div class="bulk">
-      <button class="btn primary" disabled={busy || !valid.length} onclick={() => approve(valid)}>
+      <button class="btn primary" disabled={busy || !valid.length} onclick={() => run(() => onApprove(valid))}>
         {t("review.approveAll", { n: valid.length })}
       </button>
-      <button class="btn" disabled={busy} onclick={() => run(() => onReject(items.map((i) => i.key)))}>
+      <button class="btn" disabled={busy} onclick={() => run(() => onReject(items))}>
         {t("review.rejectAll")}
       </button>
     </div>
   {/if}
 
-  {#if confirmPlain}
-    <div class="confirm" role="alertdialog" aria-label={t("review.plainLabel")}>
-      <strong>{t("review.plainTitle")}</strong>
-      {t("review.plainText")}
-      <div class="row">
-        <button class="btn" onclick={() => (confirmPlain = null)}>{t("common.cancel")}</button>
-        <button class="btn primary danger-bg" onclick={() => approve(confirmPlain!)}>{t("review.yesApprove")}</button>
-      </div>
-    </div>
-  {/if}
   {#if error}<div class="error" role="alert">{error}</div>{/if}
 
   <div class="list">
@@ -109,24 +89,7 @@
           <strong class="title">{item.title || t("common.untitled")}</strong>
         </div>
 
-        {#if item.suggested_by}
-          <p class="from">{t("review.suggestedBy", { who: item.suggested_by })}</p>
-        {/if}
-        {#if item.error}
-          <div class="err">{item.error}</div>
-        {/if}
-
-        {#if item.exposes_plaintext}
-          <div class="plainwarn">{t("review.plainWarn")}</div>
-        {/if}
-
-        {#if item.moves_fixed}
-          <div class="plainwarn" role="note">{t("review.movesFixed")}</div>
-        {/if}
-
-        {#if item.native}
-          <div class="plainwarn">{t(item.native === "decline" ? "review.willDecline" : "review.willDelete")}</div>
-        {/if}
+        <ReviewWarnings {item} />
 
         {#if item.time_before || item.time_after}
           <div class="timeline">
@@ -168,9 +131,9 @@
 
         <div class="row">
           <span class="key">{item.key}</span>
-          <button class="btn" disabled={busy} onclick={() => run(() => onReject([item.key]))} aria-label={t("review.rejectLabel", { title: item.title || t("common.untitledPlain") })}>{t("review.reject")}</button>
+          <button class="btn" disabled={busy} onclick={() => run(() => onReject([item]))} aria-label={t("review.rejectLabel", { title: item.title || t("common.untitledPlain") })}>{t("review.reject")}</button>
           {#if item.change !== "invalid"}
-            <button class="btn primary" disabled={busy} onclick={() => approve([item.key])} aria-label={t("review.approveLabel", { title: item.title || t("common.untitledPlain") })}>{t("review.approve")}</button>
+            <button class="btn primary" disabled={busy} onclick={() => run(() => onApprove([item]))} aria-label={t("review.approveLabel", { title: item.title || t("common.untitledPlain") })}>{t("review.approve")}</button>
           {/if}
         </div>
       </article>
@@ -179,12 +142,6 @@
 </div>
 
 <style>
-  .from {
-    margin: 0;
-    font-size: 13px;
-    color: var(--text-soft);
-    overflow-wrap: anywhere;
-  }
   .backdrop {
     position: fixed;
     inset: 0;
@@ -282,14 +239,6 @@
     background: var(--danger-soft);
     color: var(--danger);
   }
-  .err,
-  .plainwarn {
-    color: var(--danger);
-    font-size: 13px;
-  }
-  .plainwarn {
-    font-weight: 600;
-  }
   .timeline {
     display: flex;
     flex-direction: column;
@@ -353,19 +302,6 @@
   .arrow {
     color: var(--text-soft);
     margin: 0 6px;
-  }
-  .confirm {
-    background: var(--danger-soft);
-    color: var(--danger);
-    border-radius: var(--radius);
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .danger-bg {
-    background: var(--danger);
-    border-color: var(--danger);
   }
   .error {
     background: var(--danger-soft);
