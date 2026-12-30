@@ -222,7 +222,8 @@ in a single data calendar, at fake dates.
     "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
 - **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
   in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
-  calendar, ends the sync.
+  calendar, ends the sync. Such a calendar can still be exchanged for another one or signed out: Kaboome's entries
+  stay in it then, and the app says so.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.

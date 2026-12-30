@@ -487,6 +487,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{account}: the provider refuses access to this calendar, so it was left out ({error}). The next sync tries again.",
         "{account}: Der Anbieter verweigert den Zugriff auf diesen Kalender, er wurde ausgelassen ({error}). Der nächste Sync versucht es wieder.",
     ),
+    (
+        "device.calendarRefuses",
+        "Google or Outlook refuses access to it, or it no longer exists there",
+        "Google oder Outlook verweigert den Zugriff darauf, oder es gibt ihn dort nicht mehr",
+    ),
     ("sync.dataCalendar", "Kaboome data calendar", "Kaboome-Datenkalender"),
     ("sync.recordId", "Record {id} does not match its ID", "Datensatz {id} passt nicht zu seiner ID"),
     ("sync.unknownCalendar", "unknown calendar {cal}", "unbekannter Kalender {cal}"),

@@ -42,6 +42,8 @@ the versions follow [SemVer](https://semver.org).
 
 - Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
   the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
+- If Google or Outlook refuses access to a calendar, you can now choose another one for it. Before, that failed as long as
+  Kaboome's entries in the old one could not be removed. Kaboome now says that they are left there. (#162)
 - The assistant sends a conversation only to the Ollama it has just asked whether the model runs on this computer. Before,
   if that one stopped at the same moment, another Ollama on this computer could get it without having been asked. (#196)
 - Two clicks on a counter within one second count twice. (#144)
