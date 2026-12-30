@@ -69,7 +69,9 @@ describe("lists", () => {
 
   it("keep numbers as written: they may be dates", () => {
     expect(only("29. December: dentist\n2. January: holiday", "list").items.map((i) => i.value)).toEqual([29, 2]);
-    expect(only("1. a\n\n1. b\n\n1. c", "list").items.map((i) => i.value)).toEqual([1, 2, 3]);
+    // Two things on one day must not become two days.
+    expect(only("30. December: a\n30. December: b", "list").items.map((i) => i.value)).toEqual([30, 30]);
+    expect(only("1. January: a\n\n1. January: b", "list").items.map((i) => i.value)).toEqual([1, 1]);
     expect(html("29. December")).toContain('<li value="29">');
   });
 
