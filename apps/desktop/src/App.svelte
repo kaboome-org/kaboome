@@ -50,7 +50,7 @@
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
   import EndlessBreak from "./lib/EndlessBreak.svelte";
-  import { freeEnd } from "./lib/free";
+  import { breakUntil, freeEnd } from "./lib/free";
 
 
   let status = $state<Status | null>(null);
@@ -1176,9 +1176,7 @@
     const now = new Date();
     const ev = emptyEvent(now, false);
     ev.title = t("alarm.breakTitle");
-    // Until what comes next today; else the usual hour, not until next week.
-    const end = freeEnd(alarms.free_window[1], now);
-    if (end instanceof Date) ev.end = end.toISOString();
+    ev.end = breakUntil(alarms.free_window[1], now).toISOString();
     editingEvent = ev;
   }
 

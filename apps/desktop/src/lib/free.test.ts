@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
 import type { CalItem } from "./api";
-import { breakEnd, endlessBreaks, freeEnd } from "./free";
+import { breakEnd, breakUntil, endlessBreaks, freeEnd } from "./free";
 
 /** Of Node, where the tests run. */
 declare const process: { env: Record<string, string | undefined> };
@@ -68,4 +68,14 @@ describe("a break until the year 9999", () => {
     expect(at("Asia/Tokyo", "2027-01-04T09:00:00Z")).toBe("2026-12-31T15:00:00.000Z");
     expect(at("UTC", "2026-12-30T20:00:10Z"), "never before it began").toBe("2026-12-30T20:01:00.000Z");
   });
+});
+
+test("a break goes on until what comes next, at most an hour if that is another day", () => {
+  process.env.TZ = "Europe/Berlin";
+  const at = (now: string, end: string | null) => breakUntil(end, new Date(now)).toISOString().slice(11, 16);
+  expect(at("2026-12-30T13:20:00Z", null)).toBe("14:20");
+  expect(at("2026-12-30T13:20:00Z", "2026-12-30T16:00:00Z"), "today").toBe("16:00");
+  expect(at("2026-12-30T13:20:00Z", "2026-12-31T08:00:00Z"), "tomorrow").toBe("14:20");
+  // 23:30 in Berlin, the next one at 00:10.
+  expect(at("2026-12-30T22:30:00Z", "2026-12-30T23:10:00Z")).toBe("23:10");
 });
