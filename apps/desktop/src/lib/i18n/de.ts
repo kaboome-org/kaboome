@@ -1002,6 +1002,8 @@ export const de: Partial<Record<Key, string>> = {
   "task.committedTo": "Vorgenommen für {day}",
   "task.notCommitted": "Noch an keinem Tag: zieh sie auf einen Tag im Kalender.",
   "alarm.freeTitle": "Freie Zeit bis {time}",
+  "alarm.free": "Freie Zeit",
+  "alarm.freeDay": "Freie Zeit für den Rest des Tages",
   "alarm.freeBody": "Such dir eine Aufgabe aus und starte sie – oder trag freie Zeit ein, wenn du Pause willst.",
   "alarm.freeTime": "Pause machen",
   "alarm.notNow": "Nicht jetzt",

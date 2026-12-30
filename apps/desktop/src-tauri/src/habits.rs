@@ -214,8 +214,9 @@ pub fn set_remaining(state: State<AppState>, uid: String, minutes: i64) -> Res<(
 #[derive(Serialize, Clone, PartialEq, Default)]
 pub struct Alarms {
     pub reminders: Vec<AlertDto>,
-    /// Start and end of the free window that has begun, if one has.
-    pub free_window: Option<(String, String)>,
+    /// Start and end of the free window that has begun, if one has. No end if nothing
+    /// is planned ahead.
+    pub free_window: Option<(String, Option<String>)>,
     /// The day whose tasks it is for (at night possibly the day before).
     pub free_day: Option<String>,
     /// The running task, past its estimate and still not done.
@@ -315,7 +316,7 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option
         since: o.since.to_string(),
     });
     // Something runs: no free window then anyway.
-    let free_window = v.free_window(now).map_err(err)?.map(|(s, e)| (s.to_string(), e.to_string()));
+    let free_window = v.free_window(now).map_err(err)?.map(|(s, e)| (s.to_string(), e.map(|e| e.to_string())));
     let free_day = match free_window {
         Some(_) => Some(kaboome_core::schedule::work_day(&v.states().map_err(err)?, now, v.tz()).to_string()),
         None => None,

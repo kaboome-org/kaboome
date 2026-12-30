@@ -334,7 +334,8 @@ export interface Alert {
 /** What keeps alerting until acted on. */
 export interface Alarms {
   reminders: Alert[];
-  free_window: [string, string] | null;
+  /** Start and end; no end if nothing is planned ahead. */
+  free_window: [string, string | null] | null;
   /** The day whose tasks it is for. */
   free_day: string | null;
   /** The running task, past its estimate and not done yet. */

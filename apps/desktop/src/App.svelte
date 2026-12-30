@@ -49,6 +49,7 @@
   import { gigabytes } from "./lib/size";
   import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
+  import { freeEnd } from "./lib/free";
 
 
   let status = $state<Status | null>(null);
@@ -1160,9 +1161,12 @@
   /** "Take a break": the free window becomes a free-time event, so it is quiet. */
   function takeBreak() {
     if (!alarms.free_window) return;
-    const ev = emptyEvent(new Date(), false);
+    const now = new Date();
+    const ev = emptyEvent(now, false);
     ev.title = t("alarm.breakTitle");
-    ev.end = alarms.free_window[1];
+    // Until what comes next today; else the usual hour, not until next week.
+    const end = freeEnd(alarms.free_window[1], now);
+    if (end instanceof Date) ev.end = end.toISOString();
     editingEvent = ev;
   }
 
@@ -1679,9 +1683,10 @@
         </div>
       {/if}
       {#if alarms.free_window}
+        {@const end = freeEnd(alarms.free_window[1], new Date(clock))}
         {@const today = tasksOn(alarms.free_day ? parseDay(alarms.free_day) : new Date(clock))}
         <div class="alarm free">
-          <strong><Icon name="clock" />{t("alarm.freeTitle", { time: fmtTime(new Date(alarms.free_window[1])) })}</strong>
+          <strong><Icon name="clock" />{end === null ? t("alarm.free") : end === "later" ? t("alarm.freeDay") : t("alarm.freeTitle", { time: fmtTime(end) })}</strong>
           <span>{t("alarm.freeBody")}</span>
           <span class="picks">
             {#each today.slice(0, 4) as task (task.work_uid)}
