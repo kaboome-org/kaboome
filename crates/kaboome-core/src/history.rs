@@ -207,7 +207,7 @@ impl Vault {
     /// unreviewed folder edits.
     pub(crate) fn forget_days(&mut self, entries: Vec<String>) -> Result<()> {
         for uid in entries {
-            if !self.review()?.iter().any(|c| c.key() == uid) {
+            if !self.pending()?.contains(&uid) {
                 self.delete_user_item(&uid)?;
             }
         }
@@ -218,7 +218,7 @@ impl Vault {
     /// unreviewed folder edits are left alone until those are decided.
     pub fn settle_history(&mut self, now: Timestamp) -> Result<()> {
         let snap = self.snapshot_shared()?;
-        let pending: BTreeSet<String> = self.review()?.iter().map(|c| c.key().to_owned()).collect();
+        let pending = self.pending()?;
         let tz = self.tz().clone();
         let me = self.member()?.unwrap_or_default();
         let existing = |uid: &str| match snap.get(uid) {

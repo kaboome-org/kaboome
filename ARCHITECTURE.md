@@ -206,6 +206,10 @@ in a single data calendar, at fake dates.
     go when the event is over or the calendar is removed (removing it also takes it out of `X-KABOOME-ALSO`).
     A calendar with a copy gets no "Blocked" for the same time. Devices that do not reach a calendar leave its
     copies alone. The first `DETAILS` for a calendar needs a confirmation naming it and its provider.
+  - **Entries another person's Kaboome wrote** into a calendar of this user (`kb` = `plain`, another person's tag) are
+    shown and planned around like native events, but not editable: their author's Kaboome would overwrite changes. In a
+    group they are ignored, because its encrypted records show them. No "Blocked" elsewhere and no encrypted copy for
+    the user's other devices yet: versions up to 0.2.0 ignore the entry and would delete both at every sync.
   - **A release counts for one calendar at the provider** (`X-KABOOME-RELEASED`, `<account>/<calendar tag>`), because
     another device may use another calendar for the same account. The tag is
     `BASE32HEX(SHA-384("kaboome/calendar" ‖ 0 ‖ binding)[..20])`, the binding being provider, login (Outlook only)
@@ -258,6 +262,8 @@ in a single data calendar, at fake dates.
 After calendar sync the app reads new Inbox messages over IMAP with implicit TLS
 or via a separate read-only Gmail or Microsoft Graph grant. Calendar sign-in grants
 no mailbox access. Kaboome parses MIME locally and discards the raw messages.
+The `imap` crate panics on some unusual but allowed answers, which would end the app. `mail/tidy.rs` sits between it and
+the TLS connection and lets only the kinds of answers through that were asked for; message contents pass unchanged.
 It seals the app password or refresh token, connection time, cursors and undated
 meeting suggestions in the local `.kaboome/state.db` with the vault keys. None of
 that state syncs. The development keystore still keeps those keys on disk.
@@ -836,7 +842,8 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   that has left the series looks the same. So an entry that exists stays, and ticks for its day join it, also while
   the series shows the day as open (its window was made longer, or another device added a tick to a day taken back
   here). One entry too many can be deleted by the user, one too few is lost. While an entry has a folder
-  edit waiting in the review, its day stays in the series, or its ticks would be in neither. An occurrence of one of Kaboome's own recurring
+  edit waiting in the review, its day stays in the series, or its ticks would be in neither. (A file that cannot
+  be read is such an edit too, here and for every change made in the app: it is never overwritten.) An occurrence of one of Kaboome's own recurring
   **events** with ticks or a check mark is taken out of the series as an event of its own once it is over.
   A checked-off occurrence reminds of nothing from its checklist any more.
 - A line is identified by a hash of its text (plus a counter for repeated texts). Renaming a line starts its
@@ -847,7 +854,8 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   than was counted. Entries have whole seconds and the log is a set, so the same step twice within a second gets the next
   free second. Steps made offline on two devices can add up to less than nothing (both take back the same 20), or to a
   box checked twice. The next step then first records what is missing, with the time of the last step, so two devices
-  that correct the same write the same entry. The task editor writes the line for a counter ("Count": how many, of what).
+  that correct the same write the same entry. With three or more devices that have seen different steps, both corrections
+  can count, and the counter ends up too high; it can be taken back by hand. The task editor writes the line for a counter ("Count": how many, of what).
 - **Time lines**: worked time is booked automatically on the **first open time line** (work goes top down),
   whenever a running block stops or a block is confirmed. "About this much left" is the user's estimate;
   0 means done. The pie shows worked ÷ (worked + left).
