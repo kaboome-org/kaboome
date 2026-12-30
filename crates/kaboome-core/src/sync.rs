@@ -658,14 +658,14 @@ impl Syncer<'_> {
     /// Google could read them anyway, and they are taken over again on the next login.
     ///
     /// A calendar the provider refuses is forgotten all the same: waiting would not help,
-    /// and leaving it is just what the user needs then. Entries may be left there; the
-    /// answer says why. Any other error, like being offline, ends it before that.
-    pub fn leave_calendar(&mut self, account: Account, remote: bool, keep_plain: bool) -> Result<Option<String>> {
+    /// and leaving it is just what the user needs then. The answer says whether entries
+    /// are left there, without the provider's words: they may repeat an address. Any other error, like being offline, ends it before that.
+    pub fn leave_calendar(&mut self, account: Account, remote: bool, keep_plain: bool) -> Result<bool> {
         let cal = Cal::Primary(account);
-        let mut left = None;
+        let mut left = false;
         if remote && self.api.connected(account) {
             match self.clear_calendar(cal, keep_plain) {
-                Err(e) if e.refused => left = Some(e.to_string()),
+                Err(e) if e.refused => left = true,
                 done => done?,
             }
             if self.api.connected(Cal::Data.account()) {

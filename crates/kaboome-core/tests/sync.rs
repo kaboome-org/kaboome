@@ -1197,8 +1197,7 @@ fn a_calendar_that_refuses_can_be_exchanged_for_another() {
 
         assert!(forget(ApiError::Other("offline".into())).is_err(), "tried again later");
         assert_eq!(count(Cal::Data, "mirror"), 1, "nothing is forgotten until then");
-        let left = forget(refusal.clone()).unwrap();
-        assert_eq!(left, Some(refusal.to_string()), "the user hears that entries are left");
+        assert!(forget(refusal.clone()).unwrap(), "the user hears that entries are left");
         assert_eq!(count(Cal::Primary(Account::WORK), "blocker"), 1);
         assert_eq!(count(Cal::Data, "mirror"), 0, "the copies of its events for other devices are gone");
         assert!(!a.vault.snapshot().unwrap().values().any(|i| i.summary() == "Standup"), "and its events here");
