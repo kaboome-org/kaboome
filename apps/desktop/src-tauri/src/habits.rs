@@ -1598,7 +1598,7 @@ mod tests {
             v.start_work(uid, at(day, 11)).unwrap();
             let mut expected = vec![("running", format!("▶ {name}"))];
             expected.extend(rest.iter().map(|r| item(r)));
-            assert_eq!(rows(v), expected, "while {uid} runs");
+            assert_eq!(rows(v), expected);
         }
     }
 
