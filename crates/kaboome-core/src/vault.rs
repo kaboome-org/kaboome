@@ -1731,16 +1731,12 @@ pub(crate) fn set_meta(db: &Connection, key: &str, value: &[u8]) -> Result<()> {
 }
 
 /// Why `item` cannot be saved yet: it has something new that not every device in use can
-/// read. See `State::adds_night_hours` and `Task::adds_goal`.
+/// read. See `State::adds_night_hours`.
 fn not_yet(item: &Item, before: Option<&Item>) -> Option<String> {
     match item {
         Item::State(s) => {
             let before = before.and_then(|b| if let Item::State(b) = b { Some(b) } else { None });
             s.adds_night_hours(before).then(|| t!("vault.nightHours"))
-        }
-        Item::Task(t) => {
-            let before = before.and_then(|b| if let Item::Task(b) = b { Some(b) } else { None });
-            t.adds_goal(before).then(|| t!("vault.goal"))
         }
         _ => None,
     }

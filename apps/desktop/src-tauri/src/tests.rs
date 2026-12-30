@@ -1471,18 +1471,35 @@ fn a_habit_shows_its_week_and_leaves_the_list_once_the_goal_is_reached() {
     v.set_task_done(&of("07"), true).unwrap();
     assert_eq!(rows(&v, "2031-01-08T10:00:00Z"), [(of("13"), 0, false)], "back next Monday");
 
-    // The dialog does not carry the goal; saving keeps it, and without a rule it goes.
-    t.goal = None;
-    t.summary = "Swimming".into();
-    store_task(&mut v, t.clone(), false).unwrap();
+    // The dialog carries the goal: saving another title keeps it.
+    let mut dto = serde_json::to_value(&task_rows(&v, "2031-01-07T10:00:00Z".parse().unwrap()).unwrap()[0]).unwrap();
+    assert_eq!(dto["goal_days"], 2);
+    dto["title"] = json!("Swimming");
+    let save = |v: &mut Vault, dto: &serde_json::Value| {
+        store_task(v, task_from_dto(serde_json::from_value(dto.clone()).unwrap()).unwrap(), false)
+    };
+    save(&mut v, &dto).unwrap();
     let goal = |v: &Vault| match v.snapshot_shared().unwrap().get(&uid) {
         Some(Item::Task(t)) => t.goal,
         _ => panic!("the task is gone"),
     };
     assert_eq!(goal(&v), Some(2));
-    t.rrule = None;
-    store_task(&mut v, t, false).unwrap();
-    assert_eq!(goal(&v), None);
+    // On as many days as the rule has, or more, is every time. No number of days: refused.
+    for (rule, days, want) in [
+        ("FREQ=DAILY", 5, Some(5)),
+        ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", 5, None),
+        ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", 4, Some(4)),
+        ("FREQ=WEEKLY", 1, None),
+    ] {
+        (dto["repeat"], dto["goal_days"]) = (json!(rule), json!(days));
+        save(&mut v, &dto).unwrap();
+        assert_eq!(goal(&v), want, "{rule} {days}");
+    }
+    (dto["repeat"], dto["goal_days"]) = (json!("FREQ=DAILY"), json!(0));
+    assert!(save(&mut v, &dto).is_err());
+    (dto["repeat"], dto["goal_days"]) = (json!(null), json!(3));
+    save(&mut v, &dto).unwrap();
+    assert_eq!(goal(&v), None, "without a rule there is none");
 }
 
 /// Details confirmed on another device, for another calendar: the editor learns of it,

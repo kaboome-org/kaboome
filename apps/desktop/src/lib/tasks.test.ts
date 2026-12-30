@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { emptyTask, type TaskDto } from "./api";
-import { groupByCategory, groupByDay, prioLabel } from "./tasks";
+import { groupByCategory, groupByDay, mostDays, prioLabel } from "./tasks";
 
 const task = (uid: string, x: Partial<TaskDto> = {}): TaskDto => ({ ...emptyTask(), uid, work_uid: uid, title: uid, ...x });
 const now = new Date(2027, 2, 10, 13);
@@ -57,4 +57,20 @@ describe("groupByCategory", () => {
 
 test("prioLabel follows the iCalendar scale", () => {
   expect([0, 1, 2, 3, 5, 9].map(prioLabel)).toEqual(["", "P1", "P1", "P2", "P3", "P4"]);
+});
+
+describe("mostDays", () => {
+  // The same cases as `a_goal_is_less_than_the_rule_asks_for` in goal.rs.
+  test("is how many days of a week a rule has", () => {
+    expect(mostDays("FREQ=DAILY")).toBe(7);
+    expect(mostDays("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR")).toBe(5);
+    expect(mostDays("FREQ=WEEKLY;BYDAY=SA")).toBe(1);
+    expect(mostDays("FREQ=WEEKLY")).toBe(1);
+    expect(mostDays("FREQ=DAILY;INTERVAL=2")).toBe(4);
+    expect(mostDays("FREQ=DAILY;INTERVAL=3")).toBe(3);
+    expect(mostDays("FREQ=DAILY;INTERVAL=30")).toBe(1);
+    expect(mostDays("FREQ=MONTHLY")).toBe(1);
+    expect(mostDays("FREQ=YEARLY")).toBe(1);
+    expect(mostDays(null)).toBe(0);
+  });
 });

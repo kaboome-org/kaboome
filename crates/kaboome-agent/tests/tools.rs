@@ -95,6 +95,50 @@ fn proposals_only_create_pending_changes() {
     assert_eq!((t.priority, t.due), (1, None));
 }
 
+/// "Sport on 3 days a week": proposed, changed and taken away again, with clear errors.
+#[test]
+fn a_goal_per_week_can_be_proposed() {
+    let (_d, mut v) = vault("goal");
+    let new = |days: serde_json::Value, repeat: &str| {
+        json!({ "title": "Sport", "duration_minutes": 45, "repeat": repeat, "days_per_week": days,
+                "earliest": "2026-11-02T07:00", "due": "2026-11-02T21:00" })
+    };
+    for (days, repeat, says) in [
+        (json!(3), "none", "repeat"),
+        (json!(6), "weekdays", "only 5 day"),
+        (json!(3), "weekly", "repeat to daily"),
+        (json!(2), "monthly", "repeat to daily"),
+        (json!(9), "daily", "1 to 6"),
+        (json!(2.5), "daily", "whole number"),
+        (json!("often"), "daily", "whole number"),
+    ] {
+        let e = execute(&mut v, "propose_new_task", &new(days, repeat), now()).err().unwrap();
+        assert!(e.contains(says), "{e}");
+    }
+    execute(&mut v, "propose_new_task", &new(json!(3), "daily"), now()).unwrap();
+    let uid = v.review().unwrap()[0].key().to_owned();
+    v.approve(std::slice::from_ref(&uid), false).unwrap();
+    let list = execute(&mut v, "list_tasks", &json!({}), now()).unwrap().text;
+    assert!(list.contains("enough on 3 day(s) a week"), "{list}");
+    let goal = |v: &Vault| match v.current(&uid).unwrap() {
+        Some(Item::Task(t)) => t.goal,
+        _ => panic!("no task"),
+    };
+    for (args, want) in [
+        (json!({ "title": "Swimming" }), Some(3)),
+        (json!({ "days_per_week": "2" }), Some(2)),
+        (json!({ "repeat": "weekdays" }), Some(2)),
+        (json!({ "days_per_week": 0 }), None),
+        (json!({ "days_per_week": 4.0 }), Some(4)),
+        (json!({ "repeat": "weekly" }), None),
+    ] {
+        let mut args = args;
+        args["uid"] = json!(uid);
+        execute(&mut v, "propose_task_change", &args, now()).unwrap();
+        assert_eq!(goal(&v), want, "{args}");
+    }
+}
+
 /// "Sport is done" about a routine means a day: no proposal may end all of it (#246).
 #[test]
 fn a_routine_cannot_be_ended_by_mistake() {
