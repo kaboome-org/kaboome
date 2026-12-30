@@ -520,6 +520,56 @@ fn an_amount_added_offline_to_a_day_taken_back_is_kept() {
     assert_eq!(a.sync(&w, now).pushed + b.sync(&w, now).pushed, 0, "nothing to correct");
 }
 
+/// Both devices take everything back while offline, so the steps add up to less than
+/// nothing. The next step counts in full, and once, also if both devices make one.
+/// The same for a box that both unchecked or both checked.
+#[test]
+fn a_step_counts_in_full_after_both_devices_took_everything_back() {
+    use kaboome_core::checklist::{self, Op};
+    let w = World::new("below-zero");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(t) = sport() else { unreachable!() };
+    a.add(Item::Task(Task { goal: None, description: "- [0/40] Lengths\n- [ ] Stretch".into(), ..t }));
+    let day = "sport~20261102T060000Z";
+    let lines = checklist::parse("- [0/40] Lengths\n- [ ] Stretch").unwrap();
+    let step = |d: &mut Device, line: usize, n: i32, now: &str| {
+        d.vault.check_line(day, &lines[line].key, Op::Add(n), ts(now)).unwrap();
+    };
+    let counts = |d: &Device| {
+        let snap = d.vault.snapshot().unwrap();
+        let Some(Item::Task(t)) = snap.get("sport") else { panic!("the task is gone") };
+        let of = |i: usize| checklist::state(&lines[i], &t.ticks, Some(ts("2026-11-02T07:00:00"))).count;
+        (of(0), of(1))
+    };
+    let both = |a: &mut Device, b: &mut Device| {
+        for _ in 0..2 {
+            a.sync(&w, NOW);
+            b.sync(&w, NOW);
+        }
+    };
+    step(&mut a, 0, 20, "2026-11-02T08:00:00");
+    step(&mut a, 1, 1, "2026-11-02T08:00:00");
+    both(&mut a, &mut b);
+    for (d, now) in [(&mut a, "2026-11-02T08:10:00"), (&mut b, "2026-11-02T08:11:00")] {
+        step(d, 0, -20, now);
+        step(d, 1, -1, now);
+    }
+    both(&mut a, &mut b);
+    assert_eq!((counts(&a), counts(&b)), ((0, 0), (0, 0)));
+
+    // Both go on, again without knowing of each other.
+    for (d, now) in [(&mut a, "2026-11-02T08:20:00"), (&mut b, "2026-11-02T08:21:00")] {
+        step(d, 0, 10, now);
+        step(d, 1, 1, now);
+        assert_eq!(counts(d), (10, 1), "on the device itself");
+    }
+    both(&mut a, &mut b);
+    assert_eq!((counts(&a), counts(&b)), ((20, 1), (20, 1)));
+    step(&mut a, 1, -1, "2026-11-02T08:30:00");
+    both(&mut a, &mut b);
+    assert_eq!((counts(&a), counts(&b)), ((20, 0), (20, 0)), "unchecked with one step");
+}
+
 /// A goal set later is kept when an older field changes elsewhere at the same time.
 #[test]
 fn a_goal_is_merged_like_any_other_field() {
