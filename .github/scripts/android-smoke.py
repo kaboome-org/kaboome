@@ -60,6 +60,9 @@ class Screen:
                 found.append((label.strip(), n.get("class", ""), ((x1 + x2) // 2, (y1 + y2) // 2)))
         return found
 
+    def look(self):
+        print([(t, c.rsplit(".")[-1], at) for t, c, at in self.nodes() if t], flush=True)
+
     def find(self, label, wait=60, kind=""):
         """The middle of the first thing with this label (a regular expression)."""
         until = time.time() + wait
@@ -96,11 +99,43 @@ def version():
 
 
 def set_up(s):
+    s.tap(r"^Allow$")
     s.tap(r"^Set up new")
     s.tap(r"I have noted the code safely")
     s.tap(r"^Continue$")
     s.tap(r"^Later$")
-    s.shot("setup")
+    s.tap(r"^Continue$")
+    s.tap(r"First task|prepare the presentation", kind="EditText")
+    shell("input", "text", TASK)
+    s.shot("old-first-task")
+    s.tap(r"^Open calendar$")
+    time.sleep(5)
+
+
+def add_widget(s, label, name):
+    """Through the launcher's own list of widgets, like a user."""
+    shell("input", "keyevent", "HOME")
+    time.sleep(2)
+    shell("input", "swipe", "540", "1100", "540", "1100", "1500")
+    time.sleep(2)
+    s.shot(f"{name}-menu")
+    s.tap(r"^Widgets$", wait=20)
+    time.sleep(3)
+    s.tap(r"Search", wait=20)
+    shell("input", "text", "Kaboome")
+    time.sleep(3)
+    s.look()
+    s.tap(r"^Kaboome$", wait=20, kind="TextView")
+    time.sleep(3)
+    s.shot(f"{name}-list")
+    s.look()
+    at = s.find(label, 20)
+    if not at:
+        raise Failed(f"no widget {label}")
+    shell("input", "draganddrop", str(at[0]), str(at[1]), "540", "900", "3000")
+    time.sleep(5)
+    s.shot(name)
+    s.look()
 
 
 def main(old, new, out):
@@ -117,14 +152,16 @@ def main(old, new, out):
         s.shot("old-first-start")
         alive("after the first start of the old version")
         set_up(s)
-        print([t for t, _, _ in s.nodes() if t], flush=True)
+        s.shot("old-set-up")
+        s.look()
         adb("install", "-r", new, timeout=300)
         print("new:", version(), flush=True)
         start()
         time.sleep(20)
         s.shot("new-after-update")
         alive("after the update")
-        print([t for t, _, _ in s.nodes() if t], flush=True)
+        s.look()
+        add_widget(s, r"4 .* 3|Your agenda", "widget-agenda")
     except Failed as e:
         problems.append(str(e))
     log = adb("logcat", "-d", "-b", "main,system,crash")
