@@ -14,9 +14,10 @@ in some rare cases, and one that could make withdrawn event details readable aga
 **Before you update:**
 - Keep a backup of your Kaboome folder, and update **all** your devices. The errors under "Fixed (also in 0.2.0)" can
   still happen on a device that stays on 0.2.0, and what is lost there is lost on all.
-- **On Android, 0.2.0 offers you this version by itself**, or look under Settings → General → Updates. If that does not
-  work, install the APK by hand over the existing app. From 0.1.0 you do that in any case. Desktop apps are always
-  updated by hand.
+- **On Android, 0.2.0 offers you this version by itself**, or look under Settings → General → Updates. If nothing happens
+  after you tap "Update", Play Protect or Samsung's Auto Blocker may be stopping it; 0.2.0 does not say so yet. You can
+  also install the APK by hand over the existing app. From 0.1.0 you do that in any case. Desktop apps are always updated
+  by hand.
 - On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
   So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
   again.
@@ -149,6 +150,7 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
 - "Undo" right after you removed an account can bring one of its events back in Kaboome. Delete it by hand. (#228)
 - **Outside Central European Time:** the times in the Android widgets, working hours and planned focus time follow Berlin,
   not your device. The calendar in the app shows the right times. (#230)
+- A task you started without choosing a day for it is missing in the Android widget "Today" while it runs. (#232)
 - Goals per week for repeating tasks are understood but cannot be set yet. (#164)
 - **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
   shows a warning.
