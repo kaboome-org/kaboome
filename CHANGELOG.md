@@ -5,6 +5,16 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- What the assistant proposes can be approved or discarded right under its answer, one by one or all at once, on the
+  phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
+
+### Changed
+
+- If a change is edited while you look at it in the review, approving or discarding it does nothing, and the review shows
+  the new state. (#169)
+
 ## [0.2.0] - 2026-12-30
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for

@@ -842,7 +842,7 @@ export const en = {
   "chat.close": "Close assistant",
   "chat.log": "Conversation",
   "chat.intro1": "Runs locally via Ollama, nothing leaves your computer.",
-  "chat.intro2": "Everything the assistant changes is only a proposal. You approve it under “Review”.",
+  "chat.intro2": "Everything the assistant changes is only a proposal. You approve it right under the answer or under “Review”.",
   "chat.ex1": "What is coming up this week?",
   "chat.ex2": "I need to write a report by Friday, about 4 hours.",
   "chat.ex3": "Where do I have two hours in a row tomorrow?",

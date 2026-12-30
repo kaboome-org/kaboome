@@ -827,7 +827,7 @@ export const de: Partial<Record<Key, string>> = {
   "chat.close": "Assistent schließen",
   "chat.log": "Gesprächsverlauf",
   "chat.intro1": "Läuft lokal über Ollama, nichts verlässt deinen Computer.",
-  "chat.intro2": "Alles, was der Assistent ändert, ist nur ein Vorschlag. Du gibst es unter „Prüfen“ frei.",
+  "chat.intro2": "Alles, was der Assistent ändert, ist nur ein Vorschlag. Du gibst es direkt unter der Antwort oder unter „Prüfen“ frei.",
   "chat.ex1": "Was steht diese Woche an?",
   "chat.ex2": "Ich muss bis Freitag einen Bericht schreiben, etwa 4 Stunden.",
   "chat.ex3": "Wo habe ich morgen zwei Stunden am Stück frei?",
