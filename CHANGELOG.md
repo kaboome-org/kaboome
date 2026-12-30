@@ -5,42 +5,119 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
-### Added
+## [0.2.0] - 2026-12-30
 
-- `kb mcp`: MCP clients such as Claude Desktop, Claude Code or Cursor can look things up in your calendar, and with
-  `--allow-proposals` suggest changes for the review. Nothing is readable until you allow it with `kb mcp allow`, which
-  says who then sees what. See "Connecting an MCP client" in the README. (#148)
-- The same from the installed app: the settings under "Assistant and folder" allow it and show the command for Claude Code and the
-  configuration for Claude Desktop and others. (#153)
-- "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
-  code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
-  code as text. (#149)
-- The assistant's answers show Markdown: tables, headings, numbered and nested lists, check boxes, quotes and code. A
-  link shows its whole address and asks before it opens. Images are not loaded. (#166)
+Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for
+the assistant. It also closes privacy leaks of 0.1.0, in the assistant and in events shown with details: **please update
+all your devices.** This section sums up everything since 0.1.0; the details are in the sections of the release candidates.
 
-### Changed
-
-- The list at the top of the assistant's chat now holds everything that can answer on this computer: your local models and
-  Claude. The separate switch in the settings is gone. Kaboome still asks before it goes from a local model to Claude. (#140)
-
-### Fixed
-
-- If Google or Outlook refuses access to one calendar, for example because its owner stopped sharing it, the others still
-  get their "Blocked" entries, copies and invitations. The sync names the calendar and tries it again. What you delete or
-  move there meanwhile waits until the calendar is back. (#157)
+**Before you update:**
+- Keep a backup of your Kaboome folder, and update **all** your devices. A device that stays on 0.1.0 stops syncing as
+  soon as you set working hours on another one, because it does not know them.
+- **From 0.1.0 you install this version by hand once**, over the existing app: 0.1.0 cannot look for updates. From
+  0.2.0-rc.1 on, the Android app offers it to you. Desktop apps are always updated by hand.
+- On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
+  So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
+  again.
+- **Android says "App not installed"?** Then you probably have a test build from before 27 December 2026. Those were signed
+  with temporary keys, so Android refuses the update. Sync, uninstall the app once, install 0.2.0 and add the phone again
+  with "Add device" on another device, or with your recovery code. Later updates install normally.
 
 ### Security
 
-- **Details of an event could reach a calendar you had not confirmed.** This concerns 0.1.0 and all release candidates of
-  0.2.0 so far. You are affected if you showed an event with details in a calendar ("Also in calendar", or encryption
-  off), and that calendar in Kaboome belonged to different Google or Outlook calendars: on two of your devices, or on one
-  device because you switched it later. Then title, time, place and notes were written there too, without a new question.
-  The provider, and everyone that calendar is shared with, could read them. Now the confirmation counts for exactly one
-  calendar, and any other shows "Blocked". (#156)
-  - **Please update all your devices.** The device that wrote such copies removes them with its next sync. If you have
-    signed it out of that calendar since, delete them there yourself. What others have already read cannot be taken back.
-  - Kaboome does not know which calendar you meant with events released before. They show as "Blocked" until you confirm
-    them again: the app lists them. As long as one device has an older version, the details may come and go.
+- **Cloud models of Ollama are no longer used.** 0.1.0 and the release candidates up to 0.2.0-rc.2 listed them among the
+  models on this computer if you had added one to Ollama. With such a model, every message sent your chat, your open tasks,
+  your context files and your skills to ollama.com, and also whatever the assistant looked up: events of all your
+  calendars, including those from other people, states, worked time and earlier chats. Kaboome did not say so. Now these
+  models are not offered, and one chosen earlier is refused before anything is sent. (#145)
+- The same versions sent requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`,
+  unless `NO_PROXY` made an exception for this computer. Such a proxy could read the same contents. (#145)
+- **Details of an event could reach a calendar you had not confirmed.** This concerns 0.1.0 and the release candidates
+  up to 0.2.0-rc.3. You are affected if you showed an event with details in a calendar ("Also in calendar", or
+  encryption off), and that calendar in Kaboome belonged to different Google or Outlook calendars: on two of your
+  devices, or on one device because you switched it later. Title, time, place and notes were then written to the other
+  calendar too. Its provider, and everyone it is shared with, could read them. Now the confirmation counts for exactly
+  one calendar, and any other shows "Blocked". (#156)
+  - **Update all your devices and let each one sync.** A device then removes the copies from the calendar it uses now.
+    If it has been signed out of that calendar since, or you no longer use the device, delete them there by hand. What
+    others have already read cannot be taken back.
+  - **Every event you showed with details before the update appears as "Blocked" until you confirm it again**, also if
+    you were not affected. Kaboome lists them. Invitations and events in a group's calendar stay as they are. As long as
+    one device has an older version, the details may come and go.
+
+### Added
+
+**A new look and quicker ways** (#102)
+- New colours, light or dark, a small month to jump to any day, an agenda, and a week above the calendar on the phone.
+- Quick entry: type "Dentist Friday 14:00" and Kaboome offers day and time, with fixed rules on your device.
+- "Plan the day", "Look back" at a week, and "Undo" after moving an event or choosing a day for a task.
+- A new setup, a short tour, and settings in a place of their own.
+
+**Planning**
+- Working hours, if you want them. By default any free time will do, as before. (#93)
+- Focus time by hand: it counts towards what you committed to that day and stays where you put it. (#98)
+- "Keep this time" for your own events: the assistant does not move them, and the review warns if a change from the folder
+  does. (#99)
+- The settings show how focus time is planned. Changing it comes later. (#100)
+
+**Assistant**
+- On Android, with a model that runs on the phone and needs no internet afterwards (2.5 GB, downloaded once from Hugging
+  Face when you ask for it; for 64-bit phones with about 6 GB of memory or more). (#97)
+- On the desktop, Claude instead of the local model if you choose it in the list of models. A dialog says what then goes
+  to Anthropic, and the chat always shows it. It needs Claude Code 2.1.295 or newer. As before, the assistant only
+  proposes. (#97, #140, #141)
+- `kb mcp`: programs such as Claude Desktop, Claude Code or Cursor can look things up in your calendar and suggest changes
+  for the review, the latter only if you start it with `--allow-proposals`. Nothing is readable until you allow it, in the
+  settings or with `kb mcp allow`, and Kaboome says who then sees what. (#148, #153)
+- Answers show tables, headings, lists and code. A link shows its whole address and asks before it opens; images are not
+  loaded. (#166)
+
+**Mail** (optional, for Gmail, Outlook and IMAP)
+- Read, search, archive and answer mails, insert free times from your calendar, start a task from a message. It needs a
+  permission of its own, and nothing is sent before you press Send. (#94, #95)
+- A view for meetings found in your mails, and a mail widget for Android. (#73, #96, #102)
+
+**Groups and devices**
+- Guests of an encrypted group event can suggest another title, time, place or notes; the host decides. (#68)
+- "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
+  code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
+  code as text. (#149)
+
+**Updates on Android**
+- Kaboome looks for a new version once a day and offers to install it, after checking the file and its signature. You can
+  turn this off; GitHub only sees your IP address and the app's version. (#91)
+
+### Changed
+
+- Encrypted entries, the normal case, no longer carry a lock. Entries the provider can read are marked instead. (#102)
+- When a device meets an entry written by a newer version, it skips it, says so and syncs the rest. (#113)
+- The Android app grows from about 28 to 54 MB, mostly because of the part that runs the assistant's model. (#97)
+
+### Fixed
+
+- After you change your personal key, a device that does not have the new key yet no longer stops syncing. (#87)
+- When someone in a group acknowledges a reminder, it no longer falls silent for the others as well. (#85, #88)
+- Devices that use different calendars of the same account no longer send an open invitation twice. (#83, #90)
+- If Google or Outlook refuses access to one calendar, for example because its owner stopped sharing it, the others still
+  get their "Blocked" entries, copies and invitations. What you delete or move in the refused one meanwhile waits until it
+  is back. (#157)
+
+### Known limitations
+
+- **Hardly tried on real devices or accounts yet.** On a real phone, installing 0.2.0-rc.3 on Android has worked.
+  Everything else that is new was tested automatically or with simulated data only. This includes the assistant on a
+  phone; a complete sign-in to Claude, and Claude on macOS; real Gmail, Outlook, IMAP and SMTP accounts; the mail widget;
+  and updating from within the app on Android. Your reports help.
+- **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
+  shows a warning.
+- **iOS:** the file is unsigned and has to be signed again with your own Apple ID. It has no mail client and no assistant,
+  and it may be added to a release later than the others.
+- **Sign-in:** if a build comes without its own Google and Outlook clients, the app asks for your client file on the first
+  sign-in (see the README).
+- Keys are kept in a file on the device, not yet in the keychain of the operating system, and the folder has no encrypted
+  volume of its own. Protect your device with disk encryption.
+- Recurring events cannot be sent as Google or Outlook invitations yet.
+- Kaboome is an experimental project and is not certified.
 
 ## [0.2.0-rc.3] - 2026-12-29
 
@@ -310,7 +387,8 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
-[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.3...HEAD
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0
 [0.2.0-rc.3]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.2...v0.2.0-rc.3
 [0.2.0-rc.2]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.1...v0.2.0-rc.2
 [0.2.0-rc.1]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0-rc.1
