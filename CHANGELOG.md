@@ -65,7 +65,8 @@ update.** This section sums up everything since 0.1.0; the details are in the se
 - `kb mcp`: programs such as Claude Desktop, Claude Code or Cursor can look things up in your calendar and suggest changes
   for the review, the latter only if you start it with `--allow-proposals`. Nothing is readable until you allow it, in the
   settings or with `kb mcp allow`, and Kaboome says who then sees what. (#148, #153)
-- PENDING: tables in the chat.
+- Answers show tables, headings, lists and code. A link shows its whole address and asks before it opens; images are not
+  loaded. (#166)
 
 **Mail** (optional, for Gmail, Outlook and IMAP)
 - Read, search, archive and answer mails, insert free times from your calendar, start a task from a message. It needs a
