@@ -106,7 +106,7 @@ To change checklist lines use propose_checklist_change instead of rewriting note
             json!({ "uid": { "type": "string", "description": "uid of the task (or its exact title)" }, "title": { "type": "string" }, "duration_minutes": { "type": "integer" },
                   "priority": prio, "due": time, "earliest": time, "repeat": repeat, "days_per_week": goal, "day": day, "category": category,
                   "notes": { "type": "string", "description": "Replaces ALL notes including the checklist. Avoid; prefer propose_checklist_change" },
-                  "done": { "type": "boolean" } }),
+                  "done": { "type": "boolean", "description": "Recurring tasks only: checks off (or, with false, opens) one day, today or the one in the uid" } }),
             &["uid"]
         ),
         f(
@@ -152,7 +152,7 @@ The steps keep calendar, category and deadline; the user commits them to days ag
         f(
             "propose_log_work",
             "Proposes logging work on a task after the fact (it happened, but was not tracked). \
-With done the task is finished afterwards and disappears from the list.",
+With done the task is finished afterwards and disappears from the list; of a recurring task only that day.",
             json!({ "uid": { "type": "string", "description": "uid of the task (or its exact title)" },
                   "start": time, "end": time, "done": { "type": "boolean" } }),
             &["uid", "start", "end"]
@@ -472,26 +472,34 @@ pub fn execute(v: &mut Vault, name: &str, args: &Value, now: Timestamp) -> Resul
             if let Some(n) = args["notes"].as_str() {
                 t.description = n.to_owned();
             }
+            let mut day = String::new();
             if let Some(d) = args["done"].as_bool() {
-                if d && t.is_recurring() {
-                    return Err("this is a repeating task: done would end all of it, not one day. The user checks \
-off a day in the app; for time worked on it use propose_log_work"
-                        .into());
-                }
-                if d && !t.is_recurring() {
+                if t.is_recurring() {
+                    // One of its days, never all of it.
+                    let start = match split_occurrence(args["uid"].as_str().unwrap_or_default().trim()) {
+                        // The time in it may be wrong: then the day it falls on.
+                        Some((_, at)) if !t.has_occurrence(at, &tz) => t.day_meant(&tz, at, at)?,
+                        Some((_, at)) => at,
+                        None => t.day_meant(&tz, now, now)?,
+                    };
+                    t.set_done_at(start, d);
+                    let state = if d { "done" } else { "not done" };
+                    day = format!(", {state} on {}", t.date_of(start, &tz).strftime("%a %Y-%m-%d"));
+                } else if d {
                     return Err(
                         "to finish a task, use propose_delete (done tasks disappear) or propose_log_work with done"
                             .into(),
                     );
+                } else {
+                    t.done = false;
                 }
-                t.done = d;
             }
             let item = Item::Task(t);
             valid(&item, &tz)?;
             v.propose_update(&item).map_err(|e| e.to_string())?;
             proposal(
                 vec![item.uid().into()],
-                format!("Proposed: change to “{}”. Waiting for approval.", item.summary()),
+                format!("Proposed: change to “{}”{day}. Waiting for approval.", item.summary()),
             )
         }
         "propose_checklist_change" => {
@@ -753,11 +761,16 @@ would end them for good): {}. The user can decline those single dates in Google.
             if end.duration_since(start) < SignedDuration::from_mins(1) || end > now {
                 return Err("start before end, and both in the past".into());
             }
-            // A recurring task's work goes on the occurrence it falls into.
-            let task_ref = match t.windows(&tz, start - SignedDuration::from_hours(24 * 8), end).last() {
-                Some((s, _)) if t.is_recurring() => t.occurrence(*s).uid,
-                _ => t.uid.clone(),
+            let done = args["done"].as_bool().unwrap_or(false);
+            // A recurring task's work goes on the day it was on, which is also the one that is
+            // done. Time alone may lie on none: then the last one before it.
+            let day = match t.day_meant(&tz, start, end) {
+                _ if !t.is_recurring() => None,
+                Ok(day) => Some(day),
+                Err(e) if done => return Err(e),
+                Err(_) => t.windows(&tz, start - SignedDuration::from_hours(24 * 8), end).last().map(|(s, _)| *s),
             };
+            let task_ref = day.map_or_else(|| t.uid.clone(), |d| t.occurrence(d).uid);
             let b = Block {
                 uid: Vault::new_uid(&AwsLc).map_err(|e| e.to_string())?,
                 task_uid: Some(task_ref),
@@ -771,8 +784,12 @@ would end them for good): {}. The user can decline those single dates in Google.
             };
             let mut uids = vec![b.uid.clone()];
             v.propose(&Item::Block(b)).map_err(|e| e.to_string())?;
-            let done = args["done"].as_bool().unwrap_or(false);
-            if done && !t.is_recurring() {
+            if let (true, Some(day)) = (done, day) {
+                let mut t = t.clone();
+                t.set_done_at(day, true);
+                v.propose_update(&Item::Task(t)).map_err(|e| e.to_string())?;
+                uids.push(uid);
+            } else if done {
                 v.propose_delete(&uid).map_err(|e| e.to_string())?;
                 uids.push(uid);
             }
@@ -782,11 +799,7 @@ would end them for good): {}. The user can decline those single dates in Google.
                     "Proposed: worked on “{}” {}{}. Waiting for approval.",
                     t.summary,
                     span(start, end, &tz),
-                    match (done, t.is_recurring()) {
-                        (true, false) => ", then done",
-                        (true, true) => " (the day is not checked off: the user does that in the app)",
-                        _ => "",
-                    }
+                    if done { ", then done" } else { "" }
                 ),
             )
         }

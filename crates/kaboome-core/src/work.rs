@@ -68,28 +68,14 @@ impl Vault {
         }
     }
 
-    /// What work on `uid` between `from` and `to` is booked on. Work on a routine is work on
-    /// one of its days: the one whose window it falls into, else the nearest one of that
-    /// date, and an open one before one that is done. Every other UID stays as it is.
+    /// What work on `uid` between `from` and `to` is booked on: of a routine, one of its days
+    /// (`Task::day_meant`). Every other UID stays as it is.
     fn day_of_routine(&self, uid: &str, from: Timestamp, to: Timestamp) -> Result<String> {
         let (t, occurrence) = self.stored_task(uid)?;
         if occurrence.is_some() || !t.is_recurring() {
             return Ok(uid.to_owned());
         }
-        let tz = self.tz();
-        let day = crate::schedule::day_of(from, tz);
-        let around = SignedDuration::from_hours(48);
-        // Between the work and the window; nothing if they touch.
-        let gap =
-            |s: Timestamp, e: Timestamp| s.duration_since(to).max(from.duration_since(e)).max(SignedDuration::ZERO);
-        t.planned_windows(tz, from - around, to + around)
-            .into_iter()
-            .filter(|(_, s, e)| {
-                gap(*s, *e).is_zero() || [*s, *e].iter().any(|at| crate::schedule::day_of(*at, tz) == day)
-            })
-            .min_by_key(|(start, s, e)| (gap(*s, *e), t.done_at.contains(start), *s))
-            .map(|(start, _, _)| t.occurrence(start).uid)
-            .ok_or_else(|| VaultError::Invalid(t!("vault.routineNotOnDay", title = t.summary, day = day)))
+        t.day_meant(self.tz(), from, to).map(|start| t.occurrence(start).uid).map_err(VaultError::Invalid)
     }
 
     /// What `finish_task` finishes for `task_uid`, and the running work that ends with it.
@@ -1225,6 +1211,13 @@ mod tests {
         ] {
             assert_eq!(v.day_of_routine("h", ts(at), ts(at)).unwrap(), of(want), "{at}");
         }
+
+        // All day long, one day after the other: midnight belongs to the day that begins.
+        let whole =
+            Task { earliest: Some(ts("2026-11-02T00:00:00")), due: Some(ts("2026-11-03T00:00:00")), ..h.clone() };
+        v.save_user_item(&Item::Task(whole), false).unwrap();
+        let (from, to) = (ts("2026-11-05T00:00:00"), ts("2026-11-05T01:00:00"));
+        assert_eq!(v.day_of_routine("h", from, to).unwrap(), of("2026-11-05T00:00:00"));
 
         let (_d, mut v) = setup(1);
         habit(&mut v);
