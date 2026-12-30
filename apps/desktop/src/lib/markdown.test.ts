@@ -3,10 +3,13 @@ import { describe, expect, it } from "vitest";
 import Markdown from "./Markdown.svelte";
 import { inline, parseMarkdown, safeLink, type Block, type Inline } from "./markdown";
 
+/** Svelte's own markers, exactly: any other comment came from the text and has to show up. */
+const MARKERS = ["<!---->", "<!--]-->", "<!--[-->", "<!--[!-->", "<!--[-1-->", ...Array.from({ length: 10 }, (_, i) => `<!--[${i}-->`)];
+
 /** What the chat shows, as HTML without Svelte's markers and classes. */
 function html(text: string): string {
-  return render(Markdown, { props: { text, onLink: () => {} } })
-    .body.replace(/<!--.*?-->/gs, "")
+  const body = MARKERS.reduce((s, m) => s.split(m).join(""), render(Markdown, { props: { text, onLink: () => {} } }).body);
+  return body
     .replace(/ class="[^"]*"/g, "")
     .replace(/>\s+</g, "><")
     .trim();
@@ -144,6 +147,7 @@ describe("foreign text", () => {
     const known = /<\/?(div|p|ul|ol|li|strong|em|del|code|pre|blockquote|button|table|thead|tbody|tr|th|td|br|hr|span)(?=[\s/>]|$)/;
     for (const s of evil)
       for (const text of places(s)) {
+        expect(html(text), text).not.toContain("<!--");
         const tags = html(text).match(/<[^\s>][^>]*/g) ?? [];
         for (const tag of tags) {
           expect(tag, text).toMatch(known);
