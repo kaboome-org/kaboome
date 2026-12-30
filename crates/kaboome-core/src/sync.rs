@@ -1231,7 +1231,13 @@ impl Syncer<'_> {
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
                     } else {
                         let (etag, record) = (current.etag.clone(), current.marker() == Some(RECORD));
+                        let deferred = report.deferred;
                         self.receive(cal, current, report)?;
+                        // An invitation for it arrived meanwhile: both sides wait until
+                        // the user has decided. The row is not damaged, just not merged.
+                        if report.deferred > deferred {
+                            return Ok(());
+                        }
                         // From a newer version: it stays, and so does the base to merge
                         // this device's change with once it can be read.
                         if self.newer_records()?.contains(&id) {
