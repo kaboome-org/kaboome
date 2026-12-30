@@ -422,13 +422,16 @@ fn task_commands_on_a_routine_act_on_one_day() {
         v.save_user_item(&Item::Task(t.clone()), false).unwrap();
         drop(v);
         let mut want = today;
+        let said;
         if i == 2 {
             let at = |h: i64| (yesterday + SignedDuration::from_hours(h)).to_string();
-            w.ok(&[*args, &[at(9).as_str(), at(10).as_str(), "--done"][..]].concat());
+            said = w.ok(&[*args, &[at(9).as_str(), at(10).as_str(), "--done"][..]].concat());
             want = yesterday;
         } else {
-            w.ok(args);
+            said = w.ok(args);
         }
+        let day = want.to_zoned_datetime(tz.clone()).strftime("%a %Y-%m-%d").to_string();
+        assert!(said.contains(&day), "says which day: {said}");
         let v = w.vault();
         let snap = v.snapshot().unwrap();
         let Some(Item::Task(now_t)) = snap.get(&t.uid) else { panic!("{args:?}: the routine is gone") };

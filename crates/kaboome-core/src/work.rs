@@ -77,8 +77,8 @@ impl Vault {
     }
 
     /// What work on `uid` between `from` and `to` is booked on. Work on a routine is work on
-    /// one of its days: the one whose window it falls into, else the one of that day. Every
-    /// other UID stays as it is.
+    /// one of its days: the one whose window it falls into, else the nearest one of that
+    /// date, and an open one before one that is done. Every other UID stays as it is.
     fn day_of_routine(&self, uid: &str, from: Timestamp, to: Timestamp) -> Result<String> {
         let (t, occurrence) = self.stored_task(uid)?;
         if occurrence.is_some() || !t.is_recurring() {
@@ -87,13 +87,34 @@ impl Vault {
         let tz = self.tz();
         let day = crate::schedule::day_of(from, tz);
         let around = SignedDuration::from_hours(48);
-        let windows = t.planned_windows(tz, from - around, to + around);
-        windows
-            .iter()
-            .find(|(_, s, e)| *s <= to && from < *e)
-            .or_else(|| windows.iter().find(|(_, s, _)| crate::schedule::day_of(*s, tz) == day))
-            .map(|(start, _, _)| t.occurrence(*start).uid)
+        // Between the work and the window; nothing if they touch.
+        let gap =
+            |s: Timestamp, e: Timestamp| s.duration_since(to).max(from.duration_since(e)).max(SignedDuration::ZERO);
+        t.planned_windows(tz, from - around, to + around)
+            .into_iter()
+            .filter(|(_, s, e)| {
+                gap(*s, *e).is_zero() || [*s, *e].iter().any(|at| crate::schedule::day_of(*at, tz) == day)
+            })
+            .min_by_key(|(start, s, e)| (gap(*s, *e), t.done_at.contains(start), *s))
+            .map(|(start, _, _)| t.occurrence(start).uid)
             .ok_or_else(|| VaultError::Invalid(t!("vault.routineNotOnDay", title = t.summary, day = day)))
+    }
+
+    /// What `finish_task` finishes for `task_uid`, and the running work that ends with it.
+    /// Of a routine, the day that is running, also after midnight.
+    pub fn finishing(&self, task_uid: &str, now: Timestamp) -> Result<(String, Option<Block>)> {
+        let running = self.running()?.and_then(|mut r| {
+            // Up to 0.3.0, `kb` started work on the routine itself.
+            let of = self.day_of_routine(r.task_uid.as_deref()?, r.start, r.start).ok()?;
+            let is_meant = of == task_uid || split_occurrence(&of).is_some_and(|(series, _)| series == task_uid);
+            r.task_uid = Some(of);
+            is_meant.then_some(r)
+        });
+        let uid = match &running {
+            Some(Block { task_uid: Some(of), .. }) => of.clone(),
+            _ => self.day_of_routine(task_uid, now, now)?,
+        };
+        Ok((uid, running))
     }
 
     /// The stored task behind `uid` (the series for an occurrence) and the
@@ -554,19 +575,10 @@ impl Vault {
     /// Returns the real work on the task in total.
     pub fn finish_task(&mut self, task_uid: &str, block: Option<&str>, now: Timestamp) -> Result<SignedDuration> {
         let now = whole_second(now);
-        // Of a routine, the day that is running, also after midnight. Up to 0.3.0, `kb`
-        // started work on the routine itself.
-        let running = self.running()?.filter(|r| {
-            let of = r.task_uid.as_deref().unwrap_or_default();
-            of == task_uid || split_occurrence(of).is_some_and(|(series, _)| series == task_uid)
-        });
-        let task_uid = &match &running {
-            Some(r) => self.day_of_routine(r.task_uid.as_deref().unwrap_or(task_uid), r.start, r.start)?,
-            None => self.day_of_routine(task_uid, now, now)?,
-        };
+        let (uid, running) = self.finishing(task_uid, now)?;
+        let task_uid = uid.as_str();
         let task = self.task(task_uid)?;
-        if let Some(mut r) = running {
-            r.task_uid = Some(task_uid.clone());
+        if let Some(r) = running {
             self.end_running(r, now)?;
         }
         let done_here = block.and_then(|uid| {
@@ -1204,6 +1216,39 @@ mod tests {
         assert!(blocks(&v).iter().all(|b| !b.is_actual()));
     }
 
+    /// Over midnight, the night that has just ended is nearer than the one to come; of two
+    /// days on one date, the one still open is meant.
+    #[test]
+    fn the_nearest_day_of_a_routine_is_meant_and_an_open_one_first() {
+        let of = |at: &str| format!("h~{}", crate::model::fmt_utc(ts(at)));
+        let (_d, mut v) = setup(1);
+        let h = habit(&mut v);
+        let night =
+            Task { earliest: Some(ts("2026-11-02T23:00:00")), due: Some(ts("2026-11-03T02:00:00")), ..h.clone() };
+        v.save_user_item(&Item::Task(night), false).unwrap();
+        for (at, want) in [
+            ("2026-11-05T02:30:00", "2026-11-04T23:00:00"),
+            ("2026-11-05T01:00:00", "2026-11-04T23:00:00"),
+            ("2026-11-05T22:50:00", "2026-11-05T23:00:00"),
+        ] {
+            assert_eq!(v.day_of_routine("h", ts(at), ts(at)).unwrap(), of(want), "{at}");
+        }
+
+        let (_d, mut v) = setup(1);
+        habit(&mut v);
+        // Wednesday's was moved to Tuesday, where Tuesday's own is as well.
+        v.commit_task(&of("2026-11-04T07:00:00"), Some("2026-11-03".parse().unwrap()), None, ts("2026-11-03T08:00:00"))
+            .unwrap();
+        let mut got = Vec::new();
+        for m in [0, 10] {
+            let now = ts("2026-11-03T09:00:00") + SignedDuration::from_mins(m);
+            got.push(v.finishing("h", now).unwrap().0);
+            v.finish_task("h", None, now).unwrap();
+        }
+        got.sort();
+        assert_eq!(got, [of("2026-11-03T07:00:00"), of("2026-11-04T07:00:00")]);
+    }
+
     /// Work that `kb` of 0.3.0 and older started on the routine itself.
     #[test]
     fn work_running_on_a_routine_itself_is_finished_for_its_day() {
@@ -1213,7 +1258,8 @@ mod tests {
         let mut r = v.start_work(&today, ts("2026-11-03T08:00:00")).unwrap();
         r.task_uid = Some("h".into());
         v.save_user_item(&Item::Block(r), false).unwrap();
-        let worked = v.finish_task("h", None, ts("2026-11-03T08:20:00")).unwrap();
+        // Finished in the app, which names the day.
+        let worked = v.finish_task(&today, None, ts("2026-11-03T08:20:00")).unwrap();
         assert_eq!(worked, SignedDuration::from_mins(20));
         assert!(v.running().unwrap().is_none());
         let Item::Task(h) = v.snapshot().unwrap()["h"].clone() else { panic!() };
