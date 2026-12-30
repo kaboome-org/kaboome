@@ -38,6 +38,8 @@ the versions follow [SemVer](https://semver.org).
 
 - If Google or Outlook refuses access to a calendar, you can now choose another one for it. Before, that failed as long as
   Kaboome's entries in the old one could not be removed. Kaboome now says that they are left there. (#162)
+- The assistant sends a conversation only to the Ollama it has just asked whether the model runs on this computer. Before,
+  if that one stopped at the same moment, another Ollama on this computer could get it without having been asked. (#196)
 - Two clicks on a counter within one second count twice. (#144)
 - After two devices took back the same amount while offline, the next step on that counter counts in full again. The same
   for a box that both checked or unchecked: one click is enough. (#173)
@@ -48,7 +50,8 @@ the versions follow [SemVer](https://semver.org).
   that day's calendar entry waits in the review until the day is over. 0.2.0 has this error too: as long as one of your
   devices runs it, approve or reject such changes on the same day. (#187)
 - With an IMAP mailbox, a warning from the mail server ("disk almost full"), a message without a date or some other
-  unusual answers no longer end the app. All earlier versions are affected. (#195)
+  unusual answers no longer end the app. All earlier versions are affected. A mail server can also no longer hold up the
+  sync of the calendars for long. (#195, #200)
 - A file in the folder that has a mistake in it is no longer overwritten when you change or check off the same item in the
   app, when the assistant or an MCP client suggests a change to it, when Kaboome plans again, or when a day ends. It stays
   until you correct it or reject it in the review. (#189)
