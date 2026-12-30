@@ -1019,6 +1019,8 @@ export const en = {
   "task.committedTo": "Committed to {day}",
   "task.notCommitted": "Not on a day yet: drag it onto a day in the calendar.",
   "alarm.freeTitle": "Free time until {time}",
+  "alarm.free": "Free time",
+  "alarm.freeDay": "Free time for the rest of the day",
   "alarm.freeBody": "Pick a task and start it – or enter free time if you want a break.",
   "alarm.freeTime": "Take a break",
   "alarm.notNow": "Not now",

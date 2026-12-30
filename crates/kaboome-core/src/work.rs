@@ -266,8 +266,9 @@ impl Vault {
 
     /// A free window that has begun: no busy event now, nothing running, and the
     /// gap ahead is long enough. Kaboome keeps alerting until a task is started.
-    /// `None` if there is nothing to do at all.
-    pub fn free_window(&self, now: Timestamp) -> Result<Option<crate::schedule::Interval>> {
+    /// `None` if there is nothing to do at all. The end is `None` if nothing is planned
+    /// in the next 24 hours.
+    pub fn free_window(&self, now: Timestamp) -> Result<Option<(Timestamp, Option<Timestamp>)>> {
         let snap = self.snapshot_shared()?;
         let open = snap.values().any(|i| matches!(i, Item::Task(t) if !t.done));
         if !open {

@@ -529,7 +529,13 @@ fn work_time(states: &[State], day: Date, tz: &TimeZone) -> Vec<Interval> {
 
 /// A free window: no busy event, nothing running, and the gap is long enough.
 /// While it lasts Kaboome keeps alerting until a task is started.
-pub fn free_window(busy: &[Interval], running: bool, now: Timestamp, min_len: SignedDuration) -> Option<Interval> {
+/// Its end is `None` if nothing busy lies ahead.
+pub fn free_window(
+    busy: &[Interval],
+    running: bool,
+    now: Timestamp,
+    min_len: SignedDuration,
+) -> Option<(Timestamp, Option<Timestamp>)> {
     if running {
         return None;
     }
@@ -538,9 +544,9 @@ pub fn free_window(busy: &[Interval], running: bool, now: Timestamp, min_len: Si
         return None;
     }
     let from = busy.iter().filter(|(_, e)| *e <= now).map(|(_, e)| *e).max().unwrap_or(Timestamp::MIN);
-    let to = busy.iter().filter(|(s, _)| *s > now).map(|(s, _)| *s).min().unwrap_or(Timestamp::MAX);
+    let to = busy.iter().filter(|(s, _)| *s > now).map(|(s, _)| *s).min();
     // Only what is still ahead counts: a window nearly over is no reason to start.
-    (to.duration_since(now) >= min_len || to == Timestamp::MAX).then_some((from, to))
+    to.is_none_or(|to| to.duration_since(now) >= min_len).then_some((from, to))
 }
 
 /// Busy time by source, as needed by the scheduler and the blocker computation.
@@ -1151,7 +1157,12 @@ mod tests {
         assert_eq!(free_window(&busy, false, ts("2026-11-02T10:00:00"), min), None, "too short");
         assert_eq!(
             free_window(&busy, false, ts("2026-11-02T12:05:00"), min),
-            Some((ts("2026-11-02T12:00:00"), Timestamp::MAX))
+            Some((ts("2026-11-02T12:00:00"), None)),
+            "nothing ahead: no end, instead of a moment in the year 9999"
+        );
+        assert_eq!(
+            free_window(&busy, false, ts("2026-11-02T08:00:00"), min).unwrap().1,
+            Some(ts("2026-11-02T09:00:00"))
         );
         assert_eq!(free_window(&busy, true, ts("2026-11-02T12:05:00"), min), None, "something runs");
     }
