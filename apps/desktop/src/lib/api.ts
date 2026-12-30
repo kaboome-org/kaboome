@@ -149,6 +149,8 @@ export interface TaskDto {
    *  whether that day was chosen by moving it there. */
   window?: [string, string] | null;
   moved?: boolean;
+  /** Habits with a goal per week: how the week of this occurrence stands. */
+  goal?: { done: number; target: number; this_week: boolean } | null;
   checklist: Checklist;
 }
 
@@ -610,12 +612,12 @@ export const api = {
   rotateGroupKey: (account: AccountName) => invoke<void>("rotate_group_key", { account }),
   rotateOwnKey: () => invoke<string>("rotate_own_key"),
   rekey: (code: string) => invoke<void>("rekey", { code }),
-  checkEventLine: (uid: string, start: string, key: string, delta: 1 | -1) =>
+  checkEventLine: (uid: string, start: string, key: string, delta: number) =>
     change(() => invoke<void>("check_event_line", { uid, start, key, delta })),
   setEventLineRemaining: (uid: string, start: string, key: string, minutes: number) =>
     change(() => invoke<void>("set_event_line_remaining", { uid, start, key, minutes })),
   setTaskDone: (uid: string, done: boolean) => change(() => invoke<void>("set_task_done", { uid, done })),
-  checkLine: (uid: string, key: string, delta: 1 | -1) => change(() => invoke<void>("check_line", { uid, key, delta })),
+  checkLine: (uid: string, key: string, delta: number) => change(() => invoke<void>("check_line", { uid, key, delta })),
   setLineRemaining: (uid: string, key: string, minutes: number) =>
     change(() => invoke<void>("set_line_remaining", { uid, key, minutes })),
   setRemaining: (uid: string, minutes: number) => change(() => invoke<void>("set_remaining", { uid, minutes })),
