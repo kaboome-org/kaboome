@@ -1081,6 +1081,24 @@ fn review_lists_additions_changes_and_deletions_with_their_times() {
 }
 
 #[test]
+fn the_review_says_what_approving_would_bring_back() {
+    let (_dir, mut v) = temp_vault("review-back");
+    for uid in ["changed", "removed", "there"] {
+        put(&mut v, Item::Event(event(uid, "Dentist", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z")));
+    }
+    for uid in ["changed", "there"] {
+        v.propose_update(&Item::Event(event(uid, "Dentist", "2031-01-07T11:00:00Z", "2031-01-07T12:00:00Z"))).unwrap();
+    }
+    v.propose_delete("removed").unwrap();
+    // What a sync notes that finds the two deleted; `sync.rs` of the core tests that.
+    v.set_meta("sync.deleted_elsewhere", b"changed\nremoved").unwrap();
+    let items = review_items(&v).unwrap();
+    let back: Vec<_> = items.iter().filter(|i| i.comes_back).map(|i| i.key.as_str()).collect();
+    assert_eq!(items.len(), 3);
+    assert_eq!(back, ["changed"], "a deletion that waits brings nothing back");
+}
+
+#[test]
 fn further_calendars_are_saved_checked_and_details_need_a_confirmation() {
     let (_dir, mut v) = temp_vault("also");
     v.update_account(Account::WORK, Some("Work"), None).unwrap();

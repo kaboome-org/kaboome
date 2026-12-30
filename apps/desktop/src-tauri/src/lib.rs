@@ -2247,6 +2247,8 @@ struct ReviewItem {
     exposes_plaintext: bool,
     /// Moves an event whose time the user fixed.
     moves_fixed: bool,
+    /// Deleted on another device while this change waited: approving brings it back.
+    comes_back: bool,
     /// Deleting a native event: an invitation is declined, an own event deleted
     /// at the provider (for everyone invited).
     native: Option<&'static str>,
@@ -2354,6 +2356,8 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
             let suggested_by = v.suggested_by(&c).map_err(err)?;
             let exposes_plaintext = c.exposes_plaintext();
             let moves_fixed = c.moves_fixed();
+            // A waiting deletion brings nothing back.
+            let comes_back = matches!(c, Change::Modified { .. }) && v.comes_back(c.key()).map_err(err)?;
             let key = c.key().to_owned();
             let stamp = c.stamp(&tz);
             Ok(match c {
@@ -2367,6 +2371,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     error: None,
                     exposes_plaintext,
                     moves_fixed,
+                    comes_back,
                     native: None,
                     suggested_by: None,
                     time_before: None,
@@ -2385,6 +2390,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     error: None,
                     exposes_plaintext,
                     moves_fixed,
+                    comes_back,
                     native: None,
                     suggested_by,
                     time_before: span(&before),
@@ -2400,6 +2406,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     error: None,
                     exposes_plaintext,
                     moves_fixed,
+                    comes_back,
                     native: match &i {
                         Item::Event(e) if e.origin == Origin::Google && e.invited => Some("decline"),
                         Item::Event(e) if e.origin == Origin::Google => Some("delete"),
@@ -2419,6 +2426,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                     error: Some(error),
                     exposes_plaintext,
                     moves_fixed,
+                    comes_back,
                     native: None,
                     suggested_by: None,
                     time_before: None,

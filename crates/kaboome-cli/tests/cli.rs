@@ -325,6 +325,22 @@ fn a_plaintext_task_warns_before_approval() {
 }
 
 #[test]
+fn status_says_when_approving_brings_something_back() {
+    let w = World::new("status-back");
+    let uid = w.add_task(&["Tidy up", "--duration", "1h"]);
+    w.approve_all();
+    let v = w.vault();
+    let Some(Item::Task(mut t)) = v.snapshot().unwrap().remove(&uid) else { panic!("no task") };
+    t.summary = "Tidy up the cellar".into();
+    v.propose_update(&Item::Task(t)).unwrap();
+    let hint = "approving brings it back, rejecting keeps it deleted";
+    assert!(!w.ok(&["status"]).contains(hint));
+    // What a sync notes that finds it deleted.
+    v.set_meta("sync.deleted_elsewhere", uid.as_bytes()).unwrap();
+    assert!(w.ok(&["status"]).contains(hint));
+}
+
+#[test]
 fn approving_needs_a_terminal() {
     let w = World::new("approve");
     let uid = w.add_task(&["Wait for me", "--duration", "1h"]);

@@ -694,6 +694,9 @@ fn status(v: &Vault) -> Res<()> {
         if c.moves_fixed() {
             println!("      ⚠ The time of this event is fixed (moved, deleted or an occurrence left out)");
         }
+        if matches!(c, Change::Modified { .. }) && v.comes_back(c.key())? {
+            println!("      ⚠ Deleted elsewhere in the meantime: approving brings it back, rejecting keeps it deleted");
+        }
         println!();
     }
     println!("{} pending change(s). Approve: kb approve <id>  ·  Discard: kb reject <id>", changes.len());
