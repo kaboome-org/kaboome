@@ -23,6 +23,8 @@ the versions follow [SemVer](https://semver.org).
 - A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
 - A finished day of a repeating task no longer disappears from the calendar, with its amounts, when you make the task's
   time longer that evening and check off another line. (#179)
+- An amount added to a finished day is no longer lost when that day has a change from the folder waiting in the review.
+  (#187)
 
 ## [0.2.0] - 2026-12-30
 
