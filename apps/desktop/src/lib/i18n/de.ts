@@ -203,6 +203,8 @@ export const de: Partial<Record<Key, string>> = {
   "toast.signInFailed": "Anmeldung fehlgeschlagen: {error}",
   "toast.signedOut": "{account} abgemeldet",
   "toast.cleanupFailed": "Kaboomes Einträge in dem Kalender konnten nicht entfernt werden: {error}",
+  "left.title": "Einträge im bisherigen Kalender geblieben",
+  "left.text": "Kaboomes Einträge im bisherigen Kalender konnten nicht entfernt werden, auch solche mit Details. Lösche sie dort selbst, wenn sie weg sollen. ({error})",
   "toast.calendarChosen": "{account} nutzt jetzt „{calendar}“",
   "toast.approved_one": "{n} Änderung freigegeben",
   "toast.approved_other": "{n} Änderungen freigegeben",
