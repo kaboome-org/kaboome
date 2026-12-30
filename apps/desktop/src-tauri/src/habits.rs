@@ -155,12 +155,9 @@ pub fn stored<'a>(
     }
 }
 
-/// Checks a checklist line off (`delta` +1) or back (−1), counts a counter.
+/// Checks a checklist line off (`delta` +1) or back (−1); a counter takes any amount.
 #[tauri::command(async)]
 pub fn check_line(state: State<AppState>, uid: String, key: String, delta: i32) -> Res<()> {
-    if delta != 1 && delta != -1 {
-        return Err(t!("app.internal"));
-    }
     with_vault_wait(&state, |v| v.check_line(&uid, &key, Op::Add(delta), Timestamp::now()).map_err(err))
 }
 
@@ -178,9 +175,6 @@ pub fn set_task_done(state: State<AppState>, uid: String, done: bool) -> Res<()>
 /// (−1), for the occurrence starting at `start`.
 #[tauri::command(async)]
 pub fn check_event_line(state: State<AppState>, uid: String, start: String, key: String, delta: i32) -> Res<()> {
-    if delta != 1 && delta != -1 {
-        return Err(t!("app.internal"));
-    }
     let start: Timestamp = start.parse().map_err(err)?;
     with_vault_wait(&state, |v| v.check_event_line(&uid, start, &key, Op::Add(delta), Timestamp::now()).map_err(err))
 }
@@ -272,7 +266,7 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option
     )
     .for_scheduler();
     let mut reminders: Vec<_> = bell()
-        .reminders(snap.values(), &tz, &busy, after, now)
+        .reminders(kaboome_core::goal::all_settled(&snap, &tz).iter().map(|i| &**i), &tz, &busy, after, now)
         .into_iter()
         .map(|a| AlertDto { text: a.text_at(now), task_uid: a.task_uid, task: a.task, key: a.key, at: a.at.to_string() })
         .collect();
@@ -852,16 +846,28 @@ fn widget_data(
         title: today.strftime("%-d").to_string(),
         updated: hm(now),
         rows,
-        tasks: widget_tasks(v, &snap, today),
+        tasks: widget_tasks(v, &snap, today, now),
     };
     Some((data, details))
 }
 
-/// The task list for the widget (one-off tasks; habits are checked off in the app).
+/// "2 of 3 this week", if the habit has a goal per week and `occurrence` is in this week.
+fn goal_label(
+    t: &Task,
+    occurrence: Timestamp,
+    snap: &std::collections::BTreeMap<String, Item>,
+    tz: &TimeZone,
+) -> Option<String> {
+    let p = kaboome_core::goal::progress(&t.uid, occurrence, snap, tz)?;
+    Some(t!("app.goalWeek", done = p.done, target = p.target))
+}
+
+/// The task list for the widget: what is up today, habits included, then the other tasks.
 fn widget_tasks(
     v: &Vault,
     snap: &std::collections::BTreeMap<String, kaboome_core::model::Item>,
     today: jiff::civil::Date,
+    now: Timestamp,
 ) -> Vec<WidgetRow> {
     use kaboome_core::model::Item;
     let mut open: Vec<&kaboome_core::model::Task> = snap
@@ -889,6 +895,15 @@ fn widget_tasks(
         out.push(WidgetRow { kind: "day", text: (if de() { "Heute vorgenommen" } else { "Committed to today" }).into(), ..Default::default() });
         out.extend(mine.into_iter().map(row));
     }
+    let habits = widget_habits(v, snap, now);
+    if !habits.is_empty() {
+        out.push(WidgetRow {
+            kind: "day",
+            text: (if de() { "Gewohnheiten heute" } else { "Habits today" }).into(),
+            ..Default::default()
+        });
+        out.extend(habits);
+    }
     let label = |t: &kaboome_core::model::Task| {
         if v.is_group(t.account).unwrap_or(false) {
             format!("👥 {}", v.account_label(t.account))
@@ -910,6 +925,43 @@ fn widget_tasks(
     }
     out.truncate(80);
     out
+}
+
+/// Today's open occurrences of the recurring tasks, to be checked off.
+fn widget_habits(v: &Vault, snap: &std::collections::BTreeMap<String, Item>, now: Timestamp) -> Vec<WidgetRow> {
+    let tz = v.tz().clone();
+    let today = kaboome_core::schedule::day_of(now, &tz);
+    let mut out: Vec<(Timestamp, WidgetRow)> = Vec::new();
+    for item in snap.values() {
+        let Item::Task(t) = item else { continue };
+        if t.done || !t.is_recurring() {
+            continue;
+        }
+        let t = kaboome_core::goal::settled(t, snap, &tz);
+        for (key, start, _) in t.planned_windows(&tz, now, now + SignedDuration::from_hours(24)) {
+            // One under way since yesterday (over midnight) is still up.
+            let up = kaboome_core::schedule::day_of(start, &tz) <= today;
+            if !up || t.done_at.binary_search(&key).is_ok() {
+                continue;
+            }
+            let row = WidgetRow {
+                kind: "item",
+                text: t.summary.clone(),
+                time: goal_label(&t, key, snap, &tz).unwrap_or_default(),
+                color: account_color(t.account.as_str()).into(),
+                check: Some(WidgetAction {
+                    op: "task".into(),
+                    uid: occurrence_uid(&t.uid, key),
+                    start: None,
+                    key: None,
+                }),
+                ..Default::default()
+            };
+            out.push((start, row));
+        }
+    }
+    out.sort_by(|a, b| (a.0, &a.1.text).cmp(&(b.0, &b.1.text)));
+    out.into_iter().map(|(_, r)| r).collect()
 }
 
 /// What was last written for the widget, to write only what changed.
@@ -1139,6 +1191,7 @@ mod tests {
             done: false,
             encrypt: true,
             rrule: None,
+            goal: None,
             done_at: vec![],
             moved: vec![],
             ticks: vec![],
@@ -1386,6 +1439,33 @@ mod tests {
         assert!(tasks.iter().any(|(k, t)| *k == "day" && *t == "Errands"), "grouped by category: {tasks:?}");
         let d = &details[dentist.detail.as_deref().expect("tapping it shows its details")];
         assert_eq!((d.title.as_str(), d.open.as_str()), ("Dentist", "kaboome://open/e"));
+    }
+
+    #[test]
+    fn the_widget_lists_the_habits_of_today_until_they_are_done() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let tz = v.tz().clone();
+        // Noon, so that the window below lies within one day.
+        let day = kaboome_core::schedule::day_of(Timestamp::now(), &tz);
+        let at = |h: i8| day.at(h, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap().timestamp();
+        let mut sport = task("sport", "");
+        sport.summary = "Sport".into();
+        (sport.earliest, sport.due) = (Some(at(7)), Some(at(21)));
+        sport.rrule = Some("FREQ=DAILY".into());
+        sport.goal = Some(1);
+        v.put_synced(&Item::Task(sport), "1.0.later").unwrap();
+        let rows = |v: &Vault| {
+            let tasks = widget_data(v, at(12), &|_| None).unwrap().0.tasks;
+            tasks.into_iter().filter(|r| r.text == "Sport").collect::<Vec<_>>()
+        };
+        let row = &rows(v)[..];
+        assert_eq!(row.len(), 1, "today's, not tomorrow's as well");
+        assert_eq!(row[0].time, t!("app.goalWeek", done = 0, target = 1));
+        let check = row[0].check.clone().unwrap();
+        assert_eq!((check.op.as_str(), check.uid.as_str()), ("task", &*occurrence_uid("sport", at(7))));
+        v.set_task_done(&check.uid, true).unwrap();
+        assert!(rows(v).is_empty());
     }
 
     #[test]

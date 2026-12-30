@@ -15,6 +15,11 @@ export interface TaskGroup {
   tasks: TaskDto[];
 }
 
+/** "2 of 3 this week"; of a coming week only what is planned: "3 days a week". */
+export function goalLabel(g: NonNullable<TaskDto["goal"]>): string {
+  return g.this_week ? t("task.goalWeek", { done: g.done, target: g.target }) : t("task.goalEvery", { target: g.target });
+}
+
 /** `YYYY-MM-DD` sorts as plain text; without a day at the end. (Not with
  *  `localeCompare`: that puts signs like "~" before the digits.) */
 function byCommittedDay(a: TaskDto, b: TaskDto): number {
