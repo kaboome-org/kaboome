@@ -16,7 +16,8 @@
     shown = true,
     fill = false,
     backend,
-    onBackend,
+    chosen = "",
+    onChoose,
     onLink,
   }: {
     onProposals: (n: number) => void;
@@ -28,8 +29,10 @@
     fill?: boolean;
     /** Who answers on this device. */
     backend: AgentBackend;
-    /** Opens the choice. */
-    onBackend: () => void;
+    /** The model chosen last, known before the list has been asked for. */
+    chosen?: string;
+    /** Another model was picked. Whether it answers from now on shows in `backend` and `chosen`. */
+    onChoose: (backend: AgentBackend, model: string) => void | Promise<void>;
     /** A link in an answer: asks, then opens it. */
     onLink: (url: string) => void;
   } = $props();
@@ -104,8 +107,16 @@
   let input = $state("");
   let busy = $state(false);
   let error = $state("");
+  /** The local models that are there, and Claude's. */
   let models = $state<string[]>([]);
+  let claudeModels = $state<string[]>([]);
+  let localModel = $state("");
   let model = $state("");
+  /** Always one local entry, so there is a way back when Ollama does not run. */
+  const local = $derived.by(() => {
+    const known = backend === "claude" ? localModel : model;
+    return known && !models.includes(known) && (backend !== "claude" || models.length === 0) ? [...models, known] : models;
+  });
   /** Ollama has models that run in its cloud: left out, and said so. */
   let cloudHidden = $state(false);
   /** Unknown until the first check; then the help card shows what is missing. */
@@ -119,11 +130,18 @@
   const help = $derived(backend !== "ollama" || ollama === null ? null : ollama !== "running" ? ollama : models.length === 0 ? "noModels" : null);
 
   /** Asks whether Ollama answers and which models it has. */
+  let checks = 0;
   async function check() {
+    const mine = ++checks;
+    // Asked before another check or another choice: its answer is out of date.
+    const late = () => mine !== checks;
     checking = true;
     try {
       const r = await api.agentModels();
+      if (late() || r.backend !== backend) return;
       models = r.models;
+      localModel = r.local_model;
+      claudeModels = r.claude_models;
       model = r.current;
       cloudHidden = r.cloud_hidden;
       ollama = r.ollama;
@@ -132,9 +150,9 @@
       device = r.backend === "device" ? await api.deviceModel() : null;
       if (help) error = ""; // the card says it better than the raw error
     } catch (e) {
-      error = String(e);
+      if (!late()) error = String(e);
     } finally {
-      checking = false;
+      if (!late()) checking = false;
     }
   }
 
@@ -145,6 +163,7 @@
     asked = backend;
     untrack(() => {
       reset();
+      model = chosen;
       ollama = null;
       claude = null;
       void check();
@@ -157,9 +176,9 @@
   const deviceSetup = $derived(backend === "device" && device && device.stage !== "ready" ? device : null);
 
   /** Claude's models have names of their own, Ollama's are shown as they are. */
-  function modelLabel(m: string): string {
+  function claudeLabel(m: string): string {
     const key = `chat.model.${m}` as Key;
-    return backend === "claude" && key in en ? t(key) : m;
+    return key in en ? t(key) : m;
   }
 
   async function startOllama() {
@@ -244,8 +263,16 @@
     }
   }
 
-  async function changeModel() {
-    await api.agentSetModel(model);
+  /** The list shows the model in use until the new one is: going to Claude asks first. */
+  async function changeModel(e: Event & { currentTarget: HTMLSelectElement }) {
+    const list = e.currentTarget;
+    const at = list.value.indexOf(":");
+    const [b, m] = [list.value.slice(0, at) as AgentBackend, list.value.slice(at + 1)];
+    list.value = `${backend}:${model}`;
+    await onChoose(b, m);
+    if (b !== backend || m !== chosen) return;
+    model = m;
+    void check();
   }
 
   function reset() {
@@ -268,9 +295,17 @@
   <header>
     <strong id="chat-title">{t("chat.title")}</strong>
     {#if backend === "device"}<span class="name">{model}</span>{:else}
-    <select bind:value={model} onchange={changeModel} title={t("chat.model")} aria-label={t("chat.model")}>
-      {#each models as m (m)}<option value={m}>{modelLabel(m)}</option>{/each}
-      {#if !models.includes(model) && model}<option value={model}>{model}</option>{/if}
+    <select value={`${backend}:${model}`} onchange={changeModel} disabled={busy} title={t("chat.model")} aria-label={t("chat.model")}>
+      {#if local.length}
+        <optgroup label={t("chat.group.local")}>
+          {#each local as m (m)}<option value={`ollama:${m}`}>{m}</option>{/each}
+        </optgroup>
+      {/if}
+      {#if claudeModels.length || backend === "claude"}
+        <optgroup label={t("chat.group.claude")}>
+          {#each claudeModels.length ? claudeModels : [model] as m (m)}<option value={`claude:${m}`}>{claudeLabel(m)}</option>{/each}
+        </optgroup>
+      {/if}
     </select>
     {/if}
     <button class="icon-btn" class:on={showHistory} onclick={toggleHistory} aria-pressed={showHistory} title={t("chat.history")} aria-label={t("chat.history")}><Icon name="history" /></button>
@@ -278,7 +313,6 @@
   </header>
   <div class="backend" class:cloud={backend === "claude"}>
     <span>{t(backend === "claude" ? "chat.backend.claude" : backend === "device" ? "chat.backend.device" : "chat.backend.local")}</span>
-    {#if backend !== "device"}<button class="btn text" onclick={onBackend} disabled={busy}>{t("chat.backend.change")}</button>{/if}
   </div>
 
   {#if showHistory}

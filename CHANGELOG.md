@@ -15,6 +15,13 @@ the versions follow [SemVer](https://semver.org).
 - "Add device" passes the Google client on in the QR code, so the phone needs no `client_secret_….json` of its own. The
   code to copy does not contain it. Both devices need this version: older ones refuse the QR code, but still take the
   code as text. (#149)
+- The assistant's answers show Markdown: tables, headings, numbered and nested lists, check boxes, quotes and code. A
+  link shows its whole address and asks before it opens. Images are not loaded. (#166)
+
+### Changed
+
+- The list at the top of the assistant's chat now holds everything that can answer on this computer: your local models and
+  Claude. The separate switch in the settings is gone. Kaboome still asks before it goes from a local model to Claude. (#140)
 
 ## [0.2.0-rc.3] - 2026-12-29
 
