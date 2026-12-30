@@ -225,7 +225,7 @@ export interface Person {
   /** Lower case, without mailto:. */
   email: string;
   name: string;
-  source: "calendar" | "group" | "contacts" | "typed";
+  source: "calendar" | "group" | "contacts" | "connected" | "typed";
   /** Shares a group with the user: an encrypted invitation is possible. */
   kaboome: boolean;
   /** The user's groups (account ids) this person is a member of. */
@@ -242,8 +242,19 @@ export interface Attendee {
   optional: boolean;
 }
 
-export interface ReviewItem {
+/** A change as it was shown: a decision counts only for exactly that. */
+export interface Shown {
   key: string;
+  stamp: string;
+}
+
+/** A change the assistant proposed. */
+export interface Proposal extends Shown {
+  /** Stamp of a change that already waited on the same item and is now part of this one. */
+  waited?: string;
+}
+
+export interface ReviewItem extends Shown {
   change: "added" | "modified" | "deleted" | "invalid";
   item_kind: "event" | "task" | "block" | "state";
   title: string;
@@ -345,7 +356,8 @@ export interface AgentStep {
 export interface AgentTurn {
   messages: AgentMessage[];
   steps: AgentStep[];
-  proposals: number;
+  /** The changes proposed in this turn. */
+  proposals: Proposal[];
   /** The chat it was saved in (data/chats/<id>.json). */
   chat_id: string;
 }
@@ -376,6 +388,8 @@ export interface Chat {
   started: string;
   updated: string;
   messages: AgentMessage[];
+  /** What an answer proposed: index of the message → the changes. */
+  proposals?: Record<string, Proposal[]>;
 }
 
 /** The hours focus time is kept to; days: 0 is Monday, times `HH:MM` up to `24:00`. */
@@ -468,17 +482,28 @@ export interface Release {
   size: number;
 }
 
+/** `commit`: of an automatic build, which has the version of the release before it; else empty. */
+export interface AppVersion {
+  version: string;
+  commit: string;
+}
+
 export interface UpdateStatus {
-  /** Whether this platform updates itself (Android). */
-  supported: boolean;
+  /** Android installs updates itself, iOS opens the release's page, the desktop shows the notes first. */
+  way: "install" | "page" | "notes";
   /** Whether it looks for updates by itself. */
   enabled: boolean;
   current: string;
   checked: string | null;
+  /** For the hint beside the version: a newer version that was not skipped. */
+  newer: Release | null;
+  /** For the banner: the same, but not for a day after "Later". */
   offer: Release | null;
   /** An installation waits for the permission to install apps. */
   waiting: boolean;
 }
+
+const asShown = (items: Shown[]): Shown[] => items.map(({ key, stamp }) => ({ key, stamp }));
 
 export const api = {
   status: () => invoke<Status>("status"),
@@ -520,9 +545,8 @@ export const api = {
   /** Puts a link with a time into the review; false if it is there already. */
   scheduleInvitation: (draft: MailDraft, start: string, end: string) => invoke<boolean>("schedule_invitation", { draft, start, end }),
   review: () => invoke<ReviewItem[]>("review"),
-  approve: (keys: string[], allowPlaintext: boolean) =>
-    change(() => invoke<void>("approve", { keys, allowPlaintext })),
-  reject: (keys: string[]) => change(() => invoke<void>("reject", { keys })),
+  approve: (items: Shown[], allowPlaintext: boolean) => change(() => invoke<void>("approve", { shown: asShown(items), allowPlaintext })),
+  reject: (items: Shown[]) => change(() => invoke<void>("reject", { shown: asShown(items) })),
   sync: () => invoke<SyncResult>("sync"),
   /** Whether this device rings for reminders (else only the banner). */
   deviceAlerts: () => invoke<boolean>("device_alerts"),
@@ -612,7 +636,7 @@ export const api = {
   muteOverrun: () => change(() => invoke<void>("mute_overrun")),
   makeGroup: (account: AccountName) => invoke<void>("make_group", { account }),
   groupInvite: (account: AccountName) => invoke<{ code: string; check: string }>("group_invite", { account }),
-  groupJoin: (account: AccountName, code: string) => invoke<string>("group_join", { account, code }),
+  groupJoin: (account: AccountName, code: string) => invoke<{ check: string; left: string | null }>("group_join", { account, code }),
   rotateGroupKey: (account: AccountName) => invoke<void>("rotate_group_key", { account }),
   rotateOwnKey: () => invoke<string>("rotate_own_key"),
   rekey: (code: string) => invoke<void>("rekey", { code }),
@@ -628,13 +652,18 @@ export const api = {
   setEventDone: (uid: string, start: Date, done: boolean) =>
     change(() => invoke<Done<void>>("set_event_done", { uid, start: start.toISOString(), done })),
   openInEditor: () => invoke<void>("open_in_editor"),
+  /** The installed version; asks nobody. */
+  appVersion: () => invoke<AppVersion>("app_version"),
   updateStatus: () => invoke<UpdateStatus>("update_status"),
   updateEnable: (on: boolean) => invoke<UpdateStatus>("update_enable", { on }),
   /** Asks GitHub now; also shows a version that was skipped. */
   updateCheck: () => invoke<UpdateStatus>("update_check"),
   updateDismiss: (version: string, skip: boolean) => invoke<UpdateStatus>("update_dismiss", { version, skip }),
-  /** Downloads, checks and installs. "permission": Android does not allow Kaboome to install apps yet. */
-  updateInstall: (version: string) => invoke<"permission" | "cancelled" | "done">("update_install", { version }),
+  /** Brings the banner back after "Later". */
+  updateShow: () => invoke<UpdateStatus>("update_show"),
+  /** Downloads, checks and installs. "permission": Android does not allow Kaboome to install apps yet;
+   *  "blocked": a protection such as Play Protect stopped it, or Android gave no answer. */
+  updateInstall: (version: string) => invoke<"permission" | "cancelled" | "blocked" | "done">("update_install", { version }),
   updateAllowed: () => invoke<boolean>("update_allowed"),
   /** Android's settings page "Install unknown apps"; the installation then waits for the permission. */
   updateSettings: () => invoke<void>("update_settings"),
@@ -661,7 +690,8 @@ export const api = {
     change(() => invoke<void>("answer_event", { uid, status })),
   logout: (account: AccountName) => invoke<string | null>("logout", { account }),
   calendars: (account: AccountName) => invoke<CalendarChoice[]>("calendars", { account }),
-  setCalendar: (account: AccountName, choice: CalendarChoice) => invoke<void>("set_calendar", { account, choice }),
+  /** Says why entries are left in the calendar used before, if so. */
+  setCalendar: (account: AccountName, choice: CalendarChoice) => invoke<string | null>("set_calendar", { account, choice }),
   addAccount: (name: string, provider: Provider) => invoke<string>("add_account", { name, provider }),
   renameAccount: (account: AccountName, name: string) => invoke<void>("rename_account", { account, name }),
   setAccountProvider: (account: AccountName, provider: Provider) =>

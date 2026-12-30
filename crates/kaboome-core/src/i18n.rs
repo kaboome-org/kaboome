@@ -148,6 +148,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "“{what}” has unreviewed changes in the folder",
         "„{what}“ hat ungeprüfte Änderungen im Ordner",
     ),
+    (
+        "vault.fileMistake",
+        "The file {path} has a mistake in it ({error}). Correct it, or reject it in the review",
+        "Die Datei {path} enthält einen Fehler ({error}). Korrigiere sie oder lehne sie in der Prüfung ab",
+    ),
     ("vault.uidElsewhere", "UID {uid} already exists in {other}", "UID {uid} gibt es schon in {other}"),
     ("vault.uidTaken", "UID {uid} is already taken", "UID {uid} ist bereits vergeben"),
     (
@@ -166,6 +171,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Verschieben zwischen Ordnern geht nur über den Ordner selbst",
     ),
     ("vault.notFound", "{uid} does not exist", "{uid} gibt es nicht"),
+    (
+        "vault.changedSinceShown",
+        "A change was edited or decided in the meantime. Nothing was done; please look at it again.",
+        "Eine Änderung wurde inzwischen bearbeitet oder entschieden. Es ist nichts passiert; bitte sieh sie dir noch einmal an.",
+    ),
     ("vault.noPendingChange", "no pending change {key}", "keine offene Änderung {key}"),
     (
         "vault.notRegularFile",
@@ -475,6 +485,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "sync.refused",
         "{account}: the provider refuses access to this calendar, so it was left out ({error}). The next sync tries again.",
         "{account}: Der Anbieter verweigert den Zugriff auf diesen Kalender, er wurde ausgelassen ({error}). Der nächste Sync versucht es wieder.",
+    ),
+    (
+        "device.calendarRefuses",
+        "Google or Outlook refuses access to it, or it no longer exists there",
+        "Google oder Outlook verweigert den Zugriff darauf, oder es gibt ihn dort nicht mehr",
     ),
     ("sync.dataCalendar", "Kaboome data calendar", "Kaboome-Datenkalender"),
     ("sync.recordId", "Record {id} does not match its ID", "Datensatz {id} passt nicht zu seiner ID"),
@@ -891,11 +906,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Die heruntergeladene Datei ist keine neuere Version dieser App. Kaboome installiert sie nicht.",
     ),
     ("update.storage", "Not enough storage for the update", "Zu wenig Speicherplatz für das Update"),
-    (
-        "update.blocked",
-        "This device does not allow the installation (for example because of a policy)",
-        "Dieses Gerät erlaubt die Installation nicht (zum Beispiel wegen einer Richtlinie)",
-    ),
     (
         "update.install",
         "Android could not install the update: {error}",

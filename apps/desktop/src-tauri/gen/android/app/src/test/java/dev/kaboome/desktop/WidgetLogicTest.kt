@@ -33,7 +33,7 @@ class WidgetLogicTest {
     val before = Locale.getDefault()
     try {
       Locale.setDefault(Locale.forLanguageTag("ar-EG-u-nu-arab"))
-      assertEquals("2027-03-10", WidgetLogic.dayKey(GregorianCalendar(2027, Calendar.MARCH, 10, 12, 0).timeInMillis, 0))
+      assertEquals("2027-03-10", WidgetLogic.dayKey(GregorianCalendar(2027, Calendar.MARCH, 10, 12, 0).timeInMillis))
     } finally {
       Locale.setDefault(before)
     }
@@ -49,19 +49,10 @@ class WidgetLogicTest {
   }
 
   @Test
-  fun a_day_scrolls_to_its_heading_or_the_next_one() {
-    val rows = listOf(null, null, "2027-03-10", null, "2027-03-12", null, null)
-    assertEquals(2, WidgetLogic.rowOf("2027-03-10", rows))
-    assertEquals(4, WidgetLogic.rowOf("2027-03-11", rows))
-    assertEquals(6, WidgetLogic.rowOf("2027-03-13", rows))
-    assertEquals(0, WidgetLogic.rowOf("2027-03-13", emptyList()))
-  }
-
-  @Test
-  fun days_are_counted_in_local_time_over_the_year() {
+  fun the_day_is_the_local_one_at_the_turn_of_the_year() {
     val eve = GregorianCalendar(2027, Calendar.DECEMBER, 31, 23, 30).timeInMillis
-    assertEquals("2027-12-31", WidgetLogic.dayKey(eve, 0))
-    assertEquals("2028-01-01", WidgetLogic.dayKey(eve, 1))
+    assertEquals("2027-12-31", WidgetLogic.dayKey(eve))
+    assertEquals("2028-01-01", WidgetLogic.dayKey(eve + 3_600_000L))
   }
 
   @Test

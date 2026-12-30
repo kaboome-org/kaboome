@@ -36,7 +36,7 @@ pub struct Release {
     pub version: String,
     /// The release notes (Markdown, foreign text: show it as text only).
     pub notes: String,
-    /// Size of the platform's file in bytes.
+    /// Size of the platform's file in bytes (the first one if it has several).
     pub size: u64,
 }
 
@@ -85,7 +85,8 @@ fn checksum(sums: &str, file: &str) -> Option<String> {
     found
 }
 
-/// The release in GitHub's answer, if it is a regular one with `asset` and checksums.
+/// The release in GitHub's answer, if it is a regular one with checksums and `asset`: a
+/// file, or the start of its name (`Kaboome-linux-x64*`) where nothing is downloaded.
 fn parse(json: &str, asset: &str) -> Result<Option<Release>, serde_json::Error> {
     #[derive(Deserialize)]
     struct Answer {
@@ -103,7 +104,11 @@ fn parse(json: &str, asset: &str) -> Result<Option<Release>, serde_json::Error> 
         size: u64,
     }
     let a: Answer = serde_json::from_str(json)?;
-    let size = a.assets.iter().find(|x| x.name == asset).map(|x| x.size);
+    let wanted = |name: &str| match asset.strip_suffix('*') {
+        Some(start) => name.starts_with(start),
+        None => name == asset,
+    };
+    let size = a.assets.iter().find(|x| wanted(&x.name)).map(|x| x.size);
     let complete = a.assets.iter().any(|x| x.name == SUMS);
     Ok(match (tag_version(&a.tag_name), size) {
         (Some(version), Some(size)) if complete && !a.draft && !a.prerelease => {
@@ -337,6 +342,11 @@ mod tests {
         assert_eq!(parse(&answer("nightly", true, &[APK, SUMS]), APK).unwrap(), None);
         assert_eq!(parse(&answer("v0.2.0", true, &[APK, SUMS]), APK).unwrap(), None, "a pre-release");
         assert!(parse("{}", APK).is_err());
+        // Where Kaboome only tells about it, a file of the platform is enough.
+        let deb = answer("v0.2.0", false, &["Kaboome-linux-x64.deb", SUMS]);
+        assert!(parse(&deb, "Kaboome-linux-x64*").unwrap().is_some());
+        assert_eq!(parse(&deb, "Kaboome-linux-arm64*").unwrap(), None);
+        assert_eq!(parse(&answer("v0.2.0", false, &["Kaboome-android.apk.idsig", SUMS]), APK).unwrap(), None);
     }
 
     #[test]

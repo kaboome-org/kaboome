@@ -3,13 +3,14 @@
 //! and the assistant can look up what was said before (`search_chats`,
 //! `read_chat`). They stay on this device, like the rest of `data/context/`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
 use kaboome_core::vault::Vault;
 use serde::{Deserialize, Serialize};
 
-use crate::Message;
+use crate::{Message, Proposal};
 
 /// Folder below `data/`.
 pub const DIR: &str = "chats";
@@ -22,6 +23,10 @@ pub struct Chat {
     pub updated: Timestamp,
     /// What the model saw (user, assistant and tool messages; no system prompt).
     pub messages: Vec<Message>,
+    /// What an answer proposed: index of the message → the changes. Kept beside the
+    /// messages, which go to the model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub proposals: BTreeMap<usize, Vec<Proposal>>,
 }
 
 /// One entry of a list or search.
@@ -66,7 +71,14 @@ fn shorten(s: &str, max: usize) -> String {
 }
 
 /// Saves the conversation as chat `id` (a new one when `None`) and returns its ID.
-pub fn save(v: &Vault, id: Option<&str>, messages: &[Message], now: Timestamp) -> Result<String, String> {
+/// `proposed`: the changes the last message proposed.
+pub fn save(
+    v: &Vault,
+    id: Option<&str>,
+    messages: &[Message],
+    proposed: &[Proposal],
+    now: Timestamp,
+) -> Result<String, String> {
     let messages: Vec<Message> = messages.iter().filter(|m| m.role != "system").cloned().collect();
     let existing = id.and_then(|id| load(v, id).ok());
     let id = match (id, &existing) {
@@ -79,7 +91,12 @@ pub fn save(v: &Vault, id: Option<&str>, messages: &[Message], now: Timestamp) -
             format!("{stamp}-{:02x}{:02x}{:02x}", b[0], b[1], b[2])
         }
     };
+    let mut proposals = existing.as_ref().map(|c| c.proposals.clone()).unwrap_or_default();
+    if !proposed.is_empty() {
+        proposals.insert(messages.len().saturating_sub(1), proposed.to_vec());
+    }
     let chat = Chat {
+        proposals,
         title: existing.as_ref().map(|c| c.title.clone()).unwrap_or_else(|| title_of(&messages)),
         started: existing.as_ref().map_or(now, |c| c.started),
         updated: now,

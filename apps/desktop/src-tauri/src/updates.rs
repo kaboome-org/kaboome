@@ -1,7 +1,7 @@
 //! Updates from GitHub releases: when to ask, what to offer, and on Android the
-//! download and installation (`UpdatePlugin.kt`). What a release is and how it
-//! is fetched and checked is in `kaboome_google::releases`; a desktop updater
-//! would add its file to `ASSET` and its own way to install.
+//! download and installation (`UpdatePlugin.kt`). Elsewhere Kaboome only says that
+//! there is a newer version and opens its page. What a release is and how it
+//! is fetched and checked is in `kaboome_google::releases`.
 //!
 //! The state is per device and lies next to the Kaboome folder, not in it.
 
@@ -16,8 +16,31 @@ use tauri::{Emitter, Manager};
 
 use crate::{Res, err};
 
-/// The file of a release for this platform; `None`: no updates in the app.
-const ASSET: Option<&str> = if cfg!(target_os = "android") { Some("Kaboome-android.apk") } else { None };
+/// What a newer version leads to: "install" (the app does it), "page" (the release's
+/// page in the browser) or "notes" (its notes first, then the page).
+const WAY: &str = if cfg!(target_os = "android") {
+    "install"
+} else if cfg!(target_os = "ios") {
+    "page"
+} else {
+    "notes"
+};
+
+/// The file of a release for this platform, or how its files begin (`*`): a release
+/// without one is none for this device.
+const ASSET: &str = if cfg!(target_os = "android") {
+    "Kaboome-android.apk"
+} else if cfg!(target_os = "ios") {
+    "Kaboome-ios*"
+} else if cfg!(target_os = "macos") {
+    "Kaboome-macos*"
+} else if cfg!(target_os = "windows") {
+    if cfg!(target_arch = "aarch64") { "Kaboome-windows-arm64*" } else { "Kaboome-windows-x64*" }
+} else if cfg!(target_arch = "aarch64") {
+    "Kaboome-linux-arm64*"
+} else {
+    "Kaboome-linux-x64*"
+};
 
 const HOUR: i64 = 60 * 60;
 /// Between two checks, and how long "Later" keeps quiet.
@@ -65,10 +88,14 @@ impl Saved {
         self.release.as_ref().filter(|r| releases::is_newer(&r.version, current))
     }
 
-    /// The release to show now.
+    /// The release for the quiet hint beside the version: also after "Later".
+    fn hint(&self, current: &str) -> Option<&Release> {
+        self.newer(current).filter(|r| self.skipped.as_deref() != Some(r.version.as_str()))
+    }
+
+    /// The release for the banner now.
     fn offer(&self, current: &str, now: i64) -> Option<&Release> {
-        self.newer(current)
-            .filter(|r| self.skipped.as_deref() != Some(r.version.as_str()) && !before(now, self.later, DAY))
+        self.hint(current).filter(|_| !before(now, self.later, DAY))
     }
 
     /// Whether an installation still waits for the permission.
@@ -136,13 +163,16 @@ fn now() -> i64 {
 
 #[derive(Serialize, Clone)]
 pub struct UpdateStatus {
-    /// Whether this platform updates itself.
-    supported: bool,
+    /// See `WAY`.
+    way: &'static str,
     /// Whether it looks for updates by itself.
     enabled: bool,
     current: String,
     /// The last successful check (RFC 3339).
     checked: Option<String>,
+    /// The newer version for the hint beside the version, unless skipped.
+    newer: Option<Release>,
+    /// The same for the banner, which "Later" hides for a day.
     offer: Option<Release>,
     /// An installation waits for the permission to install apps.
     waiting: bool,
@@ -152,9 +182,10 @@ fn status(app: &tauri::AppHandle, saved: &Saved) -> UpdateStatus {
     let current = current(app);
     let now = now();
     UpdateStatus {
-        supported: ASSET.is_some(),
+        way: WAY,
         enabled: !saved.off,
         checked: saved.checked.and_then(|s| Timestamp::from_second(s).ok()).map(|t| t.to_string()),
+        newer: saved.hint(&current).cloned(),
         offer: saved.offer(&current, now).cloned(),
         waiting: saved.waits(now) && saved.newer(&current).is_some(),
         current,
@@ -163,7 +194,6 @@ fn status(app: &tauri::AppHandle, saved: &Saved) -> UpdateStatus {
 
 /// Asks GitHub and stores the answer. `by_hand`: "Check now", whether due or not.
 fn check(app: &tauri::AppHandle, by_hand: bool) -> Res<()> {
-    let Some(asset) = ASSET else { return Ok(()) };
     let _one = CHECK.lock().unwrap_or_else(|e| e.into_inner());
     // Read only now: another check may just have finished.
     let saved = read(app);
@@ -173,7 +203,7 @@ fn check(app: &tauri::AppHandle, by_hand: bool) -> Res<()> {
     if before(now(), saved.limited, DAY) {
         return Err(t!("update.limited"));
     }
-    let answer = releases::latest(asset, &current(app), saved.etag.as_deref(), now());
+    let answer = releases::latest(ASSET, &current(app), saved.etag.as_deref(), now());
     change(app, |s| s.answered(&answer, now()))?;
     match answer {
         Ok(Latest::Limited { .. }) => Err(t!("update.limited")),
@@ -185,7 +215,7 @@ fn check(app: &tauri::AppHandle, by_hand: bool) -> Res<()> {
 /// Checks aside if one is due and tells the window (`update`). Cheap if not:
 /// called at the start and after each background sync.
 pub fn check_if_due(app: &tauri::AppHandle) {
-    if ASSET.is_none() || !read(app).due(now()) {
+    if !read(app).due(now()) {
         return;
     }
     let app = app.clone();
@@ -200,9 +230,6 @@ pub fn check_if_due(app: &tauri::AppHandle) {
 /// At the start of the app: removes the file of an update that is installed by
 /// now, and looks for a new one.
 pub fn start(app: &tauri::AppHandle) {
-    if ASSET.is_none() {
-        return;
-    }
     let saved = read(app);
     if saved.downloaded.as_ref().is_some_and(|(v, _)| !releases::is_newer(v, &current(app))) {
         if let Ok(f) = cached(app) {
@@ -211,6 +238,18 @@ pub fn start(app: &tauri::AppHandle) {
         let _ = change(app, |s| s.downloaded = None);
     }
     check_if_due(app);
+}
+
+/// The installed app: its version, and for a nightly the short commit it was built from (else empty).
+#[derive(Serialize, Clone, Debug)]
+pub struct AppVersion {
+    version: String,
+    commit: &'static str,
+}
+
+#[tauri::command]
+pub fn app_version(app: tauri::AppHandle) -> AppVersion {
+    AppVersion { version: current(&app), commit: env!("KABOOME_COMMIT") }
 }
 
 #[tauri::command(async)]
@@ -247,6 +286,13 @@ pub fn update_dismiss(app: tauri::AppHandle, version: String, skip: bool) -> Res
     Ok(status(&app, &saved))
 }
 
+/// The hint was tapped on Android: the banner is back, also after "Later".
+#[tauri::command(async)]
+pub fn update_show(app: tauri::AppHandle) -> Res<UpdateStatus> {
+    let saved = change(&app, |s| s.later = 0)?;
+    Ok(status(&app, &saved))
+}
+
 /// The downloaded update, in the app's private cache.
 fn cached(app: &tauri::AppHandle) -> Res<PathBuf> {
     Ok(app.path().app_cache_dir().map_err(err)?.join("update.apk"))
@@ -255,7 +301,6 @@ fn cached(app: &tauri::AppHandle) -> Res<PathBuf> {
 /// The checked file of the offered `version`, downloaded unless it is there already.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn fetch(app: &tauri::AppHandle, version: &str) -> Res<PathBuf> {
-    let asset = ASSET.ok_or_else(|| t!("update.gone"))?;
     let _one = DOWNLOAD.try_lock().map_err(|_| t!("update.running"))?;
     let saved = read(app);
     let release =
@@ -267,7 +312,7 @@ fn fetch(app: &tauri::AppHandle, version: &str) -> Res<PathBuf> {
     }
     std::fs::create_dir_all(path.parent().expect("has a directory")).map_err(err)?;
     let mut percent = 0;
-    let sum = releases::download(&release, asset, &current(app), &path, |done| {
+    let sum = releases::download(&release, ASSET, &current(app), &path, |done| {
         let p = done * 100 / release.size.max(1);
         if p != percent {
             percent = p;
@@ -285,8 +330,10 @@ fn fetch(app: &tauri::AppHandle, version: &str) -> Res<PathBuf> {
 pub enum Installed {
     /// Android does not let Kaboome install apps yet: explain how to allow it.
     Permission,
-    /// The user said no to Android's question.
+    /// The user said no to Android's question, or so Android says.
     Cancelled,
+    /// A protection of the phone blocked it, or Android gave no answer: explain where to look.
+    Blocked,
     /// Done (usually Android has ended the app before this arrives).
     Done,
 }
@@ -405,9 +452,13 @@ mod android {
         // The codes of UpdateLogic.kt.
         let message = match code.as_str() {
             "cancelled" => return Ok(Installed::Cancelled),
+            "blocked" => {
+                // The reason Android names, for a bug report.
+                crate::log_error(app, "update", &e.to_string());
+                return Ok(Installed::Blocked);
+            }
             "signature" => t!("update.signature"),
             "package" => t!("update.wrongApp"),
-            "blocked" => t!("update.blocked"),
             "storage" => t!("update.storage"),
             _ => t!("update.install", error = e),
         };
@@ -494,6 +545,8 @@ mod tests {
         assert_eq!(offered(&s, NOW), None);
         s.release = Some(release("0.2.1"));
         assert_eq!(offered(&s, NOW), Some("0.2.1"));
+        s.skipped = Some("0.2.1".into());
+        assert_eq!(s.hint("0.1.0"), None, "also in the hint beside the version");
     }
 
     #[test]
@@ -501,6 +554,14 @@ mod tests {
         let s = Saved { later: NOW + DAY, ..known("0.2.0") };
         assert_eq!(offered(&s, NOW), None);
         assert_eq!(offered(&s, NOW + DAY), Some("0.2.0"));
+        assert!(s.hint("0.1.0").is_some(), "the hint beside the version stays");
+        assert_eq!(s.hint("0.2.0"), None, "until it is installed");
+    }
+
+    #[test]
+    fn every_platform_looks_for_its_own_files() {
+        assert!(ASSET.starts_with("Kaboome-"));
+        assert_eq!(ASSET.ends_with('*'), WAY != "install", "what is downloaded has one exact name");
     }
 
     #[test]

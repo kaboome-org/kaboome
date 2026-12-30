@@ -199,7 +199,7 @@ class KaboomeService : Service() {
 
   /**
    * Shows what the app writes to `widget.json` (habits.rs, every half minute when
-   * something changed) on the home screen. The lists reload only when their rows
+   * something changed) on the home screen. The list reloads only when its rows
    * changed; a header that only says a newer "updated" is redrawn at most once a
    * minute, unless it shows "…" (⟳ was tapped). The file is read only when it
    * changed. So the widget stays current without costing more than that.
@@ -221,7 +221,7 @@ class KaboomeService : Service() {
       val rows = listOf(
         data.optString("title"),
         data.optJSONArray(KaboomeWidget.LIST_AGENDA)?.toString(),
-        data.optJSONArray(KaboomeWidget.LIST_TASKS)?.toString(),
+        data.optJSONArray(KaboomeWidget.LIST_TODAY)?.toString(),
       ).hashCode()
       val waiting = widgetUpdated == "…"
       widgetUpdated = data.optString("updated")

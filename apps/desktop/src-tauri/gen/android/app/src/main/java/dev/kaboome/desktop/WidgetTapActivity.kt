@@ -5,7 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 
 /**
- * A tap on a widget row (the template of both lists, see KaboomeWidget): the
+ * A tap on a widget row (the template of its list, see KaboomeWidget): the
  * check box queues its check mark like before, the rest of an event's row
  * shows its details (EventActivity). Shows no window of its own.
  */

@@ -15,7 +15,7 @@ use kaboome_core::model::{
 };
 use kaboome_core::schedule::NoticeKind;
 use kaboome_core::settings::Planner;
-use kaboome_core::vault::{Change, Vault};
+use kaboome_core::vault::{Change, Shown, Vault};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -563,8 +563,25 @@ fn people(state: State<AppState>, query: String) -> Res<Vec<kaboome_core::people
 fn people_for(v: &Vault, query: &str) -> Res<Vec<kaboome_core::people::Person>> {
     use kaboome_core::people::{Person, Source, from_calendar, suggest};
     let own = kaboome_google::device::own_addresses(v).map_err(err)?;
+    // The login of another calendar may be a partner's, so it can be invited. Those of
+    // the private calendar and of groups are always the user's, and without a login for
+    // the private one nothing tells them apart.
+    let email = |a: Account| -> Res<Option<String>> {
+        let email = kaboome_google::device::email(v, a).map_err(err)?;
+        Ok(email.and_then(|e| kaboome_core::people::normalize_email(&e)))
+    };
+    let me: Vec<String> = match email(Account::PRIVATE)? {
+        None => own.clone(),
+        Some(private) => {
+            let mut me = vec![private];
+            for info in v.account_list().map_err(err)?.live().into_iter().filter(|i| i.group_key.is_some()) {
+                me.extend(email(info.id)?);
+            }
+            me
+        }
+    };
     let snapshot = v.snapshot_shared().map_err(err)?;
-    let calendar = from_calendar(snapshot.values(), &own);
+    let calendar = from_calendar(snapshot.values(), &me);
     let contacts: Vec<Person> = v
         .contacts()
         .map_err(err)?
@@ -592,7 +609,19 @@ fn people_for(v: &Vault, query: &str) -> Res<Vec<kaboome_core::people::Person>> 
             });
         }
     }
-    Ok(suggest(query, &[calendar, members, contacts], &own, 12))
+    let connected = own
+        .iter()
+        .filter(|e| !me.contains(e))
+        .map(|e| Person {
+            email: e.clone(),
+            name: String::new(),
+            source: Source::Connected,
+            kaboome: false,
+            seen: 0,
+            groups: vec![],
+        })
+        .collect();
+    Ok(suggest(query, &[calendar, members, contacts, connected], &me, 12))
 }
 
 /// Answers a group event someone else hosts (`ACCEPTED`, `TENTATIVE`,
@@ -684,7 +713,7 @@ async fn set_calendar(
     state: State<'_, AppState>,
     account: String,
     choice: kaboome_core::google::CalendarChoice,
-) -> Res<()> {
+) -> Res<Option<String>> {
     on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
         kaboome_google::device::set_calendar(v, a, &choice).map_err(err)
@@ -2156,7 +2185,11 @@ async fn group_invite(state: State<'_, AppState>, account: String) -> Res<Invita
 
 /// Joins a group with the code of an invitation; returns the check code.
 #[tauri::command]
-async fn group_join(state: State<'_, AppState>, account: String, code: String) -> Res<String> {
+async fn group_join(
+    state: State<'_, AppState>,
+    account: String,
+    code: String,
+) -> Res<kaboome_google::device::Joined> {
     on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
         kaboome_google::device::group_join(v, a, code.trim(), Timestamp::now()).map_err(err)
@@ -2195,6 +2228,8 @@ fn set_event_done(state: State<AppState>, uid: String, start: String, done: bool
 #[derive(Serialize)]
 struct ReviewItem {
     key: String,
+    /// Goes back with the decision, so that it counts for what was shown.
+    stamp: String,
     change: &'static str,
     item_kind: &'static str,
     title: String,
@@ -2230,9 +2265,9 @@ fn span(item: &Item) -> Option<(String, String)> {
 
 use kaboome_google::mail;
 
-#[tauri::command]
-async fn recent_mail(state: State<'_, AppState>, enabled: Option<bool>) -> Res<bool> {
-    on_vault(&state, move |v| {
+#[tauri::command(async)]
+fn recent_mail(state: State<AppState>, enabled: Option<bool>) -> Res<bool> {
+    with_vault_wait(&state, move |v| {
         if let Some(on) = enabled {
             mail::widget::set_enabled(v, on).map_err(err)?;
             if on {
@@ -2241,7 +2276,6 @@ async fn recent_mail(state: State<'_, AppState>, enabled: Option<bool>) -> Res<b
         }
         mail::widget::enabled(v).map_err(err)
     })
-    .await
 }
 
 #[tauri::command(async)]
@@ -2249,13 +2283,13 @@ fn mail_status(state: State<AppState>) -> Res<Vec<mail::Status>> {
     with_vault_wait(&state, |v| mail::status(v).map_err(err))
 }
 
-#[tauri::command]
-async fn mail_remove(state: State<'_, AppState>, source: mail::Source, link: Option<String>) -> Res<()> {
-    on_vault(&state, move |v| match link {
+/// Waits for no sync and no mail server: a check under way finds the mailbox gone.
+#[tauri::command(async)]
+fn mail_remove(state: State<AppState>, source: mail::Source, link: Option<String>) -> Res<()> {
+    with_vault_wait(&state, |v| match link {
         Some(url) => mail::dismiss(v, source, &url).map_err(err),
         None => mail::forget(v, source).map_err(err),
     })
-    .await
 }
 
 #[tauri::command(async)]
@@ -2263,13 +2297,11 @@ fn mail_authorize(app: tauri::AppHandle, state: State<AppState>, source: mail::S
     let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
     let open = |url: &str| app.opener().open_url(url, None::<&str>).is_ok();
     let token = mail::authorize(&v, source, &open).map_err(err)?;
-    let _sync = autosync::exclusive();
     mail::store_login(&v, source, token).map_err(err)
 }
 
 #[tauri::command(async)]
 fn imap_connect(state: State<AppState>, host: String, port: u16, user: String, password: String) -> Res<()> {
-    let _sync = autosync::exclusive();
     let v = with_vault_wait(&state, |v| v.sibling().map_err(err))?;
     mail::connect_imap(&v, host, port, user, password).map_err(err)
 }
@@ -2314,9 +2346,11 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
             let exposes_plaintext = c.exposes_plaintext();
             let moves_fixed = c.moves_fixed();
             let key = c.key().to_owned();
+            let stamp = c.stamp(&tz);
             Ok(match c {
                 Change::Added(i) => ReviewItem {
                     key,
+                    stamp,
                     change: "added",
                     item_kind: i.kind().as_str(),
                     title: i.summary().into(),
@@ -2331,6 +2365,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                 },
                 Change::Modified { before, after } => ReviewItem {
                     key,
+                    stamp,
                     change: "modified",
                     item_kind: after.kind().as_str(),
                     title: after.summary().into(),
@@ -2348,6 +2383,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                 },
                 Change::Deleted(i) => ReviewItem {
                     key,
+                    stamp,
                     change: "deleted",
                     item_kind: i.kind().as_str(),
                     title: i.summary().into(),
@@ -2366,6 +2402,7 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
                 },
                 Change::Invalid { path, error, before } => ReviewItem {
                     key,
+                    stamp,
                     change: "invalid",
                     item_kind: before.as_ref().map_or("event", |b| b.kind().as_str()),
                     title: path,
@@ -2383,10 +2420,11 @@ fn review_items(v: &Vault) -> Res<Vec<ReviewItem>> {
         .collect()
 }
 
+/// `shown`: the changes as the user saw them, see `Vault::approve_shown`.
 #[tauri::command(async)]
-fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> Res<()> {
+fn approve(state: State<AppState>, shown: Vec<Shown>, allow_plaintext: bool) -> Res<()> {
     with_vault_wait(&state, |v| {
-        v.approve(&keys, allow_plaintext).map_err(err)?;
+        let keys = v.approve_shown(&shown, allow_plaintext).map_err(err)?;
         mail::widget::clear_review(v, &keys).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(())
@@ -2394,9 +2432,9 @@ fn approve(state: State<AppState>, keys: Vec<String>, allow_plaintext: bool) -> 
 }
 
 #[tauri::command(async)]
-fn reject(state: State<AppState>, keys: Vec<String>) -> Res<()> {
+fn reject(state: State<AppState>, shown: Vec<Shown>) -> Res<()> {
     with_vault_wait(&state, |v| {
-        v.reject(&keys).map_err(err)?;
+        let keys = v.reject_shown(&shown).map_err(err)?;
         mail::widget::clear_review(v, &keys).map_err(err)
     })
 }
@@ -2422,11 +2460,11 @@ struct SyncResult {
 
 /// One sync with Google/Outlook, on the folder the caller holds (see `autosync`).
 fn sync_now(v: &mut Vault) -> Res<SyncResult> {
-    let (mut r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
+    let (r, plan) = kaboome_google::device::sync(v, Timestamp::now()).map_err(err)?;
     #[cfg(any(desktop, target_os = "android"))]
     {
+        // The mailboxes are checked after the sync, on their own (`autosync::check_mail`).
         kaboome_google::invitations::reconcile(v).map_err(err)?;
-        r.skipped.extend(mail::poll(v, autosync::online));
     }
     // Context calendars every few hours (their errors stay with each of them).
     if let Err(e) = kaboome_google::context::refresh(v, false) {
@@ -2827,8 +2865,9 @@ async fn agent_chat(
     .map_err(err)??;
     let (turn, mut all) = turn;
     all.extend(turn.messages.iter().cloned());
-    let chat_id =
-        with_vault(&state, |v| kaboome_agent::chats::save(v, chat_id.as_deref(), &all, Timestamp::now()))?;
+    let chat_id = with_vault(&state, |v| {
+        kaboome_agent::chats::save(v, chat_id.as_deref(), &all, &turn.proposals, Timestamp::now())
+    })?;
     Ok(ChatTurn { turn, chat_id })
 }
 
@@ -3182,10 +3221,12 @@ pub fn run() {
             set_event_done,
             set_locale,
             open_url,
+            updates::app_version,
             updates::update_status,
             updates::update_enable,
             updates::update_check,
             updates::update_dismiss,
+            updates::update_show,
             updates::update_install,
             updates::update_allowed,
             updates::update_settings,

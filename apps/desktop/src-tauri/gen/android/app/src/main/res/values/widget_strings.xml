@@ -3,7 +3,10 @@
     <string name="widget_add">New event</string>
     <string name="widget_sync">Synchronize</string>
     <string name="widget_nothing">Nothing planned.</string>
-    <string name="widget_no_tasks">No open tasks.</string>
     <string name="widget_check">Check off %1$s</string>
-    <string name="widget_description">Your agenda and tasks</string>
+    <string name="widget_description">Your agenda</string>
+    <string name="today_widget">Kaboome · Today</string>
+    <string name="today_title">Today</string>
+    <string name="today_nothing">Nothing left for today.</string>
+    <string name="today_description">Your tasks and habits of today</string>
 </resources>

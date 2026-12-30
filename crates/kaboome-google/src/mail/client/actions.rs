@@ -15,8 +15,7 @@ pub enum Action {
 
 pub fn apply(v: &Vault, source: Source, folder: Folder, id: &str, action: Action) -> Res<()> {
     let mut i = account(v, source)?;
-    let mut data = cache(v, source, folder)?;
-    if !data.page.rows.iter().any(|r| r.id == id) {
+    if !cache(v, source, folder)?.page.rows.iter().any(|r| r.id == id) {
         return Err(t!("mail.stale").into());
     }
     if (action == Action::Archive && folder != Folder::Inbox) || (action == Action::Trash && folder == Folder::Trash) {
@@ -73,7 +72,10 @@ pub fn apply(v: &Vault, source: Source, folder: Folder, id: &str, action: Action
             return Err(t!("mail.stale").into());
         }
     }
-    update_local(v, &mut i, &mut data, source, folder, id, action)
+    i.change(v, source, |now| {
+        let mut data = cache(v, source, folder)?;
+        update_local(v, now, &mut data, source, folder, id, action)
+    })
 }
 
 fn update_local(
@@ -97,15 +99,15 @@ fn update_local(
         }
         moved(v, source, id, folder, if action == Action::Archive { Folder::Archive } else { Folder::Trash })?;
     } else {
-        let row = data.page.rows.iter_mut().find(|r| r.id == id).ok_or_else(|| t!("mail.stale"))?;
-        row.unread = action == Action::Unread;
-        for h in &mut i.recent {
-            if source != Source::Imap && h.id == id {
-                h.unread = row.unread;
-            }
+        let unread = action == Action::Unread;
+        // Perhaps no longer in the list, which was loaded anew meanwhile.
+        for h in data.page.rows.iter_mut().filter(|r| r.id == id) {
+            h.unread = unread;
+        }
+        for h in i.recent.iter_mut().filter(|h| source != Source::Imap && h.id == id) {
+            h.unread = unread;
         }
     }
-    save(v, source, i)?;
     seal(v, &key(source, folder), data)
 }
 

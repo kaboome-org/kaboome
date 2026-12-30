@@ -80,12 +80,53 @@ pub enum Change {
     },
 }
 
+/// A change as the user saw it: its key and its `Change::stamp`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Shown {
+    pub key: String,
+    pub stamp: String,
+}
+
 impl Change {
+    pub fn shown(&self, tz: &TimeZone) -> Shown {
+        Shown { key: self.key().to_owned(), stamp: self.stamp(tz) }
+    }
+
+    /// Stands for exactly this change, from what to what: another one if either side
+    /// is edited afterwards.
+    pub fn stamp(&self, tz: &TimeZone) -> String {
+        let side = |i: &Item| [i.rel_path(), i.to_ics(tz)];
+        let parts: Vec<String> = match self {
+            Change::Added(i) => [vec!["added".into()], side(i).into()].concat(),
+            Change::Modified { before, after } => {
+                [vec!["modified".into()], side(before).into(), side(after).into()].concat()
+            }
+            Change::Deleted(i) => [vec!["deleted".into()], side(i).into()].concat(),
+            Change::Invalid { path, error, .. } => vec!["invalid".into(), path.clone(), error.clone()],
+        };
+        // With lengths, so that no text can move from one part into the next.
+        let joined: String = parts.iter().map(|p| format!("{}:{p}", p.len())).collect();
+        data_encoding::HEXLOWER.encode(&AwsLc.sha256(joined.as_bytes()))
+    }
+
     /// What `approve` / `reject` are addressed with: the UID, or the path for invalid files.
     pub fn key(&self) -> &str {
         match self {
             Change::Added(i) | Change::Deleted(i) | Change::Modified { after: i, .. } => i.uid(),
             Change::Invalid { path, .. } => path,
+        }
+    }
+
+    /// Whether the item `uid` has this change. Not the same as `key() == uid`: a file
+    /// that cannot be read is addressed by its path, but it is an edit of its item too.
+    pub fn is_of(&self, uid: &str) -> bool {
+        self.item_uid() == Some(uid)
+    }
+
+    fn item_uid(&self) -> Option<&str> {
+        match self {
+            Change::Invalid { before, .. } => before.as_ref().map(Item::uid),
+            _ => Some(self.key()),
         }
     }
 
@@ -937,12 +978,18 @@ impl Vault {
     /// Takes over the given changes into the snapshot. Returns the keys approved.
     /// Plaintext exposure needs `allow_plaintext`; invalid files cannot be approved.
     pub fn approve(&mut self, keys: &[String], allow_plaintext: bool) -> Result<Vec<String>> {
+        let changes = self.select(keys)?;
+        self.approve_reviewed(changes, allow_plaintext)
+    }
+
+    /// What the user approves in a review, whichever way it was selected.
+    fn approve_reviewed(&mut self, changes: Vec<Change>, allow_plaintext: bool) -> Result<Vec<String>> {
         let back = |c: &Change| match c {
             Change::Modified { before, after } => crate::history::taken_back(before, after),
             _ => vec![],
         };
-        let back = self.select(keys)?.iter().flat_map(back).collect();
-        let approved = self.approve_as(keys, allow_plaintext, None)?;
+        let back = changes.iter().flat_map(back).collect();
+        let approved = self.take_over(changes, allow_plaintext, None)?;
         self.forget_days(back)?;
         Ok(approved)
     }
@@ -956,7 +1003,24 @@ impl Vault {
         allow_plaintext: bool,
         released: Option<&[(Account, String)]>,
     ) -> Result<Vec<String>> {
-        let mut changes = self.select(keys)?;
+        let changes = self.select(keys)?;
+        self.take_over(changes, allow_plaintext, released)
+    }
+
+    /// Like `approve`, for changes as the user saw them. If one has been edited or
+    /// decided since, nothing is approved: a yes counts only for what was shown.
+    pub fn approve_shown(&mut self, shown: &[Shown], allow_plaintext: bool) -> Result<Vec<String>> {
+        let changes = self.select_shown(shown)?;
+        self.approve_reviewed(changes, allow_plaintext)
+    }
+
+    fn take_over(
+        &mut self,
+        mut changes: Vec<Change>,
+        allow_plaintext: bool,
+        released: Option<&[(Account, String)]>,
+    ) -> Result<Vec<String>> {
+        let keys = changes.iter().map(|c| c.key().to_owned()).collect();
         if let Some(c) = changes.iter().find(|c| matches!(c, Change::Invalid { .. })) {
             return Err(VaultError::Invalid(t!("vault.invalidOnlyReject", key = c.key())));
         }
@@ -1010,12 +1074,24 @@ impl Vault {
         for item in rewrites {
             self.write_item(&item)?;
         }
-        Ok(keys.to_vec())
+        Ok(keys)
     }
 
     /// Restores the snapshot state in `data/` for the given changes.
     pub fn reject(&mut self, keys: &[String]) -> Result<Vec<String>> {
-        for c in self.select(keys)? {
+        let changes = self.select(keys)?;
+        self.discard(changes)
+    }
+
+    /// Like `reject`, for changes as the user saw them (see `approve_shown`).
+    pub fn reject_shown(&mut self, shown: &[Shown]) -> Result<Vec<String>> {
+        let changes = self.select_shown(shown)?;
+        self.discard(changes)
+    }
+
+    fn discard(&mut self, changes: Vec<Change>) -> Result<Vec<String>> {
+        let keys = changes.iter().map(|c| c.key().to_owned()).collect();
+        for c in changes {
             match c {
                 Change::Added(item) => self.remove_file(&item.rel_path())?,
                 Change::Modified { before, after } => {
@@ -1033,7 +1109,7 @@ impl Vault {
                 }
             }
         }
-        Ok(keys.to_vec())
+        Ok(keys)
     }
 
     /// The approved states, whose rules bound the plan.
@@ -1087,10 +1163,15 @@ impl Vault {
         Ok((plan, skipped))
     }
 
+    /// The items with unreviewed folder edits, also those whose file cannot be read.
+    pub(crate) fn pending(&self) -> Result<BTreeSet<String>> {
+        Ok(self.review()?.iter().filter_map(|c| c.item_uid().map(str::to_owned)).collect())
+    }
+
     /// Writes the scheduler's plan: blocks are replaced by `plan`, except where
     /// a block file has unreviewed edits. Returns the UIDs left alone for that reason.
     pub fn apply_plan(&mut self, plan: &[Block]) -> Result<Vec<String>> {
-        let pending: Vec<String> = self.review()?.iter().map(|c| c.key().to_owned()).collect();
+        let pending = self.pending()?;
         let current: BTreeMap<String, Item> =
             self.snapshot()?.into_iter().filter(|(_, i)| i.kind() == Kind::Block).collect();
         let mut skipped = Vec::new();
@@ -1278,7 +1359,7 @@ impl Vault {
     }
 
     fn save_user_item_now(&mut self, item: &Item, allow_plaintext: bool) -> Result<()> {
-        if self.review()?.iter().any(|c| c.key() == item.uid()) {
+        if self.review()?.iter().any(|c| c.is_of(item.uid())) {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = item.summary())));
         }
         if self.item_with_clock(item.uid())?.is_some_and(|(old, _)| old.rel_path() != item.rel_path()) {
@@ -1321,7 +1402,7 @@ impl Vault {
     }
 
     fn delete_user_item_now(&mut self, uid: &str) -> Result<()> {
-        if self.review()?.iter().any(|c| c.key() == uid) {
+        if self.review()?.iter().any(|c| c.is_of(uid)) {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = uid)));
         }
         let Some((old, _)) = self.item_with_clock(uid)? else { return Ok(()) };
@@ -1350,14 +1431,18 @@ impl Vault {
     }
 
     /// The item as it currently stands in `data/`: including unreviewed edits,
-    /// `None` if it does not exist or its file is deleted or invalid.
+    /// `None` if it does not exist or its file is deleted. A file that cannot be read is
+    /// an error that names it: the approved version is not what the folder says.
     pub fn current(&self, uid: &str) -> Result<Option<Item>> {
         for c in self.review()? {
-            if c.key() == uid {
-                return Ok(match c {
-                    Change::Added(i) | Change::Modified { after: i, .. } => Some(i),
-                    Change::Deleted(_) | Change::Invalid { .. } => None,
-                });
+            if c.is_of(uid) {
+                return match c {
+                    Change::Added(i) | Change::Modified { after: i, .. } => Ok(Some(i)),
+                    Change::Deleted(_) => Ok(None),
+                    Change::Invalid { path, error, .. } => {
+                        Err(VaultError::Invalid(t!("vault.fileMistake", path = path, error = error)))
+                    }
+                };
             }
         }
         Ok(self.item_with_clock(uid)?.map(|(i, _)| i))
@@ -1397,6 +1482,18 @@ impl Vault {
         b[8] = (b[8] & 0x3f) | 0x80;
         let h = data_encoding::HEXLOWER.encode(&b);
         Ok(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
+    }
+
+    fn select_shown(&self, shown: &[Shown]) -> Result<Vec<Change>> {
+        let mut all = self.review()?;
+        shown
+            .iter()
+            .map(|s| {
+                let same = |c: &Change| c.key() == s.key && c.stamp(&self.tz) == s.stamp;
+                let i = all.iter().position(same).ok_or_else(|| VaultError::Invalid(t!("vault.changedSinceShown")))?;
+                Ok(all.swap_remove(i))
+            })
+            .collect()
     }
 
     fn select(&self, keys: &[String]) -> Result<Vec<Change>> {
@@ -1818,6 +1915,76 @@ mod tests {
         assert!(app.review().unwrap().is_empty(), "file and snapshot written together");
     }
 
+    /// Everything pending, as a review shows it.
+    fn shown(v: &Vault) -> Vec<Shown> {
+        v.review().unwrap().iter().map(|c| c.shown(v.tz())).collect()
+    }
+
+    fn titled(uid: &str, title: &str) -> Item {
+        let mut item = task(uid);
+        if let Item::Task(t) = &mut item {
+            t.summary = title.into();
+        }
+        item
+    }
+
+    #[test]
+    fn a_decision_counts_only_for_what_was_shown() {
+        let dir = TempDir::new("shown");
+        let mut v = Vault::init(&dir.0).unwrap();
+        v.save_user_item(&titled("t1", "Before"), false).unwrap();
+        v.propose_update(&titled("t1", "Shown")).unwrap();
+        v.propose(&titled("t2", "Also shown")).unwrap();
+        let seen = shown(&v);
+        assert_eq!(seen, shown(&v), "stable while nothing changes");
+
+        // Edited after it was shown: neither it nor the one approved along with it.
+        v.propose_update(&titled("t1", "Slipped in")).unwrap();
+        assert!(v.approve_shown(&seen, false).is_err());
+        assert!(v.reject_shown(&seen).is_err());
+        assert_eq!(v.snapshot().unwrap()["t1"].summary(), "Before");
+        assert!(!v.snapshot().unwrap().contains_key("t2"));
+        assert_eq!(v.review().unwrap().len(), 2, "both still wait");
+
+        // Shown again, it can be decided, once.
+        let seen = shown(&v);
+        assert_eq!(v.approve_shown(&seen, false).unwrap(), ["t1", "t2"]);
+        assert_eq!(v.snapshot().unwrap()["t1"].summary(), "Slipped in");
+        assert!(v.approve_shown(&seen, false).is_err());
+    }
+
+    #[test]
+    fn a_decision_notices_a_new_start_and_a_deletion() {
+        let dir = TempDir::new("shown-base");
+        let mut v = Vault::init(&dir.0).unwrap();
+        v.save_user_item(&titled("t1", "A"), false).unwrap();
+        v.propose_update(&titled("t1", "B")).unwrap();
+        let seen = shown(&v);
+        // The same result, but instead of a deletion of something else.
+        v.propose_delete("t1").unwrap();
+        assert!(v.approve_shown(&seen, false).is_err());
+        assert!(v.snapshot().unwrap().contains_key("t1"));
+        let seen = shown(&v);
+        assert_eq!(v.reject_shown(&seen).unwrap(), ["t1"]);
+        assert!(v.review().unwrap().is_empty());
+    }
+
+    #[test]
+    fn plain_text_still_needs_its_own_yes() {
+        let dir = TempDir::new("shown-plain");
+        let mut v = Vault::init(&dir.0).unwrap();
+        let mut open = task("open");
+        if let Item::Task(t) = &mut open {
+            t.encrypt = false;
+        }
+        v.propose(&open).unwrap();
+        v.propose(&titled("closed", "Closed")).unwrap();
+        let seen = shown(&v);
+        assert!(v.approve_shown(&seen, false).is_err());
+        assert!(v.snapshot().unwrap().is_empty(), "nothing, also not the harmless one");
+        assert_eq!(v.approve_shown(&seen, true).unwrap().len(), 2);
+    }
+
     #[test]
     fn gate_is_reentrant_and_keeps_siblings_out() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -2033,6 +2200,52 @@ mod tests {
         v.approve(&["b1".into()], false).unwrap();
         let Item::Block(b) = &v.snapshot().unwrap()["b1"] else { panic!() };
         assert!(b.pinned);
+    }
+
+    /// A file with a mistake in it is the user's edit as well: whatever the app does
+    /// with the item, the file stays until the user corrects or rejects it.
+    #[test]
+    fn a_folder_edit_with_a_mistake_is_not_overwritten() {
+        let dir = TempDir::new("mistake");
+        let mut v = Vault::init(&dir.0).unwrap();
+        let now: jiff::Timestamp = "2026-11-02T08:00:00Z".parse().unwrap();
+        let mut planned = task("t1");
+        let Item::Task(t) = &mut planned else { unreachable!() };
+        t.day = Some("2026-11-03".parse().unwrap());
+        v.save_user_item(&planned, false).unwrap();
+        v.replan(now).unwrap();
+        let block = v.snapshot().unwrap().into_values().find(|i| i.kind() == Kind::Block).expect("a block");
+        let t1 = v.snapshot().unwrap().remove("t1").unwrap();
+        let broken = |item: &Item| {
+            let path = dir.0.join("data").join(item.rel_path());
+            let text = std::fs::read_to_string(&path).unwrap().replace("END:V", "EDN:V");
+            std::fs::write(&path, &text).unwrap();
+            (path, text)
+        };
+        let files = [broken(&t1), broken(&block)];
+        let untouched = |v: &Vault, what: &str| {
+            for (path, text) in &files {
+                assert_eq!(&std::fs::read_to_string(path).unwrap_or_default(), text, "{what}");
+            }
+            assert_eq!(v.review().unwrap().iter().filter(|c| matches!(c, Change::Invalid { .. })).count(), 2, "{what}");
+        };
+        untouched(&v, "to begin with");
+        let mut renamed = planned.clone();
+        let Item::Task(t) = &mut renamed else { unreachable!() };
+        t.summary = "Renamed in the app".into();
+        assert!(v.save_user_item(&renamed, false).is_err());
+        untouched(&v, "saved in the app");
+        assert!(v.delete_user_item("t1").is_err());
+        untouched(&v, "deleted in the app");
+        v.replan(now + SignedDuration::from_hours(30)).unwrap();
+        untouched(&v, "planned again");
+        assert_eq!(v.apply_plan(&[]).unwrap(), [block.uid()]);
+        untouched(&v, "the plan no longer has the block");
+        // Rejected: the app's version is back and can be changed again.
+        let keys: Vec<String> = v.review().unwrap().iter().map(|c| c.key().to_owned()).collect();
+        v.reject(&keys).unwrap();
+        v.save_user_item(&renamed, false).unwrap();
+        assert!(v.review().unwrap().is_empty());
     }
 
     #[test]

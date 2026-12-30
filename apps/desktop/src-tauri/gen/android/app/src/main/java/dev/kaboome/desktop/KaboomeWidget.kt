@@ -9,27 +9,26 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.format.DateFormat
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONObject
 import java.io.File
-import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
 /**
  * Home screen widget in three sizes: small (the date and what comes next),
- * medium (the date and the agenda), large (the coming week above the agenda;
- * when it is wide enough, the task list beside it). The agenda starts with the
- * task worked on now and its checklist. The app writes it all to `widget.json`
- * in its data folder (habits.rs, `write_widget`).
+ * medium (the date beside the agenda), large (the agenda over the full width,
+ * under the date). The agenda starts with the task worked on now and its
+ * checklist. The app writes it all to `widget.json` in its data folder
+ * (habits.rs, `write_widget`).
  *
  * Checking a row off is queued in `widget-actions.jsonl` and shown right away;
  * the app takes it over within seconds (`apply_widget_actions`), or when it is
  * opened next. Tapping an event shows its details (EventActivity, from
- * `widget-details.json`), a day of the week scrolls the agenda there, and the
- * header opens Kaboome. Both lists scroll.
+ * `widget-details.json`), and the header opens Kaboome.
  *
  * Taps on rows go through WidgetTapActivity: a collection widget has one
  * template per list, and the details are an activity, which a broadcast may no
@@ -40,18 +39,12 @@ class KaboomeWidget : AppWidgetProvider() {
     val data = data(context)
     for (id in ids) manager.updateAppWidget(id, draw(context, manager, id, data))
     manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
-    manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_tasks)
   }
 
   private fun draw(context: Context, manager: AppWidgetManager, id: Int, data: JSONObject): RemoteViews {
     val size = sizeOf(manager, id)
     val views = RemoteViews(context.packageName, layoutOf(size))
-    val open = PendingIntent.getActivity(
-      context, 0,
-      Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-    views.setOnClickPendingIntent(R.id.widget_header, open)
+    views.setOnClickPendingIntent(R.id.widget_header, open(context))
     heading(context, views, size, data)
     if (size == WidgetLogic.Size.SMALL) return views
 
@@ -64,43 +57,10 @@ class KaboomeWidget : AppWidgetProvider() {
       R.id.widget_add,
       PendingIntent.getActivity(context, 3, add, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
     )
-    // Rows fill in what to check or which event to show; the template must be mutable for that.
-    val tap = PendingIntent.getActivity(
-      context, 1,
-      Intent(context, WidgetTapActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
-      PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-    fun list(name: String, view: Int, empty: Int) {
-      val service = Intent(context, KaboomeWidgetService::class.java).apply {
-        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-        putExtra(EXTRA_LIST, name)
-        this.data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
-      }
-      views.setRemoteAdapter(view, service)
-      views.setEmptyView(view, empty)
-      views.setPendingIntentTemplate(view, tap)
-      views.setOnClickPendingIntent(empty, open)
-    }
-    list(LIST_AGENDA, R.id.widget_list, R.id.widget_empty)
+    list(context, views, id, LIST_AGENDA, R.id.widget_list, R.id.widget_empty)
     if (size == WidgetLogic.Size.MEDIUM) return views
 
-    list(LIST_TASKS, R.id.widget_tasks, R.id.widget_tasks_empty)
-    // The task list only where there is room for two columns.
-    val width = widthOf(manager, id)
-    views.setViewVisibility(R.id.widget_tasks_box, if (width == 0 || width >= SPLIT_MIN_DP) View.VISIBLE else View.GONE)
-    val sync = PendingIntent.getActivity(
-      context, 2,
-      Intent(context, WidgetSyncActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
-      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-    views.setOnClickPendingIntent(R.id.widget_refresh, sync)
-    for ((i, day) in DAYS.withIndex()) {
-      val go = Intent(context, KaboomeWidget::class.java).setAction(ACTION_DAY)
-        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id).putExtra(EXTRA_OFFSET, i)
-      // One request code per widget and day, or they would share one intent.
-      views.setOnClickPendingIntent(day, PendingIntent.getBroadcast(context, 100 + id * DAYS.size + i, go, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-    }
+    views.setOnClickPendingIntent(R.id.widget_refresh, sync(context))
     return views
   }
 
@@ -109,17 +69,6 @@ class KaboomeWidget : AppWidgetProvider() {
   }
 
   override fun onReceive(context: Context, intent: Intent) {
-    if (intent.action == ACTION_DAY) {
-      val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-      if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
-      val rows = data(context).optJSONArray(LIST_AGENDA) ?: return
-      val headings = (0 until rows.length()).map { rows.optJSONObject(it)?.optString("date")?.ifEmpty { null } }
-      val row = WidgetLogic.rowOf(WidgetLogic.dayKey(System.currentTimeMillis(), intent.getIntExtra(EXTRA_OFFSET, 0)), headings)
-      val views = RemoteViews(context.packageName, R.layout.widget_kaboome)
-      views.setScrollPosition(R.id.widget_list, row)
-      AppWidgetManager.getInstance(context).partiallyUpdateAppWidget(id, views)
-      return
-    }
     // Templates of an older version, until the widget is next drawn.
     if (intent.action == ACTION_CHECK) {
       val action = intent.getStringExtra(EXTRA_ACTION) ?: return
@@ -133,9 +82,6 @@ class KaboomeWidget : AppWidgetProvider() {
 
   companion object {
     const val ACTION_CHECK = "dev.kaboome.desktop.WIDGET_CHECK"
-    /** A day of the week strip was tapped: `EXTRA_OFFSET` days from today. */
-    const val ACTION_DAY = "dev.kaboome.desktop.WIDGET_DAY"
-    const val EXTRA_OFFSET = "offset"
     const val EXTRA_ACTION = "action"
     const val EXTRA_ROW = "row"
     const val EXTRA_LIST = "list"
@@ -144,23 +90,52 @@ class KaboomeWidget : AppWidgetProvider() {
     const val EXTRA_TITLE = "title"
     const val EXTRA_TIME = "time"
     const val EXTRA_DAY = "day"
-    /** The arrays in `widget.json`: the agenda and the task list. */
+    /** The arrays in `widget.json`: the agenda, and today's tasks and habits (TodayWidget). */
     const val LIST_AGENDA = "rows"
-    const val LIST_TASKS = "tasks"
-    /** Below this width (dp) only the agenda is shown. */
-    const val SPLIT_MIN_DP = 320
+    const val LIST_TODAY = "tasks"
 
-    private val DAYS = listOf(R.id.widget_day_0, R.id.widget_day_1, R.id.widget_day_2, R.id.widget_day_3, R.id.widget_day_4, R.id.widget_day_5, R.id.widget_day_6)
-    private val DAY_NAMES = listOf(R.id.widget_day_0_name, R.id.widget_day_1_name, R.id.widget_day_2_name, R.id.widget_day_3_name, R.id.widget_day_4_name, R.id.widget_day_5_name, R.id.widget_day_6_name)
-    private val DAY_NUMBERS = listOf(R.id.widget_day_0_number, R.id.widget_day_1_number, R.id.widget_day_2_number, R.id.widget_day_3_number, R.id.widget_day_4_number, R.id.widget_day_5_number, R.id.widget_day_6_number)
     val ROW_BACKGROUNDS = listOf(R.drawable.widget_row_0, R.drawable.widget_row_1, R.drawable.widget_row_2, R.drawable.widget_row_3, R.drawable.widget_row_4, R.drawable.widget_row_5, R.drawable.widget_row_6, R.drawable.widget_row_7)
     val ROW_INKS = listOf(R.color.widget_ink_0, R.color.widget_ink_1, R.color.widget_ink_2, R.color.widget_ink_3, R.color.widget_ink_4, R.color.widget_ink_5, R.color.widget_ink_6, R.color.widget_ink_7)
+
+    /** Opens Kaboome. */
+    fun open(context: Context): PendingIntent = PendingIntent.getActivity(
+      context, 0,
+      Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /** The sync button. */
+    fun sync(context: Context): PendingIntent = PendingIntent.getActivity(
+      context, 2,
+      Intent(context, WidgetSyncActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /** Fills the list `view` of widget `id` from the array `name` of `widget.json`. */
+    fun list(context: Context, views: RemoteViews, id: Int, name: String, view: Int, empty: Int) {
+      val service = Intent(context, KaboomeWidgetService::class.java).apply {
+        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+        putExtra(EXTRA_LIST, name)
+        data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+      }
+      views.setRemoteAdapter(view, service)
+      views.setEmptyView(view, empty)
+      // Rows fill in what to check or which event to show; the template must be mutable for that.
+      val tap = PendingIntent.getActivity(
+        context, 1,
+        Intent(context, WidgetTapActivity::class.java)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+      )
+      views.setPendingIntentTemplate(view, tap)
+      views.setOnClickPendingIntent(empty, open(context))
+    }
 
     /** Phones in portrait report their width as the minimum and their height as the maximum. */
     private fun widthOf(manager: AppWidgetManager, id: Int) =
       manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
 
-    private fun sizeOf(manager: AppWidgetManager, id: Int) =
+    fun sizeOf(manager: AppWidgetManager, id: Int) =
       WidgetLogic.size(widthOf(manager, id), manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0))
 
     private fun layoutOf(size: WidgetLogic.Size) = when (size) {
@@ -169,7 +144,7 @@ class KaboomeWidget : AppWidgetProvider() {
       WidgetLogic.Size.LARGE -> R.layout.widget_kaboome
     }
 
-    private fun data(context: Context): JSONObject =
+    fun data(context: Context): JSONObject =
       try { JSONObject(file(context).readText()) } catch (_: Exception) { JSONObject() }
 
     /**
@@ -181,19 +156,14 @@ class KaboomeWidget : AppWidgetProvider() {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) views.setColor(view, "setTextColor", color)
     }
 
-    /** Everything but the lists and the taps: dates, the time of the last update, what comes next. */
+    /** Everything but the list and the taps: dates, the time of the last update, what comes next. */
     private fun heading(context: Context, views: RemoteViews, size: WidgetLogic.Size, data: JSONObject) {
       val now = Calendar.getInstance()
       val locale = Locale.getDefault()
       if (size == WidgetLogic.Size.LARGE) {
-        views.setTextViewText(R.id.widget_header, SimpleDateFormat("LLLL", locale).format(now.time))
+        // The short month: the long one is cut off at four columns.
+        views.setTextViewText(R.id.widget_header, SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "MMMd"), locale).format(now.time))
         views.setTextViewText(R.id.widget_updated, data.optString("updated"))
-        for (i in DAYS.indices) {
-          val day = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, i) }
-          views.setTextViewText(DAY_NAMES[i], SimpleDateFormat("EEE", locale).format(day.time).take(2))
-          views.setTextViewText(DAY_NUMBERS[i], day.get(Calendar.DAY_OF_MONTH).toString())
-          views.setContentDescription(DAYS[i], DateFormat.getDateInstance(DateFormat.FULL, locale).format(day.time))
-        }
         return
       }
       views.setTextViewText(R.id.widget_weekday, SimpleDateFormat("EEEE", locale).format(now.time))
@@ -205,7 +175,7 @@ class KaboomeWidget : AppWidgetProvider() {
     private fun next(views: RemoteViews, data: JSONObject) {
       val rows = data.optJSONArray(LIST_AGENDA)
       var day = ""
-      val today = WidgetLogic.dayKey(System.currentTimeMillis(), 0)
+      val today = WidgetLogic.dayKey(System.currentTimeMillis())
       for (i in 0 until (rows?.length() ?: 0)) {
         val r = rows!!.optJSONObject(i) ?: continue
         val kind = r.optString("kind")
@@ -261,10 +231,11 @@ class KaboomeWidget : AppWidgetProvider() {
 
     /**
      * The app wrote a new `widget.json` (KaboomeService notices): the header
-     * again, and the lists only if their rows changed. Unlike `refresh` this
-     * leaves the layout alone, so a list keeps where it was scrolled to.
+     * again, and the list only if its rows changed. Unlike `refresh` this
+     * leaves the layout alone, so the list keeps where it was scrolled to.
      */
     fun update(context: Context, rowsChanged: Boolean) {
+      TodayWidget.update(context, rowsChanged)
       val manager = AppWidgetManager.getInstance(context)
       val ids = manager.getAppWidgetIds(ComponentName(context, KaboomeWidget::class.java))
       if (ids.isEmpty()) return
@@ -276,14 +247,12 @@ class KaboomeWidget : AppWidgetProvider() {
         heading(context, views, size, data)
         manager.partiallyUpdateAppWidget(id, views)
       }
-      if (rowsChanged) {
-        manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
-        manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_tasks)
-      }
+      if (rowsChanged) manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
     }
 
     /** Redraws every Kaboome widget from the latest `widget.json`. */
     fun refresh(context: Context) {
+      TodayWidget.refresh(context)
       val manager = AppWidgetManager.getInstance(context)
       val ids = manager.getAppWidgetIds(ComponentName(context, KaboomeWidget::class.java))
       if (ids.isNotEmpty()) KaboomeWidget().onUpdate(context, manager, ids)
