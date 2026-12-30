@@ -102,6 +102,7 @@ def version():
 
 
 def set_up(s):
+    """The setup of the old version, the last release: it changes here after a release."""
     s.tap(r"^Allow$")
     s.tap(r"^Set up new")
     s.tap(r"I have noted the code safely")
@@ -183,10 +184,21 @@ def add_widget(s, label, shows, page):
     print("widget", label, "shows", shows, flush=True)
 
 
+def save_log(out, name):
+    log = adb("logcat", "-d", "-b", "main,system,crash")
+    (out / f"logcat-{name}.txt").write_text(log)
+    return log
+
+
+def ended(app):
+    """How it crashed or hung so far, as Android remembers it."""
+    return re.findall(r"reason=\d+ \((?:APP CRASH\(\w+\)|ANR)", shell("dumpsys", "activity", "exit-info", app))
+
+
 def main(old, new, out):
     out.mkdir(parents=True, exist_ok=True)
     s = Screen(out)
-    problems = []
+    problems, before = [], 0
     # The emulator is slow and its own apps may hang: no dialogs about that. If Kaboome does,
     # the log says so.
     shell("settings", "put", "global", "hide_error_dialogs", "1")
@@ -204,6 +216,10 @@ def main(old, new, out):
         set_up(s)
         s.shot("old-set-up")
         has_task(s, "in the old version")
+        # What the old version did wrong is known by now and must not count for the new one.
+        save_log(out, "old")
+        adb("logcat", "-c")
+        before = len(ended(APP))
         adb("install", "-r", new, timeout=300)
         print("new:", version(), flush=True)
         start()
@@ -211,23 +227,24 @@ def main(old, new, out):
         s.shot("new-after-update")
         has_task(s, "after the update")
         start_task(s)
-        # The three widgets, and a text that shows that they are drawn.
-        widgets = [("Kaboome", f"^{TASK}$"), ("Kaboome · Mail", "^Connect a mailbox$"), ("Kaboome · Today", "^Today$")]
+        # The three widgets, and a text that comes from the app, not from the layout: the
+        # task, that there is no mailbox, and when it was updated.
+        widgets = [("Kaboome", f"^{TASK}$"), ("Kaboome · Mail", "^Connect a mailbox$"), ("Kaboome · Today", r"^\d\d:\d\d$")]
         for page, (label, shows) in enumerate(widgets):
             add_widget(s, label, shows, page)
         if not shell("pidof", APP).strip():
             problems.append("the app is not running at the end")
     except (Failed, subprocess.TimeoutExpired) as e:
         problems.append(str(e))
-    log = adb("logcat", "-d", "-b", "main,system,crash")
-    (out / "logcat.txt").write_text(log)
+    log = save_log(out, "new")
     (out / "widgets.txt").write_text(shell("dumpsys", "appwidget"))
-    exits = shell("dumpsys", "activity", "exit-info", APP)
-    (out / "exits.txt").write_text(exits)
+    (out / "exits.txt").write_text(shell("dumpsys", "activity", "exit-info", APP))
     # From Java, from native code (a panic in Rust, too), not responding, and widgets.
     crashes = rf"Process: {APP}|>>> {APP} <<<|ANR in {APP}|panicked at|rror inflating RemoteViews"
     problems += [line for line in log.splitlines() if re.search(crashes, line)][:40]
-    problems += re.findall(r"reason=\d+ \((?:APP CRASH.*?|ANR)\)", exits)
+    # The newest come first.
+    exits = ended(APP)
+    problems += exits[: len(exits) - before]
     for p in problems:
         print("PROBLEM:", p)
     sys.exit(bool(problems))
