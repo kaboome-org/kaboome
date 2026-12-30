@@ -5,9 +5,11 @@
   import { api, type TaskDto } from "./api";
   import { accountLabel, accountStyle, accounts } from "./accounts.svelte";
   import Checklist from "./Checklist.svelte";
+  import { withCounter } from "./counter";
   import { fmtMinutes, fromLocalInput, toLocalInput } from "./dates";
   import Dialog from "./Dialog.svelte";
   import MomentField from "./MomentField.svelte";
+  import { goalLabel } from "./tasks";
 
   let {
     task,
@@ -73,6 +75,17 @@
     }
   }
 
+  // A counter for each day, written into the notes when it is added.
+  let countTarget = $state<number | null>(null);
+  let countWhat = $state("");
+  const countReady = $derived(!!countTarget && Number.isInteger(countTarget) && countTarget > 0 && countTarget <= 100000 && !!countWhat.trim());
+  function addCounter() {
+    if (!countReady) return;
+    t.notes = withCounter(t.notes, countTarget!, countWhat);
+    countTarget = null;
+    countWhat = "";
+  }
+
   const error2 = (e: unknown) => (error = String(e));
 
   // "About this much left" for the whole task (plain tasks only).
@@ -105,6 +118,12 @@
 
   async function save() {
     error = "";
+    // Filled in but not added: it is meant. Half of it must not vanish unnoticed.
+    if (recurring && !countReady && (countTarget != null || countWhat.trim())) {
+      error = tr("task.countIncomplete");
+      return;
+    }
+    if (recurring) addCounter();
     if (recurring && (!earliest || !due)) {
       error = tr("task.windowNeeded");
       return;
@@ -228,6 +247,19 @@
         {tr("task.to")}
         <MomentField value={due} label={tr("task.windowTo")} time="21:00" onChange={(v) => (due = v)} />
         <span class="hint">{tr("task.windowHint")}</span>
+      </div>
+
+      {#if live.goal}
+        <span class="lbl">{tr("task.goal")}</span>
+        <span class="hint">{goalLabel(live.goal)}</span>
+      {/if}
+
+      <span class="lbl" id="task-count">{tr("task.count")}</span>
+      <div class="inline" role="group" aria-labelledby="task-count">
+        <input type="number" min="1" max="100000" step="1" bind:value={countTarget} placeholder="60" aria-label={tr("task.countTarget")} />
+        <input bind:value={countWhat} placeholder={tr("task.countWhat")} aria-label={tr("task.countWhatLabel")} maxlength="60" />
+        <button class="btn small" type="button" onclick={addCounter} disabled={!countReady}>{tr("task.countAdd")}</button>
+        <span class="hint">{tr("task.countHint")}</span>
       </div>
     {:else}
       <span class="lbl">{tr("task.deadline")}</span>
