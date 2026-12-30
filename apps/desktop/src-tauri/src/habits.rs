@@ -922,6 +922,9 @@ fn widget_today(
 ) -> Vec<WidgetRow> {
     use kaboome_core::schedule::day_of;
     let tz = v.tz().clone();
+    // Which occurrence of a habit is today's is up to the planning; elsewhere its days
+    // begin at another hour.
+    let planned_today = day_of(now, &tz);
     let me = v.member().ok().flatten();
     let hm = |t: Timestamp| t.to_zoned_datetime(here.clone()).strftime("%H:%M").to_string();
     let row = |t: &Task, uid: String, time: String| WidgetRow {
@@ -952,13 +955,13 @@ fn widget_today(
         let t = kaboome_core::goal::settled(t, snap, &tz);
         for (key, start, end) in t.planned_windows(&tz, now, now + SignedDuration::from_hours(24)) {
             // One under way since yesterday (over midnight) is still up.
-            let day = day_of(start, here);
-            if day > today || t.done_at.binary_search(&key).is_ok() {
+            let day = day_of(start, &tz);
+            if day > planned_today || t.done_at.binary_search(&key).is_ok() {
                 continue;
             }
             let window = window_label(start, end, today, here);
             let time = [window, goal_label(&t, key, snap, &tz)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-            let fixed = day == today && end.duration_since(start) <= t.duration + FIXED_TIME_SLACK;
+            let fixed = day == planned_today && end.duration_since(start) <= t.duration + FIXED_TIME_SLACK;
             habits.push((start, fixed, row(&t, occurrence_uid(&t.uid, key), time)));
         }
     }
@@ -1537,6 +1540,35 @@ mod tests {
         );
         let paint = w.tasks.iter().find(|r| r.text == "Paint").expect("committed to the 13th, which it still is");
         assert_eq!(paint.time, "20:00–21:00");
+    }
+
+    /// West of Berlin its next day begins in the evening. That is not today's habit twice.
+    #[test]
+    fn a_habit_is_listed_once_wherever_the_phone_is() {
+        let mut tv = TempVault::new();
+        let v = &mut tv.1;
+        let utc = |s: &str| s.parse::<Timestamp>().unwrap();
+        let mut water = task("water", "");
+        water.summary = "Water".into();
+        // From midnight to midnight in Berlin.
+        (water.earliest, water.due) = (Some(utc("2026-12-01T23:00:00Z")), Some(utc("2026-12-02T23:00:00Z")));
+        water.rrule = Some("FREQ=DAILY".into());
+        v.put_synced(&Item::Task(water), "1.0.later").unwrap();
+        let until = if de() { "bis" } else { "until" };
+        let day = |s: &str| s.parse::<jiff::civil::Date>().unwrap();
+        for (zone, time) in [
+            ("Europe/Berlin", String::new()),
+            ("Europe/London", format!("{until} 23:00")),
+            ("America/New_York", format!("{until} 18:00")),
+            ("Asia/Tokyo", format!("{until} {}, 08:00", day_label(day("2026-12-11"), day("2026-12-10")))),
+        ] {
+            let here = TimeZone::get(zone).unwrap();
+            // Noon in Berlin, on the 10th everywhere here.
+            let tasks = widget_data(v, utc("2026-12-10T11:00:00Z"), &here, &|_| None).unwrap().0.tasks;
+            let listed: Vec<_> = tasks.iter().map(|r| (r.check.as_ref().unwrap().uid.as_str(), &r.time)).collect();
+            let today = occurrence_uid("water", utc("2026-12-09T23:00:00Z"));
+            assert_eq!(listed, [(today.as_str(), &time)], "{zone}");
+        }
     }
 
     #[test]
