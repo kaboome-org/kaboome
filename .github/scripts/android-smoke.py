@@ -47,7 +47,9 @@ class Screen:
 
     def nodes(self):
         shell("rm", "-f", "/sdcard/ui.xml")
-        shell("uiautomator", "dump", "/sdcard/ui.xml")
+        said = shell("uiautomator", "dump", "/sdcard/ui.xml")
+        if "ERROR" in said:
+            print("  screen not readable:", said.strip(), flush=True)
         try:
             tree = ElementTree.fromstring(shell("cat", "/sdcard/ui.xml"))
         except ElementTree.ParseError:
@@ -114,33 +116,60 @@ def set_up(s):
     s.tap("", kind="EditText")
     shell("input", "text", TASK)
     s.shot("old-first-task")
+    # Closes the keyboard, which covers the button.
+    shell("input", "keyevent", "BACK")
+    time.sleep(2)
     s.tap(r"^Open calendar$")
     time.sleep(5)
 
 
-def add_widget(s, label, name):
-    """Through the launcher's own list of widgets, like a user."""
+def has_task(s, when):
+    s.tap(r"^Tasks$")
+    if not s.find(f"^{TASK}", 30):
+        s.shot("no-task")
+        s.look()
+        raise Failed(f"the task is not there {when}")
+    s.shot(f"task-{when.split()[-1]}")
+
+
+def touch(what, x, y, pause):
+    shell("input", "motionevent", what, str(x), str(y))
+    time.sleep(pause)
+
+
+def add_widget(s, label, page):
+    """Through the launcher's own list of widgets, like a user, each to a page of its own."""
+    name = label.split()[-1].lower()
     shell("input", "keyevent", "HOME")
+    time.sleep(3)
+    for _ in range(page):
+        shell("input", "swipe", "900", "1500", "150", "1500", "200")
+        time.sleep(2)
+    shell("input", "swipe", "540", "1500", "540", "1500", "1500")
     time.sleep(2)
-    shell("input", "swipe", "540", "1100", "540", "1100", "1500")
-    time.sleep(2)
-    s.shot(f"{name}-menu")
     s.tap(r"^Widgets$", wait=20)
-    time.sleep(3)
     s.tap(r"Search", wait=20)
-    shell("input", "text", "Kaboome")
+    shell("input", "text", APP.split(".")[1])
     time.sleep(3)
-    s.look()
     s.tap(r"^Kaboome$", wait=20, kind="TextView")
     time.sleep(3)
-    s.shot(f"{name}-list")
-    s.look()
-    at = s.find(label, 20)
-    if not at:
-        raise Failed(f"no widget {label}")
-    shell("input", "draganddrop", str(at[0]), str(at[1]), "540", "900", "3000")
-    time.sleep(5)
-    s.shot(name)
+    preview = None
+    for _ in range(4):
+        preview = s.find(f"^{label}$", 5, "LauncherAppWidgetHostView")
+        if preview and 500 < preview[1] < 1900:
+            break
+        shell("input", "swipe", "100", "1600", "100", "1000", "800")
+        time.sleep(2)
+    if not preview:
+        s.shot(f"no-widget-{name}")
+        raise Failed(f"the launcher has no widget {label}")
+    touch("DOWN", *preview, 2)
+    touch("MOVE", preview[0], preview[1] - 60, 1)
+    touch("MOVE", 540, 900, 2)
+    touch("MOVE", 1075, 900, 3)
+    touch("MOVE", 540, 900, 2)
+    touch("UP", 540, 900, 4)
+    s.shot(f"widget-{name}")
     s.look()
 
 
@@ -159,19 +188,21 @@ def main(old, new, out):
         alive("after the first start of the old version")
         set_up(s)
         s.shot("old-set-up")
-        s.look()
+        has_task(s, "in the old version")
         adb("install", "-r", new, timeout=300)
         print("new:", version(), flush=True)
         start()
         time.sleep(20)
         s.shot("new-after-update")
         alive("after the update")
-        s.look()
-        add_widget(s, r"4 .* 3|Your agenda", "widget-agenda")
+        has_task(s, "after the update")
+        for page, label in enumerate(["Kaboome", "Kaboome · Mail", "Kaboome · Today"]):
+            add_widget(s, label, page)
     except Failed as e:
         problems.append(str(e))
     log = adb("logcat", "-d", "-b", "main,system,crash")
     (out / "logcat.txt").write_text(log)
+    (out / "widgets.txt").write_text(shell("dumpsys", "appwidget"))
     (out / "exits.txt").write_text(shell("dumpsys", "activity", "exit-info", APP))
     crashes = rf"FATAL EXCEPTION|Process: {APP}|Fatal signal|>>> {APP} <<<|ANR in {APP}|panicked at"
     problems += [line for line in log.splitlines() if re.search(crashes, line)][:40]
