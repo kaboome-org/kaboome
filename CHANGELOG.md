@@ -5,7 +5,7 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
-## [0.2.0] - DATE
+## [0.2.0] - 2026-12-30
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for
 the assistant. It also closes privacy leaks of 0.1.0, in the assistant and in events shown with details: **please update
@@ -32,12 +32,12 @@ all your devices.** This section sums up everything since 0.1.0; the details are
   models are not offered, and one chosen earlier is refused before anything is sent. (#145)
 - The same versions sent requests to the local Ollama through a proxy set in `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`,
   unless `NO_PROXY` made an exception for this computer. Such a proxy could read the same contents. (#145)
-- PENDING #156, final once #177 is reviewed: **Details of an event could reach a calendar you had not confirmed.** This
-  concerns 0.1.0 and the release candidates up to 0.2.0-rc.3. You are affected if you showed an event with details in a
-  calendar ("Also in calendar", or encryption off), and that calendar in Kaboome belonged to different Google or Outlook
-  calendars: on two of your devices, or on one device because you switched it later. Title, time, place and notes were
-  then written to the other calendar too. Its provider, and everyone it is shared with, could read them. Now the
-  confirmation counts for exactly one calendar, and any other shows "Blocked". (#156)
+- **Details of an event could reach a calendar you had not confirmed.** This concerns 0.1.0 and the release candidates
+  up to 0.2.0-rc.3. You are affected if you showed an event with details in a calendar ("Also in calendar", or
+  encryption off), and that calendar in Kaboome belonged to different Google or Outlook calendars: on two of your
+  devices, or on one device because you switched it later. Title, time, place and notes were then written to the other
+  calendar too. Its provider, and everyone it is shared with, could read them. Now the confirmation counts for exactly
+  one calendar, and any other shows "Blocked". (#156)
   - **Update all your devices and let each one sync.** A device then removes the copies from the calendar it uses now.
     If it has been signed out of that calendar since, or you no longer use the device, delete them there by hand. What
     others have already read cannot be taken back.
@@ -60,8 +60,8 @@ all your devices.** This section sums up everything since 0.1.0; the details are
 - The settings show how focus time is planned. Changing it comes later. (#100)
 
 **Assistant**
-- On Android, with a model that runs on the phone and needs no internet afterwards (2.5 GB, downloaded once from Hugging Face when
-  you ask for it; for 64-bit phones with about 6 GB of memory or more). (#97)
+- On Android, with a model that runs on the phone and needs no internet afterwards (2.5 GB, downloaded once from Hugging
+  Face when you ask for it; for 64-bit phones with about 6 GB of memory or more). (#97)
 - On the desktop, Claude instead of the local model if you choose it in the list of models. A dialog says what then goes
   to Anthropic, and the chat always shows it. It needs Claude Code 2.1.295 or newer. As before, the assistant only
   proposes. (#97, #140, #141)
