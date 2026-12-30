@@ -17,6 +17,9 @@ the versions follow [SemVer](https://semver.org).
   code as text. (#149)
 - The assistant's answers show Markdown: tables, headings, numbered and nested lists, check boxes, quotes and code. A
   link shows its whole address and asks before it opens. Images are not loaded. (#166)
+- "Undo" for deleting, declining, finishing, checking off, splitting and saving changes, and now for every move and every
+  day you choose, routines and focus time included. It is offered for a few seconds. Until then nothing is sent: no
+  invitation is declined, no guest gets a mail. "Sync" sends at once and ends the offer. (#101)
 
 ### Changed
 

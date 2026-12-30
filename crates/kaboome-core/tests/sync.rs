@@ -3889,9 +3889,11 @@ fn undoing_done_lets_the_work_run_on() {
     a.vault.start_work("t1", ts("2026-11-02T07:00:00")).unwrap();
     let running = a.vault.running().unwrap().unwrap();
     let before = a.vault.snapshot().unwrap();
-    let finish = |a: &mut Device| act(a, |v| {
-        let _ = v.finish_task("t1", None, ts(NOW)).unwrap();
-    });
+    let finish = |a: &mut Device| {
+        act(a, |v| {
+            let _ = v.finish_task("t1", None, ts(NOW)).unwrap();
+        })
+    };
 
     let undo = finish(&mut a);
     assert!(!a.vault.snapshot().unwrap().contains_key("t1") && a.vault.running().unwrap().is_none());
@@ -3916,11 +3918,18 @@ fn undoing_a_split_removes_the_steps_unless_one_was_changed() {
     let mut a = w.device("a");
     a.add(task("t1"));
     let split = |a: &mut Device| {
-        let steps = [("One".to_owned(), SignedDuration::from_hours(1)), ("Two".to_owned(), SignedDuration::from_hours(1))];
+        let steps =
+            [("One".to_owned(), SignedDuration::from_hours(1)), ("Two".to_owned(), SignedDuration::from_hours(1))];
         act(a, |v| drop(v.split_task("t1", &steps, ts(NOW)).unwrap()))
     };
     let tasks = |a: &Device| -> Vec<String> {
-        a.vault.snapshot().unwrap().into_values().filter(|i| matches!(i, Item::Task(_))).map(|i| i.summary().to_owned()).collect()
+        a.vault
+            .snapshot()
+            .unwrap()
+            .into_values()
+            .filter(|i| matches!(i, Item::Task(_)))
+            .map(|i| i.summary().to_owned())
+            .collect()
     };
     let undo = split(&mut a);
     assert_eq!(tasks(&a).len(), 2);
@@ -3949,7 +3958,8 @@ fn undoing_a_move_gives_focus_time_back_to_the_planner() {
     let block = before.values().find_map(|i| if let Item::Block(b) = i { Some(b.clone()) } else { None }).unwrap();
     let undo = act(&mut a, |v| {
         let day = SignedDuration::from_hours(5);
-        let moved = kaboome_core::model::Block { start: block.start + day, end: block.end + day, pinned: true, ..block };
+        let moved =
+            kaboome_core::model::Block { start: block.start + day, end: block.end + day, pinned: true, ..block };
         v.save_user_item(&Item::Block(moved), false).unwrap();
         v.replan(ts(NOW)).unwrap();
     });

@@ -78,8 +78,7 @@ impl Vault {
             return Ok(None);
         }
         let until = now + WINDOW;
-        let mut lines: Vec<String> =
-            self.holds(now)?.into_iter().map(|(ms, uid)| format!("{ms} {uid}")).collect();
+        let mut lines: Vec<String> = self.holds(now)?.into_iter().map(|(ms, uid)| format!("{ms} {uid}")).collect();
         lines.extend(held.iter().map(|uid| format!("{} {uid}", until.as_millisecond())));
         self.set_meta(HELD, lines.join("\n").as_bytes())?;
         Ok(Some(Undo { steps, until }))

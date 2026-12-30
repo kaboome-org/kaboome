@@ -1477,9 +1477,16 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
 }
 
 #[tauri::command(async)]
-fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, only_this: Option<bool>) -> Res<Done<String>> {
+fn save_event(
+    state: State<AppState>,
+    event: EventDto,
+    allow_plaintext: bool,
+    only_this: Option<bool>,
+) -> Res<Done<String>> {
     let (span, occurrence) = check_event(&event)?;
-    with_undo_unless(event.uid.is_empty(), &state, |v| store_event(v, event, span, occurrence, allow_plaintext, only_this))
+    with_undo_unless(event.uid.is_empty(), &state, |v| {
+        store_event(v, event, span, occurrence, allow_plaintext, only_this)
+    })
 }
 
 /// What `save_event` checks before it takes the folder: (start, end) and the occurrence.
@@ -1696,7 +1703,13 @@ fn remove_focus(state: State<AppState>, uid: String) -> Res<Done<()>> {
 /// Drag and drop in the calendar: a new time for an event or a task block.
 /// A moved block stays where it was put (pinned); the plan adapts around it.
 #[tauri::command(async)]
-fn reschedule(state: State<AppState>, uid: String, start: String, end: String, occurrence: Option<String>) -> Res<Done<()>> {
+fn reschedule(
+    state: State<AppState>,
+    uid: String,
+    start: String,
+    end: String,
+    occurrence: Option<String>,
+) -> Res<Done<()>> {
     let start: Timestamp = start.parse().map_err(err)?;
     let end: Timestamp = end.parse().map_err(err)?;
     let occurrence: Option<Timestamp> = occurrence.map(|o| o.parse().map_err(err)).transpose()?;
