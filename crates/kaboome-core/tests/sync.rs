@@ -3932,3 +3932,43 @@ fn a_confirmation_releases_only_the_calendars_it_named() {
     assert_eq!(readable_in(&w), vec![Cal::Primary(Account::PRIVATE), Cal::Primary(office())]);
     assert_eq!(b.vault.unconfirmed(&stored(&b, "party")).unwrap(), vec![Account::WORK], "now it is asked about");
 }
+
+/// Someone whose calendar is connected here is invited, and the provider delivers it: both
+/// calendars show the event, so neither gets a "Blocked" on top (#161). The others do.
+#[test]
+fn an_invitation_both_calendars_show_is_blocked_in_neither() {
+    for (invite, title) in [(Invite::Open, "Surprise dinner"), (Invite::Neutral, "Kaboome")] {
+        let w = World::new("delivered-once");
+        let mut a = w.device("a");
+        let kim = a.vault.add_account("Kim", kaboome_core::accounts::Provider::Google).unwrap();
+        let all = [Account::PRIVATE, Account::WORK, kim];
+        let Item::Event(mut dinner) = event("dinner") else { unreachable!() };
+        (dinner.summary, dinner.invite) = ("Surprise dinner".into(), invite);
+        dinner.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+        let (start, end) = (dinner.start, dinner.end);
+        a.add(Item::Event(dinner));
+        a.sync_reaching(&w, NOW, &all);
+        let blocked = |c: Account| -> Vec<(Timestamp, Timestamp)> {
+            let there = live(&w, Cal::Primary(c)).into_iter().filter(|e| e.marker() == Some("blocker"));
+            there.map(|e| (e.start, e.end)).collect()
+        };
+        assert_eq!(blocked(kim), vec![(start, end)], "not delivered yet");
+
+        w.invite_as_guest(kim, "delivered", title, "2026-11-02T15:00:00", "2026-11-02T16:00:00");
+        // Another event at the same time is a conflict, and stays visible as one.
+        w.invite_as_guest(kim, "other", "Team call", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        w.own_native(Account::WORK, "roadtrip", "Trip", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        for _ in 0..2 {
+            a.sync_reaching(&w, NOW, &all);
+        }
+        let call = (ts("2026-11-03T08:00:00"), ts("2026-11-03T09:00:00"));
+        assert_eq!(blocked(Account::PRIVATE), vec![call], "{invite:?}");
+        assert_eq!(blocked(kim), vec![call], "{invite:?}");
+        assert!(blocked(Account::WORK).contains(&(start, end)) && blocked(Account::WORK).contains(&call));
+
+        // A phone that does not reach Kim's calendar comes to the same result.
+        let mut phone = w.device("phone");
+        phone.sync_reaching(&w, NOW, &all[..2]);
+        assert_eq!(blocked(Account::PRIVATE), vec![call], "{invite:?}");
+    }
+}

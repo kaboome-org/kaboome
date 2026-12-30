@@ -224,6 +224,8 @@ in a single data calendar, at fake dates.
     local busy items as well as the native events and busy focus time of **all other** accounts.
   - Overlapping and directly adjacent intervals are **merged** into one blocker.
     Optionally, gaps shorter than X minutes are closed too (default 0).
+  - An event that several calendars show themselves, with the same title at the same time, is not blocked in any of
+    them: an invitation to someone whose calendar is connected here too arrives there as an entry of its own.
   - Plaintext events of one account therefore appear in the others only as part of a blocker.
 - **Blocker IDs**: `HMAC(K_id, "blocker" ‖ C ‖ busy|free ‖ start ‖ end)`.
   If a merged interval changes, the old blocker is deleted and a new one is created.

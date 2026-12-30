@@ -5,6 +5,11 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- If you invite someone whose calendar is connected in your Kaboome, neither calendar gets a "Blocked" on top of the
+  event any more. (#161)
+
 ## [0.2.0] - 2026-12-30
 
 Kaboome gets a new look on the desktop and the phone, a mail client, the assistant on Android, and Claude as a choice for

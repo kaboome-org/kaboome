@@ -1396,11 +1396,18 @@ impl Syncer<'_> {
         // as a plaintext copy) and get no "Blocked" on top.
         let mut busy: Vec<(Vec<Account>, Interval, String)> = Vec::new();
         let mut free: Vec<(Account, Interval, String)> = Vec::new();
+        // Who shows what: an invitation to someone whose calendar is connected here too
+        // is delivered there, so one event comes as two entries. Told by title and time,
+        // which every device knows, also one that does not reach both calendars.
+        let mut showing: BTreeMap<(&str, Interval), BTreeSet<Account>> = BTreeMap::new();
         for item in snapshot.values() {
             match item {
                 Item::Event(e) if e.transp == Transp::Busy => {
                     let shown = if e.origin == Origin::Google { vec![e.account] } else { plaintext_targets(e, &known, &groups, &tags) };
                     for occ in e.occurrences(&tz, lo, hi) {
+                        if !groups.contains(&e.account) && !shown.is_empty() {
+                            showing.entry((e.title_shown(), occ)).or_default().extend(&shown);
+                        }
                         busy.push((shown.clone(), occ, e.uid.clone()));
                     }
                 }
@@ -1409,6 +1416,14 @@ impl Syncer<'_> {
                     Transp::Free => free.push((b.account, (b.start, b.end), b.uid.clone())),
                 },
                 _ => {}
+            }
+        }
+
+        for (shown, occ, uid) in busy.iter_mut().filter(|(shown, ..)| !shown.is_empty()) {
+            if let Some(Item::Event(e)) = snapshot.get(uid)
+                && let Some(all) = showing.get(&(e.title_shown(), *occ))
+            {
+                *shown = all.iter().copied().collect();
             }
         }
 
@@ -1646,7 +1661,7 @@ impl Syncer<'_> {
         let mut ev = RemoteEvent::new(id.to_owned(), e.start, e.end);
         match e.invite {
             Invite::Neutral => {
-                ev.summary = "Kaboome".into();
+                ev.summary = e.title_shown().into();
                 ev.description = link_text(&self.vault.settings().link_base, self.keys, self.provider, &e.uid);
             }
             Invite::OpenDetails => {
