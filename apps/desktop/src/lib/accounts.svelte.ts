@@ -23,12 +23,13 @@ export function accountLabel(id: string): string {
 
 /** "Work: Projects (Google, kim@example.org)": the calendar, and which one at the provider
  *  this device uses for it. Another device may use a different one, so a confirmation
- *  has to name it. Without a chosen calendar it is the default one of that login. */
+ *  has to name it. Without a name it is the default one of that login, so a chosen
+ *  calendar is named even if it is called like the label. */
 export function accountWithProvider(id: string): string {
   const a = list.find((a) => a.account === id);
   const label = accountLabel(id);
   if (!a?.provider) return label;
-  const name = a.email && a.calendar && a.calendar !== label ? `${label}: ${a.calendar}` : label;
+  const name = a.email && a.calendar ? `${label}: ${a.calendar}` : label;
   const provider = t(a.provider === "outlook" ? "side.outlook" : "side.google");
   return `${name} (${a.email ? `${provider}, ${a.email}` : provider})`;
 }

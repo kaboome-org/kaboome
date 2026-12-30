@@ -155,11 +155,11 @@ describe("accountWithProvider", () => {
     expect(accountWithProvider("work")).toBe("Work: Team (Outlook, kim@example.org)");
   });
 
-  test("the default calendar of a login has no name of its own, and none is said twice", () => {
+  test("a chosen calendar called like the label differs from the default one of the login", () => {
     accounts.set([work]);
     expect(accountWithProvider("work")).toBe("Work (Google, kim@example.org)");
     accounts.set([{ ...work, calendar: "Work" }]);
-    expect(accountWithProvider("work")).toBe("Work (Google, kim@example.org)");
+    expect(accountWithProvider("work")).toBe("Work: Work (Google, kim@example.org)");
   });
 
   test("a device that is not signed in only knows the provider", () => {
