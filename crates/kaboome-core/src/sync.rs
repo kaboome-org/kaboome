@@ -295,6 +295,9 @@ const RETIRED_KEYS: &str = "retired-keys";
 /// Entries a newer version wrote (their IDs, one per line; table `meta`). Kept
 /// until this device can read them, also while a rotated key hides them.
 const NEWER: &str = "newer-records";
+/// Events another person's Kaboome wrote into a calendar here (their UIDs, one per
+/// line; table `meta`), see `written_by_others`.
+const BY_OTHERS: &str = "written-by-others";
 /// Marks of a series are exchanged this long. Checked-off occurrences stay on
 /// the devices that have them, the log of ticks goes.
 const KEEP_MARKS: SignedDuration = SignedDuration::from_hours(24 * 90);
@@ -893,10 +896,25 @@ impl Syncer<'_> {
                     self.receive_invite(account, &ev)?;
                 }
             }
-            (Cal::Primary(account), Some(BLOCKER | PLAIN)) => {
+            (Cal::Primary(account), Some(marker @ (BLOCKER | PLAIN))) => {
                 let mine = ev.private.get(OWNER).is_none_or(|t| *t == self.member_tag());
                 if mine {
                     self.track_owned(cal, &ev)?;
+                } else if marker == PLAIN && !self.is_group(account)? {
+                    // Someone else wrote an event into this person's calendar: shown and
+                    // planned around like any other there. Only they can change it; their
+                    // Kaboome would overwrite an edit. (In a group its record shows it.)
+                    let uid = native_uid(account, &ev.id);
+                    let remote = (!ev.cancelled).then(|| {
+                        let mut e = native_event(account, &ev, &uid);
+                        e.editable = false;
+                        (Item::Event(e), google_clock(&ev))
+                    });
+                    self.set_listed(BY_OTHERS, &uid, true)?;
+                    self.apply(&uid, remote, cal, &ev, report)?;
+                    // Deleted by its author, it stays if it was changed here or waits in the review.
+                    let kept = self.vault.item_with_clock(&uid)?.is_some();
+                    self.set_listed(BY_OTHERS, &uid, kept)?;
                 } else if ev.marker() == Some(BLOCKER) {
                     // Another member's busy time: shown in the group, never planned around.
                     let uid = native_uid(account, &ev.id);
@@ -958,15 +976,32 @@ impl Syncer<'_> {
     }
 
     fn newer_records(&self) -> Result<BTreeSet<String>> {
-        let list = self.vault.meta(NEWER)?.unwrap_or_default();
-        Ok(String::from_utf8_lossy(&list).lines().map(str::to_owned).collect())
+        self.listed(NEWER)
     }
 
     fn set_newer(&self, id: &str, newer: bool) -> Result<()> {
-        let mut ids = self.newer_records()?;
-        let changed = if newer { ids.insert(id.to_owned()) } else { ids.remove(id) };
+        self.set_listed(NEWER, id, newer)
+    }
+
+    /// Events another person's Kaboome wrote into a calendar here. They are shown and
+    /// planned around, but nothing is derived from them at the provider yet: devices
+    /// up to 0.2.0 do not know them and would delete the "Blocked" and the encrypted
+    /// copy again at every sync. A later version can write both (#155).
+    fn written_by_others(&self) -> Result<BTreeSet<String>> {
+        self.listed(BY_OTHERS)
+    }
+
+    /// IDs kept in the table `meta`, one per line.
+    fn listed(&self, key: &str) -> Result<BTreeSet<String>> {
+        let list = self.vault.meta(key)?.unwrap_or_default();
+        Ok(String::from_utf8_lossy(&list).lines().map(str::to_owned).collect())
+    }
+
+    fn set_listed(&self, key: &str, id: &str, there: bool) -> Result<()> {
+        let mut ids = self.listed(key)?;
+        let changed = if there { ids.insert(id.to_owned()) } else { ids.remove(id) };
         if changed {
-            self.vault.set_meta(NEWER, ids.into_iter().collect::<Vec<_>>().join("\n").as_bytes())?;
+            self.vault.set_meta(key, ids.into_iter().collect::<Vec<_>>().join("\n").as_bytes())?;
         }
         Ok(())
     }
@@ -1413,7 +1448,8 @@ impl Syncer<'_> {
         // as a plaintext copy) and get no "Blocked" on top.
         let mut busy: Vec<(Vec<Account>, Interval, String)> = Vec::new();
         let mut free: Vec<(Account, Interval, String)> = Vec::new();
-        for item in snapshot.values() {
+        let others = self.written_by_others()?;
+        for item in snapshot.values().filter(|i| !others.contains(i.uid())) {
             match item {
                 Item::Event(e) if e.transp == Transp::Busy => {
                     let shown = if e.origin == Origin::Google { vec![e.account] } else { plaintext_targets(e, &known, &groups, &tags) };
@@ -1618,14 +1654,16 @@ impl Syncer<'_> {
         let snapshot = self.vault.snapshot_with_clock()?;
         // Another device reaches the calendar with a newer version: its copy stays.
         let newer = self.newer_records()?;
+        let others = self.written_by_others()?;
         let reachable: Vec<Account> =
             self.accounts()?.into_iter().filter(|a| *a != Cal::Data.account() && self.api.connected(*a)).collect();
         for account in reachable {
             let key = mirror_key(account);
             let desired: BTreeMap<String, (&Item, &String)> = snapshot
                 .iter()
-                .filter(|(_, (i, _))| {
-                    matches!(i, Item::Event(e) if e.origin == Origin::Google && e.account == account && e.end > lo && e.start < hi)
+                .filter(|(uid, (i, _))| {
+                    !others.contains(*uid)
+                        && matches!(i, Item::Event(e) if e.origin == Origin::Google && e.account == account && e.end > lo && e.start < hi)
                 })
                 .map(|(uid, (i, h))| (self.keys.opaque_id(self.provider, MIRROR, &[uid]), (i, h)))
                 .collect();
