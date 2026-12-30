@@ -48,7 +48,7 @@ fn transport(config: &Smtp) -> Res<SmtpTransport> {
 }
 
 pub fn configure(v: &Vault, config: Smtp) -> Res<()> {
-    client::account(v, Source::Imap)?;
+    let mut i = client::account(v, Source::Imap)?;
     address(&config.from)?;
     if config.host.is_empty()
         || config.port == 0
@@ -58,7 +58,7 @@ pub fn configure(v: &Vault, config: Smtp) -> Res<()> {
     {
         return Err(t!("mail.smtp").into());
     }
-    seal(v, SMTP, &config)
+    i.change(v, Source::Imap, |_| seal(v, SMTP, &config))
 }
 
 pub fn configured(v: &Vault) -> Res<bool> {

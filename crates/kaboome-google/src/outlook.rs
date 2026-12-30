@@ -662,9 +662,12 @@ impl OutlookCalendar {
             .collect();
         let online = &v["onlineMeeting"];
         ev.dial_in.id = online["conferenceId"].as_str().map(str::to_owned);
-        ev.dial_in.phones = online["tollNumber"].as_str().into_iter()
+        ev.dial_in.phones = online["tollNumber"]
+            .as_str()
+            .into_iter()
             .chain(online["tollFreeNumbers"].as_array().into_iter().flatten().filter_map(Value::as_str))
-            .map(str::to_owned).collect();
+            .map(str::to_owned)
+            .collect();
         ev.ical_uid = v["iCalUId"].as_str().map(str::to_owned);
         ev.conference = v["onlineMeeting"]["joinUrl"]
             .as_str()

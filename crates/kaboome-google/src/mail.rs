@@ -1,5 +1,9 @@
 //! Optional device-only inboxes. Only sealed state goes into the local database.
-//! The desktop serializes changes to sources with its sync lock.
+//!
+//! A mail server may answer slowly or never, so nothing waits for one: no lock is held over
+//! a request, neither the sync's nor the folder's gate. What came back is written in short
+//! steps (`Inbox::change`), each on what is stored now, and only while the mailbox is still
+//! the one the request was made for.
 use crate::{
     device::{Res, keystore},
     invitations::{self, Draft, MAX_BYTES},
@@ -55,6 +59,10 @@ impl Source {
 struct Inbox {
     #[serde(default)]
     full: bool,
+    /// Another one for every connection the user makes, also to the same account. Empty for
+    /// those from before this was kept.
+    #[serde(default)]
+    born: String,
     secret: Zeroizing<String>,
     host: String,
     port: u16,
@@ -71,6 +79,35 @@ struct Inbox {
     #[serde(skip)]
     skipped: usize,
 }
+/// The user disconnected the mailbox, or connected it anew, while a request was under way.
+#[derive(Debug)]
+struct Gone;
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&t!("mail.stale"))
+    }
+}
+impl std::error::Error for Gone {}
+
+impl Inbox {
+    fn new(secret: Zeroizing<String>) -> Res<Inbox> {
+        Ok(Inbox { secret, born: Vault::new_uid(&AwsLc)?, ..Default::default() })
+    }
+
+    /// Changes what is stored, in one step and without the network. `self` becomes what is
+    /// stored now, with what the user did meanwhile (dismissed a link …). Nothing is
+    /// written if `f` fails or the mailbox is gone.
+    fn change<T>(&mut self, v: &Vault, source: Source, f: impl FnOnce(&mut Inbox) -> Res<T>) -> Res<T> {
+        let _gate = v.exclusive();
+        let mut now = load(v, source)?.filter(|now| now.born == self.born).ok_or(Gone)?;
+        now.skipped = self.skipped;
+        let result = f(&mut now)?;
+        save(v, source, &now)?;
+        *self = now;
+        Ok(result)
+    }
+}
+
 #[derive(Serialize)]
 pub struct Status {
     pub source: Source,
@@ -135,10 +172,12 @@ pub fn status(v: &Vault) -> Res<Vec<Status>> {
     Ok(result)
 }
 pub fn forget(v: &Vault, source: Source) -> Res<()> {
+    let _gate = v.exclusive();
     client::purge(v, source)?;
     Ok(v.set_meta(source.key(), b"")?)
 }
 pub fn dismiss(v: &Vault, source: Source, link: &str) -> Res<()> {
+    let _gate = v.exclusive();
     if let Some(mut inbox) = load(v, source)? {
         inbox.drafts.retain(|d| d.link != link);
         save(v, source, &inbox)?;
@@ -147,13 +186,14 @@ pub fn dismiss(v: &Vault, source: Source, link: &str) -> Res<()> {
 }
 
 pub fn connect_imap(v: &Vault, host: String, port: u16, user: String, password: String) -> Res<()> {
-    let inbox = Inbox { host, port, user, secret: Zeroizing::new(password), ..Default::default() };
+    let inbox = Inbox { host, port, user, ..Inbox::new(Zeroizing::new(password))? };
     if inbox.user.is_empty() || inbox.secret.is_empty() || port == 0 {
         return Err(t!("mail.settings").into());
     }
     let mut session = connect(&inbox).map_err(|_| t!("mail.connect"))?;
     session.examine("INBOX").map_err(|_| t!("mail.inbox"))?;
     let _ = session.logout();
+    let _gate = v.exclusive();
     client::purge(v, Source::Imap)?;
     save(v, Source::Imap, &inbox)
 }
@@ -204,6 +244,14 @@ fn login(stream: Box<dyn Stream>, inbox: &Inbox) -> Res<Session> {
 }
 
 impl Inbox {
+    /// Recent headers for the widget, unless the user turned that off meanwhile.
+    fn show(&mut self, v: &Vault, recent: Vec<widget::Header>) -> Res<()> {
+        if widget::enabled(v)? {
+            self.recent = recent;
+        }
+        Ok(())
+    }
+
     fn receive(&mut self, v: &Vault, raw: &[u8]) -> Res<()> {
         let result = match invitations::import(v, raw) {
             Ok(result) => result,
@@ -230,15 +278,14 @@ impl Inbox {
         let folder = session.examine("INBOX")?;
         let validity = folder.uid_validity.ok_or("Missing UIDVALIDITY")?;
         if self.validity != validity {
-            self.last = 0;
-            self.validity = validity;
+            self.change(v, Source::Imap, |now| {
+                (now.last, now.validity) = (0, validity);
+                Ok(())
+            })?;
         }
         if widget::enabled(v)? {
             match widget::imap_headers(&mut session, folder.exists, validity) {
-                Ok(recent) => {
-                    self.recent = recent;
-                    save(v, Source::Imap, self)?;
-                }
+                Ok(recent) => self.change(v, Source::Imap, |now| now.show(v, recent))?,
                 // The widget must not stop the check for mail, but who knows how much of the
                 // answer is still to come: with a new connection.
                 Err(_) => {
@@ -269,14 +316,14 @@ impl Inbox {
         for id in ids.into_iter().take(25) {
             let messages =
                 session.uid_fetch(id.to_string(), format!("(UID RFC822.SIZE BODY.PEEK[]<0.{}>)", MAX_BYTES + 1))?;
-            if let Some(m) = messages.iter().find(|m| m.uid == Some(id))
-                && let Some(raw) = m.body()
-                && raw.len() <= MAX_BYTES
-            {
-                self.receive(v, raw)?;
-            }
-            self.last = id;
-            save(v, Source::Imap, self)?;
+            let mail = messages.iter().find(|m| m.uid == Some(id)).and_then(|m| m.body());
+            self.change(v, Source::Imap, |now| {
+                if let Some(raw) = mail.filter(|raw| raw.len() <= MAX_BYTES) {
+                    now.receive(v, raw)?;
+                }
+                now.last = id;
+                Ok(())
+            })?;
         }
         let _ = session.logout();
         Ok(())
@@ -293,6 +340,8 @@ fn warning(source: Source, error: &(dyn std::error::Error + 'static), online: im
     online().then(|| t!("mail.failed", source = source))
 }
 
+/// Looks for new mail in every connected mailbox. Takes as long as the servers do: never
+/// call it with a lock held. Returns what the user should know.
 pub fn poll(v: &Vault, online: impl Fn() -> bool) -> Vec<String> {
     let mut warnings = Vec::new();
     for &source in SOURCES {
@@ -309,6 +358,9 @@ pub fn poll(v: &Vault, online: impl Fn() -> bool) -> Vec<String> {
             Ok(())
         };
         if let Err(error) = run() {
+            if error.is::<Gone>() {
+                continue;
+            }
             match warning(source, error.as_ref(), &online) {
                 Some(message) => warnings.push(message),
                 None => break, // Lost the network during sync. Retry on the next pass.
@@ -319,8 +371,9 @@ pub fn poll(v: &Vault, online: impl Fn() -> bool) -> Vec<String> {
 }
 
 pub fn store_login(v: &Vault, source: Source, secret: Zeroizing<String>) -> Res<()> {
+    let _gate = v.exclusive();
     client::purge(v, source)?;
-    save(v, source, &Inbox { secret, connected_at: Some(jiff::Timestamp::now()), ..Default::default() })
+    save(v, source, &Inbox { connected_at: Some(jiff::Timestamp::now()), ..Inbox::new(secret)? })
 }
 
 #[cfg(test)]
