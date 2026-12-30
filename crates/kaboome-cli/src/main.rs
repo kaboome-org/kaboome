@@ -45,6 +45,8 @@ Commands:
   task done <task>             Finish a task (stops its running work); it disappears,
                                the time worked stays in the calendar
                                <task>: UID or unique start of the title
+                               start, log and done on a repeating task mean one
+                               of its days (today, or the day logged)
   schedule [--now <time>]      Reserve focus time (based on the approved state)
 
 Groups (a Google calendar shared with others, its tasks synced through it):

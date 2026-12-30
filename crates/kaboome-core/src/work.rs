@@ -76,6 +76,26 @@ impl Vault {
         }
     }
 
+    /// What work on `uid` between `from` and `to` is booked on. Work on a routine is work on
+    /// one of its days: the one whose window it falls into, else the one of that day. Every
+    /// other UID stays as it is.
+    fn day_of_routine(&self, uid: &str, from: Timestamp, to: Timestamp) -> Result<String> {
+        let (t, occurrence) = self.stored_task(uid)?;
+        if occurrence.is_some() || !t.is_recurring() {
+            return Ok(uid.to_owned());
+        }
+        let tz = self.tz();
+        let day = crate::schedule::day_of(from, tz);
+        let around = SignedDuration::from_hours(48);
+        let windows = t.planned_windows(tz, from - around, to + around);
+        windows
+            .iter()
+            .find(|(_, s, e)| *s <= to && from < *e)
+            .or_else(|| windows.iter().find(|(_, s, _)| crate::schedule::day_of(*s, tz) == day))
+            .map(|(start, _, _)| t.occurrence(*start).uid)
+            .ok_or_else(|| VaultError::Invalid(t!("vault.routineNotOnDay", title = t.summary, day = day)))
+    }
+
     /// The stored task behind `uid` (the series for an occurrence) and the
     /// occurrence's start, if it is one.
     fn stored_task(&self, uid: &str) -> Result<(Task, Option<Timestamp>)> {
@@ -97,7 +117,11 @@ impl Vault {
         let before = t.clone();
         match occurrence {
             Some(start) => t.set_done_at(start, done),
-            None if done && !t.is_recurring() => return self.delete_user_item(&t.uid),
+            // Ending a routine is a change of the task (its editor), not a check mark.
+            None if done && t.is_recurring() => {
+                return Err(VaultError::Invalid(t!("vault.routineNeedsDay", title = t.summary)));
+            }
+            None if done => return self.delete_user_item(&t.uid),
             None => t.done = done,
         }
         if t != before {
@@ -409,6 +433,12 @@ impl Vault {
     /// work fills it.
     pub fn start_work(&mut self, task_uid: &str, now: Timestamp) -> Result<Block> {
         let now = whole_second(now);
+        let given = task_uid;
+        let task_uid = &self.day_of_routine(given, now, now)?;
+        // A routine that was ended goes on if somebody starts it by its UID.
+        if given != task_uid && self.task(given)?.done {
+            self.set_task_done(given, false)?;
+        }
         let mut task = self.task(task_uid)?;
         if let Some(r) = self.running()? {
             if r.is_for(task_uid) {
@@ -524,8 +554,19 @@ impl Vault {
     /// Returns the real work on the task in total.
     pub fn finish_task(&mut self, task_uid: &str, block: Option<&str>, now: Timestamp) -> Result<SignedDuration> {
         let now = whole_second(now);
+        // Of a routine, the day that is running, also after midnight. Up to 0.3.0, `kb`
+        // started work on the routine itself.
+        let running = self.running()?.filter(|r| {
+            let of = r.task_uid.as_deref().unwrap_or_default();
+            of == task_uid || split_occurrence(of).is_some_and(|(series, _)| series == task_uid)
+        });
+        let task_uid = &match &running {
+            Some(r) => self.day_of_routine(r.task_uid.as_deref().unwrap_or(task_uid), r.start, r.start)?,
+            None => self.day_of_routine(task_uid, now, now)?,
+        };
         let task = self.task(task_uid)?;
-        if let Some(r) = self.running()?.filter(|r| r.is_for(task_uid)) {
+        if let Some(mut r) = running {
+            r.task_uid = Some(task_uid.clone());
             self.end_running(r, now)?;
         }
         let done_here = block.and_then(|uid| {
@@ -589,6 +630,7 @@ impl Vault {
         if end.duration_since(start) < MIN_WORK || end > now {
             return Err(VaultError::Invalid(t!("vault.logSpan")));
         }
+        let task_uid = &self.day_of_routine(task_uid, start, end)?;
         let task = self.task(task_uid)?;
         let b = Block {
             uid: Vault::new_uid(&AwsLc)?,
@@ -1087,6 +1129,81 @@ mod tests {
                 .iter()
                 .any(|b| b.is_focus() && b.start >= ts("2026-11-03T22:00:00") && b.start < ts("2026-11-04T00:00:00"))
         );
+    }
+
+    /// Whoever passes the routine itself means one of its days; nothing here ends it (#246).
+    #[test]
+    fn work_on_a_routine_is_work_on_one_of_its_days() {
+        let of = |d: u8| format!("h~{}", crate::model::fmt_utc(ts(&format!("2026-11-{d:02}T07:00:00"))));
+        let series = |v: &Vault| match v.snapshot().unwrap()["h"].clone() {
+            Item::Task(h) => h,
+            _ => panic!(),
+        };
+        // The days done: in the series while their window is open, and with an entry of their own.
+        let done = |v: &Vault| {
+            let snap = v.snapshot().unwrap();
+            let mut days: Vec<_> = crate::history::day_entries("h", &snap).map(|(day, _)| day).collect();
+            days.extend(series(v).done_at);
+            days.sort();
+            days.dedup();
+            days
+        };
+        let third = vec![ts("2026-11-03T07:00:00")];
+        // Within the window, before it and after it: that day's.
+        for at in ["09:00", "06:00", "22:00"] {
+            let (_d, mut v) = setup(1);
+            habit(&mut v);
+            let now = ts(&format!("2026-11-03T{at}:00"));
+            let r = v.start_work("h", now).unwrap();
+            assert_eq!(r.task_uid, Some(of(3)), "{at}");
+            assert_eq!(v.start_work("h", now + SignedDuration::from_mins(1)).unwrap().uid, r.uid, "runs already");
+            v.finish_task("h", None, now + SignedDuration::from_mins(20)).unwrap();
+            assert_eq!((series(&v).done, done(&v)), (false, third.clone()), "{at}");
+            assert!(v.running().unwrap().is_none());
+        }
+        // Started before midnight, finished after it: the day it was started for.
+        let (_d, mut v) = setup(1);
+        habit(&mut v);
+        v.start_work("h", ts("2026-11-03T20:50:00")).unwrap();
+        v.finish_task("h", None, ts("2026-11-04T00:10:00")).unwrap();
+        assert!(v.running().unwrap().is_none());
+        assert_eq!(done(&v), third, "the 4th is still open");
+
+        // Logged later: the day the work was on, not today.
+        let (_d, mut v) = setup(1);
+        habit(&mut v);
+        let (start, end, now) = (ts("2026-11-03T08:00:00"), ts("2026-11-03T08:30:00"), ts("2026-11-04T09:00:00"));
+        assert_eq!(v.log_work("h", start, end, true, now).unwrap().task_uid, Some(of(3)));
+        assert_eq!((series(&v).done, done(&v)), (false, third));
+
+        // No day of the routine: said, and nothing is changed.
+        let (_d, mut v) = setup(1);
+        let h = habit(&mut v);
+        let monthly = Task { rrule: Some("FREQ=MONTHLY".into()), ..h };
+        v.save_user_item(&Item::Task(monthly.clone()), false).unwrap();
+        let (start, now) = (ts("2026-11-05T08:00:00"), ts("2026-11-05T09:00:00"));
+        assert!(v.start_work("h", now).is_err());
+        assert!(v.finish_task("h", None, now).is_err());
+        assert!(v.log_work("h", start, now, true, now).is_err());
+        assert!(v.set_task_done("h", true).is_err());
+        assert_eq!(series(&v), monthly);
+        assert!(blocks(&v).iter().all(|b| !b.is_actual()));
+    }
+
+    /// Work that `kb` of 0.3.0 and older started on the routine itself.
+    #[test]
+    fn work_running_on_a_routine_itself_is_finished_for_its_day() {
+        let (_d, mut v) = setup(1);
+        habit(&mut v);
+        let today = format!("h~{}", crate::model::fmt_utc(ts("2026-11-03T07:00:00")));
+        let mut r = v.start_work(&today, ts("2026-11-03T08:00:00")).unwrap();
+        r.task_uid = Some("h".into());
+        v.save_user_item(&Item::Block(r), false).unwrap();
+        let worked = v.finish_task("h", None, ts("2026-11-03T08:20:00")).unwrap();
+        assert_eq!(worked, SignedDuration::from_mins(20));
+        assert!(v.running().unwrap().is_none());
+        let Item::Task(h) = v.snapshot().unwrap()["h"].clone() else { panic!() };
+        assert_eq!((h.done, h.done_at), (false, vec![ts("2026-11-03T07:00:00")]));
     }
 
     #[test]
