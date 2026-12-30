@@ -550,8 +550,8 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      Nobody can tell what the damaged record held, so the version written over it says so and names, encrypted
      like the rest, the version its device knew before (`over`, with its clock). The other
      devices merge against that one or the one they knew themselves, whichever is older: the newer one holds an
-     edit the other side has not seen. A deletion does not go over a damaged record: the item comes back
-     and can be deleted again.
+     edit the other side has not seen. A deletion does not go over a damaged record: the item comes back,
+     is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.
    - A record that is **whole but not readable here** is never written over: sealed with a key this device does not
      have (rotated elsewhere), or written by a newer version. It is skipped, and a change made here waits.
      Exception: an own key this device has given up itself; its version goes over that record, marked in the same way.
