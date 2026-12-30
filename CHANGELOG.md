@@ -54,6 +54,8 @@ the versions follow [SemVer](https://semver.org).
 
 ### Fixed
 
+- The Android widgets show days and times in the time zone of the phone, like the app. Before, it was always that of Berlin.
+  Working hours and what repeats are still planned in that zone. (#230)
 - "Busy for a moment, please try again" no longer appears by itself, for example right after the start on a slow phone, and
   no longer keeps a chat with the assistant from being saved. 0.2.0 has this error too. (#225)
 - A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
