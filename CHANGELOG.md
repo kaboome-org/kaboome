@@ -5,27 +5,49 @@ the versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+Kaboome counts what you do in a repeating task, gets a "Today" widget and more room for the calendar on the phone, and lets
+you approve the assistant's suggestions right in the chat. It also fixes errors that lost finished days, amounts or edits
+in some rare cases, and one that could make withdrawn event details readable again: **please update all your devices.**
+
+**Before you update:**
+- Keep a backup of your Kaboome folder, and update **all** your devices. The errors under "Fixed (also in 0.2.0)" can
+  still happen on a device that stays on 0.2.0, and what is lost there is lost on all.
+- **On Android, 0.2.0 offers you this version by itself**, or look under Settings → General → Updates. If nothing happens
+  after "Download and install", Play Protect or Samsung's Auto Blocker may be stopping it; 0.2.0 does not say so yet. You can
+  also install the APK by hand over the existing app. From 0.1.0 you do that in any case. Desktop apps are always updated
+  by hand.
+- On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
+  So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
+  again.
+- **Android says "App not installed"?** Then you probably have a test build from before 27 December 2026, signed with
+  another key. Sync, uninstall the app once, install 0.3.0 and add the phone again with "Add device" on another device, or
+  with your recovery code.
+
 ### Added
 
-- "Undo" for deleting, declining, finishing, checking off, splitting and saving changes, and now for every move and every
-  day you choose, routines and focus time included. It is offered for a few seconds. Until then nothing is sent: no
-  invitation is declined, no guest gets a mail. "Sync" sends at once and ends the offer. (#101)
 - Count what you do in a repeating task, for example 60 push-ups or 5 km each time: set it up under "Count" in the task.
   Click the number of a counter to add any amount at once, or a negative one to take some back. Whole numbers only. (#144)
+- What the assistant proposes can be approved or discarded right under its answer, one by one or all at once, on the
+  phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
 - **New Android widget "Today"**: the tasks you committed to today and today's repeating tasks, to be checked off there.
   What has a time is listed at that time, the rest on top. Add "Kaboome · Today" from the widget list of your phone.
   (#144, #192)
-- What the assistant proposes can be approved or discarded right under its answer, one by one or all at once, on the
-  phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
+- **"Not now" for free time:** the reminder "Free time until …" can be dismissed, in the app and on the phone's alarm
+  screen. It then stays quiet until after your next appointment, for 24 hours at most, on all your devices that have this
+  version; one with 0.2.0 goes on reminding you. Until now only starting a task or entering a break ended it. (#211)
 - The installed version and a link to Kaboome on GitHub are at the bottom of the sidebar, on the phone at the bottom of
   the side menu. Click the version for its release notes; they open in your browser. (#208)
 - Kaboome tells you about a new version on the desktop and on iOS too: once a day it asks GitHub, as the Android app does,
   and shows "Update to …" beside the version at the bottom of the sidebar. A click shows what is new and leads to the
   release page; on Android it brings the update banner back after "Later". GitHub sees your IP address and the version of
   the app. You can turn the check off in the settings under "General". (#214)
-- "Not now" for free time: the reminder "Free time until …" can be dismissed, in the app and on the phone's alarm screen.
-  It then stays quiet until after your next appointment, on all your devices with this version. Before, only starting a
-  task or entering a break ended it. (#211)
+- Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
+  the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
+- "Undo" for deleting, declining, finishing, checking off, splitting and saving changes, and now for every move and every
+  day you choose, routines and focus time included. It is offered for a few seconds. Until then nothing is sent: no
+  invitation is declined, no guest gets a mail. "Sync" sends at once and ends the offer. (#101)
 
 ### Changed
 
@@ -38,6 +60,9 @@ the versions follow [SemVer](https://semver.org).
 - **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
   top. The row of days and the task list beside the agenda are gone; for tasks there is the new "Today" widget. Widgets
   already on the home screen change by themselves.
+- **More room for the calendar on the phone:** the row of days above it is gone. Swipe the day columns to get to other
+  days, or tap the month at the top. There, in the side menu, you now also choose Day, 3 days, Week or Agenda. "Today" is
+  a button in the header, with today's date on it. (#212, #213)
 - Before an event is shown with details, Kaboome names exactly which calendar gets them: the calendar at Google or Outlook
   and the login, for example "Work: Projects (Google, kim@example.org)". (#180)
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
@@ -47,43 +72,122 @@ the versions follow [SemVer](https://semver.org).
   the new state. (#169)
 - Links in the assistant's answers no longer lead to addresses on your computer or in your local network. The questions
   before a link opens and before a change goes out in plain text start on "Cancel". (#170)
-- On the phone, the row of days above the calendar is gone, so there is more room for the calendar itself. Swipe the
-  calendar to get to other days, or tap the month at the top. (#212)
-- On the phone, Day, 3 days, Week and Agenda are now in the side menu: tap the month at the top. "Today" is a button in the
-  header, with today's date on it. (#213)
 
-### Fixed
+### Fixed (also in 0.2.0)
 
-- "Busy for a moment, please try again" no longer appears by itself, for example right after the start on a slow phone, and
-  no longer keeps a chat with the assistant from being saved. 0.2.0 has this error too. (#225)
-- A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
-  key this device does not have yet. It is named, and changes from other devices are far less likely to get lost over
-  it. (#60)
-- Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
-  the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
-- If you invite someone whose calendar is connected in your Kaboome, neither calendar gets a "Blocked" on top of the
-  event any more. Update all your devices: an older version keeps adding it again. (#161)
-- If Google or Outlook refuses access to a calendar, you can now choose another one for it. Before, that failed as long as
-  Kaboome's entries in the old one could not be removed. Kaboome now says that they are left there. (#162)
-- The assistant sends a conversation only to the Ollama it has just asked whether the model runs on this computer. Before,
-  if that one stopped at the same moment, another Ollama on this computer could get it without having been asked. (#196)
-- Two clicks on a counter within one second count twice. (#144)
-- After two devices took back the same amount while offline, the next step on that counter counts in full again. The same
-  for a box that both checked or unchecked: one click is enough. (#173)
-- A day of a repeating task that you check off and then take back no longer stays in the calendar as done. (#144)
-- A finished day of a repeating task no longer disappears from the calendar, with its amounts, when you make the task's
-  time longer that evening and check off another line. (#179)
-- A check mark or amount added to a finished day of a repeating task is no longer lost when a change from the folder to
-  that day's calendar entry waits in the review until the day is over. 0.2.0 has this error too: as long as one of your
-  devices runs it, approve or reject such changes on the same day. (#187)
-- With an IMAP mailbox, a warning from the mail server ("disk almost full"), a message without a date or some other
-  unusual answers no longer end the app. All earlier versions are affected. (#195, #200)
-- A slow mail server no longer holds up the sync of the calendars, the Sync button or signing in: mailboxes are checked on
-  their own after each sync. You can disconnect a mailbox at any time, and a check that is still running then leaves
-  nothing behind. (#201)
-- A file in the folder that has a mistake in it is no longer overwritten when you change or check off the same item in the
-  app, when the assistant or an MCP client suggests a change to it, when Kaboome plans again, or when a day ends. It stays
-  until you correct it or reject it in the review. (#189)
+These errors are in 0.2.0 as well. Where something helps until all your devices have the new version, it says so.
+
+- **Security: event details you had withdrawn could become readable again.** Affected are 0.1.0 and 0.2.0; the release
+  candidates in between were not checked. It takes three things: you showed one of your events "with details" in another
+  calendar and later set it back to "Blocked"; its entry in Kaboome's own calendar was then damaged; and a device that did
+  not know of the withdrawal yet was the first to sync. Two devices are enough. Title, time, place and notes were then
+  readable in that other calendar again, for its provider and for everyone who can read event details there, until the
+  event was over or you withdrew them once more. We know of no real case, and of nothing in Kaboome that damages entries.
+  Now the details are withdrawn again as soon as the device that withdrew them syncs; until then they can be readable
+  (#224). (#60)
+  - **Install 0.3.0 on all your devices.** With one of them on 0.2.0, everything is as before.
+  - **Check your events:** the update does not repair what has already happened. If an event says "with details" again
+    although you took that back, set it to "Blocked" once more. That removes the copy. What others have already read cannot
+    be taken back.
+  - *With 0.2.0:* after setting an event back to "Blocked", sync all your devices soon.
+- **Security: an Android phone with a waiting change could bring back what you had changed elsewhere, also details you had
+  withdrawn.** Affected is 0.2.0 on Android; 0.1.0, computers and iOS are not. It happened if a change to an event waited
+  for your decision on the phone, for example a suggestion of the assistant or a new version of an invitation from a mail,
+  and you changed or deleted the same event on another device. Each sync of the phone then put its older version back into
+  your other calendars, until the other device synced again, over and over until you decided the change (#237):
+  - Title, time, place and notes that you had taken back were readable there again, for that calendar's provider and for
+    everyone who can read event details there. The same with an event you had deleted, and with a group's event that you had
+    encrypted again.
+  - In an event that you still show with details, a text you had removed came back, for example a note.
+  - Guests of an open invitation got a mail with the old text at each round, and one with the new text after it.
+  - An unencrypted event that you had moved to another group was readable in the old group's calendar again.
+  - **Install 0.3.0 on your phone and sync it once.** That removes a copy it has written, even while the change still
+    waits. With 0.3.0 on the phone, guests get no mails for the event while the change waits. What others have already
+    read cannot be taken back.
+  - **If you deleted the event or moved it to another group, reject what waits on the phone.** Approving it brings the
+    event back into the old calendar, readable, and it stays there. That is so with 0.3.0, too; a later version will say it
+    before you approve. (#240)
+  - *With 0.2.0:* approve or reject on the phone what waits, sync it, and only then change the event on another device.
+    If it has happened already, do the same; for a deleted or moved event, reject.
+- **A finished day of a repeating task could disappear from the calendar**, with its amounts, if you made the task's time
+  longer that evening and then checked off another line. (#179)
+  - *With 0.2.0:* change the time of a task before you check off the day, or the next day.
+- **A check mark on a finished day could be lost** if a change from the folder to that day's calendar entry waited in the
+  review until the day was over. (#187)
+  - *With 0.2.0:* approve or reject such changes on the same day.
+- **A file in the folder that had a mistake in it was overwritten** when you changed or checked off the same item in the
+  app, when the assistant or an MCP client suggested a change to it, when Kaboome planned again, or when a day ended. Now
+  it stays until you correct it or reject it in the review. (#189)
+  - *With 0.2.0:* run `kb check` right after editing files, and correct what it reports before you go on in the app.
+- **A conversation with the assistant could go to an Ollama that had not been checked**, if you run two of them on this
+  computer and the first one stopped at that very moment. With a cloud model there, it would have left your computer. Now
+  it goes only to the one that has just said that the model runs here. (#196)
+  - *With 0.2.0:* run only one Ollama.
+- **The app closed by itself** when an IMAP server sent a warning ("disk almost full"), a message without a date or some
+  other unusual answers. All earlier versions are affected. (#195)
+  - *With 0.2.0:* if this happens to you, disconnect the IMAP mailbox.
+- **A slow or broken mail server held up the sync of the calendars**, the Sync button and signing in, with an IMAP mailbox
+  possibly for hours. Now mailboxes are checked on their own after each sync, with a time limit, and warnings about mail
+  appear a moment later. You can disconnect a mailbox at any time, and a check that is still running then leaves nothing
+  behind. (#200, #201)
+  - *With 0.2.0:* quit Kaboome and start it again. If it happens again, disconnect the mailbox right after the start; your
+    calendars stay connected.
+- After two devices took back the same amount while offline, the next steps on that counter did not show. The same with a
+  box that both checked or unchecked. (#173)
+  - *With 0.2.0:* repeat the step until it shows.
+- "Busy for a moment, please try again" appeared by itself, for example right after the start on a slow phone, and in rare
+  cases a chat with the assistant was not saved because of it. (#225)
+- Two clicks on a counter within one second counted only once. (#144)
+  - *With 0.2.0:* click more slowly.
+- A day of a repeating task that you checked off and then took back could stay in the calendar as done. (#144)
+  - *With 0.2.0:* delete the entry in the calendar.
+- **Changes from another device could be lost over a damaged entry** in the calendar: a device with an older version wrote
+  that over it. One that was sealed with a key the device did not have yet was written over as well. Now such an entry is
+  left alone, and a single damaged entry no longer costs a change; rare cases remain if the same entry is damaged
+  repeatedly (#226). An item you deleted while its entry was damaged can come back once, with a message; delete it again.
+  (#60)
+  - *With 0.2.0:* if Kaboome says that an entry cannot be read, first sync the device on which you changed that item last,
+    then the others. That is no guarantee, because devices also sync by themselves.
+- **If Google or Outlook refused changes to a calendar**, for example because its owner no longer shares it, you could not
+  choose another one for it. Now you can, and Kaboome says that its entries are left in the old one. If you get access
+  back, choose the old one again, and Kaboome tidies them up. (#162)
+  - *With 0.2.0:* sign that calendar out, sign in again, and choose the other one straight away. If that fails, remove the
+    calendar in Kaboome and add it again; your own events and tasks in it move to your personal calendar. Either way,
+    entries can stay in the old calendar, also those with details. Whoever has access to it can delete them there.
+- If you invited someone whose calendar is connected in your Kaboome, both calendars got a "Blocked" on top of the event.
+  Now neither does. Update all your devices: one with 0.2.0 keeps adding it again. (#161)
+  - *With 0.2.0:* nothing to do, it shows nobody anything new.
+
+### Known limitations
+
+- **Hardly tried on real devices or accounts yet.** What is new was tested automatically, with simulated calendars and in a
+  browser. The updates from 0.1.0 and 0.2.0 and the widgets were tried in an Android emulator only, without a connected
+  calendar. Not tried for real: updating from
+  within the app, inviting a guest whose calendar is connected, the assistant on a phone, a complete sign-in to Claude, and
+  real Gmail, Outlook, IMAP and SMTP accounts. Your reports help.
+- After an entry in Kaboome's own calendar was damaged, withdrawn details can be readable until the device that withdrew
+  them syncs. (#224) If the same entry is damaged twice, a change made on another device can get lost. (#226)
+- If you move an event into a group while another of your devices changes the same event before it has synced, the move
+  can be lost: the event is back in its old calendar, with the settings it had there. If you encrypted it along with the
+  move, it is then readable there again. Sync your other devices after such a move, before you change the event on them.
+  If it has happened, move or encrypt the event again. (#239)
+- If the clock of a device is ahead and you answer a reminder there, your other devices hold back their reminders until
+  that time. (#223)
+- "Undo" right after you removed an account can bring one of its events back in Kaboome. Delete it by hand. (#228)
+- **Outside Central European Time:** the times in the Android widgets, working hours and planned focus time follow Berlin,
+  not your device. The calendar in the app shows the right times. (#230)
+- A task you started without choosing a day for it is missing in the Android widget "Today" while it runs. (#232)
+- Goals per week for repeating tasks are understood but cannot be set yet. (#164)
+- **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
+  shows a warning.
+- **iOS:** the file is unsigned and has to be signed again with your own Apple ID. It has no mail client and no assistant,
+  and it may be added to a release later than the others.
+- **Sign-in:** if a build comes without its own Google and Outlook clients, the app asks for your client file on the first
+  sign-in (see the README).
+- Keys are kept in a file on the device, not yet in the keychain of the operating system, and the folder has no encrypted
+  volume of its own. Protect your device with disk encryption.
+- Recurring events cannot be sent as Google or Outlook invitations yet.
+- Kaboome is an experimental project and is not certified.
 
 ## [0.2.0] - 2026-12-30
 
@@ -467,7 +571,8 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
-[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kaboome-org/kaboome/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0
 [0.2.0-rc.3]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.2...v0.2.0-rc.3
 [0.2.0-rc.2]: https://github.com/kaboome-org/kaboome/compare/v0.2.0-rc.1...v0.2.0-rc.2
