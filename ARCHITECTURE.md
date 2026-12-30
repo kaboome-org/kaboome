@@ -967,7 +967,9 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   (`ack`) in `X-KABOOME-TICKS`, synced, so acknowledging on one device silences the person's others (in a group
   not those of the other members). Unacknowledged
   reminders stay pending for 24 hours. Reminders of native events come once; the app keeps them until they
-  are acknowledged on that device or their event is over.
+  are acknowledged on that device or their event is over. After a restart it takes over those that rang (from
+  `alarm.json` on a phone), asks for what came due in the last 15 minutes (`MISSED_FOR`), and still knows what was
+  acknowledged on this device in the last day (`reminders.acks` in `state.db`, never synced).
 - **Five minutes of calm** (`reminders::Bell`, `COOLDOWN`): a ringing alarm takes along every reminder due
   within the next five minutes, and acknowledging covers those too. After an alarm was answered (here, or an
   `ack` from another device) nothing new rings for five minutes; what comes meanwhile rings together after that.
