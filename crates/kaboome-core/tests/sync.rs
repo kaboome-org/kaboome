@@ -648,6 +648,33 @@ fn a_dismissal_from_a_clock_that_is_ahead_silences_nobody_until_then() {
     assert_eq!(a.vault.free_window_dismissed(ts("2026-11-02T12:11:00")).unwrap(), Some(ts("2026-11-02T12:10:00")));
 }
 
+/// `now` of a sync is when it started, and clocks differ a little: an answer given
+/// seconds later is no answer from the future, and an older one does not replace it.
+#[test]
+fn a_dismissal_during_a_sync_or_with_clocks_slightly_apart_is_kept() {
+    let w = World::new("free-window-tap");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(t) = sport() else { unreachable!() };
+    a.add(Item::Task(Task { goal: None, ..t }));
+    a.vault.dismiss_free_window(ts("2026-11-02T12:00:00"), ts("2026-11-02T12:00:00")).unwrap();
+    a.sync(&w, "2026-11-02T12:01:00");
+    b.sync(&w, "2026-11-02T12:01:00");
+    let tap = ts("2026-11-03T12:00:03");
+    a.vault.dismiss_free_window(tap, tap).unwrap();
+    a.sync(&w, "2026-11-03T12:00:00");
+    assert_eq!(a.vault.free_window_dismissed(tap).unwrap(), Some(tap), "given while the sync ran");
+    // B's clock is two minutes behind.
+    b.sync(&w, "2026-11-03T11:58:00");
+    a.sync(&w, "2026-11-03T12:01:00");
+    b.sync(&w, "2026-11-03T12:30:00");
+    let mut c = w.device("c");
+    c.sync(&w, "2026-11-03T12:30:00");
+    for d in [&a, &b, &c] {
+        assert_eq!(d.vault.free_window_dismissed(ts("2026-11-03T12:30:00")).unwrap(), Some(tap));
+        assert!(d.vault.free_window(ts("2026-11-03T12:30:00")).unwrap().is_none());
+    }
+}
+
 /// A goal set later is kept when an older field changes elsewhere at the same time.
 #[test]
 fn a_goal_is_merged_like_any_other_field() {

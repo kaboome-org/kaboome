@@ -26,6 +26,14 @@ const OVERRUN_QUIET: &str = "overrun.quiet";
 const FREE_DISMISSED: &str = "free-window.dismissed";
 /// How long that counts in a window that does not end.
 const DISMISSED_FOR: SignedDuration = SignedDuration::from_hours(24);
+/// How far ahead of now it may be: a sync counts from its start, and clocks differ.
+const CLOCKS_APART: SignedDuration = SignedDuration::from_mins(10);
+
+/// Whether a free window dismissed at `at` counts at `now`: not if that is still to
+/// come, from a device whose clock is ahead. It would silence everything until then.
+pub(crate) fn dismissal_counts(at: Timestamp, now: Timestamp) -> bool {
+    at <= now + CLOCKS_APART
+}
 
 /// A running task past its estimate (see `Vault::overrun`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,15 +270,14 @@ impl Vault {
     /// come in between, on all of the person's devices. `at` is when the user said so;
     /// of two answers the later one counts.
     pub fn dismiss_free_window(&mut self, at: Timestamp, now: Timestamp) -> Result<()> {
-        let at = whole_second(at.min(now)).max(self.free_window_dismissed(now)?.unwrap_or(Timestamp::MIN));
+        let at = whole_second(at.min(now + CLOCKS_APART)).max(self.free_window_dismissed(now)?.unwrap_or(Timestamp::MIN));
         self.set_meta(FREE_DISMISSED, at.to_string().as_bytes())
     }
 
-    /// When a free window was last dismissed. A time still to come does not count: it is
-    /// from a device whose clock was ahead, and would silence everything until then.
+    /// When a free window was last dismissed, see `dismissal_counts`.
     pub fn free_window_dismissed(&self, now: Timestamp) -> Result<Option<Timestamp>> {
         let at: Option<Timestamp> = self.meta(FREE_DISMISSED)?.and_then(|b| String::from_utf8(b).ok()?.parse().ok());
-        Ok(at.filter(|t| *t <= now))
+        Ok(at.filter(|t| dismissal_counts(*t, now)))
     }
 
     /// Records something in the checklist of one of Kaboome's own events, for

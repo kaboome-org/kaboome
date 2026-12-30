@@ -30,6 +30,7 @@ use crate::schedule::{Interval, subtract};
 use crate::settings::Shared;
 use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
+use crate::work::dismissal_counts;
 
 #[derive(Debug)]
 pub struct SyncError {
@@ -2389,14 +2390,14 @@ impl Syncer<'_> {
         let mine = {
             let _gate = self.vault.exclusive();
             let mine = self.vault.free_window_dismissed(now)?;
-            if let Some(t) = theirs.filter(|t| *t <= now && mine.is_none_or(|m| m < *t)) {
+            if let Some(t) = theirs.filter(|t| dismissal_counts(*t, now) && mine.is_none_or(|m| m < *t)) {
                 self.vault.dismiss_free_window(t, now)?;
             }
             mine
         };
         let Some(at) = mine else { return Ok(()) };
         let sent = self.vault.meta(DISMISSED_SENT)?.is_some_and(|s| s == at.to_string().as_bytes());
-        if theirs.is_some_and(|t| sent || (at <= t && t <= now)) {
+        if theirs.is_some_and(|t| sent || (at <= t && dismissal_counts(t, now))) {
             return Ok(());
         }
         let tick = Tick { at, occurrence: None, key: FREE_WINDOW.into(), op: Op::Ack };
