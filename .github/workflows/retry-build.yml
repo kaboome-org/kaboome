@@ -1,6 +1,7 @@
 # GitHub gives up on a job after 15 minutes without a free runner, which happens
 # to the macOS and iOS builds when Macs are scarce. This starts such jobs again,
-# up to four times. A build that really ran and failed is not repeated.
+# up to four times. The same if only publishing the nightly failed, which is an
+# error of GitHub as a rule. A build that really ran and failed is not repeated.
 name: Retry build
 
 on:
@@ -24,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Repeat jobs that never got a runner
+      - name: Repeat jobs that never got a runner, or only the publishing
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -32,10 +33,11 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100")
-          failed=$(jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length' <<<"$jobs")
+          failed=$(jq '[.jobs[] | select(.name != "release") | select(.conclusion == "failure" or .conclusion == "timed_out")] | length' <<<"$jobs")
+          unpublished=$(jq '[.jobs[] | select(.name == "release" and (.conclusion == "failure" or .conclusion == "timed_out"))] | length' <<<"$jobs")
           starved=$(jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "")] | length' <<<"$jobs")
-          echo "$starved without a runner, $failed really failed"
-          if [ "$starved" -eq 0 ] || [ "$failed" -gt 0 ]; then exit 0; fi
+          echo "$starved without a runner, $failed really failed, $unpublished not published"
+          if [ "$((starved + unpublished))" -eq 0 ] || [ "$failed" -gt 0 ]; then exit 0; fi
 
           sleep 300
           # A repeat would cancel the build of a newer commit (same concurrency group).
