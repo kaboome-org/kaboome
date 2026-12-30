@@ -1088,12 +1088,25 @@ impl Syncer<'_> {
                 return Ok(Taken::Foreign);
             }
         };
-        let uid = self.uid_for(cal, &ev.id)?.filter(|uid| !report.protected.contains(uid));
+        let uid = self.uid_for(cal, &ev.id)?;
+        if let Some(uid) = &uid
+            && (report.protected.contains(uid) || uid.starts_with("invite-") && self.vault.is_pending(uid)?)
+        {
+            // Until the review nothing is written over it. What it said is unknown, so
+            // only the busy time shows (see `hide_details`).
+            let mut mine = self.vault.item_with_clock(uid)?.map(|(i, _)| i);
+            if let Some(i) = &mut mine {
+                let group = self.group_of(i)?.is_some();
+                hide(i, group);
+            }
+            report.put_off(uid, cal, mine.as_ref());
+            return Ok(Taken::Damaged);
+        }
         let mut dropped = None;
         if let Some(uid) = uid {
             let known = self.vault.item_with_clock(&uid)?.is_some();
             if known || self.bring_back(&uid)? {
-                self.set_damaged(&uid, cal, &ev.id, &ev.etag)?;
+                self.set_damaged(&uid, cal, &ev.id, &ev.etag, report)?;
                 report.skip(if known {
                     t!("sync.damaged", entry = entry, error = error)
                 } else {
@@ -1105,7 +1118,7 @@ impl Syncer<'_> {
         }
         if let Some(uid) = dropped {
             // Gone here: the push removes the record.
-            self.set_damaged(&uid, cal, &ev.id, &ev.etag)?;
+            self.set_damaged(&uid, cal, &ev.id, &ev.etag, report)?;
             return Ok(Taken::Damaged);
         }
         report.unreadable += 1;
@@ -1119,7 +1132,9 @@ impl Syncer<'_> {
     /// and the planner would only drop it again.
     fn bring_back(&mut self, uid: &str) -> Result<bool> {
         let Some(row) = self.row(uid)? else { return Ok(false) };
-        let Some(item) = row.base.or(row.over.flatten()).filter(|i| !is_planned(i)) else { return Ok(false) };
+        let Some(mut item) = row.base.or(row.over.flatten()).filter(|i| !is_planned(i)) else { return Ok(false) };
+        let group = self.group_of(&item)?.is_some();
+        hide(&mut item, group);
         let _gate = self.vault.exclusive();
         self.vault.put_synced(&item, &row.hlc)?;
         Ok(true)
@@ -1355,7 +1370,15 @@ impl Syncer<'_> {
                 _ => (None, None),
             };
         }
-        let base = base.map(|b| without_acks(cal, b));
+        let mut base = base.map(|b| without_acks(cal, b));
+        // What the other version shows was confirmed after the damage, and counts.
+        if first_heard {
+            self.hide_details(uid, report)?;
+            if let Some(b) = &mut base {
+                let group = self.group_of(b)?.is_some();
+                hide(b, group);
+            }
+        }
         // Acknowledged reminders are the user's own: no change to a group's item.
         let mut acks = Vec::new();
         let local = self.vault.item_with_clock(uid)?.map(|(mut l, h)| {
@@ -1540,8 +1563,8 @@ impl Syncer<'_> {
                         match taken {
                             // Where this device's own item belongs (one it made itself,
                             // like a block with a derived UID): its version goes over it.
-                            Taken::Damaged if here => self.set_damaged(uid, cal, &id, &etag)?,
-                            Taken::Foreign if here && retired => self.set_damaged(uid, cal, &id, &etag)?,
+                            Taken::Damaged if here => self.set_damaged(uid, cal, &id, &etag, report)?,
+                            Taken::Foreign if here && retired => self.set_damaged(uid, cal, &id, &etag, report)?,
                             // Focus time dropped here: its record goes, damaged or not.
                             Taken::Damaged if self.row(uid)?.is_some_and(|r| r.over.is_some()) => {}
                             Taken::Damaged => return Ok(()),
@@ -3368,10 +3391,31 @@ impl Syncer<'_> {
         Ok(())
     }
 
+    /// This device has just heard that the record of `uid` was damaged. Perhaps it said
+    /// that the user took the details back from a calendar, and nobody can tell any more:
+    /// they stay away until the user shows them again (see `hide`). The clock stays,
+    /// this is no newer version than it was.
+    fn hide_details(&mut self, uid: &str, report: &mut Report) -> Result<()> {
+        let _gate = self.vault.exclusive();
+        let Some((mut item, hlc)) = self.vault.item_with_clock(uid)? else { return Ok(()) };
+        let group = self.group_of(&item)?.is_some();
+        if hide(&mut item, group) {
+            self.vault.put_synced(&item, &hlc)?;
+            if group {
+                report.skip(t!("sync.hiddenInGroup", title = item.summary()));
+            }
+        }
+        Ok(())
+    }
+
     /// The record of `uid` is damaged at the provider: this device's version goes over
     /// it, naming the last version known (see `Over`).
-    fn set_damaged(&self, uid: &str, cal: Cal, event_id: &str, etag: &str) -> Result<()> {
-        let known = self.row(uid)?.filter(|r| r.cal == cal).map(|r| (r.base.or(r.over.flatten()), r.hlc));
+    fn set_damaged(&mut self, uid: &str, cal: Cal, event_id: &str, etag: &str, report: &mut Report) -> Result<()> {
+        let row = self.row(uid)?;
+        if !row.as_ref().is_some_and(|r| r.over.is_some() && r.etag == etag) {
+            self.hide_details(uid, report)?;
+        }
+        let known = row.filter(|r| r.cal == cal).map(|r| (r.base.or(r.over.flatten()), r.hlc));
         let (base, hlc) = known.unwrap_or_default();
         self.set_row(uid, cal, event_id, etag, base.as_ref(), &format!("{DAMAGED_TAG}{hlc}"))
     }
@@ -3422,6 +3466,17 @@ fn merge_runs(mut v: Vec<(Interval, String)>, gap: SignedDuration) -> Vec<(Inter
         }
     }
     out
+}
+
+/// Takes the details of an event back from every calendar at the provider, except for an
+/// invitation (its claim says whether it still counts). The user is asked again about each
+/// (`Vault::to_confirm`), but not in a group: there `encrypt` is all there is.
+fn hide(item: &mut Item, group: bool) -> bool {
+    let Item::Event(e) = item else { return false };
+    let shown = !e.released.is_empty() || (group && !e.encrypt);
+    e.released.clear();
+    e.encrypt |= group;
+    shown
 }
 
 /// The calendars that get a plaintext copy of `e` (see

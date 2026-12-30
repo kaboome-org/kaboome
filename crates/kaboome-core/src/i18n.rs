@@ -586,6 +586,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{entry} ist nicht lesbar ({error}); die Version dieses Geräts wird neu gesendet",
     ),
     (
+        "sync.hiddenInGroup",
+        "“{title}” is encrypted in the group's calendar again, because its entry there was damaged; you can show it again in the event",
+        "„{title}“ ist im Kalender der Gruppe wieder verschlüsselt, weil der Eintrag dort beschädigt war; im Termin lässt sich das wieder ändern",
+    ),
+    (
         "sync.damagedUnknown",
         "{entry} cannot be read ({error}) and is skipped",
         "{entry} ist nicht lesbar ({error}) und wird übersprungen",

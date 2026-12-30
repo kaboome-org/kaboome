@@ -623,6 +623,10 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      heard; whoever knew a newer version puts that one in and sends the record again, even if nothing else changed.
      A deletion does not go over a damaged record: the item comes back,
      is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.
+     Perhaps the damaged record said that the user took details back. So a device that finds or first hears of the
+     damage takes its own releases back (in a group: encrypts the event) and asks again; what was confirmed after the
+     damage counts. If a change to the record waits in the review, nothing is written over it until then, and only
+     the busy time shows.
    - A record that is **whole but not readable here** is never written over: sealed with a key this device does not
      have (rotated elsewhere), or written by a newer version. It is skipped, and a change made here waits.
      Exception: an own key this device has given up itself; its version goes over that record, marked in the same way.
