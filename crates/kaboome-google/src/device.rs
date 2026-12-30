@@ -403,7 +403,8 @@ pub fn refresh_contacts(v: &mut Vault, now: Timestamp, force: bool) -> Res<Vec<S
     Ok(problems)
 }
 
-/// The e-mail addresses of this device's logins: the user, never a suggestion.
+/// The e-mail addresses of this device's logins: the user's, or a partner's whose
+/// calendar is connected here.
 pub fn own_addresses(v: &Vault) -> Res<Vec<String>> {
     let mut out = Vec::new();
     for account in v.accounts()?.into_iter().map(|i| i.id) {
