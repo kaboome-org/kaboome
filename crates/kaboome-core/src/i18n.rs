@@ -892,11 +892,6 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("update.storage", "Not enough storage for the update", "Zu wenig Speicherplatz für das Update"),
     (
-        "update.blocked",
-        "This device does not allow the installation (for example because of a policy)",
-        "Dieses Gerät erlaubt die Installation nicht (zum Beispiel wegen einer Richtlinie)",
-    ),
-    (
         "update.install",
         "Android could not install the update: {error}",
         "Android konnte das Update nicht installieren: {error}",

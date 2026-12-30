@@ -16,6 +16,10 @@ the versions follow [SemVer](https://semver.org).
   phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
 - The installed version and a link to Kaboome on GitHub are at the bottom of the sidebar, on the phone at the bottom of
   the side menu. Click the version for its release notes; they open in your browser. (#208)
+- Kaboome tells you about a new version on the desktop and on iOS too: once a day it asks GitHub, as the Android app does,
+  and shows "Update to …" beside the version at the bottom of the sidebar. A click shows what is new and leads to the
+  release page; on Android it brings the update banner back after "Later". GitHub sees your IP address and the version of
+  the app. You can turn the check off in the settings under "General". (#214)
 
 ### Changed
 
@@ -46,6 +50,8 @@ the versions follow [SemVer](https://semver.org).
 
 - A damaged entry in the calendar no longer stops the sync, nor is one overwritten that is sealed with a
   key this device does not have yet. It is named, and no change another device made gets lost over it. (#60)
+- Android: if Play Protect, Samsung's Auto Blocker or another protection stops an update, Kaboome says so, explains where
+  the setting is and offers to try again. Before, nothing happened after tapping "Update". (#210)
 - If you invite someone whose calendar is connected in your Kaboome, neither calendar gets a "Blocked" on top of the
   event any more. Update all your devices: an older version keeps adding it again. (#161)
 - If Google or Outlook refuses access to a calendar, you can now choose another one for it. Before, that failed as long as
