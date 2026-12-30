@@ -287,6 +287,16 @@ jobs:
             echo "KABOOME_OUTLOOK_CLIENT=$OUTLOOK" >> "$GITHUB_ENV"
           fi
 
+      # Xcode starts cargo with only a few variables (TAURI*, CARGO_*, …), so build.rs would see
+      # neither the OAuth clients nor the commit. Cargo hands on what its own configuration names.
+      - name: Variables for build.rs
+        run: |
+          node -e '
+            const names = ["KABOOME_GOOGLE_CLIENT", "KABOOME_OUTLOOK_CLIENT", "GITHUB_SHA", "GITHUB_REF_TYPE"];
+            console.log("[env]");
+            for (const n of names) if (process.env[n]) console.log(`${n} = ${JSON.stringify(process.env[n])}`);
+          ' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+
       - name: Build without signing
         working-directory: apps/desktop
         run: |
