@@ -23,7 +23,9 @@ candidate to nobody: install it by hand. If you do, the Android app offers you 0
   Click the number of a counter to add any amount at once, or a negative one to take some back. Whole numbers only. (#144)
 - What the assistant proposes can be approved or discarded right under its answer, one by one or all at once, on the
   phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
-- PENDING #194: the Android widget "Today" with today's tasks and repeating tasks.
+- **New Android widget "Today"**: the tasks you committed to today and today's repeating tasks, to be checked off there.
+  What has a time is listed at that time, the rest on top. Add "Kaboome · Today" from the widget list of your phone.
+  (#144, #192)
 - PENDING #176: more "Undo".
 
 ### Changed
@@ -35,8 +37,8 @@ candidate to nobody: install it by hand. If you do, the Android app offers you 0
 - You can invite someone whose calendar is connected in your Kaboome, for example your partner. Before, the address of
   every connected login was taken for your own and never offered. (#69)
 - **The large Android calendar widget is now simply a list of your events** over its full width, with today's date at the
-  top. The row of days and the task list beside the agenda are gone. Widgets already on the home screen change by
-  themselves. PENDING #194: where the tasks are now.
+  top. The row of days and the task list beside the agenda are gone; for tasks there is the new "Today" widget. Widgets
+  already on the home screen change by themselves.
 - Before an event is shown with details, Kaboome names exactly which calendar gets them: the calendar at Google or Outlook
   and the login, for example "Work: Projects (Google, kim@example.org)". (#180)
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
