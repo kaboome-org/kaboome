@@ -42,15 +42,16 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
 
     /** Android has put its question to the user and not answered since. */
     private var asked = false
+    private var front = true
     private val clock = Handler(Looper.getMainLooper())
     private val silence = Runnable { running?.first?.let { finish(it, "blocked", "no answer") } }
 
-    /** Android asks the user now. If no dialog covers Kaboome, the wait for an answer starts at once. */
+    /** Android asks the user now. If Kaboome is in front and no dialog covers it, the wait for an answer starts at once. */
     @Synchronized
     fun asking(session: Int) {
       if (running?.first != session) return
       asked = true
-      inFront(true)
+      inFront(front)
     }
 
     /**
@@ -59,6 +60,7 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Synchronized
     private fun inFront(yes: Boolean) {
+      front = yes
       clock.removeCallbacks(silence)
       if (yes && asked && running != null) clock.postDelayed(silence, UpdateLogic.SILENCE_MS)
     }

@@ -37,13 +37,14 @@ object UpdateLogic {
   fun failure(status: Int, message: String?): String? = when {
     status == PackageInstaller.STATUS_SUCCESS -> null
     BLOCKED.any { message?.startsWith(it) == true } -> "blocked"
+    // The general failure: with a name it is a technical error to be shown, without one help with the usual reason.
+    status == PackageInstaller.STATUS_FAILURE -> if (message?.startsWith("INSTALL_") == true) "failed" else "blocked"
     else -> code(status)
   }
 
   private fun code(status: Int): String = when (status) {
     PackageInstaller.STATUS_FAILURE_ABORTED -> "cancelled"
-    // The last one has no reason at all: help with the usual one.
-    PackageInstaller.STATUS_FAILURE_BLOCKED, PackageInstaller.STATUS_FAILURE -> "blocked"
+    PackageInstaller.STATUS_FAILURE_BLOCKED -> "blocked"
     // What Android reports for another signature.
     PackageInstaller.STATUS_FAILURE_CONFLICT -> "signature"
     PackageInstaller.STATUS_FAILURE_STORAGE -> "storage"
