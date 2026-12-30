@@ -6164,3 +6164,166 @@ fn many_edited_events_deleted_elsewhere_need_no_further_listings() {
         assert_eq!(stored(&a, uid).location, "Cellar");
     }
 }
+
+/// B's part of a sync, so that something can happen between the two.
+fn half_sync(d: &mut Device, api: &mut dyn CalendarApi, report: &mut Report, push: bool) {
+    let mut s = Syncer { vault: &mut d.vault, api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+    if push { s.push(ts(NOW), report).unwrap() } else { s.pull(report).unwrap() }
+}
+
+/// A deletes an event that others can read, B has edited it: it comes back, but nobody
+/// can read it until the user says so again. Also if A deletes it between B's pull and
+/// push. The guests of an invitation hear nothing more.
+#[test]
+fn an_event_deleted_elsewhere_comes_back_without_its_details() {
+    let mut invited = Event { account: Account::WORK, invite: Invite::OpenDetails, ..party() };
+    invited.attendees = vec![Attendee { address: "mailto:kim@x.org".into(), ..Default::default() }];
+    let [home, further] = released_both_ways();
+    for (i, ev) in [home, further, invited].into_iter().enumerate() {
+        for between in [false, true] {
+            let case = format!("case {i}, between pull and push: {between}");
+            let w = World::new(&format!("back-hidden-{i}"));
+            let [mut a, mut b] = ["a", "b"].map(|n| device_at(&w, n, office()));
+            a.add(Item::Event(ev.clone()));
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+            let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+            b.vault.save_user_item(&Item::Event(e), true).unwrap();
+            let mut report = Report::default();
+            if between {
+                half_sync(&mut b, &mut Bound { google: w.google(), to: office() }, &mut report, false);
+            }
+            a.vault.delete_user_item("party").unwrap();
+            sync_bound(&mut a, &w, office());
+            let sent = mails(&w);
+            if between {
+                half_sync(&mut b, &mut Bound { google: w.google(), to: office() }, &mut report, true);
+            }
+            for round in 0..3 {
+                for d in [&mut b, &mut a] {
+                    sync_bound(d, &w, office());
+                    assert_eq!(readable_in(&w), vec![], "{case}, round {round}");
+                }
+            }
+            assert_eq!(mails(&w), sent, "{case}");
+            assert_eq!(blocked_in(&w, office()), 1, "{case}: busy");
+            for d in [&mut a, &mut b] {
+                assert_eq!(stored(d, "party").location, "Cellar", "{case}");
+                let r = sync_bound(d, &w, office());
+                assert!(r.pushed == 0 && r.skipped.is_empty(), "{case}: at rest: {r:?}");
+                let asked = d.vault.to_confirm(ts(NOW)).unwrap().len();
+                assert_eq!(asked, usize::from(i < 2), "{case}: asked again, but not to invite anyone");
+            }
+            if i < 2 {
+                a.vault.confirm_details("party", &[Account::WORK]).unwrap();
+                for _ in 0..2 {
+                    for d in [&mut a, &mut b] {
+                        sync_bound(d, &w, office());
+                        assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "{case}: confirmed");
+                        assert!(d.vault.to_confirm(ts(NOW)).unwrap().is_empty(), "{case}: asked once");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same while the change waits in B's review: B knows before the decision that
+/// approving brings the event back.
+#[test]
+fn approving_a_change_to_an_event_deleted_elsewhere_brings_it_back_without_details() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for approved in [true, false] {
+            let case = format!("way {way}, approved: {approved}");
+            let w = World::new(&format!("back-approved-{way}"));
+            let [mut a, mut b] = ["a", "b"].map(|n| device_at(&w, n, office()));
+            a.add(Item::Event(ev.clone()));
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+            let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+            b.vault.propose_update(&Item::Event(e)).unwrap();
+            let wait = |b: &mut Device| sync_waiting(b, &mut Bound { google: w.google(), to: office() }, "party");
+            wait(&mut b);
+            assert!(!b.vault.comes_back("party").unwrap(), "{case}: still there");
+            a.vault.delete_user_item("party").unwrap();
+            sync_bound(&mut a, &w, office());
+            for _ in 0..2 {
+                wait(&mut b);
+                assert!(b.vault.comes_back("party").unwrap(), "{case}: deleted meanwhile");
+                assert_eq!(readable_in(&w), vec![], "{case}, waiting");
+            }
+            if approved {
+                b.vault.approve(&["party".into()], true).unwrap();
+            } else {
+                b.vault.reject(&["party".into()]).unwrap();
+            }
+            for round in 0..3 {
+                for d in [&mut b, &mut a] {
+                    sync_bound(d, &w, office());
+                    assert_eq!(readable_in(&w), vec![], "{case}, round {round}");
+                    assert!(!d.vault.comes_back("party").unwrap(), "{case}: decided");
+                }
+            }
+            for d in [&a, &b] {
+                assert_eq!(d.vault.snapshot().unwrap().contains_key("party"), approved, "{case}");
+            }
+        }
+    }
+}
+
+/// In a group it comes back encrypted, and the sync says so. An event that was moved to
+/// another group, not deleted, stays readable there, whichever calendar is listed first.
+#[test]
+fn a_group_event_comes_back_encrypted_but_a_moved_one_stays_shown() {
+    let (private, work) = (Account::PRIVATE, Account::WORK);
+    for (from, to) in [(private, work), (work, private)] {
+        for (moved, between) in [(true, false), (true, true), (false, false), (false, true)] {
+            let case = format!("from {from}, moved: {moved}, between pull and push: {between}");
+            let w = World::new("group-back");
+            let key = MasterKeys::generate(&AwsLc).unwrap();
+            let [mut a, mut b] = ["a", "b"].map(|name| {
+                let d = w.device(name);
+                for g in [from, to] {
+                    let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, g, &key).unwrap();
+                    d.vault.set_group_key(g, Some(sealed)).unwrap();
+                }
+                d
+            });
+            a.add(Item::Event(Event { account: from, encrypt: false, ..party() }));
+            a.sync(&w, NOW);
+            b.sync(&w, NOW);
+            let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+            b.vault.save_user_item(&Item::Event(e), true).unwrap();
+            let mut report = Report::default();
+            if between {
+                half_sync(&mut b, &mut w.google(), &mut report, false);
+            }
+            let [old, new] = [from, to].map(|g| a.file(&format!("calendars/{g}/party.ics")));
+            if moved {
+                fs::create_dir_all(new.parent().unwrap()).unwrap();
+                fs::rename(old, new).unwrap();
+                a.vault.approve(&["party".into()], true).unwrap();
+            } else {
+                a.vault.delete_user_item("party").unwrap();
+            }
+            a.sync(&w, NOW);
+            if !between {
+                half_sync(&mut b, &mut w.google(), &mut report, false);
+            }
+            half_sync(&mut b, &mut w.google(), &mut report, true);
+            assert_eq!(report.skipped.iter().any(|s| s.contains(DETAILS[0])), !moved, "{case}: said: {report:?}");
+            let shown = || [from, to].map(|g| format!("{:?}", live(&w, Cal::Primary(g))).contains(DETAILS[0]));
+            for round in 0..3 {
+                assert_eq!(shown(), [false, moved], "{case}, round {round}");
+                a.sync(&w, NOW);
+                assert_eq!(shown(), [false, moved], "{case}, round {round}, after A");
+                b.sync(&w, NOW);
+            }
+            for d in [&a, &b] {
+                let e = stored(d, "party");
+                let account = if moved { to } else { from };
+                assert_eq!((e.account, e.encrypt, e.location.as_str()), (account, !moved, "Cellar"), "{case}");
+            }
+        }
+    }
+}

@@ -1346,6 +1346,22 @@ impl Vault {
         Ok(String::from_utf8_lossy(&text).lines().map(str::to_owned).collect())
     }
 
+    /// Whether a change to this item waits in the review while the item was deleted on
+    /// another device, as far as the last sync knows. Approving the change brings it
+    /// back, without the details others could read (see `sync.rs`).
+    pub fn comes_back(&self, uid: &str) -> Result<bool> {
+        let text = self.meta("sync.deleted_elsewhere")?.unwrap_or_default();
+        Ok(String::from_utf8_lossy(&text).lines().any(|l| l == uid) && self.is_pending(uid)?)
+    }
+
+    pub(crate) fn set_deleted_elsewhere<'a>(&self, uids: impl Iterator<Item = &'a str>) -> Result<()> {
+        let text = uids.collect::<Vec<_>>().join("\n");
+        if self.meta("sync.deleted_elsewhere")?.unwrap_or_default() != text.as_bytes() {
+            self.set_meta("sync.deleted_elsewhere", text.as_bytes())?;
+        }
+        Ok(())
+    }
+
     /// The calendar comes along: another one is asked about again.
     fn kept_key(&self, uid: &str, account: Account) -> Result<String> {
         Ok(format!("{account}/{}\t{uid}", self.calendar_tag(account)?.unwrap_or_default()))

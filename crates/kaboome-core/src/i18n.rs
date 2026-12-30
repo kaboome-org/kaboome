@@ -591,6 +591,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "„{title}“ ist im Kalender der Gruppe wieder verschlüsselt, weil der Eintrag dort beschädigt war; im Termin lässt sich das wieder ändern",
     ),
     (
+        "sync.backInGroup",
+        "“{title}” was deleted on another device and is back because of your change, encrypted in the group's calendar; you can show it again in the event",
+        "„{title}“ wurde auf einem anderen Gerät gelöscht und ist wegen deiner Änderung wieder da, im Kalender der Gruppe verschlüsselt; im Termin lässt sich das wieder ändern",
+    ),
+    (
         "sync.damagedUnknown",
         "{entry} cannot be read ({error}) and is skipped",
         "{entry} ist nicht lesbar ({error}) und wird übersprungen",
