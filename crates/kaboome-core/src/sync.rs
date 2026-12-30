@@ -1826,13 +1826,12 @@ impl Syncer<'_> {
     fn reconcile_owned(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let mut snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
-        // An edit whose record is not sent yet, because a change to it waits in the review:
-        // another device may have changed it since the pull. What stands there counts.
-        for uid in &report.protected {
-            if let Some(base) = self.row(uid)?.and_then(|r| r.base)
-                && let Some(mine) = snapshot.get_mut(uid)
-            {
-                *mine = base;
+        // Edits whose record is not sent yet, because a change to it waits in the review.
+        let mut unsent = Vec::new();
+        for uid in report.protected.iter().chain(report.put_off.keys()) {
+            let base = self.row(uid)?.and_then(|r| r.base);
+            if base.is_some() && snapshot.get(uid).is_some_and(|mine| Some(mine) != base.as_ref()) {
+                unsent.push(uid);
             }
         }
         for (uid, (_, theirs)) in &report.put_off {
@@ -1840,6 +1839,14 @@ impl Syncer<'_> {
                 Some(t) => snapshot.insert(uid.clone(), t.clone()),
                 None => snapshot.remove(uid),
             };
+        }
+        // Either side may have taken details back that the other still has: this device with
+        // the edit, another one since the pull. Until the review only the busy time shows.
+        for uid in unsent {
+            if let Some(item) = snapshot.get_mut(uid) {
+                let group = self.group_of(item)?.is_some();
+                hide(item, group);
+            }
         }
         let settings = self.vault.settings().clone();
         let gap = SignedDuration::from_mins(settings.blocker_merge_gap_mins as i64);
