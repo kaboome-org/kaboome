@@ -1826,6 +1826,15 @@ impl Syncer<'_> {
     fn reconcile_owned(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let mut snapshot: BTreeMap<String, Item> = snapshot.into_iter().map(|(uid, (i, _))| (uid, i)).collect();
+        // An edit whose record is not sent yet, because a change to it waits in the review:
+        // another device may have changed it since the pull. What stands there counts.
+        for uid in &report.protected {
+            if let Some(base) = self.row(uid)?.and_then(|r| r.base)
+                && let Some(mine) = snapshot.get_mut(uid)
+            {
+                *mine = base;
+            }
+        }
         for (uid, (_, theirs)) in &report.put_off {
             match theirs {
                 Some(t) => snapshot.insert(uid.clone(), t.clone()),
@@ -2208,7 +2217,8 @@ impl Syncer<'_> {
         for ((a, id), (e, hlc, ahead)) in wanted {
             // One whose newer version was put off stays as it is until the review: the
             // guests would get a mail each time two devices correct each other.
-            if *a != account || !*ahead || report.put_off.contains_key(&e.uid) {
+            let waits = report.put_off.contains_key(&e.uid) || report.protected.contains(&e.uid);
+            if *a != account || !*ahead || waits {
                 continue;
             }
             let mut ev = self.invite_event(e, id);
@@ -3460,10 +3470,10 @@ impl Syncer<'_> {
     /// it, naming the last version known (see `Over`).
     fn set_damaged(&mut self, uid: &str, cal: Cal, event_id: &str, etag: &str, report: &mut Report) -> Result<()> {
         let row = self.row(uid)?;
-        if !row.as_ref().is_some_and(|r| r.over.is_some() && r.etag == etag) {
-            if let Some((shown, _)) = self.hide_details(uid)? {
-                self.say_hidden(&shown, "sync.hiddenInGroup", report)?;
-            }
+        if !row.as_ref().is_some_and(|r| r.over.is_some() && r.etag == etag)
+            && let Some((shown, _)) = self.hide_details(uid)?
+        {
+            self.say_hidden(&shown, "sync.hiddenInGroup", report)?;
         }
         let known = row.filter(|r| r.cal == cal).map(|r| (r.base.or(r.over.flatten()), r.hlc));
         let (base, hlc) = known.unwrap_or_default();

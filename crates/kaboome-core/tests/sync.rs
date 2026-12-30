@@ -6310,3 +6310,53 @@ fn a_group_event_comes_back_encrypted_but_a_moved_one_stays_shown() {
         }
     }
 }
+
+/// B has an edit it has not sent and a change that waits in the review. A hides the event
+/// between B's pull and push: B's version must not go into the calendars before its record
+/// does. Afterwards both edits are there.
+#[test]
+fn an_unsent_edit_shows_nothing_while_a_change_waits_for_the_review() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for approved in [true, false] {
+            let case = format!("way {way}, approved: {approved}");
+            let w = World::new(&format!("unsent-waits-{way}"));
+            let [mut a, mut b] = ["a", "b"].map(|n| device_at(&w, n, office()));
+            a.add(Item::Event(ev.clone()));
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+            let e = Event { location: "Cellar".into(), ..stored(&b, "party") };
+            b.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+            b.vault.propose_update(&Item::Event(Event { description: "Bring cake".into(), ..e })).unwrap();
+            let mut report = Report::default();
+            report.protected.insert("party".into());
+            half_sync(&mut b, &mut Bound { google: w.google(), to: office() }, &mut report, false);
+            let mut e = Event { also: vec![], encrypt: true, ..stored(&a, "party") };
+            e.normalize_released();
+            a.vault.save_user_item(&Item::Event(e), false).unwrap();
+            sync_bound(&mut a, &w, office());
+            assert_eq!(readable_in(&w), vec![], "{case}");
+            half_sync(&mut b, &mut Bound { google: w.google(), to: office() }, &mut report, true);
+            assert_eq!(readable_in(&w), vec![], "{case}, after B's push");
+            for _ in 0..2 {
+                sync_waiting(&mut b, &mut Bound { google: w.google(), to: office() }, "party");
+                assert_eq!(readable_in(&w), vec![], "{case}, waiting");
+            }
+            if approved {
+                b.vault.approve(&["party".into()], true).unwrap();
+            } else {
+                b.vault.reject(&["party".into()]).unwrap();
+            }
+            for _ in 0..2 {
+                for d in [&mut b, &mut a] {
+                    sync_bound(d, &w, office());
+                    assert_eq!(readable_in(&w), vec![], "{case}, after the review");
+                }
+            }
+            for d in [&a, &b] {
+                let e = stored(d, "party");
+                assert_eq!((e.location.as_str(), e.encrypt), ("Cellar", true), "{case}");
+                assert_eq!(e.description == "Bring cake", approved, "{case}");
+            }
+        }
+    }
+}
