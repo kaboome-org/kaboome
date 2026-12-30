@@ -1090,12 +1090,18 @@ fn the_review_says_what_approving_would_bring_back() {
         v.propose_update(&Item::Event(event(uid, "Dentist", "2031-01-07T11:00:00Z", "2031-01-07T12:00:00Z"))).unwrap();
     }
     v.propose_delete("removed").unwrap();
-    // What a sync notes that finds the two deleted; `sync.rs` of the core tests that.
-    v.set_meta("sync.deleted_elsewhere", b"changed\nremoved").unwrap();
+    let mut native = event("native", "Dentist", "2031-01-07T09:00:00Z", "2031-01-07T10:00:00Z");
+    native.origin = Origin::Google;
+    put(&mut v, Item::Event(native.clone()));
+    native.location = "Main Street".into();
+    v.propose_update(&Item::Event(native)).unwrap();
+    // What a sync notes that finds them deleted; `sync.rs` of the core tests that.
+    v.set_meta("sync.deleted_elsewhere", b"changed\nnative\nremoved").unwrap();
     let items = review_items(&v).unwrap();
-    let back: Vec<_> = items.iter().filter(|i| i.comes_back).map(|i| i.key.as_str()).collect();
-    assert_eq!(items.len(), 3);
-    assert_eq!(back, ["changed"], "a deletion that waits brings nothing back");
+    let mut gone: Vec<_> = items.iter().map(|i| (i.key.as_str(), i.gone)).collect();
+    gone.sort();
+    let want = [("changed", Some("returns")), ("native", Some("stays")), ("removed", None), ("there", None)];
+    assert_eq!(gone, want, "a deletion that waits brings nothing back, and nobody but the provider a native event");
 }
 
 #[test]

@@ -14,7 +14,7 @@ const change = (key: string, more: Partial<ReviewItem> = {}): ReviewItem => ({
   error: null,
   exposes_plaintext: false,
   moves_fixed: false,
-  comes_back: false,
+  gone: null,
   native: null,
   suggested_by: null,
   time_before: null,
@@ -108,10 +108,13 @@ describe("card", () => {
   });
 
   it("says that approving brings back what was deleted elsewhere", () => {
-    const back = { change: "modified", comes_back: true } as const;
+    const back = { change: "modified", gone: "returns" } as const;
     expect(card([change("a", { ...back, item_kind: "event" })])).toContain("Approving brings it back, encrypted");
     expect(card([change("a", back)])).toContain("Approving brings it back. To keep it deleted");
     expect(card([change("a", { change: "modified" })])).not.toContain("brings it back");
+    const native = card([change("a", { change: "modified", item_kind: "event", gone: "stays" })]);
+    expect(native).toContain("Kaboome cannot bring it back there");
+    expect(native).not.toContain("Approving");
   });
 
   it("says when nothing of the change can be seen", () => {

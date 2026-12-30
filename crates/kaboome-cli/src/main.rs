@@ -694,8 +694,17 @@ fn status(v: &Vault) -> Res<()> {
         if c.moves_fixed() {
             println!("      ⚠ The time of this event is fixed (moved, deleted or an occurrence left out)");
         }
-        if matches!(c, Change::Modified { .. }) && v.comes_back(c.key())? {
-            println!("      ⚠ Deleted elsewhere in the meantime: approving brings it back, rejecting keeps it deleted");
+        if let Change::Modified { before, .. } = c
+            && v.comes_back(c.key())?
+        {
+            println!(
+                "      ⚠ {}",
+                if before.is_native() {
+                    "Deleted in its calendar in the meantime, and Kaboome cannot bring it back there: please reject"
+                } else {
+                    "Deleted elsewhere in the meantime: approving brings it back, rejecting keeps it deleted"
+                }
+            );
         }
         println!();
     }

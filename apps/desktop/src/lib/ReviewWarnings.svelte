@@ -17,8 +17,8 @@
 {#if !visible(item)}
   <div class="warn strong" role="note">{t("review.noDiff")}</div>
 {/if}
-{#if item.comes_back}
-  <div class="warn strong" role="note">{t(item.item_kind === "event" ? "review.comesBackEvent" : "review.comesBack")}</div>
+{#if item.gone}
+  <div class="warn strong" role="note">{t(item.gone === "stays" ? "review.staysDeleted" : item.item_kind === "event" ? "review.comesBackEvent" : "review.comesBack")}</div>
 {/if}
 {#if item.exposes_plaintext}
   <div class="warn strong">{t("review.plainWarn")}</div>

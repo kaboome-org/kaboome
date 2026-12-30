@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use jiff::{SignedDuration, Timestamp};
 use kaboome_core::crypto::{AwsLc, CryptoProvider};
 use kaboome_core::google::{Cal, CalendarApi, MockGoogle, RemoteEvent};
-use kaboome_core::model::{Account, Item, Task};
+use kaboome_core::model::{Account, Item, Origin, Task};
 use kaboome_core::vault::Vault;
 use serde_json::{Value, json};
 
@@ -338,6 +338,28 @@ fn status_says_when_approving_brings_something_back() {
     // What a sync notes that finds it deleted.
     v.set_meta("sync.deleted_elsewhere", uid.as_bytes()).unwrap();
     assert!(w.ok(&["status"]).contains(hint));
+}
+
+#[test]
+fn status_does_not_promise_to_bring_back_an_event_of_the_provider() {
+    let w = World::new("status-native");
+    fs::write(
+        w.dir().join("data/calendars/private/dentist.ics"),
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:dentist\r\nDTSTAMP:20310101T000000Z\r\n\
+         DTSTART:20310107T090000Z\r\nDTEND:20310107T100000Z\r\nSUMMARY:Dentist\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+    w.approve_all();
+    let mut v = w.vault();
+    let Some(Item::Event(mut e)) = v.snapshot().unwrap().remove("dentist") else { panic!("no event") };
+    e.origin = Origin::Google;
+    v.save_user_item(&Item::Event(e.clone()), true).unwrap();
+    e.location = "Main Street".into();
+    v.propose_update(&Item::Event(e)).unwrap();
+    v.set_meta("sync.deleted_elsewhere", b"dentist").unwrap();
+    let status = w.ok(&["status"]);
+    assert!(status.contains("Kaboome cannot bring it back there: please reject"), "{status}");
+    assert!(!status.contains("approving brings it back"), "{status}");
 }
 
 #[test]
