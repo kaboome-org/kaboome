@@ -1130,7 +1130,7 @@
     border-radius: 50%;
     background: var(--now);
   }
-  /* Phones: the week strip above already names the days. */
+  /* Phones: weekday and date in one low line. */
   @media (max-width: 760px) {
     .dayhead {
       flex-direction: row;
@@ -1145,12 +1145,16 @@
       height: auto;
       display: inline;
       background: none;
-      font-size: 13px;
+      font-size: 14px;
       font-weight: 600;
       color: inherit;
     }
     .today .num {
-      color: var(--accent);
+      padding: 1px 6px;
+      margin: 0 -2px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: var(--on-accent);
     }
     .tz {
       color: transparent;

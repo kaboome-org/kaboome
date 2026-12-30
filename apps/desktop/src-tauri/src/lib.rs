@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use jiff::{SignedDuration, Timestamp};
 use kaboome_core::accounts::Provider;
@@ -55,14 +55,14 @@ struct AppState {
     pending_share: Mutex<Option<Shared>>,
     /// A sign-in to Claude waiting for the browser or the pasted code.
     claude_login: Mutex<Option<kaboome_agent::claude::Login>>,
+    /// What can still be undone (see `with_undo`), with the number the UI knows it by.
+    undo: Mutex<Vec<(u32, kaboome_core::undo::Undo)>>,
 }
 
-fn lock(state: &AppState) -> Res<MutexGuard<'_, Option<Vault>>> {
-    match state.vault.try_lock() {
-        Ok(g) => Ok(g),
-        Err(TryLockError::WouldBlock) => Err(t!("app.busy")),
-        Err(TryLockError::Poisoned(_)) => Err(t!("app.internal")),
-    }
+/// Waits until no other command uses the folder. Never on the main thread, or the window
+/// hangs meanwhile: such a command is `async` or `#[tauri::command(async)]`.
+fn lock(vault: &Mutex<Option<Vault>>) -> Res<MutexGuard<'_, Option<Vault>>> {
+    vault.lock().map_err(|_| t!("app.internal"))
 }
 
 /// The folder the app works on. On a phone: inside the app's private storage.
@@ -128,23 +128,71 @@ fn move_legacy_vault(app: &tauri::AppHandle) {
     }
 }
 
-/// Like `with_vault`, but waits for another command instead of giving up: for
-/// changes the user made, which must not get lost. Only for commands that run
-/// off the main thread (`#[tauri::command(async)]`), so the window stays responsive.
-/// A running sync does not hold the folder; at most its current local step
-/// (a merge, the plan) is waited for.
+/// For commands that work on the folder. They wait for each other: the window loads much at
+/// once, and the reminders look into the folder too, which is nothing to tell the user.
+/// See `lock` for the thread. A running sync does not hold the folder; at most its current
+/// local step (a merge, the plan) is waited for.
 fn with_vault_wait<T>(state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
-    let mut guard = state.vault.lock().map_err(|_| t!("app.internal"))?;
+    in_folder(&state.vault, f)
+}
+
+fn in_folder<T>(vault: &Mutex<Option<Vault>>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
+    let mut guard = lock(vault)?;
     let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
     let _gate = v.exclusive();
     f(v)
 }
 
-fn with_vault<T>(state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
-    let mut guard = lock(state)?;
-    let v = guard.as_mut().ok_or_else(|| t!("app.noFolder"))?;
-    let _gate = v.exclusive();
-    f(v)
+/// What an action returns, and the number to undo it with (`undo`); `None` if
+/// nothing changed or undo is not offered.
+#[derive(Serialize)]
+struct Done<T> {
+    value: T,
+    undo: Option<u32>,
+}
+
+/// Like `with_vault_wait`, for an action the user can undo for a few seconds. Until
+/// then nothing about it is sent (see `kaboome_core::undo`).
+fn with_undo<T>(state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<Done<T>> {
+    let (value, undo) = with_vault_wait(state, |v| {
+        let before = v.undo_begin(Timestamp::now()).map_err(err)?;
+        let value = f(v)?;
+        Ok((value, v.undo_note(before, Timestamp::now()).map_err(err)?))
+    })?;
+    let Some(undo) = undo else { return Ok(Done { value, undo: None }) };
+    let mut list = state.undo.lock().map_err(|_| t!("app.internal"))?;
+    let now = Timestamp::now();
+    list.retain(|(_, u)| !u.is_over(now));
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    list.push((id, undo));
+    Ok(Done { value, undo: Some(id) })
+}
+
+/// `with_undo`, except for something new: deleting it does the same, and it need not wait.
+fn with_undo_unless<T>(new: bool, state: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<Done<T>> {
+    if new { Ok(Done { value: with_vault_wait(state, f)?, undo: None }) } else { with_undo(state, f) }
+}
+
+/// Takes the action `id` back (see `Done`).
+#[tauri::command(async)]
+fn undo(state: State<AppState>, id: u32) -> Res<()> {
+    let found = {
+        let mut list = state.undo.lock().map_err(|_| t!("app.internal"))?;
+        list.iter().position(|(i, _)| *i == id).map(|i| list.remove(i).1)
+    };
+    let undo = found.ok_or_else(|| t!("undo.late"))?;
+    with_vault_wait(&state, |v| v.undo(&undo, Timestamp::now()).map_err(err))
+}
+
+/// The user wants to send now (the Sync button): nothing waits any longer, and
+/// nothing can be undone.
+#[tauri::command(async)]
+fn undo_end(state: State<AppState>) -> Res<()> {
+    with_vault_wait(&state, |v| {
+        state.undo.lock().map_err(|_| t!("app.internal"))?.clear();
+        v.release_held().map_err(err)
+    })
 }
 
 #[derive(Serialize)]
@@ -192,10 +240,10 @@ struct AccountStatus {
     contacts: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
     let dir = vault_dir(&app);
-    let mut guard = lock(&state)?;
+    let mut guard = lock(&state.vault)?;
     if guard.is_none() {
         match Vault::open(&dir) {
             Ok(v) => *guard = Some(v),
@@ -371,9 +419,9 @@ fn link_allowed(url: &str) -> bool {
 
 /// First start on this device: a new folder with a new key. Returns the
 /// recovery code, which the UI shows exactly once.
-#[tauri::command]
+#[tauri::command(async)]
 fn setup_create(app: tauri::AppHandle, state: State<AppState>) -> Res<String> {
-    let mut guard = lock(&state)?;
+    let mut guard = lock(&state.vault)?;
     if guard.is_some() {
         return Err(t!("app.alreadySetUp"));
     }
@@ -383,9 +431,9 @@ fn setup_create(app: tauri::AppHandle, state: State<AppState>) -> Res<String> {
 }
 
 /// First start on another device: same key as an existing one.
-#[tauri::command]
+#[tauri::command(async)]
 fn setup_join(app: tauri::AppHandle, state: State<AppState>, code: String) -> Res<()> {
-    let mut guard = lock(&state)?;
+    let mut guard = lock(&state.vault)?;
     if guard.is_some() {
         return Err(t!("app.alreadySetUp"));
     }
@@ -659,7 +707,7 @@ async fn set_calendar(
     state: State<'_, AppState>,
     account: String,
     choice: kaboome_core::google::CalendarChoice,
-) -> Res<()> {
+) -> Res<Option<String>> {
     on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
         kaboome_google::device::set_calendar(v, a, &choice).map_err(err)
@@ -786,10 +834,10 @@ struct CalItem {
     day: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn calendar(state: State<AppState>, from: String, to: String) -> Res<Vec<CalItem>> {
     let (from, to): (Timestamp, Timestamp) = (from.parse().map_err(err)?, to.parse().map_err(err)?);
-    with_vault(&state, |v| calendar_items(v, from, to, Timestamp::now()))
+    with_vault_wait(&state, |v| calendar_items(v, from, to, Timestamp::now()))
 }
 
 /// What the calendar view shows between `from` and `to`.
@@ -927,13 +975,13 @@ struct EventHit {
 /// Events (and states) whose title, place or notes contain every word of
 /// `query`: upcoming ones first (recurring ones at their next time), then the
 /// past, newest first.
-#[tauri::command]
+#[tauri::command(async)]
 fn search_events(state: State<AppState>, query: String) -> Res<Vec<EventHit>> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return Ok(vec![]);
     }
-    with_vault(&state, |v| find_events(v, &words, Timestamp::now()))
+    with_vault_wait(&state, |v| find_events(v, &words, Timestamp::now()))
 }
 
 /// The body of `search_events`: `words` are lowercase and not empty.
@@ -1135,9 +1183,9 @@ fn goal_dto(
     Some(GoalDto { progress, this_week: week == goal::week_of(today) })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tasks(state: State<AppState>) -> Res<Vec<TaskDto>> {
-    with_vault(&state, |v| task_rows(v, Timestamp::now()))
+    with_vault_wait(&state, |v| task_rows(v, Timestamp::now()))
 }
 
 /// The task list: tasks, and routines once per current occurrence.
@@ -1210,9 +1258,10 @@ fn task_rows(v: &Vault, now: Timestamp) -> Res<Vec<TaskDto>> {
 }
 
 #[tauri::command(async)]
-fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Res<String> {
+fn save_task(state: State<AppState>, task: TaskDto, allow_plaintext: bool) -> Res<Done<String>> {
+    let new = task.uid.is_empty();
     let t = task_from_dto(task)?;
-    with_vault_wait(&state, |v| store_task(v, t, allow_plaintext))
+    with_undo_unless(new, &state, |v| store_task(v, t, allow_plaintext))
 }
 
 /// A task from the dialog, checked as far as possible without the folder. A
@@ -1283,8 +1332,8 @@ fn store_task(v: &mut Vault, t: Task, allow_plaintext: bool) -> Res<String> {
 }
 
 #[tauri::command(async)]
-fn delete_task(state: State<AppState>, uid: String) -> Res<()> {
-    with_vault_wait(&state, |v| {
+fn delete_task(state: State<AppState>, uid: String) -> Res<Done<()>> {
+    with_undo(&state, |v| {
         v.delete_user_item(&uid).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(())
@@ -1492,9 +1541,16 @@ fn event_dto(v: &Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<EventDt
 }
 
 #[tauri::command(async)]
-fn save_event(state: State<AppState>, event: EventDto, allow_plaintext: bool, only_this: Option<bool>) -> Res<String> {
+fn save_event(
+    state: State<AppState>,
+    event: EventDto,
+    allow_plaintext: bool,
+    only_this: Option<bool>,
+) -> Res<Done<String>> {
     let (span, occurrence) = check_event(&event)?;
-    with_vault_wait(&state, |v| store_event(v, event, span, occurrence, allow_plaintext, only_this))
+    with_undo_unless(event.uid.is_empty(), &state, |v| {
+        store_event(v, event, span, occurrence, allow_plaintext, only_this)
+    })
 }
 
 /// An event whose details some calendars are to show, but do not until confirmed.
@@ -1712,9 +1768,9 @@ fn store_event(
 /// on the next sync: deleted if they are the user's own, declined if they are an
 /// invitation. Copies of a calendar this device does not reach stay read-only.
 #[tauri::command(async)]
-fn delete_event(state: State<AppState>, uid: String, occurrence: Option<String>) -> Res<()> {
+fn delete_event(state: State<AppState>, uid: String, occurrence: Option<String>) -> Res<Done<()>> {
     let occurrence: Option<Timestamp> = occurrence.map(|o| o.parse().map_err(err)).transpose()?;
-    with_vault_wait(&state, |v| remove_event(v, &uid, occurrence))
+    with_undo(&state, |v| remove_event(v, &uid, occurrence))
 }
 
 /// Removes an event, or with `occurrence` just that one of a local series.
@@ -1747,28 +1803,34 @@ fn remove_event(v: &mut Vault, uid: &str, occurrence: Option<Timestamp>) -> Res<
 
 /// Focus time the user reserves by hand (pinned). Returns its UID.
 #[tauri::command(async)]
-fn add_focus(state: State<AppState>, account: String, start: String, end: String) -> Res<String> {
+fn add_focus(state: State<AppState>, account: String, start: String, end: String) -> Res<Done<String>> {
     let (start, end): (Timestamp, Timestamp) = (start.parse().map_err(err)?, end.parse().map_err(err)?);
-    with_vault_wait(&state, |v| v.add_focus(account_of(v, &account)?, start, end, Timestamp::now()).map_err(err))
+    with_undo(&state, |v| v.add_focus(account_of(v, &account)?, start, end, Timestamp::now()).map_err(err))
 }
 
 /// Gives up focus time created or moved by hand.
 #[tauri::command(async)]
-fn remove_focus(state: State<AppState>, uid: String) -> Res<()> {
-    with_vault_wait(&state, |v| v.remove_focus(&uid, Timestamp::now()).map_err(err))
+fn remove_focus(state: State<AppState>, uid: String) -> Res<Done<()>> {
+    with_undo(&state, |v| v.remove_focus(&uid, Timestamp::now()).map_err(err))
 }
 
 /// Drag and drop in the calendar: a new time for an event or a task block.
 /// A moved block stays where it was put (pinned); the plan adapts around it.
 #[tauri::command(async)]
-fn reschedule(state: State<AppState>, uid: String, start: String, end: String, occurrence: Option<String>) -> Res<()> {
+fn reschedule(
+    state: State<AppState>,
+    uid: String,
+    start: String,
+    end: String,
+    occurrence: Option<String>,
+) -> Res<Done<()>> {
     let start: Timestamp = start.parse().map_err(err)?;
     let end: Timestamp = end.parse().map_err(err)?;
     let occurrence: Option<Timestamp> = occurrence.map(|o| o.parse().map_err(err)).transpose()?;
     if end <= start {
         return Err(t!("app.endAfterStart"));
     }
-    with_vault_wait(&state, |v| move_entry(v, &uid, start, end, occurrence))
+    with_undo(&state, |v| move_entry(v, &uid, start, end, occurrence))
 }
 
 /// The body of `reschedule` (checked: `start` before `end`).
@@ -1842,37 +1904,37 @@ fn stop_task(state: State<AppState>) -> Res<i64> {
 /// Marks a task done; `block` is the calendar block it was checked in, if any.
 /// Returns the minutes really worked on it.
 #[tauri::command(async)]
-fn finish_task(state: State<AppState>, uid: String, block: Option<String>) -> Res<i64> {
-    with_vault_wait(&state, |v| Ok(v.finish_task(&uid, block.as_deref(), Timestamp::now()).map_err(err)?.as_mins()))
+fn finish_task(state: State<AppState>, uid: String, block: Option<String>) -> Res<Done<i64>> {
+    with_undo(&state, |v| Ok(v.finish_task(&uid, block.as_deref(), Timestamp::now()).map_err(err)?.as_mins()))
 }
 
 /// Focus time that passed without being tracked: "I did work on this task then".
 #[tauri::command(async)]
-fn confirm_block(state: State<AppState>, uid: String, task_uid: String, done: bool) -> Res<()> {
-    with_vault_wait(&state, |v| v.confirm_block(&uid, &task_uid, done, Timestamp::now()).map_err(err))
+fn confirm_block(state: State<AppState>, uid: String, task_uid: String, done: bool) -> Res<Done<()>> {
+    with_undo(&state, |v| v.confirm_block(&uid, &task_uid, done, Timestamp::now()).map_err(err))
 }
 
 /// Commits a task to a day (`2026-11-02`), optionally to a focus block of that
 /// day; `None` takes it back to the list.
 #[tauri::command(async)]
-fn commit_task(state: State<AppState>, uid: String, day: Option<String>, block: Option<String>) -> Res<()> {
+fn commit_task(state: State<AppState>, uid: String, day: Option<String>, block: Option<String>) -> Res<Done<()>> {
     let day: Option<jiff::civil::Date> = day.filter(|d| !d.is_empty()).map(|d| d.parse().map_err(err)).transpose()?;
-    with_vault_wait(&state, |v| v.commit_task(&uid, day, block.as_deref(), Timestamp::now()).map_err(err))
+    with_undo(&state, |v| v.commit_task(&uid, day, block.as_deref(), Timestamp::now()).map_err(err))
 }
 
 /// Replaces a task by smaller steps (title, minutes).
 #[tauri::command(async)]
-fn split_task(state: State<AppState>, uid: String, steps: Vec<(String, i64)>) -> Res<Vec<String>> {
+fn split_task(state: State<AppState>, uid: String, steps: Vec<(String, i64)>) -> Res<Done<Vec<String>>> {
     let steps: Vec<(String, SignedDuration)> =
         steps.into_iter().map(|(s, m)| (s, SignedDuration::from_mins(m))).collect();
-    with_vault_wait(&state, |v| v.split_task(&uid, &steps, Timestamp::now()).map_err(err))
+    with_undo(&state, |v| v.split_task(&uid, &steps, Timestamp::now()).map_err(err))
 }
 
 /// Work done without Kaboome running, logged afterwards.
 #[tauri::command(async)]
-fn log_work(state: State<AppState>, uid: String, start: String, end: String, done: bool) -> Res<()> {
+fn log_work(state: State<AppState>, uid: String, start: String, end: String, done: bool) -> Res<Done<()>> {
     let (start, end): (Timestamp, Timestamp) = (start.parse().map_err(err)?, end.parse().map_err(err)?);
-    with_vault_wait(&state, |v| v.log_work(&uid, start, end, done, Timestamp::now()).map(drop).map_err(err))
+    with_undo(&state, |v| v.log_work(&uid, start, end, done, Timestamp::now()).map(drop).map_err(err))
 }
 
 /// A state (sick, away …) with its rules, for the UI.
@@ -2016,9 +2078,9 @@ fn planner_settings(state: State<AppState>) -> Res<Planner> {
 }
 
 #[tauri::command(async)]
-fn save_state(state: State<AppState>, item: StateDto) -> Res<String> {
+fn save_state(state: State<AppState>, item: StateDto) -> Res<Done<String>> {
     let (start, end, repeat, rules) = check_state(&item)?;
-    with_vault_wait(&state, |v| store_state(v, item, start, end, repeat, rules))
+    with_undo_unless(item.uid.is_empty(), &state, |v| store_state(v, item, start, end, repeat, rules))
 }
 
 /// A repetition rule as the UI sends it: blank is none, an `RRULE:` prefix goes.
@@ -2080,8 +2142,8 @@ fn store_state(
 }
 
 #[tauri::command(async)]
-fn delete_state(state: State<AppState>, uid: String) -> Res<()> {
-    with_vault_wait(&state, |v| {
+fn delete_state(state: State<AppState>, uid: String) -> Res<Done<()>> {
+    with_undo(&state, |v| {
         v.delete_user_item(&uid).map_err(err)?;
         v.replan(Timestamp::now()).map_err(err)?;
         Ok(())
@@ -2117,7 +2179,11 @@ async fn group_invite(state: State<'_, AppState>, account: String) -> Res<Invita
 
 /// Joins a group with the code of an invitation; returns the check code.
 #[tauri::command]
-async fn group_join(state: State<'_, AppState>, account: String, code: String) -> Res<String> {
+async fn group_join(
+    state: State<'_, AppState>,
+    account: String,
+    code: String,
+) -> Res<kaboome_google::device::Joined> {
     on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
         kaboome_google::device::group_join(v, a, code.trim(), Timestamp::now()).map_err(err)
@@ -2148,9 +2214,9 @@ async fn rekey(state: State<'_, AppState>, code: String) -> Res<()> {
 
 /// Checks off (or unchecks) one occurrence of a Kaboome event.
 #[tauri::command(async)]
-fn set_event_done(state: State<AppState>, uid: String, start: String, done: bool) -> Res<()> {
+fn set_event_done(state: State<AppState>, uid: String, start: String, done: bool) -> Res<Done<()>> {
     let start: Timestamp = start.parse().map_err(err)?;
-    with_vault_wait(&state, |v| v.set_event_done(&uid, start, done).map_err(err))
+    with_undo(&state, |v| v.set_event_done(&uid, start, done).map_err(err))
 }
 
 #[derive(Serialize)]
@@ -2379,6 +2445,8 @@ struct SyncResult {
     calendar_written: usize,
     calendar_removed: usize,
     skipped: Vec<String>,
+    /// Something waits because it can still be undone: sync again soon.
+    held: bool,
     /// Days whose committed tasks do not fit into the free time: day, calendar,
     /// minutes of focus time missing.
     at_risk: Vec<(String, String, i64)>,
@@ -2406,6 +2474,7 @@ fn sync_now(v: &mut Vault) -> Res<SyncResult> {
         calendar_written: r.owned_written,
         calendar_removed: r.owned_deleted,
         skipped: r.skipped,
+        held: r.held,
         at_risk: plan
             .at_risk
             .iter()
@@ -2440,9 +2509,9 @@ fn remove_context_calendar(state: State<AppState>, id: String) -> Res<()> {
 /// Expert mode: opens the data folder in VS Code. Desktop only; the command and
 /// its argument are fixed, nothing from the UI reaches the shell.
 #[cfg(desktop)]
-#[tauri::command]
+#[tauri::command(async)]
 fn open_in_editor(state: State<AppState>) -> Res<()> {
-    let dir = with_vault(&state, |v| Ok(v.data_dir().to_owned()))?;
+    let dir = with_vault_wait(&state, |v| Ok(v.data_dir().to_owned()))?;
     #[cfg(target_os = "macos")]
     let status = std::process::Command::new("/usr/bin/open").args(["-b", "com.microsoft.VSCode"]).arg(&dir).status();
     #[cfg(not(target_os = "macos"))]
@@ -2454,7 +2523,7 @@ fn open_in_editor(state: State<AppState>) -> Res<()> {
 }
 
 #[cfg(not(desktop))]
-#[tauri::command]
+#[tauri::command(async)]
 fn open_in_editor() -> Res<()> {
     Err(t!("app.desktopOnly"))
 }
@@ -2534,7 +2603,7 @@ fn chosen_backend(app: &tauri::AppHandle, v: &Vault) -> Res<Box<dyn kaboome_agen
 #[tauri::command]
 async fn agent_models(state: State<'_, AppState>) -> Res<AgentModels> {
     use kaboome_agent::{BackendKind, Ollama, OllamaState, claude, launch};
-    let (backend, current, local_model, path) = with_vault(&state, |v| {
+    let (backend, current, local_model, path) = with_vault_wait(&state, |v| {
         let backend = BackendKind::load(v);
         Ok((backend, current_model(v, backend), current_model(v, BackendKind::default()), claude_path(v)))
     })?;
@@ -2778,7 +2847,7 @@ async fn agent_chat(
     text: String,
     chat_id: Option<String>,
 ) -> Res<ChatTurn> {
-    let backend = with_vault(&state, |v| chosen_backend(&app, v))?;
+    let backend = with_vault_wait(&state, |v| chosen_backend(&app, v))?;
     let shared = Arc::clone(&state.vault);
     let turn = tauri::async_runtime::spawn_blocking(move || {
         kaboome_agent::run_turn(&*backend, &shared, &history, &text, &|step| {
@@ -2790,26 +2859,26 @@ async fn agent_chat(
     .map_err(err)??;
     let (turn, mut all) = turn;
     all.extend(turn.messages.iter().cloned());
-    let chat_id = with_vault(&state, |v| {
+    let chat_id = with_vault_wait(&state, |v| {
         kaboome_agent::chats::save(v, chat_id.as_deref(), &all, &turn.proposals, Timestamp::now())
     })?;
     Ok(ChatTurn { turn, chat_id })
 }
 
 /// Earlier chats, newest first; with a query those containing all its words.
-#[tauri::command]
+#[tauri::command(async)]
 fn chats(state: State<AppState>, query: String) -> Res<Vec<kaboome_agent::chats::Summary>> {
-    with_vault(&state, |v| Ok(kaboome_agent::chats::search(v, &query, 200)))
+    with_vault_wait(&state, |v| Ok(kaboome_agent::chats::search(v, &query, 200)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_chat(state: State<AppState>, id: String) -> Res<kaboome_agent::chats::Chat> {
-    with_vault(&state, |v| kaboome_agent::chats::load(v, &id))
+    with_vault_wait(&state, |v| kaboome_agent::chats::load(v, &id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_chat(state: State<AppState>, id: String) -> Res<()> {
-    with_vault(&state, |v| kaboome_agent::chats::delete(v, &id))
+    with_vault_wait(&state, |v| kaboome_agent::chats::delete(v, &id))
 }
 
 /// `kaboome://open/<ref>` → `<ref>`, strictly: anything else is ignored.
@@ -2997,6 +3066,7 @@ pub fn run() {
             pending_ref: Mutex::new(None),
             pending_share: Mutex::new(None),
             claude_login: Mutex::new(None),
+            undo: Mutex::default(),
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -3036,6 +3106,8 @@ pub fn run() {
             calendar,
             tasks,
             save_task,
+            undo,
+            undo_end,
             unconfirmed_details,
             answer_unconfirmed,
             delete_task,
@@ -3143,10 +3215,12 @@ pub fn run() {
             set_event_done,
             set_locale,
             open_url,
+            updates::app_version,
             updates::update_status,
             updates::update_enable,
             updates::update_check,
             updates::update_dismiss,
+            updates::update_show,
             updates::update_install,
             updates::update_allowed,
             updates::update_settings,

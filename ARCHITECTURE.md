@@ -138,7 +138,7 @@ In the Google description: `kaboome:<v1|v2>:<key-id>:<base64url(iv12 ‖ ciphert
   - Hybrid post-quantum key exchange `X25519MLKEM768`.
   - Pinning to the Google Trust Services root certificates.
   - This is not fully CNSA 2.0 compliant, because Google offers neither ML-KEM-1024 nor P-384. Like the metadata, this cannot be avoided.
-- **TLS to GitHub** (updates on Android, see [Android](#android)): as above, plus `X25519`, because
+- **TLS to GitHub** (check for new versions, see [Android](#android)): as above, plus `X25519`, because
   `api.github.com` and `github.com` refuse ML-KEM and P-384 (checked 2026-12). Only for these two hosts; the
   downloads come from a host that accepts the strict profile. Such a connection is not post-quantum. That is
   acceptable only because it carries public data, never anything about the user.
@@ -222,12 +222,15 @@ in a single data calendar, at fake dates.
     "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
 - **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
   in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
-  calendar, ends the sync.
+  calendar, ends the sync. Such a calendar can still be exchanged for another one or signed out: Kaboome's entries
+  stay in it then, and the app says so.
 - **Blocker computation** per primary calendar `C`:
   - All busy intervals **except** the native events of `C` are united:
     local busy items as well as the native events and busy focus time of **all other** accounts.
   - Overlapping and directly adjacent intervals are **merged** into one blocker.
     Optionally, gaps shorter than X minutes are closed too (default 0).
+  - An event that several calendars show themselves, with the same title at the same time, is not blocked in any of
+    them: an invitation to someone whose calendar is connected here too arrives there as an entry of its own.
   - Plaintext events of one account therefore appear in the others only as part of a blocker.
 - **Blocker IDs**: `HMAC(K_id, "blocker" ‖ C ‖ busy|free ‖ start ‖ end)`.
   If a merged interval changes, the old blocker is deleted and a new one is created.
@@ -421,16 +424,26 @@ it shows only the one worked on now, with its checklist; the others have a widge
   is at most 15 minutes longer than its effort. Tasks someone else in a group committed to are left out.
 - **Check marks** are queued in `widget-actions.jsonl` and taken over within seconds (`apply_widget_actions`).
 
+**Installed version**: the sidebar shows what `app_version` returns, on every platform and without asking anybody. A
+nightly has the version in the manifests, so `build.rs` also puts in its short commit (`GITHUB_SHA`, unless built from a
+tag). The version and "GitHub" open pages of the project in the system browser, only when clicked.
+
 **Updates** (`updates.rs`, `UpdatePlugin.kt`; what a release is: `kaboome_google::releases`, usable on every platform):
 - **Check**: `releases/latest` of the GitHub repository, at the start and after a background sync, at most once a
   day (after a failure at most once an hour), with `If-None-Match`, and not before GitHub's rate limit allows it. It
   can be turned off. GitHub sees the IP address and `User-Agent: Kaboome/<version>`. Only a higher SemVer
-  version with an APK and `SHA256SUMS` is offered; pre-releases (the nightly) never are.
+  version with a file for the platform and `SHA256SUMS` is offered; pre-releases (the nightly) never are.
+- **All platforms** check like this. A hint beside the installed version in the sidebar stays until the update is installed
+  or skipped ("Later" only hides Android's banner). Its click shows the banner (Android), opens the release's page (iOS), or
+  shows the notes as plain text with a button to that page (desktop). Only Android downloads and installs.
 - **Download** into the private cache, only over https from the hosts named in `releases::agent_for`; redirects
   are followed by hand and checked against the same list. Size and SHA-256 must match the release.
 - **Installation**: the package name, the offered version and the same signing certificate as the installed app
   are checked before Android is asked to install (`PackageInstaller`). The checksums come from the same place
   as the APK, so they only catch damage; the certificate is what proves the origin.
+- **Blocked**: Android reports a block by Play Protect with the status of a "no" of the user (`STATUS_FAILURE_ABORTED`);
+  only the message names it (`UpdateLogic.failure`). No answer within 30 seconds after Android's dialog has closed, with
+  Kaboome in front, counts as blocked too. The banner then explains where the settings are; Kaboome never changes them.
 - **Permission**: "Install unknown apps" is asked for only when the user installs an update. The wait for it is kept in
   `update.json` for at most half an hour, because Android may restart the app when it is granted.
 
@@ -589,16 +602,50 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
    - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED`, `X-KABOOME-ALSO` and `X-KABOOME-RELEASED` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
-   - A record that cannot be opened as it stands at the provider (cut off, changed by hand) does not stop the
-     sync: it is reported with its calendar, ID and length. A device that has the item sends its version
-     again over it; one that does not skips it and lists it again next time. A record that opens but says something
-     this version does not know was written by a newer one: it is skipped and named, and never written over.
+   - A record that is **damaged** at the provider (cut off, changed by hand) does not stop the sync: it is reported
+     with its calendar, ID and length. A device that has the item sends its version again over it, also one that
+     made the item itself (a block with a derived UID); one that does not skips it and lists it again next time.
+     Nobody can tell what the damaged record held, so the version written over it says so (`over`): which damage,
+     and, encrypted like the rest, the newest version from before it that its device knew. A device that hears of
+     this damage for the first time merges against that version or the one it knew itself, whichever is older: the
+     newer one holds an edit the other side has not seen. After that its usual base is right again. Every later
+     version of the record carries the note on (locally: `written_over`), because some device may still not have
+     heard; whoever knew a newer version puts that one in and sends the record again, even if nothing else changed.
+     A deletion does not go over a damaged record: the item comes back,
+     is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.
+   - A record that is **whole but not readable here** is never written over: sealed with a key this device does not
+     have (rotated elsewhere), or written by a newer version. It is skipped, and a change made here waits.
+     Exception: an own key this device has given up itself; its version goes over that record, marked in the same way.
+   - An item that keeps changing at the provider while it is sent is reported and tried again with the next sync;
+     the others go on.
 4. **Create** with the deterministic ID `kb_id`.
    - `409` (ID exists) means: another device was faster. Fetch and merge.
    - If the event with this ID was deleted, it is set back to `status=confirmed` via patch.
 5. **Only after a complete pull** does scheduling happen.
    Afterwards the block records are pushed and the blockers of both primary calendars are reconciled.
    Blockers are derived: the target set is computed, and differences at Google are created or deleted.
+
+### Undo
+
+Deleting, declining, finishing, checking off, saving, splitting, moving and committing can be undone in the app for 10
+seconds (`undo.rs`). **Until then nothing about it leaves the device**: a declined invitation, a cancelled event whose
+guests get a mail, or a text a provider has read cannot be taken back.
+
+- The app wraps such a command (`with_undo`) in one step under the folder's lock: it notes every record before and after,
+  in memory only, and **holds** the records that changed (`undo.held` in the folder's database: UID and end). Focus time only the
+  planner moved is no change of the user's.
+- A sync, also `kb sync` in another process, fetches as usual and sends other records, but none that is held. While
+  anything is held, all that is derived from the records waits: "Blocked" entries, readable copies, mirrors,
+  invitations, group answers and marks, and focus time and the entries of finished
+  days, so that no other device sees a consequence without its reason. The result says so (`held`), and the app syncs again soon after. An end more than 15
+  seconds away counts as none (the clock was set back), so nothing is held back for good.
+- Undoing is a new edit with a new clock against what is there now, all or nothing. A deleted record comes back, unless
+  an edit from another device already brought it back; then it stays with that edit. A changed one is merged field by
+  field: only what the action changed goes back, and only where nobody changed it since. If a record was deleted since, if one the action
+  created was changed since, or if a change to one waits in the review, or if another device
+  touched the record and undo would show it to more people again, undo is refused with the reason.
+- After the 10 seconds the core refuses, too. The Sync button means "send now" and ends the offers.
+- No undo: creating something (delete it), answers to group events someone else hosts (answer again), approvals in the review, mails.
 
 ## Scheduler
 

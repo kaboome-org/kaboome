@@ -57,7 +57,10 @@
 
   async function loadPast() {
     try {
-      past = await api.chats(query);
+      const asked = query;
+      const found = await api.chats(asked);
+      // Answers may overtake each other while someone types.
+      if (asked === query) past = found;
     } catch (e) {
       error = String(e);
     }

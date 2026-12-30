@@ -509,7 +509,8 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
                 .into_iter()
                 .find(|c| c.id == id || (id == "primary" && c.primary))
                 .ok_or_else(|| format!("Calendar {id:?} not found: kb account calendars {account}"))?;
-            kaboome_google::device::set_calendar(v, account, &choice)?;
+            let left = kaboome_google::device::set_calendar(v, account, &choice)?;
+            print_left(left);
             println!("{} now uses “{}”. Its events arrive with the next kb sync.", account.as_str(), choice.name);
             Ok(())
         }
@@ -569,6 +570,9 @@ fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
     );
     for s in &report.skipped {
         println!("⚠ not sent: {s}");
+    }
+    if report.held {
+        println!("The app can still undo a change; it is sent with the next sync.");
     }
     print_risks(v, &plan.at_risk);
     Ok(())
@@ -865,8 +869,9 @@ fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
         }
         "join" => {
             let code = p.value()?.string()?;
-            let check = kaboome_google::device::group_join(v, account, &code, Timestamp::now())?;
-            println!("Joined. Check code – compare with the inviter's: {check}");
+            let joined = kaboome_google::device::group_join(v, account, &code, Timestamp::now())?;
+            print_left(joined.left);
+            println!("Joined. Check code – compare with the inviter's: {}", joined.check);
         }
         "rotate" => {
             kaboome_google::device::rotate_group_key(v, account)?;
@@ -1016,6 +1021,13 @@ fn parse_dur(s: &str) -> Res<SignedDuration> {
         return Err(format!("invalid duration {s:?} (e.g. 90m, 2h, 1h30m)").into());
     }
     Ok(SignedDuration::from_mins(mins))
+}
+
+fn print_left(left: Option<String>) {
+    if let Some(e) = left {
+        println!("Kaboome's entries in the previous calendar could not be removed, details included: {e}");
+        println!("Delete them there yourself if they should go.");
+    }
 }
 
 #[cfg(test)]

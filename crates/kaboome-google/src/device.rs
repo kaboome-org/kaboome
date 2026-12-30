@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use kaboome_core::accounts::Provider;
 use kaboome_core::crypto::{AwsLc, IvSequence, MasterKeys};
 use kaboome_core::google::{ApiError, Cal, CalendarApi, CalendarChoice, MockGoogle, Page, RemoteEvent, Router};
@@ -403,7 +403,8 @@ pub fn refresh_contacts(v: &mut Vault, now: Timestamp, force: bool) -> Res<Vec<S
     Ok(problems)
 }
 
-/// The e-mail addresses of this device's logins: the user, never a suggestion.
+/// The e-mail addresses of this device's logins: the user's, or a partner's whose
+/// calendar is connected here.
 pub fn own_addresses(v: &Vault) -> Res<Vec<String>> {
     let mut out = Vec::new();
     for account in v.accounts()?.into_iter().map(|i| i.id) {
@@ -524,18 +525,21 @@ pub fn calendars(v: &Vault, account: Account) -> Res<Vec<CalendarChoice>> {
 
 /// Uses another calendar for `account`. Kaboome's entries in the previous one are
 /// removed first; its events disappear here and those of the new one come in on
-/// the next sync.
-pub fn set_calendar(v: &mut Vault, account: Account, choice: &CalendarChoice) -> Res<()> {
+/// the next sync. If the provider refuses access to the previous one, the answer
+/// says why entries are left there.
+pub fn set_calendar(v: &mut Vault, account: Account, choice: &CalendarChoice) -> Res<Option<String>> {
     let id = if choice.primary { "primary" } else { choice.id.as_str() };
     let email = meta_str(v, &key("email", account))?.unwrap_or_default();
     let resolved = if choice.primary { email.clone() } else { choice.id.clone() };
     if let Some(other) = taken_by(v, account, &(provider(v, account)?, email, resolved))? {
         return Err(t!("device.calendarTaken", account = v.account_label(other)).into());
     }
+    let mut left = None;
     if calendar(v, account)?.as_deref() != Some("") {
-        forget(v, account, true, false)?;
+        left = forget(v, account, true, false)?;
     }
-    set_binding(v, account, id, &choice.name)
+    set_binding(v, account, id, &choice.name)?;
+    Ok(left)
 }
 
 /// Signs `account` out on this device. Kaboome's "Blocked" entries in its calendar
@@ -543,10 +547,13 @@ pub fn set_calendar(v: &mut Vault, account: Account, choice: &CalendarChoice) ->
 /// stay); if not, that is reported and the login is forgotten anyway. The provider
 /// keeps the grant itself until the user revokes it in the account settings.
 pub fn logout(v: &mut Vault, account: Account) -> Res<Option<String>> {
-    let warning = forget(v, account, true, true).err().map(|e| e.to_string());
-    if warning.is_some() {
-        forget(v, account, false, true)?;
-    }
+    let warning = match forget(v, account, true, true) {
+        Ok(left) => left,
+        Err(e) => {
+            forget(v, account, false, true)?;
+            Some(e.to_string())
+        }
+    };
     match std::fs::remove_file(token_path(v, account)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
@@ -592,7 +599,7 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Removed> {
     }
     // Remove the blockers too, not just as on sign-out: nothing will replace them.
     let warning = if token_path(v, account).exists() {
-        let w = forget(v, account, true, false).err().map(|e| e.to_string());
+        let w = forget(v, account, true, false).unwrap_or_else(|e| Some(e.to_string()));
         logout(v, account)?;
         w
     } else {
@@ -611,7 +618,7 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Removed> {
     Ok(Removed { warning, notice })
 }
 
-fn forget(v: &mut Vault, account: Account, remote: bool, keep_plain: bool) -> Res<()> {
+fn forget(v: &mut Vault, account: Account, remote: bool, keep_plain: bool) -> Res<Option<String>> {
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
     let mut api: Box<dyn CalendarApi> = match backend_with(v, Some(account)) {
@@ -619,9 +626,9 @@ fn forget(v: &mut Vault, account: Account, remote: bool, keep_plain: bool) -> Re
         Err(_) if !remote => Box::new(Offline),
         Err(e) => return Err(e),
     };
-    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }
-        .forget_account(account, remote, keep_plain)?;
-    Ok(())
+    let mut s = Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs };
+    let left = s.leave_calendar(account, remote, keep_plain)?;
+    Ok(left.then(|| t!("device.calendarRefuses")))
 }
 
 /// For cleaning up local state only: reaches nothing.
@@ -708,6 +715,7 @@ pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
 
 /// `proposals`: every readable change may wait. A broken file always ends the sync.
 fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Plan)> {
+    let began = std::time::Instant::now();
     let mut report = Report::default();
     {
         // An invitation from a mail is a file and what authenticates it: both or none.
@@ -741,7 +749,8 @@ fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Pla
         let _gate = v.exclusive();
         v.replan(now)?
     };
-    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.push(now, &mut report)?;
+    Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }
+        .push(now + SignedDuration::try_from(began.elapsed()).unwrap_or_default(), &mut report)?;
     report.skipped.extend(clean_up_removed(v)?);
     // Address books for suggestions (opt-in), about once a day. A failure here
     // never fails the sync.
@@ -817,18 +826,28 @@ pub fn group_invite(v: &Vault, account: Account, now: Timestamp) -> Res<(Zeroizi
     Ok((inv.code, inv.check))
 }
 
+/// What `group_join` tells the user.
+#[derive(Debug, serde::Serialize)]
+pub struct Joined {
+    /// The code to compare with the inviter's.
+    pub check: String,
+    /// Why entries are left in the calendar used before (see `set_calendar`).
+    pub left: Option<String>,
+}
+
 /// Joins a group with an invitation code, as `account` (a Google calendar of
 /// this device). If the account does not use the shared calendar yet, it is
-/// switched to it. Returns the check code to compare with the inviter's.
-pub fn group_join(v: &mut Vault, account: Account, code: &str, now: Timestamp) -> Res<String> {
+/// switched to it.
+pub fn group_join(v: &mut Vault, account: Account, code: &str, now: Timestamp) -> Res<Joined> {
     check_group_account(v, account)?;
     let (t, cal) = kaboome_core::group::parse_code(code)?;
+    let mut left = None;
     if calendar(v, account)?.as_deref() != Some(cal.as_str()) {
         let choice = calendars(v, account)?
             .into_iter()
             .find(|c| c.id == cal)
             .ok_or_else(|| t!("device.sharedCalendarMissing", calendar = cal.clone()))?;
-        set_calendar(v, account, &choice)?;
+        left = set_calendar(v, account, &choice)?;
     }
     let mut api = backend(v)?;
     let id = kaboome_core::group::invite_id(&AwsLc, &t);
@@ -844,7 +863,7 @@ pub fn group_join(v: &mut Vault, account: Account, code: &str, now: Timestamp) -
     let _ = api.delete(Cal::Primary(account), &id, &ev.etag);
     // Read the whole calendar again: what was unreadable before is readable now.
     Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &own, ivs: &ivs }.reseal(Cal::Primary(account))?;
-    Ok(kaboome_core::group::check_code(&AwsLc, &t))
+    Ok(Joined { check: kaboome_core::group::check_code(&AwsLc, &t), left })
 }
 
 /// A new key for the group: whatever is written from now on is unreadable with

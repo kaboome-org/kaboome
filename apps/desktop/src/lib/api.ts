@@ -282,6 +282,13 @@ export interface ContextCalendar {
   error: string | null;
 }
 
+/** What an action returns, and the number it can be undone with for a few seconds
+ *  (`null`: nothing changed, or something new was created). Until then nothing about it is sent. */
+export interface Done<T> {
+  value: T;
+  undo: number | null;
+}
+
 export interface SyncResult {
   /** No connection: nothing happened; the app tries again by itself. */
   offline: boolean;
@@ -293,6 +300,8 @@ export interface SyncResult {
   calendar_written: number;
   calendar_removed: number;
   skipped: string[];
+  /** Something waits because it can still be undone: sync again soon. */
+  held: boolean;
   /** Days whose committed tasks do not fit: day (`YYYY-MM-DD`), calendar, minutes missing. */
   at_risk: [string, string, number][];
 }
@@ -473,13 +482,22 @@ export interface Release {
   size: number;
 }
 
+/** `commit`: of an automatic build, which has the version of the release before it; else empty. */
+export interface AppVersion {
+  version: string;
+  commit: string;
+}
+
 export interface UpdateStatus {
-  /** Whether this platform updates itself (Android). */
-  supported: boolean;
+  /** Android installs updates itself, iOS opens the release's page, the desktop shows the notes first. */
+  way: "install" | "page" | "notes";
   /** Whether it looks for updates by itself. */
   enabled: boolean;
   current: string;
   checked: string | null;
+  /** For the hint beside the version: a newer version that was not skipped. */
+  newer: Release | null;
+  /** For the banner: the same, but not for a day after "Later". */
   offer: Release | null;
   /** An installation waits for the permission to install apps. */
   waiting: boolean;
@@ -493,8 +511,12 @@ export const api = {
     invoke<CalItem[]>("calendar", { from: from.toISOString(), to: to.toISOString() }),
   tasks: () => invoke<TaskDto[]>("tasks"),
   saveTask: (task: TaskDto, allowPlaintext: boolean) =>
-    change(() => invoke<string>("save_task", { task, allowPlaintext })),
-  deleteTask: (uid: string) => change(() => invoke<void>("delete_task", { uid })),
+    change(() => invoke<Done<string>>("save_task", { task, allowPlaintext })),
+  deleteTask: (uid: string) => change(() => invoke<Done<void>>("delete_task", { uid })),
+  /** Takes an action back (see `Done`). */
+  undo: (id: number) => change(() => invoke<void>("undo", { id })),
+  /** Send now: ends every offer to undo. */
+  undoEnd: () => invoke<void>("undo_end"),
   /** Android: whether the widget lists the latest mails (sender, subject, time); without `enabled` it only asks. */
   mailArchivePreview: (token: string) => invoke<{title:string; sender:string; source:MailSource}>("mail_archive_preview", {token}),
   mailArchiveConfirm: (token: string) => invoke<void>("mail_archive_confirm", {token}),
@@ -577,33 +599,33 @@ export const api = {
     change(() => invoke<void>("answer_unconfirmed", { events: events.map(({ uid, accounts }) => ({ uid, accounts })), show })),
   /** `onlyThis`: of a series opened at one occurrence, change just that one. */
   saveEvent: (event: EventDto, allowPlaintext: boolean, onlyThis = false) =>
-    change(() => invoke<string>("save_event", { event, allowPlaintext, onlyThis })),
+    change(() => invoke<Done<string>>("save_event", { event, allowPlaintext, onlyThis })),
   /** `occurrence`: leave just that occurrence out of its series. */
-  deleteEvent: (uid: string, occurrence: string | null = null) => change(() => invoke<void>("delete_event", { uid, occurrence })),
+  deleteEvent: (uid: string, occurrence: string | null = null) => change(() => invoke<Done<void>>("delete_event", { uid, occurrence })),
   /** `occurrence`: of a series, move just the occurrence starting there. */
   reschedule: (uid: string, start: Date, end: Date, occurrence: string | null = null) =>
-    change(() => invoke<void>("reschedule", { uid, start: start.toISOString(), end: end.toISOString(), occurrence })),
+    change(() => invoke<Done<void>>("reschedule", { uid, start: start.toISOString(), end: end.toISOString(), occurrence })),
   /** Focus time by hand: pinned, for no task in particular. */
   addFocus: (account: AccountName, start: Date, end: Date) =>
-    change(() => invoke<string>("add_focus", { account, start: start.toISOString(), end: end.toISOString() })),
-  removeFocus: (uid: string) => change(() => invoke<void>("remove_focus", { uid })),
+    change(() => invoke<Done<string>>("add_focus", { account, start: start.toISOString(), end: end.toISOString() })),
+  removeFocus: (uid: string) => change(() => invoke<Done<void>>("remove_focus", { uid })),
   startTask: (uid: string) => change(() => invoke<void>("start_task", { uid })),
   /** Minutes just worked (0: nothing kept). */
   stopTask: () => change(() => invoke<number>("stop_task")),
   /** Minutes really worked on the task in total. */
-  finishTask: (uid: string, block: string | null = null) => change(() => invoke<number>("finish_task", { uid, block })),
+  finishTask: (uid: string, block: string | null = null) => change(() => invoke<Done<number>>("finish_task", { uid, block })),
   /** Passed focus time: "I worked on this task then". */
   confirmBlock: (uid: string, taskUid: string, done: boolean) =>
-    change(() => invoke<void>("confirm_block", { uid, taskUid, done })),
+    change(() => invoke<Done<void>>("confirm_block", { uid, taskUid, done })),
   /** `day`: `YYYY-MM-DD`, or null to take it back to the list. */
   commitTask: (uid: string, day: string | null, block: string | null = null) =>
-    change(() => invoke<void>("commit_task", { uid, day, block })),
-  splitTask: (uid: string, steps: [string, number][]) => change(() => invoke<string[]>("split_task", { uid, steps })),
+    change(() => invoke<Done<void>>("commit_task", { uid, day, block })),
+  splitTask: (uid: string, steps: [string, number][]) => change(() => invoke<Done<string[]>>("split_task", { uid, steps })),
   logWork: (uid: string, start: Date, end: Date, done: boolean) =>
-    change(() => invoke<void>("log_work", { uid, start: start.toISOString(), end: end.toISOString(), done })),
+    change(() => invoke<Done<void>>("log_work", { uid, start: start.toISOString(), end: end.toISOString(), done })),
   states: () => invoke<StateDto[]>("states"),
-  saveState: (item: StateDto) => change(() => invoke<string>("save_state", { item })),
-  deleteState: (uid: string) => change(() => invoke<void>("delete_state", { uid })),
+  saveState: (item: StateDto) => change(() => invoke<Done<string>>("save_state", { item })),
+  deleteState: (uid: string) => change(() => invoke<Done<void>>("delete_state", { uid })),
   /** Null: any free time will do (the default). */
   focusHours: () => invoke<FocusHours | null>("focus_hours"),
   setFocusHours: (hours: FocusHours | null) => change(() => invoke<void>("set_focus_hours", { hours })),
@@ -614,7 +636,7 @@ export const api = {
   muteOverrun: () => change(() => invoke<void>("mute_overrun")),
   makeGroup: (account: AccountName) => invoke<void>("make_group", { account }),
   groupInvite: (account: AccountName) => invoke<{ code: string; check: string }>("group_invite", { account }),
-  groupJoin: (account: AccountName, code: string) => invoke<string>("group_join", { account, code }),
+  groupJoin: (account: AccountName, code: string) => invoke<{ check: string; left: string | null }>("group_join", { account, code }),
   rotateGroupKey: (account: AccountName) => invoke<void>("rotate_group_key", { account }),
   rotateOwnKey: () => invoke<string>("rotate_own_key"),
   rekey: (code: string) => invoke<void>("rekey", { code }),
@@ -628,15 +650,20 @@ export const api = {
     change(() => invoke<void>("set_line_remaining", { uid, key, minutes })),
   setRemaining: (uid: string, minutes: number) => change(() => invoke<void>("set_remaining", { uid, minutes })),
   setEventDone: (uid: string, start: Date, done: boolean) =>
-    change(() => invoke<void>("set_event_done", { uid, start: start.toISOString(), done })),
+    change(() => invoke<Done<void>>("set_event_done", { uid, start: start.toISOString(), done })),
   openInEditor: () => invoke<void>("open_in_editor"),
+  /** The installed version; asks nobody. */
+  appVersion: () => invoke<AppVersion>("app_version"),
   updateStatus: () => invoke<UpdateStatus>("update_status"),
   updateEnable: (on: boolean) => invoke<UpdateStatus>("update_enable", { on }),
   /** Asks GitHub now; also shows a version that was skipped. */
   updateCheck: () => invoke<UpdateStatus>("update_check"),
   updateDismiss: (version: string, skip: boolean) => invoke<UpdateStatus>("update_dismiss", { version, skip }),
-  /** Downloads, checks and installs. "permission": Android does not allow Kaboome to install apps yet. */
-  updateInstall: (version: string) => invoke<"permission" | "cancelled" | "done">("update_install", { version }),
+  /** Brings the banner back after "Later". */
+  updateShow: () => invoke<UpdateStatus>("update_show"),
+  /** Downloads, checks and installs. "permission": Android does not allow Kaboome to install apps yet;
+   *  "blocked": a protection such as Play Protect stopped it, or Android gave no answer. */
+  updateInstall: (version: string) => invoke<"permission" | "cancelled" | "blocked" | "done">("update_install", { version }),
   updateAllowed: () => invoke<boolean>("update_allowed"),
   /** Android's settings page "Install unknown apps"; the installation then waits for the permission. */
   updateSettings: () => invoke<void>("update_settings"),
@@ -663,7 +690,8 @@ export const api = {
     change(() => invoke<void>("answer_event", { uid, status })),
   logout: (account: AccountName) => invoke<string | null>("logout", { account }),
   calendars: (account: AccountName) => invoke<CalendarChoice[]>("calendars", { account }),
-  setCalendar: (account: AccountName, choice: CalendarChoice) => invoke<void>("set_calendar", { account, choice }),
+  /** Says why entries are left in the calendar used before, if so. */
+  setCalendar: (account: AccountName, choice: CalendarChoice) => invoke<string | null>("set_calendar", { account, choice }),
   addAccount: (name: string, provider: Provider) => invoke<string>("add_account", { name, provider }),
   renameAccount: (account: AccountName, name: string) => invoke<void>("rename_account", { account, name }),
   setAccountProvider: (account: AccountName, provider: Provider) =>

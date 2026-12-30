@@ -5,6 +5,8 @@
 //! - Microsoft (Outlook): `$KABOOME_OUTLOOK_CLIENT` (a file, or just the client
 //!   ID), else an `outlook_client*.json` (`{"client_id": …, "tenant": …}`) in the
 //!   repository root. Without one, the app asks for the file like for Google.
+//!
+//! And the commit of a nightly, see `commit`.
 
 use std::path::{Path, PathBuf};
 
@@ -47,7 +49,19 @@ fn outlook() -> Vec<u8> {
     find("outlook_client").map(|p| read(&p)).unwrap_or_default()
 }
 
+/// The short commit of an automatic build ("nightly"), which has the version of the release before
+/// it. Empty for a release (built from a tag) and for a build of one's own. GitHub sets both variables.
+fn commit() -> String {
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    println!("cargo:rerun-if-env-changed=GITHUB_REF_TYPE");
+    let sha = std::env::var("GITHUB_SHA").unwrap_or_default();
+    let release = std::env::var("GITHUB_REF_TYPE").is_ok_and(|t| t == "tag");
+    let ok = !release && sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    if ok { sha[..7].to_owned() } else { String::new() }
+}
+
 fn main() {
+    println!("cargo:rustc-env=KABOOME_COMMIT={}", commit());
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     std::fs::write(out.join("google_client.json"), google()).expect("google_client.json schreiben");
     std::fs::write(out.join("outlook_client.json"), outlook()).expect("outlook_client.json schreiben");
