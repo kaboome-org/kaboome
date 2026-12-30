@@ -254,19 +254,23 @@ impl Vault {
         let min = SignedDuration::from_mins(self.planner()?.free_window_mins as i64);
         let window = crate::schedule::free_window(&busy, running, now, min);
         // Dismissed since it began: quiet until the next one.
-        let dismissed = self.free_window_dismissed()?.filter(|t| now.duration_since(*t) < DISMISSED_FOR);
+        let dismissed = self.free_window_dismissed(now)?.filter(|t| now.duration_since(*t) < DISMISSED_FOR);
         Ok(window.filter(|(from, _)| dismissed.is_none_or(|t| t < *from)))
     }
 
     /// "Not now": the free window that has begun stays quiet until something else has
-    /// come in between, on all of the person's devices.
-    pub fn dismiss_free_window(&mut self, now: Timestamp) -> Result<()> {
-        self.set_meta(FREE_DISMISSED, whole_second(now).to_string().as_bytes())
+    /// come in between, on all of the person's devices. `at` is when the user said so;
+    /// of two answers the later one counts.
+    pub fn dismiss_free_window(&mut self, at: Timestamp, now: Timestamp) -> Result<()> {
+        let at = whole_second(at.min(now)).max(self.free_window_dismissed(now)?.unwrap_or(Timestamp::MIN));
+        self.set_meta(FREE_DISMISSED, at.to_string().as_bytes())
     }
 
-    /// When a free window was last dismissed.
-    pub fn free_window_dismissed(&self) -> Result<Option<Timestamp>> {
-        Ok(self.meta(FREE_DISMISSED)?.and_then(|b| String::from_utf8(b).ok()?.parse().ok()))
+    /// When a free window was last dismissed. A time still to come does not count: it is
+    /// from a device whose clock was ahead, and would silence everything until then.
+    pub fn free_window_dismissed(&self, now: Timestamp) -> Result<Option<Timestamp>> {
+        let at: Option<Timestamp> = self.meta(FREE_DISMISSED)?.and_then(|b| String::from_utf8(b).ok()?.parse().ok());
+        Ok(at.filter(|t| *t <= now))
     }
 
     /// Records something in the checklist of one of Kaboome's own events, for

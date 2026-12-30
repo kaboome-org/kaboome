@@ -294,7 +294,7 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option
         Some(_) => Some(kaboome_core::schedule::work_day(&v.states().map_err(err)?, now, v.tz()).to_string()),
         None => None,
     };
-    let answered = reminders::last_ack(snap.values()).max(v.free_window_dismissed().map_err(err)?);
+    let answered = reminders::last_ack(snap.values()).max(v.free_window_dismissed(now).map_err(err)?);
     Ok((Alarms { reminders, free_window, free_day, overrun }, answered))
 }
 
@@ -344,7 +344,7 @@ pub fn mute_overrun(state: State<AppState>) -> Res<()> {
 #[tauri::command(async)]
 pub fn dismiss_free_window(state: State<AppState>) -> Res<()> {
     let now = Timestamp::now();
-    with_vault_wait(&state, |v| v.dismiss_free_window(now).map_err(err))?;
+    with_vault_wait(&state, |v| v.dismiss_free_window(now, now).map_err(err))?;
     bell().answered(now);
     Ok(())
 }
@@ -1135,7 +1135,7 @@ pub fn apply_widget_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
             // "Not now" about a free window. The other devices should fall silent soon.
             "free" => {
                 bell().answered(Timestamp::now());
-                let r = v.dismiss_free_window(at);
+                let r = v.dismiss_free_window(at, Timestamp::now());
                 crate::autosync::request();
                 r
             }

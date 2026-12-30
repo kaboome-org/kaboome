@@ -584,7 +584,7 @@ fn a_dismissed_free_window_is_quiet_on_every_device_until_the_next_one() {
     let (now, later) = ("2026-11-02T12:00:00", "2026-11-02T12:05:00");
     assert!(free(&a, now) && free(&b, now));
 
-    a.vault.dismiss_free_window(ts(now)).unwrap();
+    a.vault.dismiss_free_window(ts(now), ts(now)).unwrap();
     assert!(!free(&a, later) && free(&b, later), "the other one does not know yet");
     a.sync(&w, later);
     b.sync(&w, later);
@@ -604,11 +604,48 @@ fn a_dismissed_free_window_is_quiet_on_every_device_until_the_next_one() {
     assert!(!free(&b, "2026-11-02T12:30:00"), "still the same one before it");
     assert!(free(&b, "2026-11-02T14:05:00"));
     // The later of two answers counts, and one never lasts for more than a day.
-    b.vault.dismiss_free_window(ts("2026-11-02T14:06:00")).unwrap();
+    b.vault.dismiss_free_window(ts("2026-11-02T14:06:00"), ts("2026-11-02T14:06:00")).unwrap();
     b.sync(&w, "2026-11-02T14:07:00");
     a.sync(&w, "2026-11-02T14:08:00");
-    assert_eq!(a.vault.free_window_dismissed().unwrap(), Some(ts("2026-11-02T14:06:00")));
+    assert_eq!(a.vault.free_window_dismissed(ts("2026-11-02T14:08:00")).unwrap(), Some(ts("2026-11-02T14:06:00")));
     assert!(!free(&a, "2026-11-02T14:10:00") && free(&a, "2026-11-03T14:10:00"));
+}
+
+/// A device whose clock is ahead says "Not now": the others do not take a time that has
+/// not come yet, neither for the free window nor for what `last_ack` holds back, and
+/// their own answers count. Nobody writes back and forth.
+#[test]
+fn a_dismissal_from_a_clock_that_is_ahead_silences_nobody_until_then() {
+    let w = World::new("free-window-ahead");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let Item::Task(t) = sport() else { unreachable!() };
+    a.add(Item::Task(Task { goal: None, ..t }));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    let (now, ahead) = ("2026-11-02T12:00:00", "2026-11-02T18:00:00");
+    a.vault.dismiss_free_window(ts(ahead), ts(ahead)).unwrap();
+    a.sync(&w, ahead);
+    b.sync(&w, now);
+    assert_eq!(b.vault.free_window_dismissed(ts(now)).unwrap(), None);
+    assert!(b.vault.free_window(ts(now)).unwrap().is_some());
+
+    b.vault.dismiss_free_window(ts(now), ts(now)).unwrap();
+    assert!(b.vault.free_window(ts("2026-11-02T12:05:00")).unwrap().is_none(), "answered here");
+    // It replaces the wrong time, so a third device learns of it, and that is the end of it.
+    assert_eq!(b.sync(&w, "2026-11-02T12:05:00").owned_written, 1);
+    for _ in 0..2 {
+        assert_eq!(a.sync(&w, ahead).owned_written, 0);
+        assert_eq!(b.sync(&w, "2026-11-02T12:05:00").owned_written, 0);
+    }
+    let mut c = w.device("c");
+    c.sync(&w, "2026-11-02T12:05:00");
+    assert_eq!(c.vault.free_window_dismissed(ts("2026-11-02T12:05:00")).unwrap(), Some(ts(now)));
+    // An answer that arrives late does not replace a later one, a time still to come does not
+    // stand in the way of a real one.
+    b.vault.dismiss_free_window(ts("2026-11-02T11:00:00"), ts("2026-11-02T12:06:00")).unwrap();
+    assert_eq!(b.vault.free_window_dismissed(ts("2026-11-02T12:06:00")).unwrap(), Some(ts(now)));
+    a.vault.dismiss_free_window(ts("2026-11-02T12:10:00"), ts("2026-11-02T12:10:00")).unwrap();
+    assert_eq!(a.vault.free_window_dismissed(ts("2026-11-02T12:11:00")).unwrap(), Some(ts("2026-11-02T12:10:00")));
 }
 
 /// A goal set later is kept when an older field changes elsewhere at the same time.
