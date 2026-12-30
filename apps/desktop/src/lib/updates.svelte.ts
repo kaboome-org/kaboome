@@ -73,11 +73,11 @@ export async function resumeUpdate() {
 
 /** "Later" or "Skip this version". */
 export async function dismissUpdate(version: string, skip: boolean) {
-  updates.reading = false;
   updates.error = "";
   updates.refused = null;
   try {
     updates.status = await api.updateDismiss(version, skip);
+    updates.reading = false;
   } catch (e) {
     updates.error = String(e);
   }
@@ -89,7 +89,10 @@ export async function openHint(openPage: (url: string) => void) {
   if (!newer) return;
   if (way === "install") updates.status = await api.updateShow();
   else if (way === "page") openPage(versionUrl({ version: newer.version, commit: "" }));
-  else updates.reading = true;
+  else {
+    updates.error = "";
+    updates.reading = true;
+  }
 }
 
 export async function cancelPermission() {

@@ -55,6 +55,7 @@
   {/snippet}
   <Dialog label={t("update.available", { version: newer.version })} title={t("update.available", { version: newer.version })} width={560} onClose={() => (updates.reading = false)} onSubmit={page} footer={choices}>
     <div class="notes">{plainNotes(newer.notes) || t("update.noNotes")}</div>
+    {#if updates.error}<p class="error" role="alert">{updates.error}</p>{/if}
     <p class="how">{t("update.how")}</p>
   </Dialog>
 {/if}

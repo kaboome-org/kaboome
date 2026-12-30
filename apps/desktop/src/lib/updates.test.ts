@@ -124,6 +124,9 @@ describe("the hint beside the version", () => {
     await openHint(page);
     expect(updates.reading).toBe(true);
     expect(page).not.toHaveBeenCalled();
+    backend({ update_dismiss: new Error("disk full") });
+    await dismissUpdate("0.2.0", true);
+    expect(updates).toMatchObject({ reading: true, error: "disk full" });
     backend({ update_dismiss: { ...status(false), newer: null, offer: null } });
     await dismissUpdate("0.2.0", true);
     expect(calls.invoke).toHaveBeenCalledWith("update_dismiss", { version: "0.2.0", skip: true });
