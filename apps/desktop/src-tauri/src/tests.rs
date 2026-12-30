@@ -41,6 +41,25 @@ pub(crate) fn temp_vault(name: &str) -> (TempDir, Vault) {
     (dir, v)
 }
 
+#[test]
+fn a_command_waits_while_another_one_uses_the_folder() {
+    let (_dir, v) = temp_vault("wait");
+    let vault = Mutex::new(Some(v));
+    let (held, begin) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let guard = vault.lock().unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(guard);
+        });
+        begin.recv().unwrap();
+        assert_eq!(in_folder(&vault, |v| task_rows(v, Timestamp::now())).map(|t| t.len()), Ok(0));
+    });
+    *vault.lock().unwrap() = None;
+    assert_eq!(in_folder(&vault, |_| Ok(())), Err(t!("app.noFolder")), "that is worth telling");
+}
+
 fn ts(s: &str) -> Timestamp {
     s.parse().unwrap()
 }

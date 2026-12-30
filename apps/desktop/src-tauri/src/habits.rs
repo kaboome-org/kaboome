@@ -294,7 +294,8 @@ fn alarms_of(v: &Vault, after: Timestamp, now: Timestamp) -> Res<(Alarms, Option
         Some(_) => Some(kaboome_core::schedule::work_day(&v.states().map_err(err)?, now, v.tz()).to_string()),
         None => None,
     };
-    Ok((Alarms { reminders, free_window, free_day, overrun }, reminders::last_ack(snap.values())))
+    let answered = reminders::last_ack(snap.values()).max(v.free_window_dismissed(now).map_err(err)?);
+    Ok((Alarms { reminders, free_window, free_day, overrun }, answered))
 }
 
 /// What is alerting now, for the banner in the app.
@@ -335,6 +336,16 @@ pub fn extend_overrun(state: State<AppState>, uid: String, minutes: i64) -> Res<
 pub fn mute_overrun(state: State<AppState>) -> Res<()> {
     with_vault_wait(&state, |v| v.mute_overrun().map_err(err))?;
     bell().answered(Timestamp::now());
+    Ok(())
+}
+
+/// "Not now" about a free window: quiet until something else has come in between, after
+/// the next sync on the other devices as well.
+#[tauri::command(async)]
+pub fn dismiss_free_window(state: State<AppState>) -> Res<()> {
+    let now = Timestamp::now();
+    with_vault_wait(&state, |v| v.dismiss_free_window(now, now).map_err(err))?;
+    bell().answered(now);
     Ok(())
 }
 
@@ -483,6 +494,8 @@ struct Ring<'a> {
     acks: Vec<(&'a str, &'a str)>,
     /// The task past its estimate: the alarm screen offers more time first.
     overrun: Option<&'a OverrunDto>,
+    /// A free window: the alarm screen offers "Not now".
+    free: bool,
 }
 
 fn ring(app: &tauri::AppHandle, alarms: &Alarms, lines: &[(String, String)]) {
@@ -496,6 +509,7 @@ fn ring(app: &tauri::AppHandle, alarms: &Alarms, lines: &[(String, String)]) {
             lines: lines.to_vec(),
             acks: alarms.reminders.iter().map(|a| (a.task_uid.as_str(), a.key.as_str())).collect(),
             overrun: alarms.overrun.as_ref(),
+            free: alarms.free_window.is_some(),
         };
         let Ok(json) = serde_json::to_string(&data) else { return };
         let tmp = dir.join(".alarm.json.tmp");
@@ -1118,6 +1132,13 @@ pub fn apply_widget_actions(app: &tauri::AppHandle, v: &mut Vault) -> bool {
                 bell().answered(Timestamp::now());
                 v.mute_overrun()
             }
+            // "Not now" about a free window. The other devices should fall silent soon.
+            "free" => {
+                bell().answered(Timestamp::now());
+                let r = v.dismiss_free_window(at, Timestamp::now());
+                crate::autosync::request();
+                r
+            }
             "task" if a.done => v.finish_task(&a.action.uid, None, at).map(drop),
             "task" => v.set_task_done(&a.action.uid, false).and_then(|_| v.replan(at).map(drop)),
             "event" => match a.action.start.as_deref().and_then(|s| s.parse::<Timestamp>().ok()) {
@@ -1373,6 +1394,7 @@ mod tests {
             lines: vec![("Health".into(), "Water: nothing for 1 h 30 min".into())],
             acks: alarms.reminders.iter().map(|a| (a.task_uid.as_str(), a.key.as_str())).collect(),
             overrun: None,
+            free: true,
         };
         let json: serde_json::Value = serde_json::to_value(&ring).unwrap();
         assert_eq!(
@@ -1383,6 +1405,7 @@ mod tests {
                 "lines": [["Health", "Water: nothing for 1 h 30 min"]],
                 "acks": [["h~20261202T050000Z", "water"]],
                 "overrun": null,
+                "free": true,
             })
         );
         assert!(alarms.any());

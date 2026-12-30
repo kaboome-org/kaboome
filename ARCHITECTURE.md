@@ -960,7 +960,11 @@ The notes of a task may contain Markdown task-list lines (`kaboome-core/src/chec
   `ack` from another device) nothing new rings for five minutes; what comes meanwhile rings together after that.
 - **Free window**: every gap of at least 15 minutes between busy events (sleep is one) in which nothing is
   running. While it lasts and there are open tasks, Kaboome alerts the same way, offering the tasks committed
-  to today, until one is started. Whoever wants quiet enters a "free time" event ("Take a break").
+  to today, until one is started. Whoever wants quiet enters a "free time" event ("Take a break"), or
+  answers "Not now". Kept is only the time of that answer: a window that had begun by then stays quiet, for 24 hours at
+  most; what begins after the next busy time is a new one. The person's devices exchange it as a `marks` record of its
+  own (`FREE_WINDOW` in place of an item's UID; the latest counts, but none more than ten minutes ahead of now, as from
+  a wrong clock). 0.2.0 leaves that record alone and goes on alerting.
 - The app checks every 30 seconds. On macOS, closing the window keeps the app running so alarms still come;
   ⌘Q quits. On other systems they come while the app runs.
 
