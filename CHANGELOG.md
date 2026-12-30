@@ -92,7 +92,8 @@ These errors are in 0.2.0 as well. Until all your devices have the new version, 
   - *With 0.2.0:* sign that calendar out, sign in again, and choose the other one straight away. If that fails, remove the
     calendar in Kaboome and add it again; your own events and tasks in it move to your personal calendar. Either way,
     entries can stay in the old calendar, also those with details. Whoever has access to it can delete them there.
-- An invitation that both connected calendars already show got a "Blocked" next to it. (#161) PENDING #161
+- If you invited someone whose calendar is connected in your Kaboome, both calendars got a "Blocked" on top of the event.
+  Now neither does. Update all your devices: one with 0.2.0 keeps adding it again. (#161)
   - *With 0.2.0:* nothing to do, it shows nobody anything new.
 
 ### Known limitations
