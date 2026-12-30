@@ -10,6 +10,8 @@ use kaboome_core::{
     vault::Vault,
 };
 pub mod client;
+#[cfg(test)]
+mod mock;
 pub mod send;
 mod web;
 pub mod widget;
@@ -164,8 +166,16 @@ impl std::fmt::Display for LoginRejected {
 }
 impl std::error::Error for LoginRejected {}
 
-type Session = imap::Session<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>;
+/// The connection to the server: TLS, in tests also the stand-in of `mock`.
+trait Stream: std::io::Read + std::io::Write {}
+impl<T: std::io::Read + std::io::Write> Stream for T {}
+type Session = imap::Session<Box<dyn Stream>>;
+
 fn connect(inbox: &Inbox) -> Res<Session> {
+    #[cfg(test)]
+    if inbox.host == mock::HOST {
+        return login(Box::new(mock::stream(inbox.port)?), inbox);
+    }
     let name = rustls::pki_types::ServerName::try_from(inbox.host.clone())?;
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
@@ -180,7 +190,11 @@ fn connect(inbox: &Inbox) -> Res<Session> {
     socket.set_read_timeout(Some(Duration::from_secs(15)))?;
     socket.set_write_timeout(Some(Duration::from_secs(15)))?;
     let tls = rustls::ClientConnection::new(config.into(), name)?;
-    let mut client = imap::Client::new(rustls::StreamOwned::new(tls, socket));
+    login(Box::new(rustls::StreamOwned::new(tls, socket)), inbox)
+}
+
+fn login(stream: Box<dyn Stream>, inbox: &Inbox) -> Res<Session> {
+    let mut client = imap::Client::new(stream);
     client.read_greeting()?;
     client.login(&inbox.user, inbox.secret.as_str()).map_err(|(error, _)| match error {
         imap::error::Error::No(_) => LoginRejected.into(),

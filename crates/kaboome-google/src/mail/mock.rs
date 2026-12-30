@@ -1,0 +1,367 @@
+//! An IMAP server for tests, and what Kaboome says to it: every command it sends, and
+//! what it makes of the answers. No TLS and no network, only a socket on this computer.
+//! Written against `imap` 2.4.1, so that another version has to behave the same (#175).
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+use super::client::actions::{Action, apply};
+use super::client::{Folder, list, read};
+use super::*;
+
+/// Not a name that can exist, so no test ever talks to a real server.
+pub(super) const HOST: &str = "mock.invalid";
+
+pub(super) fn stream(port: u16) -> std::io::Result<TcpStream> {
+    let s = TcpStream::connect(("127.0.0.1", port))?;
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    Ok(s)
+}
+
+/// Answers `command` (without its tag). `TAG` in the answer becomes the tag, `^` a line
+/// break. An empty answer closes the connection, and so does a `!` after the last one.
+type Answer = dyn Fn(&str) -> Vec<u8> + Send + Sync;
+
+struct Server {
+    port: u16,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+fn text(s: &str) -> Vec<u8> {
+    s.replace('^', "\r\n").into_bytes()
+}
+
+fn literal(before: &str, body: &[u8], after: &str) -> Vec<u8> {
+    [format!("{before}{{{}}}\r\n", body.len()).as_bytes(), body, &text(after)].concat()
+}
+
+impl Server {
+    fn start(greeting: &'static str, answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let (log, answer): (_, Arc<Answer>) = (Arc::clone(&said), Arc::new(answer));
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let (Ok(mut out), log, answer) = (socket, Arc::clone(&log), Arc::clone(&answer)) else { return };
+                std::thread::spawn(move || {
+                    let _ = out.write_all(&text(greeting));
+                    for line in BufReader::new(out.try_clone().unwrap()).lines() {
+                        let Ok(line) = line else { return };
+                        let (tag, command) = line.split_once(' ').unwrap_or((&line, ""));
+                        log.lock().unwrap().push(command.to_owned());
+                        let mut reply = answer(command);
+                        if reply.is_empty() {
+                            return;
+                        }
+                        while let Some(i) = reply.windows(3).position(|w| w == b"TAG") {
+                            reply.splice(i..i + 3, tag.bytes());
+                        }
+                        let last = reply.last() == Some(&b'!');
+                        if last {
+                            reply.pop();
+                        }
+                        if out.write_all(&reply).is_err() || last {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Server { port, said }
+    }
+
+    /// The commands since the last time.
+    fn said(&self) -> Vec<String> {
+        std::mem::take(&mut self.said.lock().unwrap())
+    }
+}
+
+const HELLO: &str = "* OK [CAPABILITY IMAP4rev1 MOVE SPECIAL-USE] ready^";
+
+struct Folderless(std::path::PathBuf);
+impl Drop for Folderless {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn vault() -> (Folderless, Vault) {
+    let dir = std::env::temp_dir().join(format!("kaboome-imap-{}", Vault::new_uid(&AwsLc).unwrap()));
+    let (v, _) = crate::device::create(&dir).unwrap();
+    (Folderless(dir), v)
+}
+
+fn inbox(server: &Server) -> Inbox {
+    let secret = Zeroizing::new(r#"p"a\ss w"#.to_owned());
+    Inbox { host: HOST.into(), port: server.port, user: "me@example.org".into(), secret, ..Default::default() }
+}
+
+const LOGIN: &str = r#"LOGIN "me@example.org" "p\"a\\ss w""#;
+const WHOLE: &str = "(UID RFC822.SIZE BODY.PEEK[]<0.2097153>)";
+const HEADERS: &str = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER]<0.16384>)";
+
+fn meeting(n: u32) -> Vec<u8> {
+    // Bytes that are not UTF-8, a line that looks like an answer, and a closing bracket.
+    let mut m = format!("Subject: Call {n}\r\n\r\nhttps://zoom.us/j/10000000{n:02}\r\nTAG)\r\na1 OK done\r\n").into_bytes();
+    m.retain(|b| *b != b'T' || n != 0);
+    m.extend([0xff, 0xfe, b'\r', b'\n']);
+    m
+}
+
+/// Looking for invitations: read-only, resumed by UID, and nothing is marked as read.
+#[test]
+fn detection_reads_new_mail_and_changes_nothing() {
+    let state = Arc::new(Mutex::new((7u32, vec![3u32, 5, 9])));
+    let now = Arc::clone(&state);
+    let s = Server::start(HELLO, move |c| {
+        let (validity, uids) = now.lock().unwrap().clone();
+        match c {
+            _ if c.starts_with("LOGIN") => text("* CAPABILITY IMAP4rev1 MOVE^TAG OK [CAPABILITY IMAP4rev1 MOVE] in^"),
+            "EXAMINE \"INBOX\"" => text(&format!(
+                "* FLAGS (\\Answered \\Flagged \\Seen $Forwarded NonJunk)^* {} EXISTS^* 0 RECENT^* OK [UNSEEN 1] x^\
+* OK [PERMANENTFLAGS ()] No permanent flags^* OK [UIDVALIDITY {validity}] ok^* OK [UIDNEXT 99] ok^\
+* OK [HIGHESTMODSEQ 715] ok^TAG OK [READ-ONLY] done^",
+                uids.len()
+            )),
+            _ if c.starts_with("FETCH") => {
+                let rows: String =
+                    uids.iter().enumerate().map(|(i, u)| format!("* {} FETCH (UID {u})^", i + 1)).collect();
+                text(&format!("{rows}TAG OK done^"))
+            }
+            _ if c.starts_with("UID SEARCH") => {
+                // `n:*` always matches the last message, also an old one.
+                let from: u32 = c.rsplit(' ').next().unwrap().split(':').next().unwrap().parse().unwrap();
+                let mut hits: Vec<u32> = uids.iter().copied().filter(|u| *u >= from).collect();
+                hits.extend(uids.last().filter(|u| !hits.contains(u)));
+                let hits: String = hits.iter().map(|u| format!(" {u}")).collect();
+                text(&format!("* SEARCH{hits}^TAG OK done^"))
+            }
+            _ if c.starts_with("UID FETCH") => {
+                let uid: u32 = c.split(' ').nth(2).unwrap().parse().unwrap();
+                let i = uids.iter().position(|u| *u == uid).unwrap() + 1;
+                let mail = meeting(uid);
+                let mut out = text("* 9 EXISTS^* 1 FETCH (FLAGS (\\Seen))^");
+                let before = format!("* {i} FETCH (UID {uid} RFC822.SIZE {} BODY[]<0> ", mail.len());
+                // The tag must not be replaced inside the mail.
+                let mail: Vec<u8> = String::from_utf8_lossy(&mail).replace("TAG", "tag").into_bytes();
+                out.extend(literal(&before, &mail, ")^TAG OK done^"));
+                out
+            }
+            "LOGOUT" => text("* BYE bye^TAG OK done^"),
+            other => panic!("{other}"),
+        }
+    });
+    let (_d, v) = vault();
+    let links = |v: &Vault| -> Vec<String> {
+        status(v).unwrap()[0].drafts.iter().map(|d| d.link.replace("https://zoom.us/j/", "")).collect()
+    };
+    connect_imap(&v, HOST.into(), s.port, "me@example.org".into(), inbox(&s).secret.to_string()).unwrap();
+    assert_eq!(s.said(), [LOGIN, "EXAMINE \"INBOX\"", "LOGOUT"]);
+
+    let fetch = |uid: u32| format!("UID FETCH {uid} {WHOLE}");
+    assert_eq!(poll(&v, || true), Vec::<String>::new());
+    assert_eq!(
+        s.said(),
+        [LOGIN, "EXAMINE \"INBOX\"", "FETCH 1:* UID", &fetch(3), &fetch(5), &fetch(9), "LOGOUT"]
+    );
+    assert_eq!(links(&v), ["1000000003", "1000000005", "1000000009"]);
+
+    // Nothing new, then one more.
+    poll(&v, || true);
+    assert_eq!(s.said(), [LOGIN, "EXAMINE \"INBOX\"", "UID SEARCH UID 10:*", "LOGOUT"]);
+    state.lock().unwrap().1.push(12);
+    poll(&v, || true);
+    assert_eq!(s.said()[2..], ["UID SEARCH UID 10:*", &fetch(12), "LOGOUT"]);
+    assert_eq!(links(&v).len(), 4);
+
+    // The server numbered its messages anew.
+    *state.lock().unwrap() = (8, vec![1]);
+    poll(&v, || true);
+    assert_eq!(s.said()[2..], ["FETCH 1:* UID", &fetch(1), "LOGOUT"]);
+
+    // An empty inbox.
+    *state.lock().unwrap() = (9, vec![]);
+    assert_eq!(poll(&v, || true), Vec::<String>::new());
+    assert_eq!(s.said(), [LOGIN, "EXAMINE \"INBOX\""]);
+}
+
+const FOLDERS: &str = "* LIST (\\HasNoChildren) \"/\" INBOX^* LIST (\\HasNoChildren \\Sent) \"/\" \"[Gmail]/Gesendet\"^\
+* LIST (\\Trash \\HasNoChildren) \".\" \"M&APw-ll alt\"^* LIST (\\Noselect) NIL Shared^\
+* LIST () \"/\" archives^TAG OK done^";
+
+fn header(uid: u32, flags: &str) -> Vec<u8> {
+    let head = format!("From: Kim <kim@example.org>\r\nTo: lou@example.org\r\nSubject: =?utf-8?q?Gr=C3=BC=C3=9Fe_{uid}?=\r\nMessage-ID: <{uid}@x>\r\n\r\n");
+    let before = format!("* {uid} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \" 2-Nov-2026 09:0{}:00 +0100\" BODY[HEADER]<0> ", uid % 10);
+    literal(&before, head.as_bytes(), ")^")
+}
+
+fn client_server(folders: &'static str) -> Server {
+    Server::start(HELLO, move |c| match c {
+        _ if c.starts_with("LOGIN") => text("TAG OK in^"),
+        "LIST \"\" *" => text(folders),
+        _ if c.starts_with("EXAMINE") || c.starts_with("SELECT") => {
+            text("* 22 EXISTS^* OK [UIDVALIDITY 7] ok^TAG OK [READ-WRITE] done^")
+        }
+        _ if c.starts_with("FETCH") => {
+            let range = c.split(' ').nth(1).unwrap();
+            let (a, b) = range.split_once(':').unwrap();
+            let (a, b): (u32, u32) = (a.parse().unwrap(), b.parse().unwrap_or(22));
+            let mut out = text("* 23 EXISTS^");
+            for uid in a..=b {
+                out.extend(header(uid, ["", "\\Seen", "$Forwarded \\Seen \\Flagged", "\\Recent NonJunk"][uid as usize % 4]));
+            }
+            // Another program marks one as read meanwhile.
+            out.extend(text("* 22 FETCH (FLAGS (\\Seen))^TAG OK done^"));
+            out
+        }
+        _ if c.starts_with("UID FETCH") => {
+            let mail = b"Message-ID: <22@x>\r\nContent-Type: text/plain\r\n\r\nHello\r\n";
+            literal("* 22 FETCH (UID 22 BODY[]<0> ", mail, ")^TAG OK done^")
+        }
+        _ if c.starts_with("UID MOVE") => text("* OK [COPYUID 7 22 41] moved^* 22 EXPUNGE^TAG OK done^"),
+        _ if c.starts_with("UID STORE") => text("TAG OK done^"),
+        "LOGOUT" => text("* BYE bye^TAG OK done^"),
+        other => panic!("{other}"),
+    })
+}
+
+fn full(s: &Server) -> (Folderless, Vault) {
+    let (d, v) = vault();
+    save(&v, Source::Imap, &Inbox { full: true, ..inbox(s) }).unwrap();
+    (d, v)
+}
+
+#[test]
+fn a_folder_is_listed_page_by_page() {
+    let s = client_server(FOLDERS);
+    let (_d, v) = full(&s);
+    let page = list(&v, Source::Imap, Folder::Inbox, true, false).unwrap();
+    assert_eq!(s.said(), [LOGIN, "EXAMINE \"INBOX\"", &format!("FETCH 3:22 {HEADERS}")]);
+    let rows: Vec<_> = page.rows.iter().map(|r| (r.id.as_str(), r.title.as_str(), r.unread)).collect();
+    assert_eq!(rows.len(), 20, "the change of a flag is no message");
+    assert_eq!(rows[..4], [("7:22", "Grüße 22", false), ("7:21", "Grüße 21", false), ("7:20", "Grüße 20", true), ("7:19", "Grüße 19", true)]);
+    assert_eq!(page.rows[0].sender, "Kim <kim@example.org>");
+    assert_eq!(page.rows[0].at, "2026-11-02T08:02:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond());
+    assert_eq!(page.next.as_deref(), Some("2"));
+
+    let page = list(&v, Source::Imap, Folder::Inbox, true, true).unwrap();
+    assert_eq!(s.said()[2], format!("FETCH 1:2 {HEADERS}"));
+    assert_eq!((page.rows.len(), page.next), (22, None));
+}
+
+/// By what the server says a folder is for, else by its usual name.
+#[test]
+fn special_folders_are_found() {
+    let s = client_server(FOLDERS);
+    let (_d, v) = full(&s);
+    for (folder, name) in [
+        (Folder::Sent, r#""[Gmail]/Gesendet""#),
+        (Folder::Trash, r#""M&APw-ll alt""#),
+        (Folder::Archive, r#""archives""#),
+    ] {
+        let page = list(&v, Source::Imap, folder, true, false).unwrap();
+        assert_eq!(s.said()[1..3], ["LIST \"\" *".to_owned(), format!("EXAMINE {name}")]);
+        let who = if folder == Folder::Sent { "lou@example.org" } else { "Kim <kim@example.org>" };
+        assert_eq!(page.rows[0].sender, who);
+    }
+    // The purpose counts more than the name, also in other letters.
+    let s = client_server("* LIST () \"/\" Archive^* LIST (\\archive) \"/\" Keep^TAG OK done^");
+    let (_d, v) = full(&s);
+    list(&v, Source::Imap, Folder::Archive, true, false).unwrap();
+    assert_eq!(s.said()[2], "EXAMINE \"Keep\"");
+    // No such folder: said so, and none is made.
+    assert!(list(&v, Source::Imap, Folder::Trash, true, false).is_err());
+    assert_eq!(s.said(), [LOGIN, "LIST \"\" *"]);
+}
+
+#[test]
+fn a_message_is_read_without_marking_it() {
+    let s = client_server(FOLDERS);
+    let (_d, v) = full(&s);
+    list(&v, Source::Imap, Folder::Inbox, true, false).unwrap();
+    s.said();
+    let letter = read(&v, Source::Imap, Folder::Inbox, "7:22".into()).unwrap();
+    assert_eq!((letter.text.trim(), letter.message_id.as_str()), ("Hello", "<22@x>"));
+    assert_eq!(s.said(), [LOGIN, "EXAMINE \"INBOX\"", "UID FETCH 22 (UID BODY.PEEK[]<0.2097153>)"]);
+}
+
+#[test]
+fn a_message_is_changed_only_as_asked() {
+    let s = client_server(FOLDERS);
+    let (_d, v) = full(&s);
+    list(&v, Source::Imap, Folder::Inbox, true, false).unwrap();
+    s.said();
+    let act = |id: &str, action| {
+        apply(&v, Source::Imap, Folder::Inbox, id, action).unwrap();
+        s.said()[1..].to_vec()
+    };
+    assert_eq!(act("7:22", Action::Unread), ["SELECT \"INBOX\"", r"UID STORE 22 -FLAGS.SILENT (\Seen)", "LOGOUT"]);
+    assert_eq!(act("7:22", Action::Read), ["SELECT \"INBOX\"", r"UID STORE 22 +FLAGS.SILENT (\Seen)", "LOGOUT"]);
+    assert_eq!(act("7:22", Action::Archive), ["SELECT \"INBOX\"", "LIST \"\" *", "UID MOVE 22 \"archives\"", "LOGOUT"]);
+    assert_eq!(act("7:21", Action::Trash)[2], r#"UID MOVE 21 "M&APw-ll alt""#);
+    let left = list(&v, Source::Imap, Folder::Inbox, false, false).unwrap().rows;
+    assert!(!left.iter().any(|r| r.id == "7:22" || r.id == "7:21"));
+}
+
+/// What a server refuses changes nothing here, and its words do not get into a message.
+#[test]
+fn refusals_and_broken_connections_are_errors() {
+    let private = "SECRET-FROM-SERVER";
+    let cases: [(&str, &str, &str); 9] = [
+        ("LOGIN", "TAG NO [AUTHENTICATIONFAILED] SECRET-FROM-SERVER^", "login"),
+        ("LOGIN", "TAG BAD SECRET-FROM-SERVER^", "failed"),
+        ("LOGIN", "* BYE SECRET-FROM-SERVER^!", "failed"),
+        ("LOGIN", "", "failed"),
+        ("EXAMINE", "TAG NO [NONEXISTENT] SECRET-FROM-SERVER^", "failed"),
+        ("EXAMINE", "* 3 EXISTS^TAG OK done^", "failed"),
+        ("EXAMINE", "", "failed"),
+        ("FETCH", "* 1 FETCH (UID ^!", "failed"),
+        ("FETCH", "TAG NO SECRET-FROM-SERVER^", "failed"),
+    ];
+    for (at, answer, kind) in cases {
+        let s = Server::start(HELLO, move |c| {
+            if c.starts_with(at) {
+                return text(answer);
+            }
+            match c.split(' ').next().unwrap() {
+                "LOGIN" => text("TAG OK in^"),
+                "EXAMINE" => text("* 1 EXISTS^* OK [UIDVALIDITY 7] ok^TAG OK done^"),
+                _ => vec![],
+            }
+        });
+        let (_d, v) = vault();
+        save(&v, Source::Imap, &inbox(&s)).unwrap();
+        let expected = if kind == "login" { t!("mail.login", source = "IMAP") } else { t!("mail.failed", source = "IMAP") };
+        assert_eq!(poll(&v, || true), [expected], "{at} {answer}");
+        assert!(status(&v).unwrap()[0].drafts.is_empty());
+        let wrong = connect_imap(&v, HOST.into(), s.port, "a".into(), "b".into());
+        if at != "FETCH" && answer != "* 3 EXISTS^TAG OK done^" {
+            assert!(!wrong.unwrap_err().to_string().contains(private));
+        }
+    }
+    // Refused while moving: the message stays in the list.
+    let s = Server::start(HELLO, |c| match c.split(' ').next().unwrap() {
+        "LOGIN" => text("TAG OK in^"),
+        "SELECT" | "EXAMINE" => text("* 1 EXISTS^* OK [UIDVALIDITY 7] ok^TAG OK done^"),
+        "LIST" => text(FOLDERS),
+        "FETCH" => [header(1, ""), text("TAG OK done^")].concat(),
+        _ => text("TAG NO [TRYCREATE] SECRET-FROM-SERVER^"),
+    });
+    let (_d, v) = full(&s);
+    list(&v, Source::Imap, Folder::Inbox, true, false).unwrap();
+    assert!(apply(&v, Source::Imap, Folder::Inbox, "7:1", Action::Archive).is_err());
+    assert_eq!(list(&v, Source::Imap, Folder::Inbox, false, false).unwrap().rows.len(), 1);
+}
+
+/// Nothing the user enters can become a second command.
+#[test]
+fn a_line_break_in_the_sign_in_is_refused() {
+    let s = client_server(FOLDERS);
+    let (_d, v) = vault();
+    for (user, password) in [("me\r\na9 DELETE x", "p"), ("me", "p\na9 DELETE x")] {
+        assert!(connect_imap(&v, HOST.into(), s.port, user.into(), password.into()).is_err());
+    }
+    assert_eq!(s.said(), Vec::<String>::new());
+}
