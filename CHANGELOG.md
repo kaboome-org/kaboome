@@ -1,7 +1,7 @@
 # Changelog
 
 What changed for people who use Kaboome. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-the versions follow [SemVer](https://semver.org).
+the versions follow [SemVer](https://semver.org). What the next release changes is in [changelog.d](changelog.d).
 
 ## [Unreleased]
 

@@ -26,8 +26,10 @@ releases with fixes only raise the patch version. The rolling `nightly` pre-rele
 
 1. In a pull request, set the new version in every `Cargo.toml` (`crates/*`, `apps/desktop/src-tauri`),
    `tauri.conf.json` and `package.json`, and update both lock files (`cargo update --workspace`,
-   `npm install --package-lock-only`). Move the entries under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) to a
-   section for that version, with the date. `.github/scripts/release-notes.sh v0.2.0` checks all of this.
+   `npm install --package-lock-only`). `node .github/scripts/changelog.mjs release 0.2.0` moves
+   the entries from [changelog.d](changelog.d/README.md) to a section for that version in [CHANGELOG.md](CHANGELOG.md).
+   Then edit that section: an introduction, the order, known limitations. `.github/scripts/release-notes.sh v0.2.0`
+   checks all of this.
 2. Once it is merged and the Build workflow on `main` is green, tag that merge commit and push the tag:
    `git tag -a v0.2.0 -m "Kaboome v0.2.0" <commit> && git push origin v0.2.0`.
 3. The Build workflow publishes the release with the notes from the changelog as soon as all desktop and Android
