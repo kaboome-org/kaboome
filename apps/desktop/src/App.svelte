@@ -34,7 +34,6 @@
   import Icon from "./lib/Icon.svelte";
   import MiniMonth from "./lib/MiniMonth.svelte";
   import TaskList from "./lib/TaskList.svelte";
-  import WeekStrip from "./lib/WeekStrip.svelte";
   import { canUndoCommit } from "./lib/tasks";
   import { loadPanel, savePanel, type PanelState } from "./lib/panel";
   import Qr from "./lib/Qr.svelte";
@@ -500,7 +499,7 @@
     start = view.startFor(new Date());
   }
 
-  /** A day picked in the month or in the week strip. */
+  /** A day picked in the month. */
   function goTo(day: Date) {
     start = view.startFor(day);
     showSide = false;
@@ -514,6 +513,8 @@
     view = v;
     rememberView(v);
     start = v.startFor(showsToday ? today : start);
+    // On the phone the switch is in the side menu.
+    showSide = false;
   }
 
   function move(dir: number) {
@@ -1602,6 +1603,9 @@
     {/if}
     <span class="spacer"></span>
 
+    {#if narrow && solo === "calendar"}
+      <button class="icon-btn todaybtn" onclick={goToday} aria-label={t("header.todayLabel")} title={t("header.todayLabel")}><Icon name="calendar" size={24} /><span aria-hidden="true">{new Date(clock).getDate()}</span></button>
+    {/if}
     <button class="icon-btn" class:on={!!searching} onclick={() => (searching ? (searching = null) : void openSearch())} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
     {#if reviewButton(hasEditor, pending, fromMail)}
       <!-- Changes in the data folder (agents, VS Code) on the desktop, what the assistant proposed on a phone. -->
@@ -1693,6 +1697,12 @@
       {#if !narrow}
         <button class="btn tonal create" onclick={() => (creating = true)} aria-haspopup="menu" aria-expanded={creating} title={t("side.newEventKey")} disabled={!status?.open}><Icon name="plus" size={24} />{t("create.open")}</button>
       {/if}
+      {#if narrow}
+        <section class="viewpick">
+          <h3>{t("view.label")}</h3>
+          {@render viewSwitch()}
+        </section>
+      {/if}
       <MiniMonth {start} days={view.days} now={new Date(clock)} big={narrow} onPick={goTo} />
 
       <section aria-labelledby="cal-title">
@@ -1746,9 +1756,6 @@
     {/if}
     {#if show.calendar}
     <main class="cal" aria-label={t("main.calendar")}>
-      {#if narrow && status?.open}
-        <WeekStrip {start} now={new Date(clock)} items={visible} onPick={(d) => (start = d)} />
-      {/if}
       <div class="card">
       {#if status && !status.open}
         <div class="setup">
@@ -1762,9 +1769,6 @@
             <span>{t("banner.notConnected")}</span>
             <button class="btn small primary" onclick={openConnect}>{t("banner.connect")}</button>
           </div>
-        {/if}
-        {#if narrow}
-          <div class="viewbar">{@render viewSwitch()}<button class="btn text" onclick={goToday} aria-label={t("header.todayLabel")}>{t("header.today")}</button></div>
         {/if}
         <div class="calview">
         <view.component
@@ -3515,23 +3519,18 @@
     background: var(--scrim);
   }
   /* Phones: what is beside the calendar moves into the bar at the bottom. */
-  .viewbar {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 12px 12px 8px;
+  /* Today's date in the calendar sheet. */
+  .todaybtn {
+    position: relative;
   }
-  .viewbar :global(.segmented) {
-    flex: 1;
-    min-width: 0;
-  }
-  .viewbar :global(.segmented > button) {
-    padding: 0 4px;
-    font-size: 13px;
-  }
-  .viewbar .btn {
-    padding-inline: 10px;
+  .todaybtn span {
+    position: absolute;
+    top: 63%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
   }
   .month-btn {
     display: flex;

@@ -37,7 +37,7 @@ export const en = {
   "view.label": "View",
   "month.prev": "Previous month",
   "month.next": "Next month",
-  "month.open": "{month}: choose a day, calendars and settings",
+  "month.open": "{month}: choose a day, the view, calendars and settings",
   "agenda.label": "Agenda {from} to {to}",
   "agenda.allDay": "All day",
   "agenda.nothing": "Nothing planned.",

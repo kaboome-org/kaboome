@@ -37,7 +37,7 @@ export const de: Partial<Record<Key, string>> = {
   "view.label": "Ansicht",
   "month.prev": "Voriger Monat",
   "month.next": "Nächster Monat",
-  "month.open": "{month}: Tag wählen, Kalender und Einstellungen",
+  "month.open": "{month}: Tag und Ansicht wählen, Kalender und Einstellungen",
   "agenda.label": "Agenda {from} bis {to}",
   "agenda.allDay": "Ganztägig",
   "agenda.nothing": "Nichts geplant.",
