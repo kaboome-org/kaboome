@@ -90,7 +90,22 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
     although you took that back, set it to "Blocked" once more. That removes the copy. What others have already read cannot
     be taken back.
   - *With 0.2.0:* after setting an event back to "Blocked", sync all your devices soon.
-- PENDING: one more fix, required for 0.3.0.
+- **Security: an Android phone with a waiting change could bring back what you had changed elsewhere, also details you had
+  withdrawn.** Affected is 0.2.0 on Android; 0.1.0, computers and iOS are not. It happened if a change to an event waited
+  for your decision on the phone, for example a suggestion of the assistant or a new version of an invitation from a mail,
+  and you changed or deleted the same event on another device. Each sync of the phone then put its older version back into
+  your other calendars, until the other device synced again, over and over until you decided the change (#237):
+  - Title, time, place and notes that you had taken back were readable there again, for that calendar's provider and for
+    everyone who can read event details there. The same with an event you had deleted, and with a group's event that you had
+    encrypted again.
+  - In an event that you still show with details, a text you had removed came back, for example a note.
+  - Guests of an open invitation got a mail with the old text at each round, and one with the new text after it.
+  - An unencrypted event that you had moved to another group was readable in the old group's calendar again.
+  - **Install 0.3.0 on your phone and sync it once.** That removes a copy it has written, even while the change still
+    waits. With 0.3.0 on the phone, guests get no mails for the event while the change waits. What others have already
+    read cannot be taken back.
+  - *With 0.2.0:* approve or reject on the phone what waits, sync it, and only then change the event on another device. If
+    it has happened already, the same helps.
 - **A finished day of a repeating task could disappear from the calendar**, with its amounts, if you made the task's time
   longer that evening and then checked off another line. (#179)
   - *With 0.2.0:* change the time of a task before you check off the day, or the next day.
@@ -149,6 +164,8 @@ These errors are in 0.2.0 as well. Where something helps until all your devices 
   real Gmail, Outlook, IMAP and SMTP accounts. Your reports help.
 - After an entry in Kaboome's own calendar was damaged, withdrawn details can be readable until the device that withdrew
   them syncs. (#224) If the same entry is damaged twice, a change made on another device can get lost. (#226)
+- If you move an event to another calendar, or into a group, while another device edits the same event, the move can be
+  lost, with whatever you changed along with it. Look at the event after the next sync, and move it again. (#239)
 - If the clock of a device is ahead and you answer a reminder there, your other devices hold back their reminders until
   that time. (#223)
 - "Undo" right after you removed an account can bring one of its events back in Kaboome. Delete it by hand. (#228)

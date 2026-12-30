@@ -1075,6 +1075,69 @@ mod tests {
         }
     }
 
+    /// What may wait without stopping the sync: a proposal of the assistant on the phone,
+    /// an invitation's new version from a mail. Details the user took back on the other
+    /// device stay away from every calendar, after every single sync.
+    #[test]
+    fn details_taken_back_stay_away_while_a_proposal_waits() {
+        use kaboome_core::model::{Event, Visibility};
+        let start = Timestamp::from_second(Timestamp::now().as_second() + 86_400).unwrap();
+        let details = ["Surprise party", "Rooftop bar", "Bring the cake"];
+        for from_mail in [false, true] {
+            let now = Timestamp::now();
+            let [(da, mut phone), (db, mut desktop)] = pair();
+            for v in [&phone, &desktop] {
+                v.update_account(Account::WORK, Some("Work"), None).unwrap();
+            }
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:invite-party\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:{}\r\nLOCATION:{}\r\nDESCRIPTION:{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                kaboome_core::model::fmt_utc(start),
+                kaboome_core::model::fmt_utc(start + SignedDuration::from_hours(1)),
+                details[0],
+                details[1],
+                details[2]
+            );
+            let of = |v: &Vault| match v.snapshot().unwrap().remove("invite-party") {
+                Some(Item::Event(e)) => e,
+                other => panic!("{other:?}"),
+            };
+            let item = Item::from_ics(&ics, "calendars/private/invite-party.ics", desktop.tz()).unwrap();
+            add(&mut desktop, &item);
+            let before = of(&desktop);
+            let mut e = Event { also: vec![(Account::WORK, Visibility::Details)], ..before.clone() };
+            desktop.release(&mut e, Some(&before), true).unwrap();
+            desktop.save_user_item(&Item::Event(e), true).unwrap();
+            let readable = || {
+                let events = |cal| MockGoogle::open(&da.join("mock.json")).unwrap().events(cal);
+                let all = [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)];
+                let text = |cal| format!("{:?}", events(cal).iter().filter(|e| !e.cancelled).collect::<Vec<_>>());
+                all.into_iter().filter(|c| details.iter().any(|d| text(*c).contains(d))).collect::<Vec<_>>()
+            };
+            sync_past(&mut desktop, now, false).unwrap();
+            sync_past(&mut phone, now, true).unwrap();
+            assert_eq!(readable(), [Cal::Primary(Account::WORK)]);
+
+            phone.propose_update(&Item::Event(Event { summary: "Party".into(), ..of(&phone) })).unwrap();
+            if from_mail {
+                crate::mail::widget::remember(&phone, "invite-party", "kim@x.org").unwrap();
+            }
+            let mut e = Event { also: vec![], ..of(&desktop) };
+            e.normalize_released();
+            desktop.save_user_item(&Item::Event(e), false).unwrap();
+            sync_past(&mut desktop, now, false).unwrap();
+            assert_eq!(readable(), []);
+            for _ in 0..2 {
+                sync_past(&mut phone, now, !from_mail).unwrap();
+                assert_eq!(readable(), [], "after the phone, from a mail: {from_mail}");
+                sync_past(&mut desktop, now, false).unwrap();
+                assert_eq!(readable(), [], "after the computer, from a mail: {from_mail}");
+            }
+            for d in [da, db] {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
     #[test]
     fn a_guests_suggestion_waits_without_stopping_the_hosts_sync() {
         use kaboome_core::model::Attendee;
