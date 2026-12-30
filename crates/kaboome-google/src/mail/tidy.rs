@@ -3,13 +3,15 @@
 //! - a warning while a folder is opened (`* NO Disk is 98% full`),
 //! - a message without a date (`INTERNALDATE NIL`),
 //! - a letter such as `ü` right after a code (`* OK [ALERT]über`),
-//! - a result for another command than the last one.
+//! - a result for another command than the last one,
+//! - brackets nested by the hundred, which the crate reads with a function that calls itself.
 //!
 //! So only the kinds of answers get through that somebody here asks for. Warnings and news
 //! about other things are left out, results of other commands end the connection, and a
 //! missing date becomes an empty one: that message is not listed then, like one with an
 //! unreadable date. Contents of messages come as literals (`{123}` and as many bytes) and
-//! stay as they are. Nothing of what a server says is logged or put into an error.
+//! stay as they are. A line that ends inside quotes ends the connection: the crate would read
+//! on there, and take for an answer what looks like a literal here. Nothing of what a server says is logged or put into an error.
 
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result, Write};
 
@@ -27,7 +29,17 @@ pub(super) struct Tidy<S> {
     literal: u64,
     /// The answer goes on after that literal.
     within: bool,
+    /// Brackets that are open in this answer.
+    depth: usize,
+    /// How much may still come for this command.
+    left: u64,
 }
+
+/// Brackets within brackets in one answer. What Kaboome asks for needs three.
+const DEEPEST: usize = 50;
+/// Bytes a server may send for one command. Only the first `MAX_BYTES` of a mail are asked
+/// for, but some servers may send all of it.
+const MOST: u64 = 128 * 1024 * 1024;
 
 enum Kind {
     /// The result of a command, or a remark: a line of text.
@@ -49,15 +61,16 @@ impl<S: Read + Write> Tidy<S> {
             at: 0,
             literal: 0,
             within: false,
+            depth: 0,
+            left: MOST,
         }
     }
 
     /// Reads the next line that gets through; none at the end of the connection.
     fn next_line(&mut self) -> Result<()> {
         loop {
-            self.line.clear();
             self.at = 0;
-            self.server.read_until(b'\n', &mut self.line)?;
+            self.read_line()?;
             if self.line.is_empty() || !std::mem::replace(&mut self.greeted, true) {
                 return Ok(());
             }
@@ -67,15 +80,30 @@ impl<S: Read + Write> Tidy<S> {
                     return Ok(());
                 }
                 Kind::Data => {
+                    if !self.within {
+                        self.depth = 0;
+                    }
+                    check(&mut self.line, &mut self.depth)?;
                     let literal = literal(&self.line);
                     self.literal = literal.unwrap_or(0);
                     self.within = literal.is_some();
-                    with_date(&mut self.line);
                     return Ok(());
                 }
                 Kind::Unwanted => self.skip_rest()?,
             }
         }
+    }
+
+    /// Up to and with the next line break.
+    fn read_line(&mut self) -> Result<()> {
+        self.line.clear();
+        let n = self.server.by_ref().take(self.left).read_until(b'\n', &mut self.line)?;
+        self.spend(n as u64)
+    }
+
+    fn spend(&mut self, bytes: u64) -> Result<()> {
+        self.left -= bytes;
+        if self.left == 0 { Err(unexpected()) } else { Ok(()) }
     }
 
     /// What kind of answer begins with this line.
@@ -92,16 +120,16 @@ impl<S: Read + Write> Tidy<S> {
             }
             b"*" | b"+" => Kind::Unwanted,
             tag if !tag.is_empty() && tag == self.tag => Kind::Status,
-            _ => return Err(Error::new(ErrorKind::InvalidData, "unexpected answer of the mail server")),
+            _ => return Err(unexpected()),
         })
     }
 
     /// Reads on to the end of an answer that is left out.
     fn skip_rest(&mut self) -> Result<()> {
         while let Some(n) = literal(&self.line) {
-            std::io::copy(&mut self.server.by_ref().take(n), &mut std::io::sink())?;
-            self.line.clear();
-            self.server.read_until(b'\n', &mut self.line)?;
+            let n = std::io::copy(&mut self.server.by_ref().take(n.min(self.left)), &mut std::io::sink())?;
+            self.spend(n)?;
+            self.read_line()?;
         }
         Ok(())
     }
@@ -114,9 +142,10 @@ impl<S: Read + Write> Read for Tidy<S> {
         }
         if self.at == self.line.len() {
             if self.literal > 0 {
-                let most = buf.len().min(usize::try_from(self.literal).unwrap_or(usize::MAX));
+                let most = buf.len().min(usize::try_from(self.literal.min(self.left)).unwrap_or(usize::MAX));
                 let n = self.server.read(&mut buf[..most])?;
                 self.literal -= n as u64;
+                self.spend(n as u64)?;
                 return Ok(n);
             }
             self.next_line()?;
@@ -136,6 +165,7 @@ impl<S: Write> Write for Tidy<S> {
                 (_, b'\n') => self.sending = Some(vec![]),
                 (Some(tag), b' ') => {
                     self.tag = std::mem::take(tag);
+                    self.left = MOST;
                     self.sending = None;
                 }
                 (Some(tag), _) => tag.push(b),
@@ -157,20 +187,34 @@ fn literal(line: &[u8]) -> Option<u64> {
     std::str::from_utf8(&line[start..]).ok()?.parse().ok()
 }
 
-fn with_date(line: &mut Vec<u8>) {
+/// Without anything of what the server said.
+fn unexpected() -> Error {
+    Error::new(ErrorKind::InvalidData, "unexpected answer of the mail server")
+}
+
+/// Goes through a line of an answer like the crate: finds an end inside quotes and brackets
+/// nested too deep, and gives a missing date an empty text.
+fn check(line: &mut Vec<u8>, depth: &mut usize) -> Result<()> {
     const NONE: &[u8] = b"INTERNALDATE NIL";
     let (mut quoted, mut i) = (false, 0);
     while i < line.len() {
         match line[i] {
             b'\\' if quoted => i += 1,
             b'"' => quoted = !quoted,
-            _ if !quoted && line.len() - i >= NONE.len() && line[i..i + NONE.len()].eq_ignore_ascii_case(NONE) => {
+            _ if quoted => {}
+            b'(' => *depth += 1,
+            b')' => *depth = depth.saturating_sub(1),
+            _ if line.len() - i >= NONE.len() && line[i..i + NONE.len()].eq_ignore_ascii_case(NONE) => {
                 line.splice(i + NONE.len() - 3..i + NONE.len(), *b"\"\"");
             }
             _ => {}
         }
+        if *depth > DEEPEST {
+            return Err(unexpected());
+        }
         i += 1;
     }
+    if quoted { Err(unexpected()) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -258,6 +302,63 @@ mod tests {
         ];
         for (from, to) in cases {
             assert_eq!(String::from_utf8_lossy(&through(from).unwrap()), String::from_utf8_lossy(to));
+        }
+    }
+
+    #[test]
+    fn an_answer_the_crate_would_read_differently_ends_the_connection() {
+        let deep = |n: usize| [b"* 1 FETCH ", &b"(".repeat(n)[..], &b")".repeat(n)[..], b"\r\na1 OK\r\n"].concat();
+        assert!(through(&deep(DEEPEST)).is_ok() && through(&deep(DEEPEST + 1)).is_err());
+        // Over several lines, but anew for each answer.
+        let step = b"(((((((((( {1}\r\nx".repeat(6);
+        assert!(through(&[b"* 1 FETCH ", &step[..], b"\r\n"].concat()).is_err());
+        assert!(through(&b"* 1 FETCH ((((((((((\r\n".repeat(60)).is_ok());
+        // Brackets in quotes and in the contents of a mail do not count.
+        let many = b"(".repeat(99);
+        let shown = [b"* 1 FETCH (\"", &many[..], b"\" {99}\r\n", &many[..], b")\r\n"].concat();
+        assert_eq!(through(&shown).unwrap(), shown);
+        for text in [
+            &b"* LIST () \"/\" \"x{3}\r\nabc\"\r\n"[..],
+            b"* LIST () \"/\" \"a\\\"\r\n",
+            b"* LIST () \"/\" \"a\\\r\n",
+            b"* 1 FETCH (X {1}\r\nx \"\r\n",
+        ] {
+            assert!(through(text).is_err(), "{}", String::from_utf8_lossy(text));
+        }
+    }
+
+    /// Says the same for ever, and counts.
+    struct Endless(&'static [u8], usize);
+    impl Read for Endless {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            for b in buf.iter_mut() {
+                *b = self.0[self.1 % self.0.len()];
+                self.1 += 1;
+            }
+            Ok(buf.len())
+        }
+    }
+    impl Write for Endless {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_server_cannot_fill_the_memory() {
+        let literal = b"* 1 FETCH (BODY[] {4294967295}\r\n";
+        for said in [&b"x"[..], b"* 1 EXISTS\r\n", b"* XFOO\r\n", literal, b"* XFOO {4294967295}\r\n"] {
+            let mut t = Tidy::new(Endless(said, 0));
+            t.write_all(b"a1 X\r\n").unwrap();
+            // As if nearly all of it had come.
+            t.left = 100_000;
+            assert!(std::io::copy(&mut t, &mut std::io::sink()).is_err());
+            assert!(t.server.get_ref().1 <= 100_000 + 64 * 1024);
+            t.write_all(b"a2 X\r\n").unwrap();
+            assert_eq!(t.left, MOST, "anew for each command");
         }
     }
 

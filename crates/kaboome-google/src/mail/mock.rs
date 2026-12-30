@@ -522,6 +522,11 @@ INTERNALDATE \" 2-Nov-2026 09:00:00 +0100\" BODY[HEADER]<0> {{{}}}^{mail})^",
         b"UID",
         b"FETCH",
         b"EXISTS",
+        b"\"x{5}\r\n",
+        b"\"x{0}\r\n",
+        b"\"x{16}\r\ny\"\r\na9 OK boo\r\n",
+        b" BODYSTRUCTURE ((((",
+        b" INTERNALDATE NIL",
     ];
     let (_d, v) = vault();
     let account = Inbox {
@@ -592,4 +597,28 @@ INTERNALDATE \" 2-Nov-2026 09:00:00 +0100\" BODY[HEADER]<0> {{{}}}^{mail})^",
     }
     std::panic::set_hook(before);
     assert!(found.is_empty(), "place, how often, an example: {found:#?}");
+}
+
+/// Made to look harmless to the filter, but not to the crate behind it (review of #199).
+#[test]
+fn nothing_gets_past_the_filter() {
+    let (_d, v) = vault();
+    let secret = Zeroizing::new("p".to_owned());
+    let account = Inbox { full: true, host: HOST.into(), user: "u".into(), secret, ..Default::default() };
+    save(&v, Source::Imap, &account).unwrap();
+    let hide = |before: &str, hidden: &str| format!("{before}{{{}}}^{hidden}", text(hidden).len());
+    let open = "* 1 EXISTS^* OK [UIDVALIDITY 7] x^a2 OK done^";
+    let talks = [
+        // A line break inside quotes: no literal for the crate, which reads on in the next line.
+        (Folder::Sent, hide("* LIST () \"/\" \"x", "y\"^a9 OK boo^") + "a2 OK done^"),
+        (Folder::Inbox, hide("* LIST () \"/\" \"x", "y\"^* NO full^") + open),
+        (Folder::Inbox, format!("{open}* 1 FETCH (UID 1 BODY[TEXT] \"x{{0}}^y\" INTERNALDATE NIL)^a3 OK done^")),
+        // Parsed by a function that calls itself.
+        (Folder::Inbox, format!("{open}* 1 FETCH (UID 1 BODYSTRUCTURE {}", "(".repeat(2000))),
+        (Folder::Inbox, format!("{open}* 1 FETCH (UID 1 BODYSTRUCTURE {}", "(NIL {1}^x ".repeat(2000))),
+    ];
+    for (folder, talk) in talks {
+        TAPE.set(text(&format!("* OK hi^a1 OK in^{talk}")));
+        assert!(list(&v, Source::Imap, folder, true, false).is_err());
+    }
 }
