@@ -1194,7 +1194,9 @@ mod tests {
         v.reject(&["h".into()]).unwrap();
         assert!(snap_event(&v, &entry).is_some());
         edit(&v);
-        v.approve(&["h".into()], false).unwrap();
+        // The way the app approves; `kb` uses `approve`.
+        let shown: Vec<_> = v.review().unwrap().iter().map(|c| c.shown(v.tz())).collect();
+        v.approve_shown(&shown, false).unwrap();
         assert!(snap_event(&v, &entry).is_none());
         assert!(v.review().unwrap().is_empty());
     }

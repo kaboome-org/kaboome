@@ -12,6 +12,8 @@ the versions follow [SemVer](https://semver.org).
 - **New Android widget "Today"**: the tasks you committed to today and today's repeating tasks, to be checked off there.
   What has a time is listed at that time, the rest on top. Add "Kaboome · Today" from the widget list of your phone.
   (#144, #192)
+- What the assistant proposes can be approved or discarded right under its answer, one by one or all at once, on the
+  phone too. It asks and warns like the review, and other changes waiting there are not touched. (#169)
 
 ### Changed
 
@@ -23,6 +25,10 @@ the versions follow [SemVer](https://semver.org).
 - Kaboome understands goals per week for repeating tasks, for example sport on 3 days a week: it reserves time until the
   goal is reached and shows "2 of 3 this week". They cannot be set yet: a later version will offer them, once all your
   devices can read them. (#144)
+- If a change is edited while you look at it in the review, approving or discarding it does nothing, and the review shows
+  the new state. (#169)
+- Links in the assistant's answers no longer lead to addresses on your computer or in your local network. The questions
+  before a link opens and before a change goes out in plain text start on "Cancel". (#170)
 
 ### Fixed
 
