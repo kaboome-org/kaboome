@@ -16,6 +16,8 @@ const ALL: [Account; 2] = [Account::PRIVATE, Account::WORK];
 const ALL_CALS: [Cal; 3] = [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)];
 use kaboome_core::vault::Vault;
 
+#[path = "sync/damaged.rs"]
+mod damaged;
 #[path = "sync/withdrawn.rs"]
 mod withdrawn;
 

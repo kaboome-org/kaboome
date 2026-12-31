@@ -1712,6 +1712,11 @@ fn open_db(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS written_over (
              uid TEXT PRIMARY KEY REFERENCES remote (uid) ON DELETE CASCADE,
              damage TEXT NOT NULL, path TEXT, ics TEXT, hlc TEXT, unsent INTEGER NOT NULL);
+         -- What such a record contains from before each of its damages (see sync/damages.rs).
+         CREATE TABLE IF NOT EXISTS contained (
+             uid TEXT NOT NULL REFERENCES remote (uid) ON DELETE CASCADE, n INTEGER NOT NULL,
+             damage TEXT NOT NULL, stretch TEXT NOT NULL, path TEXT, ics TEXT, hlc TEXT,
+             PRIMARY KEY (uid, n));
          -- When an item was last moved to another calendar (see `Moved` in sync.rs). Not tied
          -- to `remote`: that row goes for a moment while the record moves.
          CREATE TABLE IF NOT EXISTS moved (
