@@ -846,6 +846,184 @@ fn a_meeting_deleted_before_it_was_noted_as_sent_stays_deleted() {
     assert_eq!(seen.len(), 3, "every way was tried: {seen:?}");
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Records {
+    Readable,
+    Damaged,
+    /// A version up to 0.4.0 does not know them.
+    Ignored,
+}
+
+/// How a device sees the records of standing meetings.
+struct Sees<T>(T, Records);
+
+impl<T> Sees<T> {
+    fn seen(&self, mut ev: RemoteEvent) -> Option<RemoteEvent> {
+        if self.1 != Records::Readable && ev.marker().is_some_and(|m| m.starts_with("standing")) {
+            if self.1 == Records::Ignored {
+                return None;
+            }
+            ev.description = "damaged".into();
+        }
+        Some(ev)
+    }
+}
+
+impl<T: CalendarApi> CalendarApi for Sees<T> {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        let page = self.0.list(cal, token)?;
+        let events = page.events.into_iter().filter_map(|e| self.seen(e)).collect();
+        Ok(Page { events, ..page })
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        let ev = self.0.get(cal, id)?;
+        self.seen(ev).ok_or(ApiError::NotFound)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+    fn cancel(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.cancel(cal, id, etag)
+    }
+}
+
+/// "Work" is one calendar on A, where the user confirmed, and another one on B. Whichever
+/// syncs first, also if A stops half way: title and guests only ever reach A's.
+#[test]
+fn only_the_confirmed_calendar_sends() {
+    let sync = |d: &mut Device, w: &World, to: Account, now: &str, writes: usize, records: Records| {
+        let mut api = Sees(Failing(Bound { google: w.google(), to }, writes), records);
+        let mut report = Report::default();
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        let _ = s.pull(&mut report).and_then(|()| s.push(ts(now), &mut report));
+    };
+    let shown_in = |w: &World| -> Vec<Cal> {
+        let all = [Account::PRIVATE, Account::WORK, office(), projects()].map(Cal::Primary);
+        let shows = |c: &Cal| {
+            let text = format!("{:?}", w.google().events(*c));
+            [TITLE, "kim@x.org", "lou@y.de"].iter().any(|s| text.contains(s))
+        };
+        all.into_iter().chain([Cal::Data]).filter(shows).collect()
+    };
+    let (early, later) = ("2026-10-20T08:00:00", NOW);
+    let mut half_way = BTreeSet::new();
+    let cases = [Records::Readable, Records::Damaged, Records::Ignored];
+    for (records, writes) in cases.into_iter().flat_map(|r| (0..9).chain([usize::MAX]).map(move |n| (r, n))) {
+        let w = World::new("standing-other-calendar");
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+        let mut t = terms(Account::WORK);
+        t.confirmed = a.vault.confirm_standing(&t).unwrap();
+        a.vault.save_standing(None, &t).unwrap();
+        for _ in 0..2 {
+            sync(&mut a, &w, office(), early, usize::MAX, Records::Readable);
+            sync(&mut b, &w, projects(), early, usize::MAX, records);
+        }
+        assert!(a.vault.sends_standing(&t).unwrap() && !b.vault.sends_standing(&t).unwrap());
+        assert_eq!(shown_in(&w), vec![], "not due yet");
+        // The week comes within reach.
+        sync(&mut b, &w, projects(), later, usize::MAX, records);
+        assert_eq!((shown_in(&w), mails(&w).len()), (vec![], 0), "B waits for A");
+        assert!(meeting(&b).is_none() && b.vault.standing_weeks().unwrap().is_empty(), "nor does it decide");
+        sync(&mut a, &w, office(), later, writes, Records::Readable);
+        sync(&mut b, &w, projects(), later, usize::MAX, records);
+        if meeting(&b).is_some() && mails(&w).is_empty() {
+            half_way.insert(format!("{records:?}"));
+        }
+        assert!(!shown_in(&w).contains(&Cal::Primary(projects())), "{records:?}, A stopped after {writes}");
+        for _ in 0..3 {
+            sync(&mut a, &w, office(), later, usize::MAX, Records::Readable);
+            sync(&mut b, &w, projects(), later, usize::MAX, records);
+        }
+        assert_eq!(shown_in(&w), vec![Cal::Primary(office())], "{records:?}, A stopped after {writes}");
+        assert_eq!(mails(&w), ["invite"], "{records:?}, A stopped after {writes}");
+        assert_eq!(meeting(&b).unwrap().start, ts(BEST));
+        if records != Records::Readable {
+            continue;
+        }
+        // Ended on B: A calls the invitation back.
+        let uid = b.vault.standings().unwrap()[0].uid.clone();
+        b.vault.end_standing(&uid).unwrap();
+        sync(&mut b, &w, projects(), later, usize::MAX, records);
+        assert!(meeting(&b).is_none(), "gone at once, also if A never syncs again");
+        for _ in 0..2 {
+            sync(&mut b, &w, projects(), later, usize::MAX, records);
+            sync(&mut a, &w, office(), later, usize::MAX, Records::Readable);
+        }
+        assert_eq!(mails(&w), ["invite", "cancel"], "{records:?}, A stopped after {writes}");
+    }
+    assert_eq!(half_way.len(), 3, "B was seen with a meeting nobody was invited to yet");
+}
+
+/// A claimed the invitation and stopped; then the user confirmed B's calendar instead. The
+/// claim nobody used does not keep B from inviting.
+#[test]
+fn a_calendar_confirmed_later_takes_over_a_claim_without_an_invitation() {
+    let mut taken = 0;
+    for writes in 0..5 {
+        let w = World::new("standing-reconfirmed");
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+        let mut t = terms(Account::WORK);
+        t.confirmed = a.vault.confirm_standing(&t).unwrap();
+        let uid = a.vault.save_standing(None, &t).unwrap();
+        let mut api = Failing(Bound { google: w.google(), to: office() }, writes);
+        let mut s = Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+        let _ = s.pull(&mut Report::default()).and_then(|()| s.push(ts(NOW), &mut Report::default()));
+        let mut api = Bound { google: w.google(), to: projects() };
+        let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+        s.pull(&mut Report::default()).unwrap();
+        // Only while there is no event yet, and B has heard of the terms.
+        if b.vault.standings().unwrap().is_empty() || meeting(&b).is_some() {
+            continue;
+        }
+        t.confirmed = b.vault.confirm_standing(&t).unwrap();
+        b.vault.save_standing(Some(&uid), &t).unwrap();
+        taken += usize::from(w.google().events(Cal::Data).iter().any(|e| e.marker() == Some("claim")));
+        for _ in 0..3 {
+            sync_bound(&mut b, &w, projects());
+            sync_bound(&mut a, &w, office());
+        }
+        assert_eq!(mails(&w), ["invite"], "A stopped after {writes}");
+        let at = |c: Account| format!("{:?}", w.google().events(Cal::Primary(c))).contains(TITLE);
+        assert_eq!((at(office()), at(projects())), (false, true), "A stopped after {writes}");
+    }
+    assert!(taken > 0, "a claim without an event was seen");
+}
+
+#[test]
+fn a_claim_nobody_needed_goes_with_its_week() {
+    let claims = |w: &World| live(w, Cal::Data).iter().filter(|e| e.marker() == Some("claim")).count();
+    let mut left = 0;
+    for writes in 0..5 {
+        let w = World::new("standing-claim-left");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        let mut t = terms(Account::WORK);
+        let uid = a.vault.save_standing(None, &t).unwrap();
+        try_sync(&mut a, &w, ts(NOW), writes, true, true);
+        if claims(&w) == 0 || live(&w, Cal::Data).iter().any(is_record) {
+            continue;
+        }
+        left += 1;
+        // A never comes back, and B pauses the meeting: there will be no event.
+        try_sync(&mut b, &w, ts(NOW), 0, true, false);
+        t.paused = true;
+        b.vault.save_standing(Some(&uid), &t).unwrap();
+        for now in [NOW, "2027-01-11T08:00:00"] {
+            try_sync(&mut b, &w, ts(now), usize::MAX, true, true);
+        }
+        assert_eq!((claims(&w), mails(&w).len()), (0, 0), "{writes}");
+    }
+    assert!(left > 0, "a claim without an event was seen");
+}
+
 #[test]
 fn guests_are_asked_only_if_the_user_wants_it_and_only_when_it_matters() {
     let slot = |from: &str, to: &str| (ts(&format!("2026-11-17T{from}:00")), ts(&format!("2026-11-17T{to}:00")));
@@ -932,65 +1110,4 @@ fn without_the_permission_it_is_said_once_and_the_meeting_is_set_up_all_the_same
     assert_eq!((api.1, said.len()), (1, 1), "{said:?}");
     assert!(!a.vault.asks_when_guests_are_free(Account::WORK).unwrap());
     assert_eq!(meeting(&a).unwrap().start, ts(BEST));
-}
-
-/// "Work" is one calendar on A, where the user confirmed, and another one on B. Whichever
-/// syncs first, also if A stops half way: title and guests only ever reach A's.
-#[test]
-fn only_the_confirmed_calendar_sends() {
-    let sync = |d: &mut Device, w: &World, to: Account, now: &str, writes: usize| {
-        let mut api = Failing(Bound { google: w.google(), to }, writes);
-        let mut report = Report::default();
-        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
-        let _ = s.pull(&mut report).and_then(|()| s.push(ts(now), &mut report));
-    };
-    let shown_in = |w: &World| -> Vec<Cal> {
-        let all = [Account::PRIVATE, Account::WORK, office(), projects()].map(Cal::Primary);
-        let shows = |c: &Cal| {
-            let text = format!("{:?}", w.google().events(*c));
-            [TITLE, "kim@x.org", "lou@y.de"].iter().any(|s| text.contains(s))
-        };
-        all.into_iter().chain([Cal::Data]).filter(shows).collect()
-    };
-    let (early, later) = ("2026-10-20T08:00:00", NOW);
-    let mut half_way = 0;
-    for writes in (0..8).chain([usize::MAX]) {
-        let w = World::new("standing-other-calendar");
-        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
-        let mut t = terms(Account::WORK);
-        t.confirmed = a.vault.confirm_standing(&t).unwrap();
-        a.vault.save_standing(None, &t).unwrap();
-        for _ in 0..2 {
-            sync(&mut a, &w, office(), early, usize::MAX);
-            sync(&mut b, &w, projects(), early, usize::MAX);
-        }
-        assert!(a.vault.sends_standing(&t).unwrap() && !b.vault.sends_standing(&t).unwrap());
-        assert_eq!(shown_in(&w), vec![], "not due yet");
-        // The week comes within reach.
-        sync(&mut b, &w, projects(), later, usize::MAX);
-        assert_eq!((shown_in(&w), mails(&w).len()), (vec![], 0), "B waits for A");
-        assert!(meeting(&b).is_none() && b.vault.standing_weeks().unwrap().is_empty(), "nor does it decide");
-        sync(&mut a, &w, office(), later, writes);
-        sync(&mut b, &w, projects(), later, usize::MAX);
-        half_way += usize::from(meeting(&b).is_some() && mails(&w).is_empty());
-        assert!(!shown_in(&w).contains(&Cal::Primary(projects())), "A stopped after {writes}");
-        for _ in 0..3 {
-            sync(&mut a, &w, office(), later, usize::MAX);
-            sync(&mut b, &w, projects(), later, usize::MAX);
-        }
-        assert_eq!(shown_in(&w), vec![Cal::Primary(office())], "A stopped after {writes}");
-        assert_eq!(mails(&w), ["invite"], "A stopped after {writes}");
-        assert_eq!(meeting(&b).unwrap().start, ts(BEST));
-        // Ended on B: A calls the invitation back.
-        let uid = b.vault.standings().unwrap()[0].uid.clone();
-        b.vault.end_standing(&uid).unwrap();
-        sync(&mut b, &w, projects(), later, usize::MAX);
-        assert!(meeting(&b).is_none(), "gone at once, also if A never syncs again");
-        for _ in 0..2 {
-            sync(&mut b, &w, projects(), later, usize::MAX);
-            sync(&mut a, &w, office(), later, usize::MAX);
-        }
-        assert_eq!(mails(&w), ["invite", "cancel"], "A stopped after {writes}");
-    }
-    assert!(half_way > 0, "B was seen with a meeting nobody was invited to yet");
 }

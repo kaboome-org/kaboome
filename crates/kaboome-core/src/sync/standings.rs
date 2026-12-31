@@ -405,7 +405,13 @@ impl Syncer<'_> {
                 return Ok(());
             }
         }
-        // 2. The event.
+        // 2. The claim, before there is an event: to a device that cannot read the record (an
+        // older version) that is one like any other, and it would invite from its own calendar.
+        let places = matches!(step, Step::Place(_) | Step::Finish(..));
+        if places && event.is_none() && !self.claim_first(terms.account, &uid, report)? {
+            return Ok(());
+        }
+        // 3. The event.
         match step {
             Step::Place(at) | Step::Move(at, _) | Step::Finish(at, _) => {
                 self.put_meeting(&uid, terms, event, at)?;
@@ -426,7 +432,7 @@ impl Syncer<'_> {
         Ok(())
     }
 
-    /// 3. The event has followed. Only once it is at the provider: "done" without an event
+    /// 4. The event has followed. Only once it is at the provider: "done" without an event
     /// means to every other device that the user has deleted it.
     pub(super) fn finish_standings(&mut self, report: &mut Report) -> Result<()> {
         if !self.api.connected(Cal::Data.account()) {
@@ -450,6 +456,18 @@ impl Syncer<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Claims the invitation of a meeting nobody has been invited to yet. `false`: another
+    /// device is about to, or the claim cannot be read here; the next sync goes on.
+    fn claim_first(&mut self, account: Account, uid: &str, report: &mut Report) -> Result<bool> {
+        match self.claim(account, uid, None, report)? {
+            Sender::Here(_) => Ok(true),
+            Sender::Unknown => Ok(false),
+            // Of a device that stopped before there was an event. The user has confirmed
+            // this calendar since.
+            Sender::Elsewhere(_) => self.take_claim(account, uid, report),
+        }
     }
 
     fn put_meeting(&mut self, uid: &str, terms: &Terms, event: Option<Event>, at: Timestamp) -> Result<()> {
@@ -528,6 +546,10 @@ impl Syncer<'_> {
             if let Some((etag, _)) = &kept.there {
                 self.delete_remote(Cal::Data, &id, etag)?;
                 report.owned_deleted += 1;
+            }
+            // Left over if there never was an event.
+            if let Some(terms) = self.vault.kept_standing(&kept.mine.standing)?.and_then(|k| k.mine.terms()) {
+                self.drop_claim(terms.account, &kept.mine.event, report)?;
             }
             self.vault.drop_week(&id)?;
         }

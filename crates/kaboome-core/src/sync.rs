@@ -2655,6 +2655,38 @@ impl Syncer<'_> {
         Ok(Sender::of(Some(&claim), &own))
     }
 
+    /// Makes this device's calendar the one that sends, over a claim that names another. Only
+    /// if nobody has been invited.
+    fn take_claim(&mut self, account: Account, uid: &str, report: &mut Report) -> Result<bool> {
+        let Some(binding) = self.api.binding(account) else { return Ok(false) };
+        let own = self.keys.opaque_id(self.provider, "calendar", &[&binding]);
+        let id = self.claim_id(account, uid);
+        let Some((etag, _)) = self.owned_by(CLAIM)?.remove(&id) else { return Ok(false) };
+        let claim = format!("{} {own}", self.vault.tick()?);
+        let ev = self.seal_claim(&id, &claim)?;
+        match self.api.update(Cal::Data, &ev, &etag) {
+            Ok(saved) => self.set_owned_key(CLAIM, &id, &saved.etag, &claim)?,
+            // Changed meanwhile: known with the next sync.
+            Err(ApiError::PreconditionFailed) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        }
+        report.owned_written += 1;
+        Ok(true)
+    }
+
+    /// Removes one claim, if this device knows and can read it.
+    fn drop_claim(&mut self, account: Account, uid: &str, report: &mut Report) -> Result<()> {
+        let id = self.claim_id(account, uid);
+        if let Some((etag, claim)) = self.owned_by(CLAIM)?.remove(&id)
+            && claim != LOCKED
+        {
+            self.delete_remote(Cal::Data, &id, &etag)?;
+            self.forget_claim(&id)?;
+            report.owned_deleted += 1;
+        }
+        Ok(())
+    }
+
     fn receive_claim(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
         if ev.cancelled {
             return self.forget_claim(&ev.id);
