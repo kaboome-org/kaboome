@@ -1019,6 +1019,11 @@ fn people_of(list: &Value) -> Vec<kaboome_core::people::Contact> {
 }
 
 impl CalendarApi for OutlookCalendar {
+    /// `get` answers with a made-up tombstone for whatever is not there.
+    fn remembers_deletions(&self, _cal: Cal) -> bool {
+        false
+    }
+
     fn connected(&self, account: Account) -> bool {
         account == self.account && self.calendar.as_deref() != Some("")
     }

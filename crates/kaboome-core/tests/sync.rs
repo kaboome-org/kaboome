@@ -6885,6 +6885,195 @@ fn marks_and_times_wait_while_the_review_holds_up_the_sync() {
     }
 }
 
+/// A deletion this device never got: its place in the list was lost (#280). A full listing
+/// names no deletions.
+#[test]
+fn a_deletion_is_noticed_although_everything_is_listed_anew() {
+    for case in ["new key", "expired"] {
+        for open in [false, true] {
+            let w = World::new("unheard");
+            let (mut a, mut b) = (w.device("a"), w.device("b"));
+            let invite = if open { Invite::Open } else { Invite::Private };
+            a.add(Item::Event(Event { invite, ..open_event("x", Account::WORK) }));
+            a.add(Item::Event(open_event("y", Account::WORK)));
+            a.sync(&w, NOW);
+            b.sync(&w, NOW);
+            if case == "new key" {
+                let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
+                for d in [&mut b, &mut a] {
+                    let old = std::mem::replace(&mut d.keys, new.derive(&AwsLc).unwrap());
+                    Syncer { vault: &mut d.vault, api: &mut w.google(), provider: &AwsLc, keys: &d.keys, ivs: &d.ivs }
+                        .reseal_own(&old)
+                        .unwrap();
+                    d.sync(&w, NOW);
+                }
+            }
+            fs::remove_file(a.file("calendars/work/x.ics")).unwrap();
+            a.approve_all();
+            a.sync(&w, NOW);
+            if case == "expired" {
+                b.vault.reset_sync_tokens().unwrap();
+            }
+            for _ in 0..3 {
+                let r = b.sync(&w, NOW);
+                assert!(r.skipped.is_empty(), "{case}, open: {open}: {:?}", r.skipped);
+                a.sync(&w, NOW);
+            }
+            for d in [&a, &b] {
+                let left: Vec<String> = d.vault.snapshot().unwrap().into_keys().collect();
+                assert_eq!(left, ["y"], "{case}, open: {open}");
+            }
+        }
+    }
+}
+
+/// Two events moved into a group while the place in the list was lost, and edited here. The
+/// connection ends while the deletions are asked for: the edits must not lose what they were
+/// made on.
+#[test]
+fn a_connection_lost_while_asking_for_deletions_loses_no_edit() {
+    let group = Account::WORK;
+    for gets in 0..4 {
+        let w = World::new("unheard-offline");
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let [mut a, mut b] = ["a", "b"].map(|name| {
+            let d = w.device(name);
+            let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, group, &key).unwrap();
+            d.vault.set_group_key(group, Some(sealed)).unwrap();
+            d
+        });
+        let uids = ["one", "two"];
+        for uid in uids {
+            a.add(Item::Event(Event { uid: uid.into(), account: Account::PRIVATE, ..party() }));
+        }
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        fs::create_dir_all(a.file("calendars/work")).unwrap();
+        for uid in uids {
+            fs::rename(a.file(&format!("calendars/private/{uid}.ics")), a.file(&format!("calendars/work/{uid}.ics")))
+                .unwrap();
+            let e = Event { location: "Cellar".into(), ..stored(&b, uid) };
+            b.vault.propose_update(&Item::Event(e)).unwrap();
+        }
+        a.approve_all();
+        a.sync(&w, NOW);
+        b.approve_all();
+        b.vault.reset_sync_tokens().unwrap();
+        let mut api = Asking(w.google(), gets);
+        let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+        let ended = s.pull(&mut Report::default()).is_err();
+        assert_eq!(ended, gets < 2, "{gets}");
+        for _ in 0..3 {
+            b.sync(&w, NOW);
+            a.sync(&w, NOW);
+        }
+        for d in [&a, &b] {
+            for uid in uids {
+                let e = stored(d, uid);
+                assert_eq!((e.account, e.location.as_str()), (group, "Cellar"), "{uid}, {gets}");
+            }
+        }
+    }
+}
+
+/// Goes offline after so many entries were asked for.
+struct Asking(MockGoogle, usize);
+
+impl CalendarApi for Asking {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.1 = self.1.checked_sub(1).ok_or_else(|| ApiError::Other("offline".into()))?;
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+}
+
+/// Like Outlook: what is not there looks deleted.
+struct Forgetful(MockGoogle);
+
+impl CalendarApi for Forgetful {
+    fn remembers_deletions(&self, _cal: Cal) -> bool {
+        false
+    }
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        match self.0.get(cal, id) {
+            Err(ApiError::NotFound) => {
+                let gone = RemoteEvent::new(id.into(), Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH);
+                Ok(RemoteEvent { cancelled: true, ..gone })
+            }
+            other => other,
+        }
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+}
+
+/// The user deletes the Kaboome calendar at the provider, and an empty one takes its place.
+#[test]
+fn a_new_empty_calendar_does_not_empty_the_devices() {
+    for outlook in [false, true] {
+        let w = World::new("emptied");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(event("x"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        fs::remove_file(&w.google).unwrap();
+        for d in [&mut a, &mut b] {
+            d.vault.reset_sync_tokens().unwrap();
+            let mut api: Box<dyn CalendarApi> =
+                if outlook { Box::new(Forgetful(w.google())) } else { Box::new(w.google()) };
+            sync_with(d, api.as_mut());
+            assert!(d.vault.snapshot().unwrap().contains_key("x"), "outlook: {outlook}");
+        }
+    }
+}
+
+/// An edit made meanwhile still beats the deletion, however it is heard of.
+#[test]
+fn an_edit_beats_a_deletion_heard_of_late() {
+    let w = World::new("unheard-edit");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(Item::Event(Event { invite: Invite::Private, ..open_event("x", Account::WORK) }));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("calendars/work/x.ics", |t| t.replace("Client workshop", "Planning"));
+    fs::remove_file(a.file("calendars/work/x.ics")).unwrap();
+    a.approve_all();
+    a.sync(&w, NOW);
+    b.vault.reset_sync_tokens().unwrap();
+    for _ in 0..2 {
+        b.sync(&w, NOW);
+        a.sync(&w, NOW);
+    }
+    assert_eq!((stored(&a, "x").summary, stored(&b, "x").summary), ("Planning".into(), "Planning".into()));
+}
+
 /// What the record of `uid` in `cal` says about its move and its clock, opened with the
 /// key of the group or, in an own calendar, with that of the devices.
 fn moved_in(w: &World, d: &Device, group: Option<&MasterKeys>, cal: Cal) -> (Option<(String, Option<String>)>, String) {
