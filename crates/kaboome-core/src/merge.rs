@@ -11,24 +11,48 @@ use crate::model::Item;
 /// one side only takes that side; changed on both, the newer clock wins. Without a
 /// base, or if the field mix is not a valid item, the newer version wins as a whole.
 pub fn merge(base: Option<&Item>, local: (&Item, &str), remote: (&Item, &str), tz: &TimeZone) -> Item {
+    merge_sharing(base, &[], local, remote, tz)
+}
+
+/// The same if both sides contain more versions than `base`, none of which contains the others.
+/// What one side has as in any of them, it has not changed.
+pub fn merge_sharing(
+    base: Option<&Item>,
+    shared: &[Item],
+    local: (&Item, &str),
+    remote: (&Item, &str),
+    tz: &TimeZone,
+) -> Item {
     let local_newer = local.1 >= remote.1;
     let winner = if local_newer { local.0 } else { remote.0 };
     let Some(base) = base else { return winner.clone() };
 
     let (b, l, r) = (props(base, tz), props(local.0, tz), props(remote.0, tz));
+    let shared_props: Vec<_> = shared.iter().map(|i| props(i, tz)).collect();
     let names: BTreeSet<&String> = b.keys().chain(l.keys()).chain(r.keys()).collect();
     let mut comp = Component::new(&inner(winner, tz).name);
     for name in names {
         if SET_PROPS.contains(&name.as_str()) {
-            comp.props.extend(merge_set(name, b.get(name), l.get(name), r.get(name)));
+            let all: Vec<Prop> =
+                shared_props.iter().chain([&b]).filter_map(|p| p.get(name)).flatten().cloned().collect();
+            comp.props.extend(merge_set(name, Some(&all), l.get(name), r.get(name)));
             continue;
         }
-        let pick = three_way(b.get(name), l.get(name), r.get(name), local_newer);
+        let (l, r) = (l.get(name), r.get(name));
+        // Both sides contain an encrypted and an open version, and nobody can tell which one was
+        // meant last: nothing opens by a guess.
+        let known = |v: &Option<&Vec<Prop>>| b.get(name) == *v || shared_props.iter().any(|p| p.get(name) == *v);
+        if name == "X-KABOOME-ENCRYPT" && !shared.is_empty() && l != r && known(&l) && known(&r) {
+            comp.props.push(Prop::new(name, "TRUE"));
+            continue;
+        }
+        let pick = three_way(base_of(b.get(name), shared_props.iter().map(|p| p.get(name)), l, r), l, r, local_newer);
         comp.props.extend(pick.into_iter().flatten().cloned());
     }
-    let path = three_way(Some(&base.rel_path()), Some(&local.0.rel_path()), Some(&remote.0.rel_path()), local_newer)
-        .cloned()
-        .unwrap_or_else(|| winner.rel_path());
+    let (b, l, r) = (base.rel_path(), local.0.rel_path(), remote.0.rel_path());
+    let shared_paths: Vec<_> = shared.iter().map(Item::rel_path).collect();
+    let b = base_of(Some(&b), shared_paths.iter().map(Some), Some(&l), Some(&r));
+    let path = three_way(b, Some(&l), Some(&r), local_newer).cloned().unwrap_or_else(|| winner.rel_path());
 
     let mut cal = Component::new("VCALENDAR");
     cal.children.push(comp);
@@ -52,6 +76,24 @@ fn merge_set(name: &str, b: Option<&Vec<Prop>>, l: Option<&Vec<Prop>>, r: Option
     let merged: Vec<String> =
         l.union(&r).filter(|x| !(b.contains(*x) && (!l.contains(*x) || !r.contains(*x)))).cloned().collect();
     (!merged.is_empty()).then(|| Prop::new(name, merged.join(",")))
+}
+
+/// The value to compare with: that of a shared version if exactly one side still has it.
+fn base_of<'a, T: PartialEq>(
+    base: Option<&'a T>,
+    shared: impl Iterator<Item = Option<&'a T>>,
+    l: Option<&'a T>,
+    r: Option<&'a T>,
+) -> Option<&'a T> {
+    let (mut as_l, mut as_r) = (base == l, base == r);
+    for v in shared {
+        (as_l, as_r) = (as_l || v == l, as_r || v == r);
+    }
+    match (as_l, as_r) {
+        (true, false) => l,
+        (false, true) => r,
+        _ => base,
+    }
 }
 
 fn three_way<'a, T: PartialEq>(
@@ -158,6 +200,45 @@ mod tests {
         // Remote dropped the 07:00 tick (e.g. pruned), both new ones stay.
         assert_eq!(m.ticks, vec![tick("2026-12-02T08:00:00Z"), tick("2026-12-02T09:00:00Z")]);
         assert_eq!(m.summary, "renamed");
+    }
+
+    /// Both sides contain two versions that did not know of each other, and only one of them can be
+    /// the base: what is as in the other one is no edit either.
+    #[test]
+    fn what_a_side_has_from_any_shared_version_is_not_its_edit() {
+        let tz = TimeZone::UTC;
+        let tick = |at: &str| crate::checklist::Tick {
+            at: at.parse().unwrap(),
+            occurrence: None,
+            key: "k".into(),
+            op: crate::checklist::Op::Add(1),
+        };
+        let one = Item::Task(Task { summary: "one".into(), ..task() });
+        let two = Item::Task(Task { priority: 1, ticks: vec![tick("2026-12-02T07:00:00Z")], ..task() });
+        let both = Task { summary: "one".into(), priority: 1, ticks: vec![tick("2026-12-02T07:00:00Z")], ..task() };
+        let edited = Item::Task(Task { priority: 2, ticks: vec![], ..both.clone() });
+        let other = Item::Task(Task { description: "note".into(), ..both.clone() });
+        for (edited_at, other_at) in [("1", "2"), ("2", "1")] {
+            let shared = std::slice::from_ref(&two);
+            let m = merge_sharing(Some(&one), shared, (&edited, edited_at), (&other, other_at), &tz);
+            let want = Task { priority: 2, ticks: vec![], description: "note".into(), ..both.clone() };
+            assert_eq!(m, Item::Task(want));
+        }
+    }
+
+    #[test]
+    fn nothing_opens_if_the_shared_versions_do_not_agree() {
+        let tz = TimeZone::UTC;
+        let of = |encrypt| Item::Task(Task { encrypt, ..task() });
+        for (base, mine) in [(true, true), (true, false), (false, true), (false, false)] {
+            for at in [("1", "2"), ("2", "1")] {
+                let m = merge_sharing(Some(&of(base)), &[of(!base)], (&of(mine), at.0), (&of(!mine), at.1), &tz);
+                assert_eq!(m, of(true), "base {base}, mine {mine}");
+            }
+        }
+        // Opened after everything both know: that counts.
+        let m = merge_sharing(Some(&of(true)), &[of(true)], (&of(true), "2"), (&of(false), "1"), &tz);
+        assert_eq!(m, of(false));
     }
 
     #[test]
