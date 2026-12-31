@@ -777,7 +777,8 @@ does it. **The app does not offer it yet**, and whether guests are free is not l
 - **Only from the confirmed calendar.** The confirmation names title, guests and the calendar at the provider (`calendar_tag`),
   not only the account: another device may use another calendar for it. Only a device that uses the confirmed one decides, and
   only such a one sends the first invitation, also if the event is there already (`meetings_sent_elsewhere`). Without one
-  the meeting waits (`sends_standing` tells the app). Ending it works everywhere, as that shows nobody anything.
+  the meeting waits (`sends_standing` tells the app). A version up to 0.4.0 knows none of this, and to it the event is one like
+  any other: so the claim of the invitation, which it does respect, is written **before** the event. Ending it works everywhere, as that shows nobody anything.
 - **Answers** come from the invitation at the provider, together with the time they are about (`Heard`), not from the
   event: merging two devices' versions of that can bring back an old "no".
 - **A meeting gives way** to events of the user and to invitations they accepted (`responseStatus`), not to unanswered ones. Of two
