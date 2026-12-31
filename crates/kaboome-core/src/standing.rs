@@ -386,18 +386,21 @@ impl Week {
             Step::Place(at) | Step::Move(at, _) | Step::Follow(at) => Fate::Placed(*at),
             Step::Skip(why) => Fate::Skipped(*why),
             // Somebody else said no as well before the event moved: to the old time.
-            Step::Finish(Some(_)) => {
+            Step::Finish(_, refused) => {
                 let mut w = before?.clone();
                 let known = w.old_answers.len();
                 w.old_answers.extend(declined());
                 if w.old_answers.len() == known {
                     return None;
                 }
-                w.refused.extend(event);
+                w.refused.extend(event.filter(|_| *refused));
                 w.turn += 1;
                 return Some(w);
             }
-            Step::Nothing | Step::Finish(None) | Step::Ask(_) | Step::Cancel => return None,
+            Step::Note if before.is_some_and(|w| !w.done) => {
+                return before.map(|w| Week { done: true, ..w.clone() });
+            }
+            Step::Nothing | Step::Note | Step::Ask(_) | Step::Cancel => return None,
         };
         // The event is there already, or gone already.
         let done = matches!(step, Step::Follow(_) | Step::Skip(Why::Removed));
@@ -405,7 +408,9 @@ impl Week {
             let from = event.filter(|_| !done).into_iter().collect();
             return Some(Week { done, from, ..Week::new(fate) });
         };
-        let mut w = Week { fate, turn: before.turn + 1, done, stay: false, ..before.clone() };
+        // "Leave it" said while it was about to move: `Follow` is what does that.
+        let stay = before.stay && !before.done && matches!(step, Step::Follow(at) if before.from.contains(at));
+        let mut w = Week { fate, turn: before.turn + 1, done, stay, ..before.clone() };
         w.from = match before.fate {
             _ if done => BTreeSet::new(),
             // Another device may just be moving it there.
@@ -505,13 +510,17 @@ pub enum Step {
     Nothing,
     Place(Timestamp),
     Move(Timestamp, Reason),
-    /// The record is ahead of the event: write the event (at that time, or cancel it).
-    Finish(Option<Timestamp>),
+    /// The record is ahead of the event: write the event at that time. `true`: a guest who is
+    /// needed has declined the time it still has.
+    Finish(Timestamp, bool),
+    /// The event is where the record says: note `done` as soon as it is at the provider.
+    Note,
     /// The user moved the meeting themselves: the record follows.
     Follow(Timestamp),
     /// No meeting this week; what was sent is cancelled.
     Skip(Why),
-    /// The terms were ended: the meeting is cancelled without a word about a skipped week.
+    /// The event goes, the record says so already; or the terms were ended, and there is no
+    /// word about a skipped week.
     Cancel,
     /// Too close to the meeting for Kaboome to act by itself.
     Ask(Reason),
@@ -527,8 +536,7 @@ pub fn decide(look: &Look) -> Step {
         if let Some((start, _)) = look.event {
             return if start > look.now { Step::Follow(start) } else { Step::Nothing };
         }
-        let wanted = !ended && !terms.paused && terms.is_confirmed() && terms.weeks(look.now).contains(&look.week);
-        if !wanted {
+        if ended || !wanted(&terms, look) {
             return Step::Nothing;
         }
         return match choose(&terms, &tz, look, &BTreeSet::new(), terms.length()) {
@@ -549,8 +557,9 @@ pub fn decide(look: &Look) -> Step {
     let at = match (record.fate, start) {
         (Fate::Placed(at), _) => at,
         (Fate::Skipped(_), Some(s)) if !record.done && s > look.now => {
-            return if record.from.contains(&s) { Step::Finish(None) } else { Step::Follow(s) };
+            return if record.from.contains(&s) { Step::Cancel } else { Step::Follow(s) };
         }
+        (Fate::Skipped(_), None) if !record.done => return Step::Note,
         (Fate::Skipped(_), _) => return Step::Nothing,
     };
     if !record.done {
@@ -578,27 +587,46 @@ fn changed_too_late(look: &Look, terms: &Terms, tz: &TimeZone) -> bool {
     last.is_none_or(|s| (s - NOTICE).as_millisecond() < changed as i64)
 }
 
+/// Whether a meeting may be placed in this week that nobody knows of yet.
+fn wanted(terms: &Terms, look: &Look) -> bool {
+    !terms.paused && terms.is_confirmed() && terms.weeks(look.now).contains(&look.week)
+}
+
 /// The record says `at`, the event did not follow. Time has passed since, and the user may
 /// have changed the terms or the event.
 fn finish(terms: &Terms, tz: &TimeZone, look: &Look, record: &Week, at: Timestamp) -> Step {
-    let in_time = at >= look.now + NOTICE;
-    match look.event {
-        // Whoever has sent it notes that.
-        Some((start, _)) if start == at => Step::Nothing,
-        Some((start, _)) if start <= look.now => Step::Nothing,
-        Some((start, _)) if !record.from.contains(&start) => Step::Follow(start),
-        None if !record.from.is_empty() => Step::Skip(Why::Removed),
-        _ if !terms.is_confirmed() => Step::Nothing,
-        _ if in_time => Step::Finish(Some(at)),
-        Some(event) => {
-            let reason = if record.refused.contains(&event.0) { Reason::Declined } else { Reason::Conflict };
-            leave(terms, tz, look, record, event, reason)
-        }
-        None => match choose(terms, tz, look, &record.refused, terms.length()) {
+    let length = look.event.map_or(terms.length(), |(s, e)| e.duration_since(s));
+    let clash = look.firm.iter().any(|b| overlap(*b, (at, at + length)));
+    let good = at >= look.now + NOTICE && !clash;
+    let Some(event) = look.event else {
+        return match choose(terms, tz, look, &record.refused, length) {
+            _ if !record.from.is_empty() => Step::Skip(Why::Removed),
+            // Nobody has heard of it yet: as if it was placed only now.
+            _ if !wanted(terms, look) => Step::Nothing,
+            _ if good => Step::Finish(at, false),
             Some(at) => Step::Place(at),
             None => Step::Skip(Why::NoSlot),
-        },
+        };
+    };
+    let start = event.0;
+    if start == at {
+        return Step::Note;
     }
+    if start <= look.now {
+        return Step::Nothing;
+    }
+    if record.stay || !record.from.contains(&start) {
+        return Step::Follow(start);
+    }
+    if !terms.is_confirmed() {
+        return Step::Nothing;
+    }
+    let declined = reason(terms, look, record, event) == Some(Reason::Declined);
+    if good {
+        return Step::Finish(at, declined);
+    }
+    let declined = declined || record.refused.contains(&start);
+    leave(terms, tz, look, record, event, if declined { Reason::Declined } else { Reason::Conflict })
 }
 
 /// The meeting cannot stay at `event`.
