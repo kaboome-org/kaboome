@@ -1254,7 +1254,7 @@ impl Vault {
         self.state_dir().join(format!("dev-token-{account}"))
     }
 
-    fn calendar_tag(&self, account: Account) -> Result<Option<String>> {
+    pub(crate) fn calendar_tag(&self, account: Account) -> Result<Option<String>> {
         Ok(self.calendar_binding(account)?.map(|b| crate::model::calendar_tag(&AwsLc, &b)))
     }
 

@@ -228,6 +228,14 @@ in a single data calendar, at fake dates.
     device took back, changed or deleted does not return. An edit the user made here before is still sent, so that the
     others hear of it, but only over the version it was made on. If a newer one is there, the edit waits as well, and
     only the busy time shows. A sent invitation stays as it is until the review.
+    On a computer and iOS most waiting changes hold up the whole sync. **What the user took back** of an event shown with
+    details (hidden, encrypted again, rewritten or deleted) leaves the calendars all the same (`Syncer::push_taken_back`):
+    first the copies, with "Blocked" in their place, then the record, so that the other devices do not put them back.
+    Nothing is fetched and nothing else is sent: the record goes out as it was, with only the new texts and without the
+    releases taken back. Times, occurrences left out and marks wait, as an occurrence moved out of a series is a new
+    event, which waits too. The record only goes over the version this device knows; if there is a newer one, or it is
+    gone, the edit waits, and until then another device may write the copies again (#273). An event moved to another
+    calendar and a sent invitation wait as well.
 - **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
   in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
   calendar, ends the sync. Such a calendar can still be exchanged for another one or signed out: Kaboome's entries
@@ -615,7 +623,8 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      `Vault::comes_back` says that approving it would bring the event back. The review, the chat card and `kb status`
      show that before the decision; for a native event they say that it stays deleted, as only the provider can create
      it. A computer (and iOS) mostly learns of the deletion too late for it: a change from the folder or the assistant
-     holds up its whole sync, only changes from mails do not.
+     holds up its whole sync, only changes from mails do not (what was taken back goes all the same, see "While a
+     change waits in the review").
 2. **Local changes** (from the app UI or review approval) go into the outbox and remember their base version.
 3. **Push of the records** to the Kaboome calendar with `If-Match: <etag>`. On `412`:
    - Fetch the remote version.
@@ -755,7 +764,7 @@ does it. **The app does not offer it yet.** Tested on the simulated calendar onl
   tells the provider whom the user wants to meet before an invitation is sent. Google (`freeBusy.query`) needs a scope of
   its own, `calendar.events.freebusy`, asked for then; Outlook (`getSchedule`) none, but works for work and school accounts only.
   Only times are read, nothing is stored or logged. No answer, or nothing shared: the meeting is set up all the same.
-  Refused, or the scope not granted at a sign-in: it is turned off on this device, and the user is told once.
+  Refused, the scope not granted at a sign-in, or another login: it is turned off on this device. A refusal is told once.
   A guest's calendar filling up later moves nothing.
 - **The record of a week** (`Week`) is written before the event is touched, and says whether the event has followed
   (`done`). So a device that stopped half way is finished by another, and is not taken for the user having moved or
@@ -767,12 +776,15 @@ does it. **The app does not offer it yet.** Tested on the simulated calendar onl
 - **Stored** in the folder's database, not in `data/`: no agent or script can set up something that invites people. An
   event it has placed is an ordinary file, and a change of that waits in the review as always; until then nothing is decided.
 - **Synced** as two kinds of sealed records in the data calendar, `standing` (terms) and `standing-week` (one per week, ID
-  `HMAC(K_id, "standing-week" ‖ uid ‖ Monday)`). Versions up to 0.3.0 ignore both. Weeks are deleted four weeks after they are over.
+  `HMAC(K_id, "standing-week" ‖ uid ‖ Monday)`). Versions up to 0.4.0 ignore both. Weeks are deleted four weeks after they are over.
 - **One sender.** The record of the week is written only over the version that was read (`If-Match`), so of two devices one
   decides. Then the event, then the invitation as for any event, and `done` only once the event is at the provider.
   Outlook cannot refuse a second entry with the same ID, so there a first record is read back with the next sync before
-  anybody is invited. Only a device that reaches the calendar of the invitation decides; what the user says on another one
-  (skip, leave it there, end) travels in the records.
+  anybody is invited. What the user says on a device that does not decide (skip, leave it there, end) travels in the records.
+- **Only from the confirmed calendar.** The confirmation names title, guests and the calendar at the provider (`calendar_tag`),
+  not only the account: another device may use another calendar for it. Only a device that uses the confirmed one decides, and
+  only such a one sends the first invitation, also if the event is there already (`meetings_sent_elsewhere`). Without one
+  the meeting waits (`sends_standing` tells the app). Ending it works everywhere, as that shows nobody anything.
 - **Answers** come from the invitation at the provider, together with the time they are about (`Heard`), not from the
   event: merging two devices' versions of that can bring back an old "no".
 - **A meeting gives way** to events of the user and to invitations they accepted (`responseStatus`), not to unanswered ones. Of two
