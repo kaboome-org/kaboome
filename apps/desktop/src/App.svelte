@@ -444,13 +444,12 @@
     }
     clearTimeout(syncTimer);
     const taken = changes.changed;
-    if (!android && pending > 0) {
-      if (!auto) {
-        reviewItems = await api.review();
-        showReview = true;
-        toast(t("toast.reviewFirst"), "info");
-      }
-      return;
+    // The review comes first, but what the user hid leaves the calendars all the same.
+    const reviewFirst = !android && pending > 0;
+    if (reviewFirst && !auto) {
+      reviewItems = await api.review();
+      showReview = true;
+      toast(t("toast.reviewFirst"), "info");
     }
     syncing = true;
     try {
@@ -465,6 +464,10 @@
         if (!auto) toast(t("toast.offline"), "info");
         return;
       }
+      if (r.review_first) {
+        if (!auto && !reviewFirst) toast(t("toast.reviewFirst"), "info");
+        return;
+      }
       if (!r.held) synced(taken);
       report(r, auto);
     } catch (e) {
@@ -472,8 +475,8 @@
     } finally {
       syncing = false;
       await refresh();
-      // Changes made while it ran go out with the next one.
-      if (changes.changed > 0 && (android || pending === 0)) syncSoon();
+      // Changes made while it ran go out with the next one. Older ones wait for the review.
+      if (changes.changed > (reviewFirst ? taken : 0)) syncSoon();
     }
   }
 
@@ -500,8 +503,7 @@
     if (s.result) {
       lastAutoError = "";
       report(s.result, true);
-    } else if (s.error && s.error !== lastAutoError && (android || pending === 0) && status?.ready !== false) {
-      // (On a computer it cannot sync while changes wait for the review; the badge says so.)
+    } else if (s.error && s.error !== lastAutoError && status?.ready !== false) {
       lastAutoError = s.error;
       toast(t("toast.syncFailed", { error: s.error }), "error");
     }

@@ -2466,6 +2466,8 @@ fn reject(state: State<AppState>, shown: Vec<Shown>) -> Res<()> {
 struct SyncResult {
     /// No connection: nothing happened, the next attempt follows by itself.
     offline: bool,
+    /// The changes in the review come first: only what the user hid was sent.
+    review_first: bool,
     received: usize,
     merged: usize,
     removed: usize,
@@ -2495,6 +2497,7 @@ fn sync_now(v: &mut Vault) -> Res<SyncResult> {
     }
     Ok(SyncResult {
         offline: false,
+        review_first: false,
         received: r.received,
         merged: r.merged,
         removed: r.removed,

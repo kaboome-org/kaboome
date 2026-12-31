@@ -713,23 +713,40 @@ pub fn sync(v: &mut Vault, now: Timestamp) -> Res<(Report, Plan)> {
     sync_past(v, now, cfg!(target_os = "android"))
 }
 
+/// See `Syncer::push_taken_back`.
+fn push_taken_back(v: &mut Vault, now: Timestamp, report: &mut Report) -> Res<()> {
+    let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
+    let ivs = IvSequence::new(&AwsLc)?;
+    let mut api = backend(v)?;
+    Ok(Syncer { vault: v, api: api.as_mut(), provider: &AwsLc, keys: &keys, ivs: &ivs }.push_taken_back(now, report)?)
+}
+
 /// `proposals`: every readable change may wait. A broken file always ends the sync.
 fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Plan)> {
     let began = std::time::Instant::now();
     let mut report = Report::default();
     {
         // An invitation from a mail is a file and what authenticates it: both or none.
-        let _gate = v.exclusive();
+        let gate = v.exclusive();
+        let mut held_up = false;
         for change in v.review()? {
             let readable = !matches!(change, Change::Invalid { .. });
             // A guest's suggestion holds nothing up, its event keeps syncing (see `suggest`).
             if v.suggestion_of(&change)?.is_some() {
                 continue;
             }
-            if !(proposals && readable) && !crate::mail::widget::is_proposal(v, &change)? {
+            if !readable {
                 return Err(t!("device.pendingReview").into());
             }
+            held_up |= !proposals && !crate::mail::widget::is_proposal(v, &change)?;
             report.protected.insert(change.key().to_owned());
+        }
+        drop(gate);
+        if held_up {
+            // What the user hid does not wait for that. If it fails, the next sync tries it
+            // again; the review comes first either way.
+            let _ = push_taken_back(v, now, &mut report);
+            return Err(t!("device.pendingReview").into());
         }
     }
     v.reload_settings()?;
@@ -1132,6 +1149,80 @@ mod tests {
                 sync_past(&mut desktop, now, false).unwrap();
                 assert_eq!(readable(), [], "after the computer, from a mail: {from_mail}");
             }
+            for d in [da, db] {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    /// On a computer a waiting change holds up the sync. What the user hid or deleted before
+    /// it came in leaves every calendar all the same, and stays away.
+    #[test]
+    fn details_taken_back_go_although_a_change_holds_up_the_sync() {
+        use kaboome_core::model::{Event, Visibility};
+        let start = Timestamp::from_second(Timestamp::now().as_second() + 86_400).unwrap();
+        let details = ["Surprise party", "Rooftop bar", "Bring the cake"];
+        for (same_event, deleted) in [(false, false), (true, false), (false, true)] {
+            let now = Timestamp::now();
+            let [(da, mut other), (db, mut computer)] = pair();
+            for v in [&other, &computer] {
+                v.update_account(Account::WORK, Some("Work"), None).unwrap();
+            }
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:party\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:{}\r\nLOCATION:{}\r\nDESCRIPTION:{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                kaboome_core::model::fmt_utc(start),
+                kaboome_core::model::fmt_utc(start + SignedDuration::from_hours(1)),
+                details[0],
+                details[1],
+                details[2]
+            );
+            let of = |v: &Vault| match v.snapshot().unwrap().remove("party") {
+                Some(Item::Event(e)) => e,
+                other => panic!("{other:?}"),
+            };
+            let item = Item::from_ics(&ics, "calendars/private/party.ics", computer.tz()).unwrap();
+            add(&mut computer, &item);
+            let before = of(&computer);
+            let mut e = Event { also: vec![(Account::WORK, Visibility::Details)], ..before.clone() };
+            computer.release(&mut e, Some(&before), true).unwrap();
+            computer.save_user_item(&Item::Event(e), true).unwrap();
+            let entries = |cal| {
+                let all = MockGoogle::open(&da.join("mock.json")).unwrap().events(cal);
+                all.into_iter().filter(|e| !e.cancelled).collect::<Vec<_>>()
+            };
+            let readable = || {
+                let all = [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)];
+                let text = |cal| format!("{:?}", entries(cal));
+                all.into_iter().filter(|c| details.iter().any(|d| text(*c).contains(d))).collect::<Vec<_>>()
+            };
+            sync_past(&mut computer, now, false).unwrap();
+            sync_past(&mut other, now, false).unwrap();
+            assert_eq!(readable(), [Cal::Primary(Account::WORK)]);
+
+            // Hidden or deleted here, then a change comes into the review.
+            if deleted {
+                computer.delete_user_item("party").unwrap();
+            } else {
+                let mut e = Event { also: vec![], ..of(&computer) };
+                e.normalize_released();
+                computer.save_user_item(&Item::Event(e), false).unwrap();
+            }
+            // An edit that hides nothing waits, as before.
+            add(&mut computer, &task("Only here"));
+            if same_event {
+                computer.propose_update(&Item::Event(Event { summary: "Party".into(), ..of(&computer) })).unwrap();
+            } else {
+                computer.propose(&task("From a script")).unwrap();
+            }
+            let case = format!("same event: {same_event}, deleted: {deleted}");
+            for _ in 0..2 {
+                assert!(sync_past(&mut computer, now, false).is_err(), "it still says that the review comes first");
+                assert_eq!(readable(), [], "after the computer, {case}");
+                sync_past(&mut other, now, false).unwrap();
+                assert_eq!(readable(), [], "after the other device, {case}");
+                assert!(!titles(&other).contains(&"Only here".to_owned()), "{case}");
+            }
+            assert_eq!(computer.review().unwrap().len(), 1, "still waits, {case}");
             for d in [da, db] {
                 let _ = std::fs::remove_dir_all(d);
             }
