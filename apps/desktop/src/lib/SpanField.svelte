@@ -38,18 +38,18 @@
 
 <div class="when">
   <div class="fields">
-    <button type="button" class="field day" class:open={open === "day"} aria-expanded={open === "day"} onclick={() => toggle("day")} aria-label={t("when.day", { day: day(span.start) })}>{day(span.start)}</button>
+    <button type="button" class={["field day", { open: open === "day" }]} aria-expanded={open === "day"} onclick={() => toggle("day")} aria-label={t("when.day", { day: day(span.start) })}>{day(span.start)}</button>
     {#if allDay}
       <span aria-hidden="true">–</span>
-      <button type="button" class="field day" class:open={open === "endDay"} aria-expanded={open === "endDay"} onclick={() => toggle("endDay")} aria-label={t("when.endDay", { day: day(span.end) })}>{day(span.end)}</button>
+      <button type="button" class={["field day", { open: open === "endDay" }]} aria-expanded={open === "endDay"} onclick={() => toggle("endDay")} aria-label={t("when.endDay", { day: day(span.end) })}>{day(span.end)}</button>
     {:else}
       <span class="times">
-        <button type="button" class="field" class:open={open === "from"} aria-expanded={open === "from"} onclick={() => toggle("from")} aria-label={t("when.from", { time: timeOf(span.start) })}>{timeOf(span.start)}</button>
+        <button type="button" class={["field", { open: open === "from" }]} aria-expanded={open === "from"} onclick={() => toggle("from")} aria-label={t("when.from", { time: timeOf(span.start) })}>{timeOf(span.start)}</button>
         <span aria-hidden="true">–</span>
-        <button type="button" class="field" class:open={open === "to"} aria-expanded={open === "to"} onclick={() => toggle("to")} aria-label={t("when.to", { time: timeOf(span.end) })}>{timeOf(span.end)}</button>
+        <button type="button" class={["field", { open: open === "to" }]} aria-expanded={open === "to"} onclick={() => toggle("to")} aria-label={t("when.to", { time: timeOf(span.end) })}>{timeOf(span.end)}</button>
       </span>
       {#if long}
-        <button type="button" class="field day" class:open={open === "endDay"} aria-expanded={open === "endDay"} onclick={() => toggle("endDay")} aria-label={t("when.endDay", { day: day(span.end) })}>{day(span.end)}</button>
+        <button type="button" class={["field day", { open: open === "endDay" }]} aria-expanded={open === "endDay"} onclick={() => toggle("endDay")} aria-label={t("when.endDay", { day: day(span.end) })}>{day(span.end)}</button>
       {/if}
       {#if length > 0}<span class="length">{fmtMinutes(length)}</span>{/if}
     {/if}

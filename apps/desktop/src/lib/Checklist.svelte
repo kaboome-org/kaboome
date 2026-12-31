@@ -140,9 +140,9 @@
 {#if checklist.error}
   <p class="error" role="alert">{checklist.error}</p>
 {:else if checklist.lines.length}
-  <ul class="checklist" class:compact>
+  <ul class={["checklist", { compact }]}>
     {#each checklist.lines as l (l.key)}
-      <li class:done={l.done} style="--indent: {Math.min(l.indent, 8) * 6}px">
+      <li class={{ done: l.done }} style="--indent: {Math.min(l.indent, 8) * 6}px">
         {#if l.kind === "check"}
           <input
             type="checkbox"
@@ -181,7 +181,7 @@
             <span class="num">{l.count}/{l.target}</span>
           {:else if editingKey === l.key}
             <form class="left" onsubmit={(e) => { e.preventDefault(); void saveAmount(l, e.currentTarget as HTMLElement); }}>
-              <label>{t("checklist.amount")} <input bind:value={amountInput} size="5" inputmode="text" placeholder="10" use:focusSelect onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); editingKey = null; } }} aria-label={t("checklist.amountLabel", { line: l.label })} /></label>
+              <label>{t("checklist.amount")} <input bind:value={amountInput} size="5" inputmode="text" placeholder="10" {@attach focusSelect} onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); editingKey = null; } }} aria-label={t("checklist.amountLabel", { line: l.label })} /></label>
               <button class="link" type="submit">{t("checklist.amountAdd")}</button>
             </form>
           {:else}
@@ -192,7 +192,7 @@
             <span class="num">{l.done ? fmtMinutes(l.worked_min) : t("checklist.leftShort", { time: fmtMinutes(l.remaining_min) })}</span>
           {:else if editingKey === l.key}
             <form class="left" onsubmit={(e) => { e.preventDefault(); saveLeft(l, e.currentTarget as HTMLElement); }}>
-              <label>{t("checklist.left")} <input bind:value={leftInput} size="5" use:focusSelect aria-label={t("checklist.leftLabel", { line: l.label })} /></label>
+              <label>{t("checklist.left")} <input bind:value={leftInput} size="5" {@attach focusSelect} aria-label={t("checklist.leftLabel", { line: l.label })} /></label>
               <button class="link" type="submit">{t("common.save")}</button>
             </form>
           {:else}

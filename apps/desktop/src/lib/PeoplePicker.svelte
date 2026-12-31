@@ -82,7 +82,7 @@
   {#if guests.length}
     <ul class="chips" aria-labelledby={labelledby}>
       {#each guests as g (g.address)}
-        {@const email = emailOf(g.address)}
+        {const email = $derived(emailOf(g.address))}
         <li class="chip" title={email}>
           <span>{guestLabel(g)}</span>
           {#if kaboome.has(email)}<span class="badge" title={t("people.kaboomeHint")}>Kaboome</span>{/if}
@@ -119,7 +119,7 @@
             id={`person-${i}`}
             role="option"
             aria-selected={i === active}
-            class:active={i === active}
+            class={{ active: i === active }}
             onmousedown={(ev) => {
               ev.preventDefault();
               pick(p);

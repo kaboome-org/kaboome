@@ -129,14 +129,14 @@
   mailLayer(() => !!reminders, () => reminders = null);
 </script>
 
-<div class="client" class:opened={!!row}>
+<div class={["client", { opened: !!row }]}>
   <aside>
     <button class="btn primary" onclick={() => compose()}>{t("client.write")}</button>
     <select aria-label={t("mail.inboxes")} value={source} onchange={e => { source = e.currentTarget.value as MailSource; void load("inbox"); }}>
       {#each accounts as account}<option value={account}>{names[account]}</option>{/each}
     </select>
     {#each folders as f}
-      <button class:active={folder === f} onclick={() => load(f)}>{t(`client.${f}`)}</button>
+      <button class={{ active: folder === f }} onclick={() => load(f)}>{t(`client.${f}`)}</button>
     {/each}
     <button onclick={showReminders}>{t("client.reminders")}</button>
     <button onclick={settings}>{t("client.settings")}</button>

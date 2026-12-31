@@ -48,7 +48,7 @@
 {/if}
 
 {#if updates.reading && newer}
-  {@const page = () => { updates.reading = false; openPage(versionUrl({ version: newer.version, commit: "" })); }}
+  {const page = $derived(() => { updates.reading = false; openPage(versionUrl({ version: newer.version, commit: "" })); })}
   {#snippet choices()}
     <button class="btn text" onclick={() => dismissUpdate(newer.version, true)}>{t("update.skip")}</button>
     <button class="btn primary" onclick={page}>{t("update.openPage")}</button>

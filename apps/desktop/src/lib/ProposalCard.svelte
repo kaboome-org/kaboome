@@ -70,7 +70,7 @@
     <strong class="head">{t("chat.card.title")}</strong>
     {#each rows as r (r.key)}
       {#if r.state === "open"}
-        {@const d = details(r.item)}
+        {const d = $derived(details(r.item))}
         <article aria-label="{t(changes[r.item.change])}: {name(r.item.title)}">
           <div class="top">
             <span class="chip kind-{r.item.change}">{t(changes[r.item.change])}</span>
@@ -100,7 +100,7 @@
           </div>
         </article>
       {:else}
-        <div class="done" class:yes={r.state === "approved"}>
+        <div class={["done", { yes: r.state === "approved" }]}>
           <Icon name={r.state === "approved" ? "check" : "close"} size={14} stroke={2.4} />
           <span class="what">{name(r.title)}</span>
           <span class="state">{t(r.state === "approved" ? "chat.card.approved" : r.state === "rejected" ? "chat.card.rejected" : "chat.card.gone")}</span>

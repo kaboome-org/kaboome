@@ -199,7 +199,7 @@
     <span class="lbl" id="task-prio">{tr("task.priority")}</span>
     <div class="inline" role="radiogroup" aria-labelledby="task-prio">
       {#each priorities as p (p.v)}
-        <button class="option" role="radio" aria-checked={t.priority === p.v} class:on={t.priority === p.v} onclick={() => (t.priority = p.v)}>{tr(p.label)}</button>
+        <button class={["option", { on: t.priority === p.v }]} role="radio" aria-checked={t.priority === p.v} onclick={() => (t.priority = p.v)}>{tr(p.label)}</button>
       {/each}
     </div>
 
@@ -289,7 +289,7 @@
     <span class="lbl" id="task-account">{tr("event.calendar")}</span>
     <div class="inline" role="radiogroup" aria-labelledby="task-account">
       {#each accounts.list as a (a.account)}
-        <button class="option" role="radio" aria-checked={t.account === a.account} class:on={t.account === a.account} onclick={() => (t.account = a.account)}>
+        <button class={["option", { on: t.account === a.account }]} role="radio" aria-checked={t.account === a.account} onclick={() => (t.account = a.account)}>
           <i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}
         </button>
       {/each}

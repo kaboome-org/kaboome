@@ -895,7 +895,9 @@ A group is a calendar shared with others (a partner, a household) plus its task 
   Optionally **rotate** a group key (everything is sealed anew with a new key, same `K_id`; the others need a
   new invitation) or the **personal key** (after an explicit confirmation, all private records are sealed anew
   right away, in a sync started at once; the user's other devices enter the new recovery code, `rekey`). Records with an unknown key are skipped and the sync token is not saved, so they
-  are read again once the key is known. A device remembers the IDs of its own keys given up: marks and the
+  are read again once the key is known. The full listing after that (or after an expired token) names no deletions, so records
+  this device knows and did not get are asked for one by one, and only one Google calls deleted goes. "Not found" is not enough:
+  the calendar may have been made anew. Outlook does not tell the two apart, so there such a deletion is not noticed. A device remembers the IDs of its own keys given up: marks and the
   account list that a device without the new key still sealed with one of them are written over.
 
 ## Checklists and habits
