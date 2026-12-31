@@ -626,6 +626,10 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      knew it then keeps the time, for that calendar only, but not what the mover knew: the older version may have seen
      more. It is left out where the event would otherwise not fit into one entry. The new record is sealed before the
      old one is deleted, so an event too long for the other calendar stays where it is.
+   - A record that was deleted and that an edit brought back says so in its ciphertext (`back`), until it is moved. An
+     older version may have moved the event on without saying so (no `moved`); the record brought back at the place
+     before must then not count as the later one. Nothing is decided by it yet, and versions up to 0.4.0 drop it.
+     Carried on and left out like `moved`.
    - An event deleted elsewhere and edited here comes back, as an edit beats a deletion, but **without its details**: its
      releases are taken back (in a group: it is encrypted, and the sync says so), and the user is asked again. An
      invitation comes back as a private event. A moved event keeps its details. If the edit still waits in the review,
