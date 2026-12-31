@@ -42,7 +42,7 @@
     {@render stepper(form.interval, 1, 99, t("rrule.interval"), (interval) => set({ interval }))}
     <div class="segmented" role="radiogroup" aria-label={t("rrule.unit")}>
       {#each FREQS as f (f)}
-        <button type="button" role="radio" aria-checked={form.freq === f} class:on={form.freq === f} onclick={() => set({ freq: f })}>{tn(`rrule.unit.${f}`, form.interval)}</button>
+        <button type="button" role="radio" aria-checked={form.freq === f} class={{ on: form.freq === f }} onclick={() => set({ freq: f })}>{tn(`rrule.unit.${f}`, form.interval)}</button>
       {/each}
     </div>
   </div>
@@ -53,7 +53,7 @@
     <h3>{t("rrule.repeatOn")}</h3>
     <div class="days" role="group" aria-label={t("rrule.repeatOn")}>
       {#each [0, 1, 2, 3, 4, 5, 6] as d (d)}
-        <button type="button" class="option" class:on={form.byDay.includes(d)} aria-pressed={form.byDay.includes(d)} aria-label={weekdayName(d)} onclick={() => toggleDay(d)}>{weekdayName(d, "short").replace(".", "").slice(0, 2)}</button>
+        <button type="button" class={["option", { on: form.byDay.includes(d) }]} aria-pressed={form.byDay.includes(d)} aria-label={weekdayName(d)} onclick={() => toggleDay(d)}>{weekdayName(d, "short").replace(".", "").slice(0, 2)}</button>
       {/each}
     </div>
   </section>
@@ -62,7 +62,7 @@
     <h3>{t("rrule.monthlyKind")}</h3>
     <div class="line" role="radiogroup" aria-label={t("rrule.monthlyKind")}>
       {#each months as m (m)}
-        <button type="button" role="radio" class="option" class:on={form.monthly === m} aria-checked={form.monthly === m} onclick={() => set({ monthly: m })}>{monthlyLabel(m, start)}</button>
+        <button type="button" role="radio" class={["option", { on: form.monthly === m }]} aria-checked={form.monthly === m} onclick={() => set({ monthly: m })}>{monthlyLabel(m, start)}</button>
       {/each}
     </div>
   </section>
@@ -72,11 +72,11 @@
   <h3>{t("rrule.ends")}</h3>
   <div class="segmented" role="radiogroup" aria-label={t("rrule.ends")}>
     {#each ENDS as [id, label] (id)}
-      <button type="button" role="radio" aria-checked={form.end === id} class:on={form.end === id} onclick={() => set({ end: id })}>{t(label)}</button>
+      <button type="button" role="radio" aria-checked={form.end === id} class={{ on: form.end === id }} onclick={() => set({ end: id })}>{t(label)}</button>
     {/each}
   </div>
   {#if form.end === "until"}
-    <button type="button" class="field" class:open={picking} aria-expanded={picking} onclick={() => (picking = !picking)} aria-label={`${t("rrule.endDate")}: ${full(fromDateInput(form.until))}`}>{full(fromDateInput(form.until))}</button>
+    <button type="button" class={["field", { open: picking }]} aria-expanded={picking} onclick={() => (picking = !picking)} aria-label={`${t("rrule.endDate")}: ${full(fromDateInput(form.until))}`}>{full(fromDateInput(form.until))}</button>
     {#if picking}<DatePanel value={form.until} min={toDateInput(start)} onPick={(until) => { picking = false; set({ until }); }} />{/if}
   {:else if form.end === "count"}
     <div class="line">

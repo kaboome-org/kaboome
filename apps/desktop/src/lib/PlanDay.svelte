@@ -88,7 +88,7 @@
 <Dialog label={t("plan.title")} title={t("plan.title")} width={540} {onClose} onSubmit={apply} {footer}>
   <div class="days" role="radiogroup" aria-label={t("plan.day")}>
     {#each days as d, i (i)}
-      <button class="option" role="radio" aria-checked={d.getTime() === day.getTime()} class:on={d.getTime() === day.getTime()} onclick={() => { day = d; changed = {}; }}>{i === 0 ? t("side.today") : i === 1 ? t("side.tomorrow") : fmtDayMonth(d)}</button>
+      <button class={["option", { on: d.getTime() === day.getTime() }]} role="radio" aria-checked={d.getTime() === day.getTime()} onclick={() => { day = d; changed = {}; }}>{i === 0 ? t("side.today") : i === 1 ? t("side.tomorrow") : fmtDayMonth(d)}</button>
     {/each}
   </div>
   <p>{t("plan.hint")}</p>
@@ -98,7 +98,7 @@
     <ul>
       {#each list as x (x.work_uid)}
         <li>
-          <label class:fixed={!!x.repeat}>
+          <label class={{ fixed: !!x.repeat }}>
             <input type="checkbox" checked={on(x)} disabled={!!x.repeat} onchange={(e) => (changed[x.work_uid] = e.currentTarget.checked)} />
             <span class="title">{x.title}
               <small><i style={accountStyle(x.account)} aria-hidden="true"></i>{facts(x)}</small>

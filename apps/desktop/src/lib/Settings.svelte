@@ -22,7 +22,7 @@
   <div class="settings">
     <nav aria-label={t("settings.title")}>
       {#each tabs as x (x)}
-        <button class:on={x === tab} aria-current={x === tab ? "page" : undefined} onclick={() => onTab(x)}>{t(`settings.${x}`)}</button>
+        <button class={{ on: x === tab }} aria-current={x === tab ? "page" : undefined} onclick={() => onTab(x)}>{t(`settings.${x}`)}</button>
       {/each}
     </nav>
     <div class="content">
