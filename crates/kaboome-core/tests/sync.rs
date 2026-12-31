@@ -6362,7 +6362,8 @@ fn an_unsent_edit_shows_nothing_while_a_change_waits_for_the_review() {
 }
 
 /// The other way round: B itself hides the event, or takes its note out, and has not sent
-/// that when a further change comes into the review. It takes effect at once all the same.
+/// that when a further change comes into the review. It takes effect at once all the same,
+/// and what waits shows nowhere.
 #[test]
 fn details_hidden_here_go_at_once_while_a_change_waits_for_the_review() {
     for (way, ev) in released_both_ways().into_iter().enumerate() {
@@ -6384,14 +6385,155 @@ fn details_hidden_here_go_at_once_while_a_change_waits_for_the_review() {
             b.vault.propose_update(&Item::Event(Event { location: "Cellar".into(), ..e })).unwrap();
             for round in 0..3 {
                 sync_waiting(&mut b, &mut Bound { google: w.google(), to: office() }, "party");
-                assert_eq!(readable_in(&w), vec![], "{case}, round {round}");
-                assert_eq!(blocked_in(&w, office()), 1, "{case}, round {round}: busy");
+                // The edit is sent: what the user still shows stays, without the note.
+                let shown = if hidden { vec![] } else { vec![Cal::Primary(office())] };
+                assert_eq!(readable_in(&w), shown, "{case}, round {round}");
+                assert_eq!(blocked_in(&w, office()), usize::from(hidden), "{case}, round {round}: busy");
+                let all = [Account::PRIVATE, Account::WORK, office()].map(Cal::Primary).into_iter().chain([Cal::Data]);
+                let text = all.map(|c| format!("{:?}", live(&w, c))).collect::<String>();
+                assert!(!text.contains(DETAILS[2]), "{case}, round {round}: the note is gone");
+                assert!(!text.contains("Cellar"), "{case}, round {round}: what waits is not sent");
             }
             b.vault.approve(&["party".into()], true).unwrap();
             sync_bound(&mut b, &w, office());
             let text = format!("{:?}", live(&w, Cal::Primary(office())));
             assert_eq!(text.contains("Cellar"), !hidden, "{case}: shown again if it still may be");
             assert!(!text.contains(DETAILS[2]), "{case}: the note is gone");
+        }
+    }
+}
+
+/// B hides an event, or takes its note out, and a further change waits in B's review. A
+/// hears of it all the same, so the two do not take turns showing and hiding it. If A
+/// edits the event at that moment, nothing of that is written over, and both edits and
+/// the approved change are there in the end.
+#[test]
+fn an_own_edit_is_sent_while_a_further_change_waits_for_the_review() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for n in 0..16 {
+            let [hidden, approved, a_first, a_edits] = [1, 2, 4, 8].map(|bit| n & bit != 0);
+            let case = format!(
+                "way {way}, hidden: {hidden}, approved: {approved}, A first: {a_first}, A edits between: {a_edits}"
+            );
+            let w = World::new(&format!("own-edit-{way}"));
+            let [mut a, mut b] = ["a", "b"].map(|n| device_at(&w, n, office()));
+            a.add(Item::Event(ev.clone()));
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+            if !a_first {
+                // So that B does not see its own last version again below.
+                sync_bound(&mut b, &w, office());
+            }
+            let mut e = stored(&b, "party");
+            if hidden {
+                (e.also, e.encrypt) = (vec![], true);
+                e.normalize_released();
+            } else {
+                e.description = String::new();
+            }
+            b.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+            b.vault.propose_update(&Item::Event(Event { location: "Cellar".into(), ..e })).unwrap();
+            let taken_back = || {
+                let all = [Account::PRIVATE, Account::WORK, office()].map(Cal::Primary).into_iter().chain([Cal::Data]);
+                let text = all.map(|c| format!("{:?}", live(&w, c))).collect::<String>();
+                !text.contains(DETAILS[2]) && (!hidden || readable_in(&w).is_empty())
+            };
+            let mut report = Report::default();
+            report.protected.insert("party".into());
+            half_sync(&mut b, &mut Bound { google: w.google(), to: office() }, &mut report, false);
+            if a_edits {
+                let start = "2026-11-05T18:30:00";
+                let e = Event { summary: format!("{} at {start}", DETAILS[0]), ..stored(&a, "party") };
+                a.vault.save_user_item(&Item::Event(e), true).unwrap();
+                sync_bound(&mut a, &w, office());
+            }
+            half_sync(&mut b, &mut Bound { google: w.google(), to: office() }, &mut report, true);
+            assert!(taken_back(), "{case}, after B's first push");
+            for round in 0..3 {
+                if !a_edits {
+                    sync_bound(&mut a, &w, office());
+                    assert!(taken_back(), "{case}, round {round}, after A");
+                }
+                let r = sync_waiting(&mut b, &mut Bound { google: w.google(), to: office() }, "party");
+                assert!(taken_back(), "{case}, round {round}, after B");
+                assert!(a_edits || round == 0 || r.pushed + r.owned_written == 0, "{case}, round {round}: at rest");
+            }
+            if approved {
+                b.vault.approve(&["party".into()], true).unwrap();
+            } else {
+                b.vault.reject(&["party".into()]).unwrap();
+            }
+            for round in 0..3 {
+                for d in [&mut b, &mut a] {
+                    sync_bound(d, &w, office());
+                    assert!(taken_back(), "{case}, round {round} after the review");
+                }
+            }
+            for d in [&mut a, &mut b] {
+                let e = stored(d, "party");
+                assert_eq!(e.location == "Cellar", approved, "{case}");
+                assert_eq!(e.summary.contains(" at "), a_edits, "{case}: A's edit");
+                assert_eq!(e.released.is_empty(), hidden, "{case}");
+                assert_eq!(e.description.is_empty(), !hidden, "{case}");
+                let r = sync_bound(d, &w, office());
+                assert_eq!((r.pushed, r.owned_written), (0, 0), "{case}: at rest");
+            }
+        }
+    }
+}
+
+/// The same with a record that is damaged, before B's pull or between its pull and its
+/// push: B's edit does not go over it before the review, and is there in the end.
+#[test]
+fn an_own_edit_waits_when_the_record_is_damaged_during_a_review() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for n in 0..4 {
+            let [between, approved] = [1, 2].map(|bit| n & bit != 0);
+            let case = format!("way {way}, between pull and push: {between}, approved: {approved}");
+            let w = World::new(&format!("own-edit-damaged-{way}"));
+            let [mut a, mut b] = ["a", "b"].map(|n| device_at(&w, n, office()));
+            a.add(Item::Event(ev.clone()));
+            sync_bound(&mut a, &w, office());
+            sync_bound(&mut b, &w, office());
+            let mut e = Event { also: vec![], encrypt: true, ..stored(&b, "party") };
+            e.normalize_released();
+            b.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+            b.vault.propose_update(&Item::Event(Event { location: "Cellar".into(), ..e })).unwrap();
+            let id = record_id(&a, "party");
+            let mut report = Report::default();
+            report.protected.insert("party".into());
+            if !between {
+                damage(&w, &id);
+            }
+            half_sync(&mut b, &mut Bound { google: w.google(), to: office() }, &mut report, false);
+            if between {
+                damage(&w, &id);
+            }
+            half_sync(&mut b, &mut Bound { google: w.google(), to: office() }, &mut report, true);
+            assert_eq!(readable_in(&w), vec![], "{case}, after B's first push");
+            for round in 0..3 {
+                let r = sync_waiting(&mut b, &mut Bound { google: w.google(), to: office() }, "party");
+                assert_eq!(readable_in(&w), vec![], "{case}, round {round}");
+                assert_eq!(r.pushed, 0, "{case}, round {round}: nothing goes over it");
+            }
+            if approved {
+                b.vault.approve(&["party".into()], true).unwrap();
+            } else {
+                b.vault.reject(&["party".into()]).unwrap();
+            }
+            for round in 0..3 {
+                for d in [&mut b, &mut a] {
+                    sync_bound(d, &w, office());
+                    assert_eq!(readable_in(&w), vec![], "{case}, round {round} after the review");
+                }
+            }
+            for d in [&mut a, &mut b] {
+                let r = sync_bound(d, &w, office());
+                assert!(r.pushed == 0 && r.skipped.is_empty(), "{case}: at rest: {r:?}");
+                let e = stored(d, "party");
+                assert!(e.released.is_empty(), "{case}: B's edit");
+                assert_eq!(e.location == "Cellar", approved, "{case}");
+            }
         }
     }
 }

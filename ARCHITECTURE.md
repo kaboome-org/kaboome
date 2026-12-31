@@ -222,8 +222,9 @@ in a single data calendar, at fake dates.
     "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
   - **While a change waits in the review**, a newer version of the record at the provider is put off. What this device
     derives from the records (copies, "Blocked") then follows that version, not the older one here: what another
-    device took back, changed or deleted does not return. If this device has an edit it has not sent, only the
-    busy time shows. A sent invitation stays as it is until the review.
+    device took back, changed or deleted does not return. An edit the user made here before is still sent, so that the
+    others hear of it, but only over the version it was made on. If a newer one is there, the edit waits as well, and
+    only the busy time shows. A sent invitation stays as it is until the review.
 - **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
   in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
   calendar, ends the sync. Such a calendar can still be exchanged for another one or signed out: Kaboome's entries
