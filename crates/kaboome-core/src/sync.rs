@@ -87,6 +87,7 @@ struct Record {
     item: Item,
     hlc: String,
     over: Option<WrittenOver>,
+    moved: Option<Moved>,
 }
 
 /// A record that was once written over a damaged one, see `Over`.
@@ -301,6 +302,20 @@ struct Payload {
     /// See `Over`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     over: Option<Over>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved: Option<Moved>,
+}
+
+/// The record was moved here from another calendar. Set by whoever moves it and carried
+/// on by every later version, also by one that brings it back or goes over a damaged
+/// record: only a further move changes it. Versions up to 0.4.0 drop it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Moved {
+    /// When. Not the clock of the record, which rises with every edit.
+    at: String,
+    /// The clock of the last version the mover knew at the old place, if it knew one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<String>,
 }
 
 /// Once this record was damaged and written over by a device that could not read it, and
@@ -759,6 +774,7 @@ impl Syncer<'_> {
                 done => done?,
             }
         }
+        self.vault.db().execute("DELETE FROM moved WHERE uid NOT IN (SELECT uid FROM snapshot)", [])?;
         self.reconcile_owned(clock(), report)?;
         self.reconcile_mirrors(clock(), report)?;
         self.reconcile_invites(clock(), report)?;
@@ -1313,7 +1329,16 @@ impl Syncer<'_> {
 
     fn apply_record(&mut self, r: Record, cal: Cal, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
         let uid = r.item.uid().to_owned();
-        self.apply_over(&uid, Some((r.item, r.hlc)), r.over, cal, ev, report)
+        self.apply_over(&uid, Some((r.item, r.hlc)), r.over, cal, ev, report)?;
+        // Nothing is decided by it yet. Missing: never moved, or an older version wrote the
+        // record; then what is known here stays.
+        if let Some(m) = &r.moved
+            && self.row(&uid)?.is_some_and(|row| row.cal == cal && row.etag == ev.etag)
+        {
+            self.vault.observe(&m.at)?;
+            self.set_moved(&uid, m)?;
+        }
+        Ok(())
     }
 
     /// Takes over a remote version (or deletion) of `uid`, merging with local edits.
@@ -1719,6 +1744,11 @@ impl Syncer<'_> {
         if let Some(r) = &row
             && r.cal != cal
         {
+            // Noted first: if the sync breaks off after the deletion, it is still known.
+            if local.is_some() {
+                let seen = Some(r.hlc.clone()).filter(|h| r.over.is_none() && !h.is_empty());
+                self.set_moved(uid, &Moved { at: self.vault.tick()?, seen })?;
+            }
             match self.api.delete(r.cal, &r.event_id, &r.etag) {
                 Ok(()) | Err(ApiError::NotFound) => {}
                 Err(ApiError::PreconditionFailed) => return Ok(Outcome::Retry(r.cal, r.event_id.clone())),
@@ -1752,6 +1782,7 @@ impl Syncer<'_> {
             }
             None => r.written_over.take().map(|o| WrittenOver { unsent: false, ..o }),
         });
+        let moved = self.moved(uid)?;
         let ev = match &written_over {
             Some(o) => {
                 let known = o.known.clone().map(|(k, h)| {
@@ -1763,12 +1794,12 @@ impl Syncer<'_> {
                 });
                 let seal = |known| {
                     let over = Over { damage: o.damage.clone(), known };
-                    self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, Some(over))
+                    self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, Some(over), moved.clone())
                 };
                 // Both versions may be too long for one entry: then without the older one.
                 seal(known).or_else(|_| seal(None))?
             }
-            None => self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, None)?,
+            None => self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, None, moved)?,
         };
         let res = match &row {
             Some(r) => self.api.update(cal, &ev, &r.etag),
@@ -2041,7 +2072,7 @@ impl Syncer<'_> {
 
     /// An encrypted entry for the data calendar: a record or a mirror (`marker`).
     fn seal_event(&self, marker: &str, id: &str, item: &Item, hlc: &str) -> Result<RemoteEvent> {
-        self.seal_event_with(self.keys, marker, id, item, hlc, None)
+        self.seal_event_with(self.keys, marker, id, item, hlc, None, None)
     }
 
     fn seal_event_with(
@@ -2052,8 +2083,10 @@ impl Syncer<'_> {
         item: &Item,
         hlc: &str,
         over: Option<Over>,
+        moved: Option<Moved>,
     ) -> Result<RemoteEvent> {
-        let payload = Payload { path: item.rel_path(), ics: item.to_ics(self.vault.tz()), hlc: hlc.to_owned(), over };
+        let payload =
+            Payload { path: item.rel_path(), ics: item.to_ics(self.vault.tz()), hlc: hlc.to_owned(), over, moved };
         let mut bytes = zeroize::Zeroizing::new(Vec::new());
         ciborium::into_writer(&payload, &mut *bytes).map_err(|e| SyncError::new(e.to_string()))?;
         self.seal_bytes_with(keys, marker, id, &bytes)
@@ -2101,7 +2134,7 @@ impl Syncer<'_> {
             unsent: false,
         });
         // Copies written by older versions carry German account names in native UIDs.
-        Ok(Ok(Record { item: item.modernize(), hlc: p.hlc, over }))
+        Ok(Ok(Record { item: item.modernize(), hlc: p.hlc, over, moved: p.moved }))
     }
 
     /// Keeps the encrypted copies of every reachable calendar's events (except the
@@ -3439,6 +3472,18 @@ impl Syncer<'_> {
     }
 
     /// Notes with the row of `uid` what its record says about a damage.
+    fn moved(&self, uid: &str) -> Result<Option<Moved>> {
+        let get = |r: &rusqlite::Row| Ok(Moved { at: r.get(0)?, seen: r.get(1)? });
+        Ok(self.vault.db().query_row("SELECT at, seen FROM moved WHERE uid = ?1", params![uid], get).optional()?)
+    }
+
+    fn set_moved(&self, uid: &str, m: &Moved) -> Result<()> {
+        self.vault
+            .db()
+            .execute("INSERT OR REPLACE INTO moved (uid, at, seen) VALUES (?1, ?2, ?3)", params![uid, m.at, m.seen])?;
+        Ok(())
+    }
+
     fn set_written_over(&self, uid: &str, over: Option<&WrittenOver>) -> Result<()> {
         let db = self.vault.db();
         let Some(o) = over else {

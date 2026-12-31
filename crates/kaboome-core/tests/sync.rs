@@ -6537,3 +6537,99 @@ fn an_own_edit_waits_when_the_record_is_damaged_during_a_review() {
         }
     }
 }
+
+/// What the record of `uid` in `cal` says about its move and its clock, opened with the
+/// key of the group or, in an own calendar, with that of the devices.
+fn moved_in(w: &World, d: &Device, group: Option<&MasterKeys>, cal: Cal) -> (Option<(String, Option<String>)>, String) {
+    let group = group.map(|k| k.derive(&AwsLc).unwrap());
+    let sealer =
+        kaboome_core::crypto::Sealer { provider: &AwsLc, keys: group.as_ref().unwrap_or(&d.keys), ivs: &d.ivs };
+    let records: Vec<_> = live(w, cal).into_iter().filter(|e| e.marker() == Some("record")).collect();
+    assert_eq!(records.len(), 1, "one record in {cal:?}");
+    let bytes = sealer.open("record", &records[0].id, &records[0].description).unwrap();
+    let mut p: std::collections::BTreeMap<String, ciborium::Value> = ciborium::from_reader(bytes.as_slice()).unwrap();
+    let text = |v: ciborium::Value| v.into_text().unwrap();
+    let moved = p.remove("moved").map(|m| {
+        let mut at = (String::new(), None);
+        for (k, v) in m.into_map().unwrap() {
+            match text(k).as_str() {
+                "at" => at.0 = text(v),
+                "seen" => at.1 = Some(text(v)),
+                other => panic!("unknown: {other}"),
+            }
+        }
+        at
+    });
+    (moved, text(p.remove("hlc").unwrap()))
+}
+
+/// A record says when it was moved to its calendar, and which version the mover knew at
+/// the old place. An edit on another device carries that on; only a further move changes
+/// it. A record that was never moved says nothing.
+#[test]
+fn a_moved_record_says_when_and_what_the_mover_knew() {
+    let (private, work) = (Account::PRIVATE, Account::WORK);
+    for from_group in [false, true] {
+        let case = format!("from a group: {from_group}");
+        let w = World::new("moved-says");
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let groups = if from_group { vec![private, work] } else { vec![work] };
+        let dev = |name: &str| {
+            let d = w.device(name);
+            for g in &groups {
+                let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, *g, &key).unwrap();
+                d.vault.set_group_key(*g, Some(sealed)).unwrap();
+            }
+            d
+        };
+        let (mut a, mut b) = (dev("a"), dev("b"));
+        let (old, old_key) = if from_group { (Cal::Primary(private), Some(&key)) } else { (Cal::Data, None) };
+        let new = Cal::Primary(work);
+        let mv = |d: &mut Device, from: &str, to: &str| {
+            fs::create_dir_all(d.file(&format!("calendars/{to}"))).unwrap();
+            fs::rename(d.file(&format!("calendars/{from}/party.ics")), d.file(&format!("calendars/{to}/party.ics")))
+                .unwrap();
+            d.vault.approve(&["party".into()], true).unwrap();
+        };
+        let edit = |d: &mut Device, place: &str| {
+            let e = Event { location: place.into(), ..stored(d, "party") };
+            d.vault.save_user_item(&Item::Event(e), true).unwrap();
+        };
+        a.add(Item::Event(Event { encrypt: true, ..party() }));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let (never, known) = moved_in(&w, &a, old_key, old);
+        assert_eq!(never, None, "{case}");
+
+        mv(&mut a, "private", "work");
+        a.sync(&w, NOW);
+        let (first, _) = moved_in(&w, &a, Some(&key), new);
+        let first = first.expect("moved");
+        assert_eq!(first.1.as_ref(), Some(&known), "{case}: what A knew at the old place");
+        assert!(first.0 > known, "{case}");
+
+        // Another device carries it on, and so does one that is new.
+        let mut c = dev("c");
+        for (d, place) in [(&mut b, "Cellar"), (&mut c, "Garden"), (&mut a, "Attic")] {
+            d.sync(&w, NOW);
+            edit(d, place);
+            d.sync(&w, NOW);
+            assert_eq!(moved_in(&w, d, Some(&key), new).0.as_ref(), Some(&first), "{case}: {place}");
+        }
+        b.sync(&w, NOW);
+        let (_, known) = moved_in(&w, &b, Some(&key), new);
+        mv(&mut b, "work", "private");
+        b.sync(&w, NOW);
+        let (back, _) = moved_in(&w, &b, old_key, old);
+        let back = back.expect("moved back");
+        assert!(back.0 > first.0, "{case}: a later move");
+        assert_eq!(back.1, Some(known), "{case}");
+        for d in [&mut a, &mut b, &mut c] {
+            d.sync(&w, NOW);
+        }
+        for d in [&mut a, &mut b, &mut c] {
+            let r = d.sync(&w, NOW);
+            assert_eq!((r.pushed, r.received, r.merged), (0, 0, 0), "{case}: at rest");
+        }
+    }
+}
