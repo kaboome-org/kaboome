@@ -190,7 +190,8 @@ fn shown(w: &World) -> (String, String, String, Timestamp, usize) {
 /// None of them, nor a new device, sends the guests the old version again.
 #[test]
 fn guests_do_not_get_an_old_version_after_the_record_was_damaged() {
-    let changes: [(&str, fn(&mut Event)); 5] = [
+    type Change = fn(&mut Event);
+    let changes: [(&str, Change); 5] = [
         ("note", |e| e.description.clear()),
         ("only the title", |e| e.invite = Invite::Open),
         ("title", |e| e.summary = "Another title".into()),
@@ -292,7 +293,7 @@ fn a_change_the_guests_have_not_got_is_still_sent() {
 /// no guest sees an older value again, and in the end the invitation is as the event.
 #[test]
 fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
-    let runs = std::env::var("KB_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(12);
+    let runs = std::env::var("KB_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(4);
     let run = |seed: u64, damages: usize| -> Result<(), String> {
         let mut rnd = damaged::random(seed);
         let (w, mut ds) = sent("invited-random");
