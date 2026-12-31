@@ -100,7 +100,7 @@ struct Theirs {
 /// See `left_to_withdraw`.
 enum Withdrawn {
     /// Their version without what was taken back.
-    Without(Item),
+    Without(Box<Item>),
     /// Their version holds nothing of it.
     Already,
 }
@@ -2088,13 +2088,13 @@ impl Syncer<'_> {
 
     /// While a change in the review holds up the sync: takes out of the calendars what the
     /// user hid, deleted or rewrote here of events shown with details, and tells the other
-    /// devices, which would put it back. Nothing is fetched and nothing else is sent, not even
+    /// devices, which would put it back. Nothing is taken over and nothing else is sent, not even
     /// what else changed in the same event: an occurrence moved out of a series would be gone
     /// elsewhere, as the event it became waits.
     ///
     /// The copies go first, "Blocked" takes their place, also where the text only changed:
-    /// the new text is shown by the next whole sync. A record changed by another device
-    /// meanwhile stays, and the edit waits for the review like everything else.
+    /// the new text is shown by the next whole sync. If another device changed the record
+    /// meanwhile, it goes from that version (see `withdraw`); a deletion waits then.
     pub fn push_taken_back(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let Some(local) = self.settled(now, report)? else { return Ok(()) };
         let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
@@ -2119,7 +2119,7 @@ impl Syncer<'_> {
                 {
                     match self.left_to_withdraw(&uid, &theirs)? {
                         Some(Withdrawn::Without(item)) => {
-                            (there, sent) = (theirs.item.clone(), Some(item));
+                            (there, sent) = (theirs.item.clone(), Some(*item));
                             newer.insert(uid.clone(), theirs);
                         }
                         Some(Withdrawn::Already) => {
@@ -2263,7 +2263,7 @@ impl Syncer<'_> {
         // As the next whole sync will decide it.
         let merged = merge(Some(base), (&mine, &hlc), (&there, &theirs.hlc), self.vault.tz());
         if let Some(Some(item)) = self.taken_back(&theirs.item, Some(&merged))? {
-            return Ok(Some(Withdrawn::Without(item)));
+            return Ok(Some(Withdrawn::Without(Box::new(item))));
         }
         let (Item::Event(there), Item::Event(merged)) = (&there, &merged) else { return Ok(None) };
         let same_text = (&there.summary, &there.location, &there.description)
@@ -2289,7 +2289,7 @@ impl Syncer<'_> {
             None => return Ok(None),
             Some(_) if held => return Ok(None),
             Some(Withdrawn::Already) => return Ok(Some(theirs.item.clone())),
-            Some(Withdrawn::Without(item)) => item,
+            Some(Withdrawn::Without(item)) => *item,
         };
         let (keys, sealed) = match theirs.cal {
             Cal::Data => (None, item.clone()),
