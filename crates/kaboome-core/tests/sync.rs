@@ -6884,3 +6884,6 @@ fn marks_and_times_wait_while_the_review_holds_up_the_sync() {
         }
     }
 }
+
+#[path = "sync/invites.rs"]
+mod invites;
