@@ -125,9 +125,9 @@ These errors are in 0.3.0 as well. Where something helps until all your devices 
 - If you hide the details of an event while another change to it waits in the review, and another of your devices has just
   edited the same event, the details can show up in the calendars again until you have decided; so decide what waits
   first, then hide the details. (#273)
-- PENDING, only if #266 is not in: if you change a Google or Outlook event that was deleted there meanwhile, or approve a
-  change to it, it stays on this device, and every sync says "Google events can only be created in Google" (also for
-  Outlook). Delete the event in Kaboome as well, then the message is gone. (#266)
+- If you change a Google or Outlook event that was deleted there meanwhile, or approve a change to it, it stays on this
+  device, and every sync says "Google events can only be created in Google" (also for Outlook). Delete the event in Kaboome
+  as well, then the message is gone. (#266)
 - If you remove a note from an open invitation and its entry in the Kaboome calendar is then damaged, the note can come
   back until the device that removed it syncs; the guests get two more mails, the first with the note. (#260)
 - If the same entry is damaged twice, a change made on another device can get lost. (#226)
