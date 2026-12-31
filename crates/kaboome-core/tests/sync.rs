@@ -6656,3 +6656,31 @@ fn a_moved_record_says_when_and_what_the_mover_knew() {
         }
     }
 }
+
+/// The sync breaks off after the old record was deleted and before the new one is there:
+/// the next one writes it, and it still says what is known about the move.
+#[test]
+fn a_move_that_breaks_off_is_finished_and_still_says_so() {
+    let w = World::new("moved-break");
+    let work = Account::WORK;
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    let mut a = w.device("a");
+    let sealed = kaboome_core::group::seal_key(&AwsLc, &a.keys, &a.ivs, work, &key).unwrap();
+    a.vault.set_group_key(work, Some(sealed)).unwrap();
+    a.add(Item::Event(Event { encrypt: true, ..party() }));
+    a.sync(&w, NOW);
+    let (_, known) = moved_in(&w, &a, None, Cal::Data);
+    fs::create_dir_all(a.file("calendars/work")).unwrap();
+    fs::rename(a.file("calendars/private/party.ics"), a.file("calendars/work/party.ics")).unwrap();
+    a.vault.approve(&["party".into()], true).unwrap();
+    let answer = kaboome_core::google::ApiError::Refused("403 read-only".into());
+    let mut api = Refusing { google: w.google(), account: work, reading: false, answer };
+    sync_with(&mut a, &mut api);
+    drop(api);
+    let records = |c| live(&w, c).iter().filter(|e| e.marker() == Some("record")).count();
+    assert_eq!((records(Cal::Data), records(Cal::Primary(work))), (0, 0), "broken off in between");
+    assert_eq!(stored(&a, "party").account, work);
+    a.sync(&w, NOW);
+    let (moved, _) = moved_in(&w, &a, Some(&key), Cal::Primary(work));
+    assert_eq!(moved.expect("moved").1, Some(known));
+}

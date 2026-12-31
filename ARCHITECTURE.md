@@ -606,6 +606,11 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      are listed again before the edit revives the record. A device that does not reach the new calendar just then
      takes the move for a deletion, and its edit brings the event back in the old one. When it reaches the calendar
      again, the move wins, and that edit is lost (#242).
+   - A moved record says in its ciphertext when it was moved and which version the mover knew at the old place
+     (`moved`). Only a further move changes that; edits carry it on. Nothing is decided by it yet: it is there to tell
+     which of two records of one event stays (#274). Versions up to 0.4.0 drop it with their next change. A device that
+     knew it then keeps the time, for that calendar only, but not what the mover knew: the older version may have seen
+     more.
    - An event deleted elsewhere and edited here comes back, as an edit beats a deletion, but **without its details**: its
      releases are taken back (in a group: it is encrypted, and the sync says so), and the user is asked again. An
      invitation comes back as a private event. A moved event keeps its details. If the edit still waits in the review,
