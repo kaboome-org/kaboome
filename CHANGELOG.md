@@ -60,24 +60,27 @@ fixes errors that could show details you had hidden, or lose a move into a group
 These errors are in 0.3.0 as well. Where something helps until all your devices have the new version, it says so.
 
 - **Security: an event you had deleted could come back with its details readable.** Affected are 0.1.0, 0.2.0 and 0.3.0;
-  for 0.1.0 we only read the code. It takes an event that others could read, shown with details in another calendar or not
-  encrypted in a group. If you deleted it on one device while another one had a change to it, the event came back, and
+  for 0.1.0 we only read the code. It takes an event that others could read, shown with details in a calendar or not encrypted
+  in a group. If you deleted it on one device while another one had a change to it, the event came back, and
   title, time, place and notes were readable there again, for the calendar's provider and for everyone who can read event
   details there. An event still comes back, as no change of yours is thrown away, but now without its details: your other
   calendars show "Blocked" until you confirm them again, and in a group it is encrypted. (#240)
   - **Install 0.4.0 on all your devices.** One that stays on 0.3.0 still brings such an event back with its details.
   - The same could happen for a short time, until the next sync, if you deleted an event or hid its details while another
     device had a change to it that was not sent yet and a further one waiting in the review. (#265)
-  - *With 0.3.0:* if you deleted an event, reject changes to it that wait on another device.
+  - *With 0.3.0:* before you delete such an event, decide on your other devices what waits for it, sync them, and then sync
+    this one. If an event came back, hide its details again.
 - **Security: details you had hidden came back while another change to the event waited in the review.** Your other devices
   put them back into the calendars at each sync until you had decided. Now they stay hidden, unless another device has
   edited the event in the meantime: then this lasts until you have decided, as before (#273). (#269)
-  - *With 0.3.0:* decide what waits in the review first, then hide the details.
+  - *With 0.3.0:* sync right after you hide the details. If a change to the event comes into the review before that, decide
+    on it soon.
 - **Security: details you had taken back could show up again if an entry in your Kaboome calendar was damaged,** for
   example cut off or changed by hand. With 0.3.0 that lasted until the device on which you had taken them back synced, with
   0.1.0 and 0.2.0 possibly for good. Now Kaboome hides the details of such an event and asks you again. (#224)
 - An event you move into a group no longer returns to its old calendar when another of your devices edits it before it
-  hears of the move. Both changes stay. (#239)
+  hears of the move. Both changes stay, if that device reaches the group's calendar at its next sync; if not, see the known
+  limitations. (#239)
   - *With 0.3.0:* after such a move, sync your other devices before you change the event there.
 - `kb task done` and `kb task log … --done` on a repeating task ended the whole task instead of checking off one day:
   it was no longer planned or listed. The same if you checked off work that `kb task start` had started, or approved
@@ -118,13 +121,14 @@ These errors are in 0.3.0 as well. Where something helps until all your devices 
   Your reports help.
 - **Let all your devices sync before you move an event to another calendar or group,** and again before you edit it on
   another device. If another device has changed the event and cannot reach the new calendar at that moment, its change can
-  be lost without a message, or the move is undone. In the second case a copy of the old version stays in the calendar of
-  the group you moved it to, and its members may still be able to see it, even after you delete the event. You notice it
-  because the event is back in its old group. If that happened: move the event once more to the group it was meant for,
-  before you delete it; one record is then left, nothing is lost, and a deletion sticks. (#242, #274)
-- If you hide the details of an event while another change to it waits in the review, and another of your devices has just
-  edited the same event, the details can show up in the calendars again until you have decided; so decide what waits
-  first, then hide the details. (#273)
+  be lost without a message, or the move is undone. In both cases an old copy can stay behind, in the calendar you moved the
+  event from or in the one you moved it to. If that is the calendar of a group, its members may still be able to see it,
+  even after you delete the event; and a device you add later can show the event again. (#242, #274)
+  - If you think this happened: before you delete the event, move it back, let all devices sync, move it to the right
+    calendar again and sync once more. Enter the lost change again.
+- **Sync right after you hide the details of an event.** If another change to it comes into the review before that, and
+  another of your devices has just edited the same event, the details can show up in the calendars again until you have
+  decided; so decide on it soon. (#273)
 - If you change a Google or Outlook event that was deleted there meanwhile, or approve a change to it, it stays on this
   device, and every sync says "Google events can only be created in Google" (also for Outlook). Delete the event in Kaboome
   as well, then the message is gone. (#266)
