@@ -242,7 +242,7 @@ impl Vault {
         Ok(self.read::<bool>(&format!("{ASK}{account}"))?.unwrap_or(false))
     }
 
-    pub fn ask_when_guests_are_free(&mut self, account: Account, on: bool) -> Result<()> {
+    pub fn ask_when_guests_are_free(&self, account: Account, on: bool) -> Result<()> {
         self.write(&format!("{ASK}{account}"), &on)
     }
 

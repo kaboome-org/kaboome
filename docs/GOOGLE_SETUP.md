@@ -61,6 +61,15 @@ Kaboome reads your work calendar and creates "Busy" blocks there. Clarify two th
    Kaboome**). That works for the accounts listed as test users and, in production, for up to 100 users of
    the client. Leave the scopes out of the consent screen if you do not want the feature: sign-in never
    needs them.
+
+   **Optional** (only for meetings that schedule themselves and avoid times when guests are busy; **the app
+   does not offer this yet**):
+   - `https://www.googleapis.com/auth/calendar.events.freebusy`: when people who share it with you are busy
+
+   Kaboome reads times only and stores none of them. Asking tells Google whom you want to meet before an
+   invitation is sent, so it is off until you turn it on for an account. If the scope is missing from your
+   consent screen or you untick it, only this lookup is off: Kaboome says so once, and meetings are set up
+   without it. To use it later, add the scope here and turn the option on again.
 6. **Audience** → **Test users**: add all Google accounts you want to connect.
 
 ## 4. Switch to "In production" (important)

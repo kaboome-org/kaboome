@@ -874,3 +874,57 @@ fn guests_are_asked_only_if_the_user_wants_it_and_only_when_it_matters() {
         assert_eq!(mails(&w), ["invite", "cancel"]);
     }
 }
+
+/// Like Google with a client whose consent screen lacks the permission.
+struct NoFreeBusy(MockGoogle, usize);
+
+impl CalendarApi for NoFreeBusy {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+    fn guests_busy(
+        &mut self,
+        _: Account,
+        _: &[String],
+        _: Timestamp,
+        _: Timestamp,
+    ) -> Answer<Vec<(Timestamp, Timestamp)>> {
+        self.1 += 1;
+        Err(ApiError::Refused("insufficientPermissions".into()))
+    }
+}
+
+#[test]
+fn without_the_permission_it_is_said_once_and_the_meeting_is_set_up_all_the_same() {
+    let w = World::new("standing-no-scope");
+    let mut a = w.device("a");
+    a.vault.ask_when_guests_are_free(Account::WORK, true).unwrap();
+    a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+    // A second meeting in the same sync is not a second question.
+    let other = Terms { title: "Planning".into(), first: "2026-11-23".parse().unwrap(), ..terms(Account::WORK) };
+    let other = Terms { confirmed: Some(other.to_confirm()), ..other };
+    a.vault.save_standing(None, &other).unwrap();
+    let mut api = NoFreeBusy(w.google(), 0);
+    let mut said = vec![];
+    for _ in 0..3 {
+        said.extend(sync_with(&mut a, &mut api).skipped);
+    }
+    assert_eq!((api.1, said.len()), (1, 1), "{said:?}");
+    assert!(!a.vault.asks_when_guests_are_free(Account::WORK).unwrap());
+    assert_eq!(meeting(&a).unwrap().start, ts(BEST));
+}

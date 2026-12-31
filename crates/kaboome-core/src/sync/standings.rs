@@ -351,7 +351,7 @@ impl Syncer<'_> {
                 // Only now is anybody asked, and only about this week.
                 Step::Place(_) | Step::Move(..) => {
                     let meeting = meeting.map(|e| (e.start, e.end));
-                    decide(&guests_busy(self.vault, self.api, terms, monday, now, meeting)?)
+                    decide(&guests_busy(self.vault, self.api, terms, monday, now, meeting, report)?)
                 }
                 step => step,
             }
@@ -513,7 +513,8 @@ impl Syncer<'_> {
 }
 
 /// When the guests who are needed are busy, if the user lets Kaboome ask. Nothing is kept.
-/// Without an answer the meeting is set up all the same: they can decline.
+/// Without an answer the meeting is set up all the same: they can decline. If the provider
+/// refuses (the permission is missing), it is not asked again until the user turns it on anew.
 fn guests_busy(
     vault: &Vault,
     api: &mut dyn CalendarApi,
@@ -521,6 +522,7 @@ fn guests_busy(
     monday: Date,
     now: Timestamp,
     meeting: Option<Interval>,
+    report: &mut Report,
 ) -> Result<Vec<Interval>> {
     if !vault.asks_when_guests_are_free(terms.account)? {
         return Ok(vec![]);
@@ -529,7 +531,15 @@ fn guests_busy(
     let Some(tz) = terms.tz().filter(|_| !who.is_empty()) else { return Ok(vec![]) };
     let from = crate::schedule::day_start(monday, &tz);
     let to = crate::schedule::day_start(monday.checked_add(jiff::Span::new().days(7)).unwrap_or(monday), &tz);
-    let mut busy = api.guests_busy(terms.account, &who, from.max(now), to).unwrap_or_default();
+    let mut busy = match api.guests_busy(terms.account, &who, from.max(now), to) {
+        Ok(busy) => busy,
+        Err(ApiError::Refused(_)) => {
+            vault.ask_when_guests_are_free(terms.account, false)?;
+            report.skipped.push(t!("standing.freeBusyRefused", account = vault.account_label(terms.account)));
+            vec![]
+        }
+        Err(_) => vec![],
+    };
     // This meeting is in their calendars, too.
     busy.retain(|b| Some(*b) != meeting);
     Ok(busy)

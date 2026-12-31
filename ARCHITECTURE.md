@@ -755,6 +755,7 @@ does it. **The app does not offer it yet.** Tested on the simulated calendar onl
   tells the provider whom the user wants to meet before an invitation is sent. Google (`freeBusy.query`) needs a scope of
   its own, `calendar.events.freebusy`, asked for then; Outlook (`getSchedule`) none, but works for work and school accounts only.
   Only times are read, nothing is stored or logged. No answer, or nothing shared: the meeting is set up all the same.
+  Refused, or the scope not granted at a sign-in: it is turned off on this device, and the user is told once.
   A guest's calendar filling up later moves nothing.
 - **The record of a week** (`Week`) is written before the event is touched, and says whether the event has followed
   (`done`). So a device that stopped half way is finished by another, and is not taken for the user having moved or
