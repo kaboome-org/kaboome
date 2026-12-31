@@ -84,7 +84,7 @@
 </script>
 
 {#if consent}
-  {@const target = consent}
+  {const target = $derived(consent)}
   <Dialog label={t("client.enable")} title={t("client.enable") + " · " + target} onClose={() => consent = null}>
     <p>{t("client.consent")}</p>
     <button class="btn primary" onclick={() => enable(target)}>{t("client.enable")}</button>

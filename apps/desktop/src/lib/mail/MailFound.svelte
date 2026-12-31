@@ -65,7 +65,7 @@
     <h1>{t("mail.title")}</h1>
     {#if busy}<span class="soft" role="status">{t("mail.busy")}</span>{/if}
   </header>
-  {#if message}<div class="message" class:bad={message.bad} role={message.bad ? "alert" : "status"}>{message.text}</div>{/if}
+  {#if message}<div class={["message", { bad: message.bad }]} role={message.bad ? "alert" : "status"}>{message.text}</div>{/if}
   {#if waiting}
     <button class="review" onclick={onReview}>
       <Icon name="calendarAdd" size={22} />
@@ -74,8 +74,8 @@
     </button>
   {/if}
   {#each drafts as found (found.draft.link)}
-    {@const { draft, sources } = found}
-    {@const when = timeOf(draft)}
+    {const { draft, sources } = $derived(found)}
+    {const when = $derived(timeOf(draft))}
     <article>
       <h3>{draft.title || t("common.untitled")}</h3>
       <p class="link">{draft.link}</p>
@@ -84,7 +84,7 @@
       <div class="line">
         <MomentField value={when.start} label={t("invite.start")} time="10:00" onChange={(start) => (times[draft.link] = { ...when, start })} />
         <div class="line" role="radiogroup" aria-label={t("event.duration")}>
-          {#each LENGTHS as min (min)}<button class="option" role="radio" aria-checked={when.min === min} class:on={when.min === min} onclick={() => (times[draft.link] = { ...when, min })}>{fmtMinutes(min)}</button>{/each}
+          {#each LENGTHS as min (min)}<button class={["option", { on: when.min === min }]} role="radio" aria-checked={when.min === min} onclick={() => (times[draft.link] = { ...when, min })}>{fmtMinutes(min)}</button>{/each}
         </div>
       </div>
       <footer>

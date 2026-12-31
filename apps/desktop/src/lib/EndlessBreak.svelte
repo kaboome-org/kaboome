@@ -20,7 +20,7 @@
 </script>
 
 {#if item}
-  {@const began = new Date(item.start)}
+  {const began = $derived(new Date(item.start))}
   <section class="endless" aria-label={t("endless.title", { title: item.title })}>
     <span role="status"><strong>{t("endless.title", { title: item.title })}</strong> {t("endless.why")}</span>
     <button class="btn" onclick={() => (later = [...later, item.uid])} disabled={busy}>{t("endless.later")}</button>
