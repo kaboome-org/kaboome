@@ -39,6 +39,13 @@ pub fn merge_sharing(
             continue;
         }
         let (l, r) = (l.get(name), r.get(name));
+        // Both sides contain an encrypted and an open version, and nobody can tell which one was
+        // meant last: nothing opens by a guess.
+        let known = |v: &Option<&Vec<Prop>>| b.get(name) == *v || shared_props.iter().any(|p| p.get(name) == *v);
+        if name == "X-KABOOME-ENCRYPT" && !shared.is_empty() && l != r && known(&l) && known(&r) {
+            comp.props.push(Prop::new(name, "TRUE"));
+            continue;
+        }
         let pick = three_way(base_of(b.get(name), shared_props.iter().map(|p| p.get(name)), l, r), l, r, local_newer);
         comp.props.extend(pick.into_iter().flatten().cloned());
     }
@@ -217,6 +224,21 @@ mod tests {
             let want = Task { priority: 2, ticks: vec![], description: "note".into(), ..both.clone() };
             assert_eq!(m, Item::Task(want));
         }
+    }
+
+    #[test]
+    fn nothing_opens_if_the_shared_versions_do_not_agree() {
+        let tz = TimeZone::UTC;
+        let of = |encrypt| Item::Task(Task { encrypt, ..task() });
+        for (base, mine) in [(true, true), (true, false), (false, true), (false, false)] {
+            for at in [("1", "2"), ("2", "1")] {
+                let m = merge_sharing(Some(&of(base)), &[of(!base)], (&of(mine), at.0), (&of(!mine), at.1), &tz);
+                assert_eq!(m, of(true), "base {base}, mine {mine}");
+            }
+        }
+        // Opened after everything both know: that counts.
+        let m = merge_sharing(Some(&of(true)), &[of(true)], (&of(true), "2"), (&of(false), "1"), &tz);
+        assert_eq!(m, of(false));
     }
 
     #[test]

@@ -1956,12 +1956,16 @@ fn a_damaged_record_of_an_item_both_devices_make_is_written_over() {
 
 /// Cuts the end off a sealed record, as it stands at the provider.
 fn damage(w: &World, id: &str) {
+    damage_in(w, Cal::Data, id);
+}
+
+fn damage_in(w: &World, cal: Cal, id: &str) {
     let mut g = w.google();
-    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.id == id).expect("the record");
+    let mut rec = g.events(cal).into_iter().find(|e| e.id == id).expect("the record");
     let etag = rec.etag.clone();
     rec.description.truncate(rec.description.len() - 8);
     rec.private.retain(|k, _| k == "kb");
-    g.update(Cal::Data, &rec, &etag).unwrap();
+    g.update(cal, &rec, &etag).unwrap();
 }
 
 fn record_id(d: &Device, uid: &str) -> String {

@@ -20,28 +20,48 @@ fn party(d: &Device) -> Event {
     }
 }
 
-/// Three devices, each editing only a field of its own, so the right result is known.
-fn run(seed: u64, damages: usize) -> Result<(), String> {
+/// Three devices, each editing only a field of its own, so the right result is known. In a
+/// `group`, the last one also opens the event for the others' provider and encrypts it again.
+fn run(seed: u64, damages: usize, group: bool) -> Result<(), String> {
     const STEPS: u64 = 14;
     let mut rnd = random(seed);
     let w = World::new(&format!("damaged-{damages}-{seed}"));
     let mut ds = ["a", "b", "c"].map(|n| w.device(n));
-    ds[0].add(event("party"));
+    let (cal, id) = if group {
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        for d in &ds {
+            let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, Account::WORK, &key).unwrap();
+            d.vault.set_group_key(Account::WORK, Some(sealed)).unwrap();
+        }
+        let keys = key.derive(&AwsLc).unwrap();
+        (Cal::Primary(Account::WORK), keys.opaque_id(&AwsLc, "record", &["party"]))
+    } else {
+        (Cal::Data, record_id(&ds[0], "party"))
+    };
+    let Item::Event(e) = event("party") else { unreachable!() };
+    ds[0].add(Item::Event(Event { account: if group { Account::WORK } else { e.account }, ..e }));
     for d in &mut ds {
         d.sync(&w, NOW);
     }
     let fields = |e: &Event| [e.summary.clone(), e.location.clone(), e.description.clone()];
     let mut want = fields(&party(&ds[0]));
+    let mut encrypted = true;
     let mut log = vec![];
     let mut at: Vec<u64> = (0..damages).map(|_| 3 + rnd(STEPS - 5)).collect();
     at.sort_unstable();
     for n in 0..STEPS {
         if at.contains(&n) {
-            damage(&w, &record_id(&ds[0], "party"));
+            damage_in(&w, cal, &id);
             log.push("DAMAGE".into());
         }
         let i = rnd(3) as usize;
-        if rnd(2) == 0 {
+        let edits = rnd(2) == 0;
+        if edits && group && i == 2 && rnd(2) == 0 {
+            let e = party(&ds[2]);
+            encrypted = !e.encrypt;
+            ds[2].vault.save_user_item(&Item::Event(Event { encrypt: encrypted, ..e }), true).unwrap();
+            log.push(format!("encrypt {encrypted}"));
+        } else if edits {
             let mut e = party(&ds[i]);
             let v = format!("{} {n}", ["title", "place", "notes"][i]);
             *[&mut e.summary, &mut e.location, &mut e.description][i] = v.clone();
@@ -62,6 +82,9 @@ fn run(seed: u64, damages: usize) -> Result<(), String> {
         if got != want {
             return Err(format!("seed {seed}, device {i}: {got:?}, not {want:?}: {}", log.join(", ")));
         }
+        if encrypted && !party(d).encrypt {
+            return Err(format!("seed {seed}, device {i}: open: {}", log.join(", ")));
+        }
     }
     if last != 0 {
         return Err(format!("seed {seed}: not at rest ({last}): {}", log.join(", ")));
@@ -73,15 +96,24 @@ fn run(seed: u64, damages: usize) -> Result<(), String> {
 #[test]
 fn no_edit_is_lost_when_a_record_is_damaged_more_than_once() {
     let runs = std::env::var("KB_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(8);
-    let known = [(2, 14), (2, 65), (2, 111), (2, 342), (2, 1101), (3, 255), (3, 352), (4, 122)];
-    let more = (1..=4).flat_map(|damages| (1..=runs).map(move |seed| (damages, seed)));
+    let known = [(2, 14), (2, 65), (2, 111), (2, 342), (2, 1101), (3, 255), (3, 352), (4, 122)]
+        .map(|(damages, seed)| (damages, seed, false));
+    // In a group: edits lost by clocks that did not rise, and events that were open in the end.
+    let known_in_group = [(1, 348), (2, 745), (3, 25), (2, 689), (3, 1358)];
+    let known = known.into_iter().chain(known_in_group.map(|(damages, seed)| (damages, seed, true)));
+    let more = (1..=4).flat_map(|damages| (1..=runs).flat_map(move |s| [(damages, s, false), (damages, s, true)]));
     let all: Vec<_> = known.into_iter().chain(more).collect();
     // Every device has a database of its own: slow on a disk, so side by side.
     let failed: Vec<String> = std::thread::scope(|s| {
         let threads: Vec<_> = (0..8)
             .map(|n| {
                 let part = all.iter().skip(n).step_by(8);
-                s.spawn(move || part.filter_map(|&(damages, seed)| run(seed, damages).err()).collect::<Vec<_>>())
+                s.spawn(move || {
+                    part.filter_map(|&(damages, seed, group)| {
+                        run(seed, damages, group).err().map(|e| format!("{damages} damages, group: {group}, {e}"))
+                    })
+                    .collect::<Vec<_>>()
+                })
             })
             .collect();
         threads.into_iter().flat_map(|t| t.join().unwrap()).collect()

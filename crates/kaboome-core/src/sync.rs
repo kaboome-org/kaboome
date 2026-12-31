@@ -1896,6 +1896,12 @@ impl Syncer<'_> {
                 Err(e) => Err(e.into()),
             };
         };
+        // An edit made before the version it now goes over: that one had a newer clock, but nothing
+        // new in it. Within a stretch the clocks have to rise (see sync/damages.rs).
+        let hlc = match &row {
+            Some(r) if r.over.is_none() && r.hlc > hlc => self.vault.tick()?,
+            _ => hlc,
+        };
         let sealed_item = match group {
             Some(_) => item.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
             None => item.clone(),

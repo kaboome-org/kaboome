@@ -652,9 +652,11 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      Nobody can tell what the damaged record held, so the version written over it says so (`over`): which damage,
      and, encrypted like the rest, the newest version from before it that its device knew. Between two damages every
      version builds on the one before. So after several damages the note says for each such stretch how far this
-     version contains it (`sync/damages.rs`); clocks only tell the order within a stretch. A device merges against the
+     version contains it (`sync/damages.rs`); clocks only tell the order within a stretch, where no version
+     goes over one with a newer clock (it gets a new one). A device merges against the
      newest version of its own stretch that both sides contain. If they share versions of other stretches, too, a
-     field that is as in any of them counts as unchanged on that side. Every later
+     field that is as in any of them counts as unchanged on that side; if they do not agree whether it is encrypted, it is.
+     Every later
      version of the record carries the note on (locally: `written_over` and `contained`), because some device may still
      not have heard; whoever knew more puts that in and sends the record again, even if nothing else changed. If the
      record gets too long, the versions of the oldest stretches are left out first. Versions up to 0.4.0 note and read

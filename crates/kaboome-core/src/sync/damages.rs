@@ -42,7 +42,7 @@ pub(super) struct Heard {
     pub base: Option<Version>,
     /// More versions both sides contain, which `base` may not.
     pub shared: Vec<Item>,
-    /// This device hears of a damage for the first time.
+    /// This device hears of the last damage for the first time.
     pub news: bool,
 }
 
@@ -120,8 +120,8 @@ impl WrittenOver {
                 shared.extend(both.map(|(i, _)| i));
             }
         }
-        let ids = std::iter::once(&self.damage).chain(self.contains.iter().map(|c| &c.stretch));
-        let news = ids.filter(|id| !id.is_empty()).any(|id| !noted.is_some_and(|n| n.names(id)));
+        // Damages follow one another: what was decided after the last one was after all of them.
+        let news = !noted.is_some_and(|n| n.names(&self.damage));
 
         // What comes of the merge contains both sides.
         let mut over = WrittenOver { unsent: false, only_last: false, ..self };
