@@ -357,6 +357,10 @@
       await refresh();
     }
   }
+  /** Nothing can be undone any longer: the buttons go. */
+  function endUndo() {
+    toasts = toasts.filter((x) => x.undo === null);
+  }
   function dismiss(id: number) {
     toasts = toasts.filter((t) => t.id !== id);
   }
@@ -457,7 +461,7 @@
       if (!auto) {
         // "Send now": what was offered to be undone goes along.
         await api.undoEnd();
-        toasts = toasts.filter((x) => x.undo === null);
+        endUndo();
       }
       const r = await api.sync();
       if (r.offline) {
@@ -1009,7 +1013,9 @@
   async function finishGroup(account: AccountName, choice: CalendarChoice) {
     picking = null;
     try {
-      tellLeft(await api.setCalendar(account, choice));
+      const left = await api.setCalendar(account, choice);
+      endUndo();
+      tellLeft(left);
       await api.makeGroup(account);
       toast(t("group.made", { account: accountName(account) }), "ok");
       await refresh();
@@ -1310,6 +1316,7 @@
   async function logout(account: AccountName) {
     try {
       const warning = await api.logout(account);
+      endUndo();
       toast(t("toast.signedOut", { account: accountName(account) }), "ok");
       if (warning) toast(t("toast.cleanupFailed", { error: warning }), "error");
       await refresh();
@@ -1342,6 +1349,7 @@
     picking = null;
     try {
       const left = await api.setCalendar(account, choice);
+      endUndo();
       toast(t("toast.calendarChosen", { account: accountName(account), calendar: choice.name }), "ok");
       tellLeft(left);
       await refresh();
@@ -1421,6 +1429,7 @@
     if (!(await ask(t("side.removeTitle"), t("side.removeConfirm", { account: accountName(account) }), t("side.removeOk"), true))) return;
     try {
       const { warning, notice } = await api.removeAccount(account);
+      endUndo();
       toast(t("toast.accountRemoved", { account: accountName(account) }), "ok");
       if (warning) toast(t("toast.cleanupFailed", { error: warning }), "error");
       // Sent invitations that Kaboome lets go of: shown as long as an error, to be read.

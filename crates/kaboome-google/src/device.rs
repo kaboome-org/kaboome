@@ -1056,6 +1056,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Each of them takes away what the account's calendar showed: undo must not bring it back.
+    #[test]
+    fn signing_out_another_calendar_and_removing_the_account_end_undo() {
+        type Leave = fn(&mut Vault, Account) -> Res<()>;
+        let ways: [(&str, Leave); 3] = [
+            ("sign out", |v, a| logout(v, a).map(drop)),
+            ("another calendar", |v, a| {
+                let choice = CalendarChoice { id: "other".into(), name: "Other".into(), primary: false };
+                set_calendar(v, a, &choice).map(drop)
+            }),
+            ("remove", |v, a| remove_account(v, a).map(drop)),
+        ];
+        for (way, leave) in ways {
+            let [(da, mut a), (db, _)] = pair();
+            let work = Account::WORK;
+            a.update_account(work, Some("Work"), None).unwrap();
+            let Item::Task(t) = task("Report") else { unreachable!() };
+            let uid = t.uid.clone();
+            a.save_user_item(&Item::Task(Task { account: work, ..t }), false).unwrap();
+            let now = Timestamp::now();
+            let before = a.undo_begin(now).unwrap();
+            a.delete_user_item(&uid).unwrap();
+            let undo = a.undo_note(before, now).unwrap().unwrap();
+            leave(&mut a, work).unwrap();
+            assert!(a.undo(&undo, now).is_err(), "{way}");
+            assert!(!a.snapshot().unwrap().contains_key(&uid), "{way}");
+            for d in [da, db] {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
     /// Two devices with the same key on one mock calendar.
     fn pair() -> [(PathBuf, Vault); 2] {
         let both = [vault("phone"), vault("desktop")];

@@ -97,7 +97,7 @@ fn what_was_taken_back_stays_away_although_another_device_has_edited_the_event()
 }
 
 /// A calendar whose connection breaks off after so many writes.
-struct Cut(Bound, usize);
+pub(super) struct Cut(pub(super) Bound, pub(super) usize);
 
 impl Cut {
     fn step(&mut self) -> Answer<()> {
