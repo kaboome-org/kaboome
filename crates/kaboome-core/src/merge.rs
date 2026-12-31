@@ -45,9 +45,7 @@ pub fn merge_sharing(
     let (b, l, r) = (base.rel_path(), local.0.rel_path(), remote.0.rel_path());
     let shared_paths: Vec<_> = shared.iter().map(Item::rel_path).collect();
     let b = base_of(Some(&b), shared_paths.iter().map(Some), Some(&l), Some(&r));
-    let path = three_way(b, Some(&l), Some(&r), local_newer)
-        .cloned()
-        .unwrap_or_else(|| winner.rel_path());
+    let path = three_way(b, Some(&l), Some(&r), local_newer).cloned().unwrap_or_else(|| winner.rel_path());
 
     let mut cal = Component::new("VCALENDAR");
     cal.children.push(comp);

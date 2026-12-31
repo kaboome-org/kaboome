@@ -112,7 +112,11 @@ impl WrittenOver {
             let own = known.iter().map(|c| (&*c.stretch, c.newest.as_ref())).chain([(stretch, mine.as_ref())]);
             for (stretch, own) in own {
                 let theirs = of(&self.contains, stretch).map(|c| c.newest.as_ref());
-                let both = if stretch == self.damage { own.cloned() } else { theirs.flatten().zip(own).map(|(a, b)| older(a, b)) };
+                let both = if stretch == self.damage {
+                    own.cloned()
+                } else {
+                    theirs.flatten().zip(own).map(|(a, b)| older(a, b))
+                };
                 shared.extend(both.map(|(i, _)| i));
             }
         }
