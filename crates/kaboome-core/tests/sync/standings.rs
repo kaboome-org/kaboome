@@ -223,7 +223,8 @@ fn only_the_invitation_shows_title_and_guests() {
                 let sent = cal == Cal::Primary(account) && e.marker() == Some("invite");
                 assert_eq!(text.contains("Zanzibar"), sent, "{cal:?} {:?}", e.marker());
                 assert_eq!(text.contains("kim@x.org"), sent, "{cal:?} {:?}", e.marker());
-                for word in ["Europe/Berlin", "timezone", "best", "allowed", "refused", "Monday"] {
+                // Long ones only: "best" turns up in sealed text (Base64) by chance.
+                for word in ["Europe/Berlin", "2026-11-16", "timezone", "allowed", "refused"] {
                     assert!(!text.contains(word), "{word} in {cal:?} {:?}", e.marker());
                 }
             }
@@ -1022,4 +1023,92 @@ fn a_claim_nobody_needed_goes_with_its_week() {
         assert_eq!((claims(&w), mails(&w).len()), (0, 0), "{writes}");
     }
     assert!(left > 0, "a claim without an event was seen");
+}
+
+#[test]
+fn guests_are_asked_only_if_the_user_wants_it_and_only_when_it_matters() {
+    let slot = |from: &str, to: &str| (ts(&format!("2026-11-17T{from}:00")), ts(&format!("2026-11-17T{to}:00")));
+    for on in [false, true] {
+        let w = World::new("standing-freebusy");
+        let mut a = w.device("a");
+        w.google().set_guest_busy("kim@x.org", vec![slot("13:30", "15:00")]).unwrap();
+        // Optional: neither asked nor waited for.
+        w.google().set_guest_busy("lou@y.de", vec![slot("09:00", "16:00")]).unwrap();
+        a.vault.ask_when_guests_are_free(Account::WORK, on).unwrap();
+        a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+        settle(&w, &mut [&mut a]);
+        assert_eq!(meeting(&a).unwrap().start, ts(if on { "2026-11-17T13:00:00" } else { BEST }));
+        let asked = w.google().asked().to_vec();
+        if !on {
+            assert!(asked.is_empty(), "{asked:?}");
+            continue;
+        }
+        let week = ("kim@x.org".to_owned(), ts("2026-11-16T00:00:00"), ts("2026-11-23T00:00:00"));
+        assert_eq!(asked, [week], "once, one guest, one week");
+        // Their calendar fills up, and this meeting is in it: nothing moves, nobody is asked.
+        w.google().set_guest_busy("kim@x.org", vec![slot("09:00", "16:00")]).unwrap();
+        settle(&w, &mut [&mut a]);
+        assert_eq!((w.google().asked().len(), mails(&w).len()), (1, 1));
+        // No free time left: a refusal ends the week instead of asking for a time that cannot be.
+        let week = vec![(ts("2026-11-16T00:00:00"), ts("2026-11-23T00:00:00"))];
+        w.google().set_guest_busy("kim@x.org", week).unwrap();
+        says(&w, Account::WORK, "kim@x.org", "DECLINED");
+        settle(&w, &mut [&mut a]);
+        assert_eq!(fate(&a), Fate::Skipped(Why::NoSlot));
+        assert_eq!(mails(&w), ["invite", "cancel"]);
+    }
+}
+
+/// Like Google with a client whose consent screen lacks the permission.
+struct NoFreeBusy(MockGoogle, usize);
+
+impl CalendarApi for NoFreeBusy {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+    fn guests_busy(
+        &mut self,
+        _: Account,
+        _: &[String],
+        _: Timestamp,
+        _: Timestamp,
+    ) -> Answer<Vec<(Timestamp, Timestamp)>> {
+        self.1 += 1;
+        Err(ApiError::Refused("insufficientPermissions".into()))
+    }
+}
+
+#[test]
+fn without_the_permission_it_is_said_once_and_the_meeting_is_set_up_all_the_same() {
+    let w = World::new("standing-no-scope");
+    let mut a = w.device("a");
+    a.vault.ask_when_guests_are_free(Account::WORK, true).unwrap();
+    a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+    // A second meeting in the same sync is not a second question.
+    let other = Terms { title: "Planning".into(), first: "2026-11-23".parse().unwrap(), ..terms(Account::WORK) };
+    let other = Terms { confirmed: Some(other.to_confirm(&calendar(Account::WORK))), ..other };
+    a.vault.save_standing(None, &other).unwrap();
+    let mut api = NoFreeBusy(w.google(), 0);
+    let mut said = vec![];
+    for _ in 0..3 {
+        said.extend(sync_with(&mut a, &mut api).skipped);
+    }
+    assert_eq!((api.1, said.len()), (1, 1), "{said:?}");
+    assert!(!a.vault.asks_when_guests_are_free(Account::WORK).unwrap());
+    assert_eq!(meeting(&a).unwrap().start, ts(BEST));
 }

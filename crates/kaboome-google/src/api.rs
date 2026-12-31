@@ -573,6 +573,36 @@ impl CalendarApi for GoogleCalendar {
         }
         Ok(out)
     }
+
+    /// Needs `FREEBUSY_SCOPE`.
+    fn guests_busy(
+        &mut self,
+        _account: Account,
+        who: &[String],
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<(Timestamp, Timestamp)>, ApiError> {
+        let mut out = Vec::new();
+        for who in who.chunks(FREEBUSY_AT_ONCE) {
+            let items: Vec<Value> = who.iter().map(|w| json!({ "id": w })).collect();
+            let body = json!({ "timeMin": from.to_string(), "timeMax": to.to_string(), "items": items });
+            out.extend(busy_of(&self.call(Method::Post, &format!("{BASE}/freeBusy"), &[], None, Some(body))?));
+        }
+        Ok(out)
+    }
+}
+
+/// `freeBusy.query` takes at most this many calendars.
+const FREEBUSY_AT_ONCE: usize = 50;
+
+/// The busy times in an answer to `freeBusy.query`. Calendars with `errors` have none.
+fn busy_of(v: &Value) -> Vec<(Timestamp, Timestamp)> {
+    let time = |v: &Value| v.as_str()?.parse::<Timestamp>().ok();
+    let calendars = v["calendars"].as_object().into_iter().flat_map(|c| c.values());
+    calendars
+        .flat_map(|c| c["busy"].as_array().into_iter().flatten())
+        .filter_map(|b| Some((time(&b["start"])?, time(&b["end"])?)))
+        .collect()
 }
 
 /// Whether the answer is a refusal, not a limit that passes (Google uses 403 for both).
@@ -640,6 +670,17 @@ mod tests {
         ]);
         let got: Vec<(String, String)> = people_of(&v).into_iter().map(|c| (c.email, c.name)).collect();
         assert_eq!(got, vec![("kim@x.de".into(), "Kim Lee".into()), ("kim@work.example".into(), "Kim Lee".into())]);
+    }
+
+    #[test]
+    fn only_shared_busy_times_are_read() {
+        let v = json!({ "calendars": {
+            "kim@x.de": { "busy": [{ "start": "2026-11-17T13:00:00Z", "end": "2026-11-17T14:00:00+00:00" }] },
+            "lou@y.de": { "errors": [{ "domain": "global", "reason": "notFound" }], "busy": [] }
+        } });
+        let t = |s: &str| s.parse::<Timestamp>().unwrap();
+        assert_eq!(busy_of(&v), vec![(t("2026-11-17T13:00:00Z"), t("2026-11-17T14:00:00Z"))]);
+        assert!(busy_of(&json!({})).is_empty());
     }
 
     fn api() -> GoogleCalendar {

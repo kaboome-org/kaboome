@@ -750,7 +750,7 @@ reserves **focus time** on each day that adds up to what is committed to it.
 ## Standing meetings (being built, #277)
 
 One-on-ones and the like that find their own time. `standing.rs` decides, `standing/store.rs` keeps, `sync/standings.rs`
-does it. **The app does not offer it yet**, and whether guests are free is not looked up. Tested on the simulated calendar only.
+does it. **The app does not offer it yet.** Tested on the simulated calendar only.
 
 - **Terms** (`Standing`): who, how long, every 1, 2 or 4 weeks, the best time, the allowed ones, priority and time zone. Merged
   field by field, the later change wins; fields of a newer version are kept. Ending beats only the changes it knew of.
@@ -768,6 +768,13 @@ does it. **The app does not offer it yet**, and whether guests are free is not l
   Kaboome asks. Nothing that overlaps a declined slot is offered again in that week. No slot: the week is skipped, and the user is told.
 - **An answer counts for the slot it was given for.** After a move the provider may go on reporting the old "no"; it counts
   again only once it was gone (`Week::hear`).
+- **Whether guests are free** is asked only if the user turned it on for the account on this device
+  (`ask_when_guests_are_free`), and only when a slot is about to be chosen: the guests who are needed, that one week. It
+  tells the provider whom the user wants to meet before an invitation is sent. Google (`freeBusy.query`) needs a scope of
+  its own, `calendar.events.freebusy`, asked for then; Outlook (`getSchedule`) none, but works for work and school accounts only.
+  Only times are read, nothing is stored or logged. No answer, or nothing shared: the meeting is set up all the same.
+  Refused, the scope not granted at a sign-in, or another login: it is turned off on this device. A refusal is told once.
+  A guest's calendar filling up later moves nothing.
 - **The record of a week** (`Week`) is written before the event is touched, and says whether the event has followed
   (`done`). So a device that stopped half way is finished by another, and is not taken for the user having moved or
   deleted the meeting: until then the record knows where the event may still be (`from`). Anywhere else the user has put
