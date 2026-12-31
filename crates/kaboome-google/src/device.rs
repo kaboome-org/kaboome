@@ -375,6 +375,40 @@ pub fn disable_contacts(v: &mut Vault, account: Account) -> Res<()> {
     Ok(())
 }
 
+/// What to ask for when the user lets Kaboome look up when guests are free: what the login
+/// has plus the scope for it. Outlook needs none beyond the calendar's.
+pub fn extras_with_free_busy(v: &Vault, account: Account) -> Res<Vec<String>> {
+    let mut extra = login_extras(v, account)?;
+    if matches!(provider(v, account)?, Provider::Google) && !extra.iter().any(|s| s == crate::oauth::FREEBUSY_SCOPE) {
+        extra.push(crate::oauth::FREEBUSY_SCOPE.to_owned());
+    }
+    Ok(extra)
+}
+
+/// Somebody else signed in for the account: what was chosen for the login before is not for
+/// this one, neither its calendar nor asking its provider when guests are free.
+fn other_login(v: &Vault, account: Account) -> Res<()> {
+    set_binding(v, account, "primary", "")?;
+    Ok(v.ask_when_guests_are_free(account, false)?)
+}
+
+/// Notes what a sign-in was granted.
+fn set_login_extras(v: &Vault, account: Account, extra: &[String]) -> Res<()> {
+    v.set_meta(&key("extra", account), extra.join(" ").as_bytes())?;
+    // Not granted, or no longer: asking when guests are free would only be refused.
+    if extras_with_free_busy(v, account)? != extra {
+        v.ask_when_guests_are_free(account, false)?;
+    }
+    Ok(())
+}
+
+/// Whether guests' free times are looked up: the user wants it, and the permission is there.
+pub fn free_busy_enabled(v: &Vault, account: Account) -> Res<bool> {
+    Ok(v.asks_when_guests_are_free(account)?
+        && token_path(v, account).exists()
+        && extras_with_free_busy(v, account)? == login_extras(v, account)?)
+}
+
 /// How often the address books are fetched again.
 const CONTACTS_EVERY: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
 
@@ -464,10 +498,10 @@ pub fn finish_login(v: &Vault, client: LoginClient, account: Account, grant: cra
         write_secret(&path, &token)?;
     }
     v.set_meta(&key("email", account), email.as_bytes())?;
-    v.set_meta(&key("extra", account), extra.join(" ").as_bytes())?;
+    set_login_extras(v, account, &extra)?;
     let _ = std::fs::remove_file(crate::oauth::expired_marker(&path));
     if previous.as_deref() != Some(email.as_str()) {
-        set_binding(v, account, "primary", "")?;
+        other_login(v, account)?;
     }
     if let Some(mine) = binding(v, account)?
         && taken_by(v, account, &mine)?.is_some()
@@ -610,6 +644,7 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Removed> {
         v.set_meta(&key(what, account), b"")?;
     }
     v.save_contacts(account, &[])?;
+    v.ask_when_guests_are_free(account, false)?;
     let name = v.account_label(account);
     let notice = match v.remove_account(account)? {
         0 => None,
@@ -986,6 +1021,25 @@ mod tests {
         assert_eq!(client(&v).unwrap().client_id, "id.apps.googleusercontent.com");
         assert_eq!(outlook_client(&v).unwrap().client_id, GUID);
         assert!(has_client(&v, Provider::Google) && has_client(&v, Provider::Outlook));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn free_busy_ends_with_a_sign_in_that_does_not_grant_it() {
+        let (dir, v) = vault("freebusy");
+        let work = Account::WORK;
+        let wanted = extras_with_free_busy(&v, work).unwrap();
+        assert_eq!(wanted, [crate::oauth::FREEBUSY_SCOPE]);
+        v.ask_when_guests_are_free(work, true).unwrap();
+        set_login_extras(&v, work, &wanted).unwrap();
+        assert!(v.asks_when_guests_are_free(work).unwrap());
+        set_login_extras(&v, work, &contact_scopes(Provider::Google)).unwrap();
+        assert!(!v.asks_when_guests_are_free(work).unwrap());
+        // Another login that has the permission as well has not been asked.
+        v.ask_when_guests_are_free(work, true).unwrap();
+        set_login_extras(&v, work, &wanted).unwrap();
+        other_login(&v, work).unwrap();
+        assert!(!v.asks_when_guests_are_free(work).unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1,6 +1,7 @@
 //! Standing meetings on this device: in the folder's database, not in `data/`. An agent or
 //! a script must not be able to invite anybody, so there is no file they could write.
 
+use crate::model::Account;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,6 +93,8 @@ const WEEKS: &str = "standing-week/";
 const HEARD: &str = "standing-answers/";
 /// The events of meetings this device has had, to notice that one was deleted.
 const HAD: &str = "standing-had/";
+/// By account.
+const ASK: &str = "standing-ask/";
 
 impl Vault {
     pub fn standings(&self) -> Result<Vec<Standing>> {
@@ -243,6 +246,16 @@ impl Vault {
 
     pub(crate) fn keep_week(&self, id: &str, k: &Kept<WeekOf>) -> Result<()> {
         self.write(&format!("{WEEKS}{id}"), k)
+    }
+
+    /// Whether the user lets Kaboome ask this account's provider when guests are free.
+    /// Per device, like the permission it needs.
+    pub fn asks_when_guests_are_free(&self, account: Account) -> Result<bool> {
+        Ok(self.read::<bool>(&format!("{ASK}{account}"))?.unwrap_or(false))
+    }
+
+    pub fn ask_when_guests_are_free(&self, account: Account, on: bool) -> Result<()> {
+        self.write(&format!("{ASK}{account}"), &on)
     }
 
     /// Whether this device has had the event of a meeting.

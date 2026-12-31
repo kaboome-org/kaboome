@@ -56,6 +56,8 @@ const NATIVE_PREFIX: &str = "M_";
 /// Times in UTC, plain-text bodies, IDs that survive moves between folders.
 const PREFER: &str =
     "outlook.timezone=\"UTC\", outlook.body-content-type=\"text\", IdType=\"ImmutableId\", odata.maxpagesize=200";
+/// Addresses per `getSchedule`.
+const SCHEDULES_AT_ONCE: usize = 20;
 const PAST_DAYS: i64 = 30;
 const FUTURE_DAYS: i64 = 400;
 const MAX_DRIFT_DAYS: i64 = 7;
@@ -614,6 +616,18 @@ impl OutlookCalendar {
             name => TimeZone::get(name).unwrap_or(TimeZone::UTC),
         };
         Some(dt.to_zoned_datetime(tz).ok()?.timestamp())
+    }
+
+    /// The busy times in an answer to `getSchedule`: also tentative and away, as for the user.
+    fn busy_of(&self, v: &Value) -> Vec<(Timestamp, Timestamp)> {
+        v["value"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|s| s["scheduleItems"].as_array().into_iter().flatten())
+            .filter(|i| matches!(i["status"].as_str(), Some("busy" | "tentative" | "oof")))
+            .filter_map(|i| Some((self.parse_when(&i["start"], false)?, self.parse_when(&i["end"], false)?)))
+            .collect()
     }
 
     fn parse_event(&self, v: &Value, props: &Props) -> Result<RemoteEvent, ApiError> {
@@ -1227,6 +1241,25 @@ impl CalendarApi for OutlookCalendar {
         Ok(people_of(&res?["value"]))
     }
 
+    /// `getSchedule`, for work and school accounts only. Needs no further permission. The
+    /// answer can hold subject and place, if a guest shares them: only the times are read.
+    fn guests_busy(
+        &mut self,
+        _account: Account,
+        who: &[String],
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<(Timestamp, Timestamp)>, ApiError> {
+        let time = |t: Timestamp| json!({ "dateTime": t.strftime("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC" });
+        let mut out = Vec::new();
+        for who in who.chunks(SCHEDULES_AT_ONCE) {
+            let body = json!({ "schedules": who, "startTime": time(from), "endTime": time(to) });
+            let v = self.call(Method::Post, &format!("{GRAPH}/me/calendar/getSchedule"), None, Some(&body))?;
+            out.extend(self.busy_of(&v));
+        }
+        Ok(out)
+    }
+
     /// `POST /me/events/{id}/decline`. The organizer gets the answer (Graph has
     /// no other way to let them know); Outlook then removes the event from the
     /// calendar, so the next delta reports it as deleted.
@@ -1273,6 +1306,18 @@ mod tests {
         ]);
         let got: Vec<(String, String)> = people_of(&v).into_iter().map(|c| (c.email, c.name)).collect();
         assert_eq!(got, vec![("kim@x.de".into(), "Kim Lee".into())]);
+    }
+
+    #[test]
+    fn only_the_times_of_a_schedule_are_read() {
+        let at = |t: &str| json!({ "dateTime": format!("2026-11-17T{t}:00.0000000"), "timeZone": "UTC" });
+        let item = |status: &str, from: &str, to: &str| json!({ "status": status, "subject": "Secret", "start": at(from), "end": at(to) });
+        let v = json!({ "value": [
+            { "scheduleId": "kim@x.de", "scheduleItems": [item("busy", "13:00", "14:00"), item("free", "15:00", "16:00")] },
+            { "scheduleId": "lou@y.de", "error": { "message": "not found" } }
+        ] });
+        let t = |s: &str| s.parse::<Timestamp>().unwrap();
+        assert_eq!(api("sched").busy_of(&v), vec![(t("2026-11-17T13:00:00Z"), t("2026-11-17T14:00:00Z"))]);
     }
 
     #[test]
