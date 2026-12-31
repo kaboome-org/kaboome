@@ -1802,12 +1802,12 @@ impl Syncer<'_> {
                 });
                 let seal = |known| {
                     let over = Over { damage: o.damage.clone(), known };
-                    self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, Some(over), moved.clone())
+                    self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, (Some(over), moved.clone()))
                 };
                 // Both versions may be too long for one entry: then without the older one.
                 seal(known).or_else(|_| seal(None))?
             }
-            None => self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, None, moved)?,
+            None => self.seal_event_with(keys, RECORD, &id, &sealed_item, &hlc, (None, moved))?,
         };
         let res = match &row {
             Some(r) => self.api.update(cal, &ev, &r.etag),
@@ -2080,7 +2080,7 @@ impl Syncer<'_> {
 
     /// An encrypted entry for the data calendar: a record or a mirror (`marker`).
     fn seal_event(&self, marker: &str, id: &str, item: &Item, hlc: &str) -> Result<RemoteEvent> {
-        self.seal_event_with(self.keys, marker, id, item, hlc, None, None)
+        self.seal_event_with(self.keys, marker, id, item, hlc, (None, None))
     }
 
     fn seal_event_with(
@@ -2090,8 +2090,7 @@ impl Syncer<'_> {
         id: &str,
         item: &Item,
         hlc: &str,
-        over: Option<Over>,
-        moved: Option<Moved>,
+        (over, moved): (Option<Over>, Option<Moved>),
     ) -> Result<RemoteEvent> {
         let payload =
             Payload { path: item.rel_path(), ics: item.to_ics(self.vault.tz()), hlc: hlc.to_owned(), over, moved };
