@@ -6726,3 +6726,6 @@ fn an_edit_beats_a_deletion_heard_of_late() {
     }
     assert_eq!((stored(&a, "x").summary, stored(&b, "x").summary), ("Planning".into(), "Planning".into()));
 }
+
+#[path = "sync/invites.rs"]
+mod invites;
