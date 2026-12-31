@@ -326,3 +326,122 @@ fn an_event_encrypted_again_stays_so_although_another_member_device_has_edited_i
         }
     }
 }
+
+/// A hides the event as well, or takes the same note out, but does not reach "work". Its
+/// record then holds nothing of it any more, yet the copy at work is still for B to take out.
+#[test]
+fn the_copy_goes_although_the_other_device_has_taken_back_the_same() {
+    for computer in [false, true] {
+        for note in [false, true] {
+            let case = format!("computer: {computer}, only the note: {note}");
+            let w = World::new("withdrawn-both");
+            let [mut a, mut b] = ["a", "b"].map(|n| w.device(n));
+            b.add(Item::Event(also_at_work()));
+            for _ in 0..2 {
+                b.sync(&w, NOW);
+                a.sync_reaching(&w, NOW, PRIVATE_ONLY);
+            }
+            let at_work = || format!("{:?}", live(&w, Cal::Primary(Account::WORK)));
+            assert!(at_work().contains(DETAILS[2]), "{case}");
+            for d in [&mut a, &mut b] {
+                if note {
+                    let e = Event { description: String::new(), ..stored(d, "party") };
+                    d.vault.save_user_item(&Item::Event(e), true).unwrap();
+                } else {
+                    hide_it(d);
+                }
+            }
+            let e = Event { fixed: true, ..stored(&b, "party") };
+            b.vault.propose_update(&Item::Event(e)).unwrap();
+            a.sync_reaching(&w, NOW, PRIVATE_ONLY);
+            for round in 0..3 {
+                let r = if computer {
+                    held_up(&mut b, &mut w.google(), usize::MAX).unwrap()
+                } else {
+                    sync_waiting(&mut b, &mut w.google(), "party")
+                };
+                assert!(!at_work().contains(DETAILS[2]), "{case}, round {round}: {}", at_work());
+                assert!(note || !at_work().contains(DETAILS[0]), "{case}, round {round}");
+                assert!(!live(&w, Cal::Primary(Account::WORK)).is_empty(), "{case}, round {round}: busy");
+                assert!(round < 1 || r.owned_written + r.owned_deleted == 0, "{case}, round {round}: at rest {r:?}");
+                a.sync_reaching(&w, NOW, PRIVATE_ONLY);
+            }
+        }
+    }
+}
+
+/// A calendar that refuses everything.
+struct Refusing(MockGoogle, Cal);
+
+impl Refusing {
+    fn ask(&self, cal: Cal) -> Answer<()> {
+        if cal == self.1 { Err(ApiError::Refused("403".into())) } else { Ok(()) }
+    }
+}
+
+impl CalendarApi for Refusing {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        self.ask(cal)?;
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.ask(cal)?;
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.ask(cal)?;
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.ask(cal)?;
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.ask(cal)?;
+        self.0.delete(cal, id, etag)
+    }
+}
+
+/// A group whose calendar refuses holds up only its own event: another one that was hidden
+/// goes all the same.
+#[test]
+fn a_calendar_that_refuses_keeps_nothing_else_readable() {
+    for computer in [false, true] {
+        let w = World::new("withdrawn-refused");
+        let mut b = w.device("b");
+        let group = Account::new("family").unwrap();
+        b.vault.update_account(group, Some("Family"), None).unwrap();
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let sealed = kaboome_core::group::seal_key(&AwsLc, &b.keys, &b.ivs, group, &key).unwrap();
+        b.vault.set_group_key(group, Some(sealed)).unwrap();
+        let reach = [Account::PRIVATE, Account::WORK, group];
+        b.add(Item::Event(also_at_work()));
+        // Before and after the other one in the order they are gone through.
+        for uid in ["a-shared", "z-shared"] {
+            let Item::Event(e) = event(uid) else { unreachable!() };
+            b.add(Item::Event(Event { account: group, encrypt: false, ..e }));
+        }
+        b.sync_reaching(&w, NOW, &reach);
+        let at_work = || format!("{:?}", live(&w, Cal::Primary(Account::WORK)));
+        assert!(at_work().contains(DETAILS[0]));
+        hide_it(&mut b);
+        for uid in ["a-shared", "z-shared"] {
+            let e = Event { encrypt: true, ..stored(&b, uid) };
+            b.vault.save_user_item(&Item::Event(e), true).unwrap();
+        }
+        let mut api = Refusing(w.google(), Cal::Primary(group));
+        let mut report = Report::default();
+        report.protected.insert("party".into());
+        let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+        if computer {
+            s.push_taken_back(ts(NOW), &mut report).unwrap();
+        } else {
+            s.pull(&mut report).unwrap();
+            s.push(ts(NOW), &mut report).unwrap();
+        }
+        assert!(DETAILS.iter().all(|d| !at_work().contains(d)), "computer: {computer}: {}", at_work());
+    }
+}

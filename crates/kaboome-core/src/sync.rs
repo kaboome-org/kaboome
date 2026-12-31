@@ -2132,35 +2132,37 @@ impl Syncer<'_> {
         let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
         let uids = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
         drop(stmt);
-        // As the other devices know it, and the same without the details.
+        // As this device last knew it at the provider, which its entries there follow, and
+        // the same without the details.
         let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
         // Versions of other devices this one has not taken over.
-        let mut newer = BTreeMap::new();
+        let (mut newer, mut copies_of) = (BTreeMap::new(), BTreeMap::new());
         let mut taken_back = Vec::new();
         for uid in uids {
             let Some(row) = self.row(&uid)? else { continue };
             let mine = local.get(&uid).map(|(i, _)| i);
-            let Some(mut there) = row.base.as_ref().or(mine).cloned() else { continue };
+            let Some(there) = row.base.as_ref().or(mine).cloned() else { continue };
             let mut then = Some(there.clone());
             if row.base.is_some()
                 && let Some(mut sent) = self.taken_back(&there, mine)?
             {
                 if sent.is_some()
                     && self.reaches(row.cal.account(), report)
-                    && let Some(theirs) = self.current(row.cal, &row.event_id)?.filter(|t| t.ev.etag != row.etag)
+                    // If it cannot be read, only this one waits: the copies go first, of all.
+                    && let Ok(Some(theirs)) = self.current(row.cal, &row.event_id)
+                    && theirs.ev.etag != row.etag
+                    && let Some(left) = self.left_to_withdraw(&uid, &theirs)?
                 {
-                    match self.left_to_withdraw(&uid, &theirs)? {
-                        Some(Withdrawn::Without(item)) => {
-                            (there, sent) = (theirs.item.clone(), Some(*item));
-                            newer.insert(uid.clone(), theirs);
+                    sent = Some(match left {
+                        Withdrawn::Without(item) => {
+                            copies_of.insert(uid.clone(), theirs.item.clone());
+                            *item
                         }
-                        Some(Withdrawn::Already) => {
-                            after.insert(uid.clone(), theirs.item.clone());
-                            before.insert(uid, theirs.item);
-                            continue;
-                        }
-                        None => {}
-                    }
+                        // Its copies are fine. Those this device knows may still be there: the
+                        // other one need not reach that calendar.
+                        Withdrawn::Already => theirs.item.clone(),
+                    });
+                    newer.insert(uid.clone(), theirs);
                 }
                 then = sent;
                 if let Some(item) = &mut then {
@@ -2184,16 +2186,8 @@ impl Syncer<'_> {
         let past = self.derived(&before, now - SignedDuration::from_hours(24 * 60), now, report)?;
         gone.extend(past.into_iter().filter(|(_, ev)| ev.marker() == Some(PLAIN)));
         // Copies another device wrote of its version, which this one has not heard of.
-        let theirs: BTreeMap<_, _> = newer.iter().map(|(uid, t)| (uid.clone(), t.item.clone())).collect();
-        let copies = self.derived(&theirs, now, now, report)?;
+        let copies = self.derived(&copies_of, now, now, report)?;
         let copies: Vec<_> = copies.into_iter().filter(|(_, ev)| ev.marker() == Some(PLAIN)).map(|(k, _)| k).collect();
-        // This device's own, of the version it knows.
-        for uid in newer.keys() {
-            if let Some(base) = self.row(uid)?.and_then(|r| r.base) {
-                let known = self.derived(&BTreeMap::from([(uid.clone(), base)]), now, now, report)?;
-                gone.extend(known.into_iter().filter(|(_, ev)| ev.marker() == Some(PLAIN)));
-            }
-        }
         let owned = self.owned()?;
         for ((cal, id), ev) in wanted.iter().filter(|(k, _)| !gone.contains_key(k)) {
             if self.reaches(cal.account(), report) {
