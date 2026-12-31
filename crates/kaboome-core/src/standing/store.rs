@@ -137,6 +137,10 @@ impl Vault {
     /// The user's answer about a week; `event` as in `WeekOf`. Goes to the other devices.
     pub fn answer_standing(&mut self, event: &str, reply: Reply, now: Timestamp) -> Result<()> {
         let _gate = self.exclusive();
+        let begins = match self.item_with_clock(event)? {
+            Some((Item::Event(e), _)) => Some(e.start),
+            _ => None,
+        };
         for (id, mut kept) in self.kept_weeks()? {
             let w = &mut kept.mine.week;
             if kept.mine.event != event {
@@ -146,7 +150,7 @@ impl Vault {
                 (Reply::Told, _) => w.told = true,
                 (Reply::Stay, Fate::Placed(at)) if at > now => w.stay = true,
                 (Reply::Skip, Fate::Placed(at)) if at > now => {
-                    if let Some(next) = Week::after(Some(w), &Step::Skip(Why::Asked), &[]) {
+                    if let Some(next) = Week::after(Some(w), &Step::Skip(Why::Asked), begins, &[]) {
                         *w = next;
                     }
                 }
@@ -157,9 +161,11 @@ impl Vault {
         Ok(())
     }
 
-    /// Without the meeting `uid` itself. `accepted`: invitations the user said yes to.
+    /// Without the meeting `uid` itself, one of `standing`. `accepted`: invitations the user
+    /// said yes to.
     pub(crate) fn around_meeting(
         &self,
+        standing: &str,
         uid: &str,
         terms: &Terms,
         monday: Date,
@@ -176,9 +182,13 @@ impl Vault {
         let states: Vec<_> =
             others.values().filter_map(|i| if let Item::State(s) = i { Some(s.clone()) } else { None }).collect();
         let away = away(&states, self.tz(), from, to);
+        // Of two standing meetings only one gives way, or both would at once.
+        let weeks = self.standing_weeks()?;
+        let yields: BTreeSet<&str> =
+            weeks.iter().filter(|w| w.standing.as_str() > standing).map(|w| w.event.as_str()).collect();
         let collect = |firm: bool| {
             let there = others.values().filter(|i| match i {
-                Item::Event(e) => !firm || is_firm(e, accepted, me),
+                Item::Event(e) => !firm || (is_firm(e, accepted, me) && !yields.contains(e.uid.as_str())),
                 _ => false,
             });
             let mut out = BusySources::collect(there, self.tz(), from, to).for_scheduler();

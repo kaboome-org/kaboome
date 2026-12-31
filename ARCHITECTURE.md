@@ -749,7 +749,8 @@ stores, syncs or sends it, and the app does not offer it.
   again only once it was gone (`Week::hear`).
 - **The record of a week** (`Week`) is written before the event is touched, and says whether the event has followed
   (`done`). So a device that stopped half way is finished by another, and is not taken for the user having moved or
-  deleted the meeting. If the user does that, the record follows.
+  deleted the meeting: until then the record knows where the event may still be (`from`). Anywhere else the user has put
+  it, and the record follows. Finishing sends only what is still confirmed, with a day's notice; otherwise it is decided anew.
 
 ## Actual times
 

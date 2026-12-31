@@ -305,6 +305,7 @@ impl Syncer<'_> {
             || report.protected.contains(&uid)
             || report.put_off.contains_key(&uid)
             || self.vault.is_pending(&uid)?
+            || self.newer_records()?.contains(&self.keys.opaque_id(self.provider, RECORD, &[&uid]))
         {
             return Ok(());
         }
@@ -318,7 +319,7 @@ impl Syncer<'_> {
         let heard = self.vault.heard(&uid)?.filter(|h| meeting.is_some_and(|e| e.start == h.start));
         let answers = heard.as_ref().map(Heard::answers).unwrap_or_default();
         let step = {
-            let around = self.vault.around_meeting(&uid, terms, monday, &self.listed(ACCEPTED)?, &self.member_tag())?;
+            let around = self.vault.around_meeting(&standing.uid, &uid, terms, monday, &self.listed(ACCEPTED)?, &self.member_tag())?;
             let room = |slot: Interval| self.vault.meeting_leaves_room(&around, slot, terms.priority, now);
             standing::decide(&Look {
                 now,
@@ -333,7 +334,7 @@ impl Syncer<'_> {
                 leaves_room: &room,
             })
         };
-        let next = Week::after(kept.as_ref().map(|k| &k.mine.week), &step, &answers);
+        let next = Week::after(kept.as_ref().map(|k| &k.mine.week), &step, meeting.map(|e| e.start), &answers);
         let first = kept.is_none();
         let mut kept = match (kept, &next) {
             (Some(k), _) => k,
@@ -358,8 +359,6 @@ impl Syncer<'_> {
         }
         // 2. The event.
         match step {
-            // Another device was already at it.
-            Step::Finish(Some(at)) if meeting.is_some_and(|e| e.start == at) => {}
             Step::Place(at) | Step::Move(at, _) | Step::Finish(Some(at)) => {
                 self.put_meeting(&uid, terms, event, at)?;
             }
@@ -406,7 +405,8 @@ impl Syncer<'_> {
     fn put_meeting(&mut self, uid: &str, terms: &Terms, event: Option<Event>, at: Timestamp) -> Result<()> {
         let _gate = self.vault.exclusive();
         let mut e = event.unwrap_or_else(|| terms.event(uid, at));
-        (e.start, e.end) = (at, at + SignedDuration::from_mins(terms.minutes.into()));
+        // As long as it is: the user may have made it longer.
+        (e.start, e.end) = (at, at + e.end.duration_since(e.start));
         // They were asked about another time.
         for a in &mut e.attendees {
             a.status = "NEEDS-ACTION".into();
