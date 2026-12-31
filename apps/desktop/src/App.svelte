@@ -444,13 +444,12 @@
     }
     clearTimeout(syncTimer);
     const taken = changes.changed;
-    if (!android && pending > 0) {
-      if (!auto) {
-        reviewItems = await api.review();
-        showReview = true;
-        toast(t("toast.reviewFirst"), "info");
-      }
-      return;
+    // The review comes first, but what the user hid leaves the calendars all the same.
+    const reviewFirst = !android && pending > 0;
+    if (reviewFirst && !auto) {
+      reviewItems = await api.review();
+      showReview = true;
+      toast(t("toast.reviewFirst"), "info");
     }
     syncing = true;
     try {
@@ -468,12 +467,13 @@
       if (!r.held) synced(taken);
       report(r, auto);
     } catch (e) {
-      toast(t("toast.syncFailed", { error: String(e) }), "error");
+      // That the review comes first is shown already.
+      if (!reviewFirst) toast(t("toast.syncFailed", { error: String(e) }), "error");
     } finally {
       syncing = false;
       await refresh();
-      // Changes made while it ran go out with the next one.
-      if (changes.changed > 0 && (android || pending === 0)) syncSoon();
+      // Changes made while it ran go out with the next one. Older ones wait for the review.
+      if (changes.changed > (reviewFirst ? taken : 0)) syncSoon();
     }
   }
 

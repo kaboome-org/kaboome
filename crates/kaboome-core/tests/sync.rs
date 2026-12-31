@@ -6537,3 +6537,238 @@ fn an_own_edit_waits_when_the_record_is_damaged_during_a_review() {
         }
     }
 }
+
+/// A calendar whose connection breaks off after `left` changes.
+struct Breaking<'a> {
+    inner: &'a mut dyn CalendarApi,
+    left: usize,
+}
+
+impl Breaking<'_> {
+    fn step(&mut self) -> Answer<()> {
+        self.left = self.left.checked_sub(1).ok_or_else(|| ApiError::Other("gone".into()))?;
+        Ok(())
+    }
+}
+
+impl CalendarApi for Breaking<'_> {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.inner.binding(a)
+    }
+    fn list(&mut self, _: Cal, _: Option<&str>) -> Answer<Page> {
+        panic!("nothing is fetched while the review holds up the sync")
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.inner.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.step()?;
+        self.inner.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.step()?;
+        self.inner.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.step()?;
+        self.inner.delete(cal, id, etag)
+    }
+}
+
+/// What a computer does while a change in its review holds up the sync.
+fn held_up(d: &mut Device, api: &mut dyn CalendarApi, left: usize) -> Result<Report, String> {
+    let mut api = Breaking { inner: api, left };
+    let mut report = Report::default();
+    let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+    s.push_taken_back(ts(NOW), &mut report).map_err(|e| e.to_string())?;
+    Ok(report)
+}
+
+/// B hides an event, takes its note out or deletes it, and its sync is held up by the
+/// review. The details leave every calendar all the same and nothing else goes out, also if
+/// A changed the event meanwhile or the connection breaks off. After the review everything
+/// is as if B had only synced then.
+#[test]
+fn what_was_taken_back_goes_while_the_review_holds_up_the_sync() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for act in ["hidden", "note", "deleted"] {
+            // What A does in between is tried with one of the two ways each.
+            let others = ["edited", "hidden", "deleted"].into_iter().enumerate().filter(|(i, _)| i % 2 == way);
+            for meanwhile in std::iter::once("nothing").chain(others.map(|(_, m)| m)) {
+                let run = |breaks_after: Option<usize>| {
+                    let case = format!("way {way}, B: {act}, A: {meanwhile}, breaks after {breaks_after:?}");
+                    let w = World::new(&format!("held-up-{way}"));
+                    let [mut a, mut b] = ["a", "b"].map(|n| device_at(&w, n, office()));
+                    a.add(Item::Event(ev.clone()));
+                    for _ in 0..2 {
+                        sync_bound(&mut a, &w, office());
+                        sync_bound(&mut b, &w, office());
+                    }
+                    let hide = |d: &mut Device| {
+                        let mut e = Event { also: vec![], encrypt: true, ..stored(d, "party") };
+                        e.normalize_released();
+                        d.vault.save_user_item(&Item::Event(e), true).unwrap();
+                    };
+                    match act {
+                        "hidden" => hide(&mut b),
+                        "deleted" => b.vault.delete_user_item("party").unwrap(),
+                        _ => {
+                            let e = Event { description: String::new(), ..stored(&b, "party") };
+                            b.vault.save_user_item(&Item::Event(e), true).unwrap();
+                        }
+                    }
+                    // Edits that take nothing back wait.
+                    b.add(event("unsent"));
+                    match meanwhile {
+                        "nothing" => {}
+                        "hidden" => hide(&mut a),
+                        "deleted" => a.vault.delete_user_item("party").unwrap(),
+                        _ => {
+                            let e = Event { summary: format!("{} at 7", DETAILS[0]), ..stored(&a, "party") };
+                            a.vault.save_user_item(&Item::Event(e), true).unwrap();
+                        }
+                    }
+                    sync_bound(&mut a, &w, office());
+                    if let Some(n) = breaks_after {
+                        let mut api = Bound { google: w.google(), to: office() };
+                        let _ = held_up(&mut b, &mut api, n);
+                        let r = held_up(&mut b, &mut api, usize::MAX).unwrap();
+                        assert!(r.skipped.is_empty(), "{case}: {r:?}");
+                        assert_eq!(readable_in(&w), vec![], "{case}");
+                        if meanwhile == "nothing" {
+                            let busy = usize::from(act != "deleted");
+                            assert_eq!(blocked_in(&w, office()), busy, "{case}: still busy");
+                            sync_bound(&mut a, &w, office());
+                            let text = format!("{:?}", live(&w, Cal::Primary(office())));
+                            assert!(!text.contains(DETAILS[2]), "{case}, after A");
+                            assert!(act == "note" || readable_in(&w).is_empty(), "{case}, after A");
+                            let r = held_up(&mut b, &mut api, 0).expect("nothing left to do");
+                            assert_eq!(r.owned_written + r.owned_deleted, 0, "{case}");
+                        }
+                        let id = record_id(&b, "unsent");
+                        assert!(live(&w, Cal::Data).iter().all(|e| e.id != id), "{case}: the rest waits");
+                        assert!(b.vault.review().unwrap().is_empty(), "{case}: the folder is as it was");
+                    }
+                    for _ in 0..2 {
+                        sync_bound(&mut b, &w, office());
+                        sync_bound(&mut a, &w, office());
+                    }
+                    for d in [&mut b, &mut a] {
+                        let r = sync_bound(d, &w, office());
+                        assert_eq!((r.pushed, r.owned_written, r.owned_deleted), (0, 0, 0), "{case}: at rest");
+                    }
+                    let [ea, eb] = [&a, &b].map(|d| d.vault.snapshot().unwrap().remove("party"));
+                    assert_eq!(ea, eb, "{case}");
+                    assert!(b.vault.snapshot().unwrap().contains_key("unsent"), "{case}");
+                    (ea, readable_in(&w), blocked_in(&w, office()))
+                };
+                let whole = run(None);
+                // "Blocked", the copy, the record: one write each.
+                for n in if meanwhile == "nothing" { vec![1, 2, usize::MAX] } else { vec![usize::MAX] } {
+                    assert_eq!(run(Some(n)), whole, "way {way}, B: {act}, A: {meanwhile}, breaks after {n}");
+                }
+            }
+        }
+    }
+}
+
+/// The same for an event a group can read: encrypted again or deleted on B, perhaps moved
+/// to another group by A meanwhile.
+#[test]
+fn a_group_event_taken_back_goes_while_the_review_holds_up_the_sync() {
+    for (from, to) in [(Account::PRIVATE, Account::WORK), (Account::WORK, Account::PRIVATE)] {
+        for n in 0..4 {
+            let [deleted, moved] = [1, 2].map(|bit| n & bit != 0);
+            let case = format!("from {from}, deleted: {deleted}, moved: {moved}");
+            let run = |held: bool| {
+                let w = World::new("held-up-group");
+                let key = MasterKeys::generate(&AwsLc).unwrap();
+                let [mut a, mut b] = ["a", "b"].map(|name| {
+                    let d = w.device(name);
+                    for g in [from, to] {
+                        let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, g, &key).unwrap();
+                        d.vault.set_group_key(g, Some(sealed)).unwrap();
+                    }
+                    d
+                });
+                a.add(Item::Event(Event { account: from, encrypt: false, ..party() }));
+                for _ in 0..2 {
+                    a.sync(&w, NOW);
+                    b.sync(&w, NOW);
+                }
+                let shown = || [from, to].map(|g| format!("{:?}", live(&w, Cal::Primary(g))).contains(DETAILS[0]));
+                assert_eq!(shown(), [true, false], "{case}");
+                if deleted {
+                    b.vault.delete_user_item("party").unwrap();
+                } else {
+                    let e = Event { encrypt: true, ..stored(&b, "party") };
+                    b.vault.save_user_item(&Item::Event(e), true).unwrap();
+                }
+                if moved {
+                    let [old, new] = [from, to].map(|g| a.file(&format!("calendars/{g}/party.ics")));
+                    fs::create_dir_all(new.parent().unwrap()).unwrap();
+                    fs::rename(old, new).unwrap();
+                    a.vault.approve(&["party".into()], true).unwrap();
+                    a.sync(&w, NOW);
+                }
+                if held {
+                    held_up(&mut b, &mut w.google(), usize::MAX).unwrap();
+                    assert_eq!(shown(), [false, moved], "{case}: gone where B knew it");
+                    a.sync(&w, NOW);
+                    assert_eq!(shown(), [false, moved], "{case}, after A");
+                }
+                for _ in 0..3 {
+                    b.sync(&w, NOW);
+                    a.sync(&w, NOW);
+                }
+                let [ea, eb] = [&a, &b].map(|d| d.vault.snapshot().unwrap().remove("party"));
+                assert_eq!(ea, eb, "{case}");
+                (ea, shown())
+            };
+            assert_eq!(run(true), run(false), "{case}");
+        }
+    }
+}
+
+/// Nothing goes while the user can still undo it, and nothing of what the pass leaves to
+/// the whole sync: an event shown to more people, one moved to another calendar, or an
+/// invitation, whose guests would get a mail.
+#[test]
+fn only_what_is_taken_back_for_good_goes_while_the_review_holds_up_the_sync() {
+    let w = World::new("held-up-rest");
+    let mut a = device_at(&w, "a", office());
+    a.add(Item::Event(also_at_work()));
+    a.add(event("dentist"));
+    a.add(Item::Event(open_event("workshop", Account::WORK)));
+    sync_bound(&mut a, &w, office());
+    let all = |w: &World| {
+        let cals = [Account::PRIVATE, Account::WORK, office()].map(Cal::Primary).into_iter().chain([Cal::Data]);
+        cals.map(|c| format!("{:?}", live(w, c))).collect::<String>()
+    };
+    let (start, mail) = (all(&w), mails(&w));
+
+    // An invitation deleted, a private event shown at work.
+    a.vault.delete_user_item("workshop").unwrap();
+    let old = stored(&a, "dentist");
+    let mut e = Event { also: vec![(Account::WORK, Visibility::Details)], ..old.clone() };
+    a.vault.release(&mut e, Some(&old), true).unwrap();
+    a.vault.save_user_item(&Item::Event(e), true).unwrap();
+    let mut api = Bound { google: w.google(), to: office() };
+    held_up(&mut a, &mut api, 0).unwrap();
+    assert_eq!((all(&w), mails(&w)), (start.clone(), mail.clone()));
+
+    // Hidden, but it can still be undone.
+    let before = a.vault.undo_begin(ts(NOW)).unwrap();
+    let mut e = Event { also: vec![], ..stored(&a, "party") };
+    e.normalize_released();
+    a.vault.save_user_item(&Item::Event(e), true).unwrap();
+    a.vault.undo_note(before, ts(NOW)).unwrap().unwrap();
+    assert!(held_up(&mut a, &mut api, 0).unwrap().held);
+    assert_eq!(all(&w), start);
+    a.vault.release_held().unwrap();
+    held_up(&mut a, &mut api, usize::MAX).unwrap();
+    let text = all(&w);
+    assert!(DETAILS.iter().all(|d| !text.contains(d)), "{text}");
+    assert!(!text.contains("Dentist"), "shown only after the review: {text}");
+    assert_eq!(mails(&w), mail);
+}

@@ -160,13 +160,18 @@ fn run_with(
     };
     LAST_ATTEMPT.store(now_secs(), Ordering::Relaxed);
     let r = sync(&mut own);
+    // Also after an error: what was hidden goes although the review holds up the sync.
+    let held = match &r {
+        Ok(r) => r.held,
+        Err(_) => own.held(Timestamp::now()).is_ok_and(|h| !h.is_empty()),
+    };
     drop(own);
+    if held {
+        LAST_ATTEMPT.store(now_secs() - EVERY + RETRY_HELD, Ordering::Relaxed);
+    }
     match r {
         Ok(r) => {
             LAST_OFFLINE.store(false, Ordering::Relaxed);
-            if r.held {
-                LAST_ATTEMPT.store(now_secs() - EVERY + RETRY_HELD, Ordering::Relaxed);
-            }
             Ok(r)
         }
         // The connection went away midway (or was never really there): quiet.
@@ -360,6 +365,22 @@ mod tests {
         let last = LAST_ATTEMPT.load(Ordering::Relaxed);
         assert!(!due_at(now_secs(), last, false), "not while it is held");
         assert!(due_at(now_secs() + RETRY_HELD, last, false));
+
+        // The same when the review holds up the sync: what was hidden goes all the same.
+        for held in [false, true] {
+            if held {
+                let mut guard = vault.lock().unwrap();
+                let v = guard.as_mut().unwrap();
+                let before = v.undo_begin(Timestamp::now()).unwrap();
+                let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:x\r\nSUMMARY:Tax return\r\nX-KABOOME-DURATION:PT1H\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+                let item = kaboome_core::model::Item::from_ics(ics, "tasks/x.ics", v.tz()).unwrap();
+                v.save_user_item(&item, true).unwrap();
+                v.undo_note(before, Timestamp::now()).unwrap().unwrap();
+            }
+            assert!(run_with(&vault, || true, |_| Err("review".into())).is_err());
+            let last = LAST_ATTEMPT.load(Ordering::Relaxed);
+            assert_eq!(due_at(now_secs() + RETRY_HELD, last, false), held);
+        }
     }
 
     #[test]
