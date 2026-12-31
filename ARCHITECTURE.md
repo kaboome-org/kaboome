@@ -791,7 +791,7 @@ the next day's own hours overlap, it still counts to the night. `22:00-00:00` is
 **Older devices**: the plan has to be the same everywhere, so all devices must know a rule before one writes it. Version
 0.1 knows no `focushours` at all, 0.2.0-rc.1 and rc.2 none that cross midnight. All of them stop their sync at such a
 record with an error that names it: they neither receive nor send anything until they are updated, and lose nothing. Every version since 0.2.0
-plans with hours over midnight, so the version after 0.3.0 lets the user set them. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
+plans with hours over midnight, so 0.4.0 lets the user set them. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
 named, the rest of the sync goes on, the device keeps the version of the item it had, plans with that, and never writes
 over the newer one, also after a new personal key (`Unopened::Newer`; the entry IDs are kept in `meta`). It is read again on every sync, so an update is all it takes.
 
@@ -886,7 +886,7 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
     leave the series"), each day once. A day that was moved counts in the week where the rule has it.
   - `goal::settled` checks the remaining days off in memory only, for the planner, the reminders and the lists. It is
     never saved.
-  - **Devices**: readable since 0.3.0, to be set since the version after it. 0.2.0 and older plan without the goal and
+  - **Devices**: readable since 0.3.0, to be set since 0.4.0. 0.2.0 and older plan without the goal and
     drop it when they change the task, also when they check off a day; the editor says so.
   - A goal asks for less than the rule does (`goal::most_days`): the editor and the assistant offer only that, as many
     days as the rule has are "every time". One in a file that asks for more is kept; it is never reached.
