@@ -375,6 +375,23 @@ pub fn disable_contacts(v: &mut Vault, account: Account) -> Res<()> {
     Ok(())
 }
 
+/// What to ask for when the user lets Kaboome look up when guests are free: what the login
+/// has plus the scope for it. Outlook needs none beyond the calendar's.
+pub fn extras_with_free_busy(v: &Vault, account: Account) -> Res<Vec<String>> {
+    let mut extra = login_extras(v, account)?;
+    if matches!(provider(v, account)?, Provider::Google) && !extra.iter().any(|s| s == crate::oauth::FREEBUSY_SCOPE) {
+        extra.push(crate::oauth::FREEBUSY_SCOPE.to_owned());
+    }
+    Ok(extra)
+}
+
+/// Whether guests' free times are looked up: the user wants it, and the permission is there.
+pub fn free_busy_enabled(v: &Vault, account: Account) -> Res<bool> {
+    Ok(v.asks_when_guests_are_free(account)?
+        && token_path(v, account).exists()
+        && extras_with_free_busy(v, account)? == login_extras(v, account)?)
+}
+
 /// How often the address books are fetched again.
 const CONTACTS_EVERY: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
 
@@ -610,6 +627,7 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Removed> {
         v.set_meta(&key(what, account), b"")?;
     }
     v.save_contacts(account, &[])?;
+    v.ask_when_guests_are_free(account, false)?;
     let name = v.account_label(account);
     let notice = match v.remove_account(account)? {
         0 => None,

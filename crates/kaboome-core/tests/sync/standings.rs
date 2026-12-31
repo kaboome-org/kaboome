@@ -840,3 +840,37 @@ fn a_meeting_deleted_before_it_was_noted_as_sent_stays_deleted() {
     }
     assert_eq!(seen.len(), 3, "every way was tried: {seen:?}");
 }
+
+#[test]
+fn guests_are_asked_only_if_the_user_wants_it_and_only_when_it_matters() {
+    let slot = |from: &str, to: &str| (ts(&format!("2026-11-17T{from}:00")), ts(&format!("2026-11-17T{to}:00")));
+    for on in [false, true] {
+        let w = World::new("standing-freebusy");
+        let mut a = w.device("a");
+        w.google().set_guest_busy("kim@x.org", vec![slot("13:30", "15:00")]).unwrap();
+        // Optional: neither asked nor waited for.
+        w.google().set_guest_busy("lou@y.de", vec![slot("09:00", "16:00")]).unwrap();
+        a.vault.ask_when_guests_are_free(Account::WORK, on).unwrap();
+        a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+        settle(&w, &mut [&mut a]);
+        assert_eq!(meeting(&a).unwrap().start, ts(if on { "2026-11-17T13:00:00" } else { BEST }));
+        let asked = w.google().asked().to_vec();
+        if !on {
+            assert!(asked.is_empty(), "{asked:?}");
+            continue;
+        }
+        let week = ("kim@x.org".to_owned(), ts("2026-11-16T00:00:00"), ts("2026-11-23T00:00:00"));
+        assert_eq!(asked, [week], "once, one guest, one week");
+        // Their calendar fills up, and this meeting is in it: nothing moves, nobody is asked.
+        w.google().set_guest_busy("kim@x.org", vec![slot("09:00", "16:00")]).unwrap();
+        settle(&w, &mut [&mut a]);
+        assert_eq!((w.google().asked().len(), mails(&w).len()), (1, 1));
+        // No free time left: a refusal ends the week instead of asking for a time that cannot be.
+        let week = vec![(ts("2026-11-16T00:00:00"), ts("2026-11-23T00:00:00"))];
+        w.google().set_guest_busy("kim@x.org", week).unwrap();
+        says(&w, Account::WORK, "kim@x.org", "DECLINED");
+        settle(&w, &mut [&mut a]);
+        assert_eq!(fate(&a), Fate::Skipped(Why::NoSlot));
+        assert_eq!(mails(&w), ["invite", "cancel"]);
+    }
+}

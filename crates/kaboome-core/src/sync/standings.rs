@@ -332,19 +332,29 @@ impl Syncer<'_> {
                 &self.member_tag(),
             )?;
             let room = |slot: Interval| self.vault.meeting_leaves_room(&around, slot, terms.priority, now);
-            standing::decide(&Look {
-                now,
-                standing,
-                week: monday,
-                record: kept.as_ref().map(|k| &k.mine.week),
-                event: meeting.map(|e| (e.start, e.end)),
-                gone,
-                answers: &answers,
-                busy: &around.busy,
-                firm: &around.firm,
-                guests_busy: &[],
-                leaves_room: &room,
-            })
+            let decide = |guests_busy: &[Interval]| {
+                standing::decide(&Look {
+                    now,
+                    standing,
+                    week: monday,
+                    record: kept.as_ref().map(|k| &k.mine.week),
+                    event: meeting.map(|e| (e.start, e.end)),
+                    gone,
+                    answers: &answers,
+                    busy: &around.busy,
+                    firm: &around.firm,
+                    guests_busy,
+                    leaves_room: &room,
+                })
+            };
+            match decide(&[]) {
+                // Only now is anybody asked, and only about this week.
+                Step::Place(_) | Step::Move(..) => {
+                    let meeting = meeting.map(|e| (e.start, e.end));
+                    decide(&guests_busy(self.vault, self.api, terms, monday, now, meeting)?)
+                }
+                step => step,
+            }
         };
         // `finish_standings` does, once it is at the provider.
         if step == Step::Note {
@@ -500,6 +510,29 @@ impl Syncer<'_> {
         }
         Ok(())
     }
+}
+
+/// When the guests who are needed are busy, if the user lets Kaboome ask. Nothing is kept.
+/// Without an answer the meeting is set up all the same: they can decline.
+fn guests_busy(
+    vault: &Vault,
+    api: &mut dyn CalendarApi,
+    terms: &Terms,
+    monday: Date,
+    now: Timestamp,
+    meeting: Option<Interval>,
+) -> Result<Vec<Interval>> {
+    if !vault.asks_when_guests_are_free(terms.account)? {
+        return Ok(vec![]);
+    }
+    let who: Vec<String> = terms.guests.iter().filter(|g| !g.optional).map(|g| standing::plain(&g.address)).collect();
+    let Some(tz) = terms.tz().filter(|_| !who.is_empty()) else { return Ok(vec![]) };
+    let from = crate::schedule::day_start(monday, &tz);
+    let to = crate::schedule::day_start(monday.checked_add(jiff::Span::new().days(7)).unwrap_or(monday), &tz);
+    let mut busy = api.guests_busy(terms.account, &who, from.max(now), to).unwrap_or_default();
+    // This meeting is in their calendars, too.
+    busy.retain(|b| Some(*b) != meeting);
+    Ok(busy)
 }
 
 enum Found<T> {
