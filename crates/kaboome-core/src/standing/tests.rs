@@ -100,15 +100,27 @@ impl World {
         self.look(decide)
     }
 
+    fn after(&self, step: &Step) -> Option<Week> {
+        Week::after(self.record.as_ref(), step, self.event.map(|e| e.0), &self.answers)
+    }
+
+    /// Only the record is written, then the device stops.
+    fn stops(&mut self) -> Step {
+        let step = self.step();
+        self.record = self.after(&step).or(self.record.take());
+        step
+    }
+
     /// Decides and does it, like the sync will: the record first, then the event.
     fn act(&mut self) -> Step {
         let step = self.step();
-        if let Some(w) = self.look(|l| Week::after(self.record.as_ref(), &step, l)) {
+        if let Some(w) = self.after(&step) {
             self.record = Some(w);
         }
         match step {
             Step::Place(at) | Step::Move(at, _) | Step::Finish(Some(at)) => {
-                self.event = Some((at, at + SignedDuration::from_mins(30)));
+                let length = self.event.map_or(SignedDuration::from_mins(30), |(s, e)| e.duration_since(s));
+                self.event = Some((at, at + length));
             }
             Step::Skip(_) | Step::Finish(None) | Step::Cancel => self.event = None,
             Step::Nothing | Step::Follow(_) | Step::Ask(_) => {}
@@ -213,7 +225,7 @@ fn the_clock_of_the_terms_counts_whatever_the_change_of_the_clocks() {
     // Clocks go forward on Sunday, March 28.
     let day = |at| vec![Hours { day: 6, from: 60, to: at }];
     let t = Terms { best: Best { day: 6, at: 150 }, allowed: day(4 * 60), minutes: 60, ..terms() };
-    let starts: Vec<_> = t.starts(date("2027-03-22"), &berlin()).into_iter().collect();
+    let starts: Vec<_> = t.starts(date("2027-03-22"), &berlin(), t.length()).into_iter().collect();
     // 1:00 to 1:45, then 3:00: there is no 2:30, and an hour from 1:15 ends at 3:15.
     let want = ["01:00", "01:15", "01:30", "01:45", "03:00"].map(|h| ts(&format!("2027-03-28T{h}")));
     assert_eq!(starts, want);
@@ -420,19 +432,19 @@ fn a_device_that_stopped_half_way_is_neither_undone_nor_repeated() {
     // The record is written, the event is not: another device finishes it.
     let mut w = World::new(&terms());
     let step = w.step();
-    w.record = w.look(|l| Week::after(None, &step, l));
+    w.record = w.after(&step);
     assert_eq!(w.step(), Step::Finish(Some(ts("2026-11-10T14:00"))), "not: the user deleted it");
     w.act();
     assert_eq!(w.act(), Step::Nothing);
     // The same with a move: not "the user moved it back".
     w.says(ANNA, true);
     let step = w.step();
-    w.record = w.look(|l| Week::after(w.record.as_ref(), &step, l));
+    w.record = w.after(&step);
     assert_eq!(w.step(), Step::Finish(Some(ts("2026-11-10T13:30"))));
     assert_eq!(w.record.as_ref().unwrap().moves, 1);
     // And with a week that is skipped.
     let step = Step::Skip(Why::Asked);
-    w.record = w.look(|l| Week::after(w.record.as_ref(), &step, l));
+    w.record = w.after(&step);
     assert_eq!(w.act(), Step::Finish(None));
     assert_eq!((w.event, w.step()), (None, Step::Nothing));
 }
@@ -680,4 +692,162 @@ fn away_or_sick_is_not_free() {
     let mut w = World::new(&terms());
     w.busy = away(&until, &berlin(), from, to);
     assert_eq!(w.step(), Step::Place(ts("2026-11-12T09:00")));
+}
+
+// ---- Stopped half way ----------------------------------------------------------------
+
+const FIRST: &str = "2026-11-10T14:00";
+const NEXT: &str = "2026-11-10T13:30";
+
+/// The record says 13:30, the event is still at 14:00, which Anna declined.
+fn half_moved(t: &Terms) -> World {
+    let mut w = World::placed(t);
+    w.says(ANNA, true);
+    assert_eq!(w.stops(), Step::Move(ts(NEXT), Reason::Declined));
+    w
+}
+
+#[test]
+fn finishing_sends_nothing_that_is_no_longer_agreed_to() {
+    for moved in [false, true] {
+        let mut w = if moved { half_moved(&terms()) } else { World::new(&terms()) };
+        if !moved {
+            w.stops();
+        }
+        let agreed = w.standing.terms().unwrap();
+        w.standing.change(&Terms { title: "Salary".into(), ..agreed.clone() }, "2");
+        assert_eq!(w.step(), Step::Nothing, "moved: {moved}");
+        w.standing.change(&agreed, "3");
+        assert!(matches!(w.step(), Step::Finish(Some(_))), "moved: {moved}");
+    }
+}
+
+#[test]
+fn what_the_user_does_to_a_half_done_step_counts() {
+    let mut w = half_moved(&terms());
+    w.event = Some(span("2026-11-12T10:00", "2026-11-12T10:30"));
+    assert_eq!(w.act(), Step::Follow(ts("2026-11-12T10:00")));
+    let mut w = half_moved(&terms());
+    w.event = None;
+    assert_eq!(w.act(), Step::Skip(Why::Removed));
+    // The same while it is about to be cancelled.
+    let mut w = World::placed(&Terms { allowed: vec![Hours { day: 1, from: 14 * 60, to: 14 * 60 + 30 }], ..terms() });
+    w.firm = vec![span(FIRST, "2026-11-10T15:00")];
+    assert_eq!(w.stops(), Step::Skip(Why::NoSlot));
+    assert_eq!(w.step(), Step::Finish(None));
+    w.event = Some(span("2026-11-12T10:00", "2026-11-12T10:30"));
+    assert_eq!(w.step(), Step::Follow(ts("2026-11-12T10:00")));
+}
+
+#[test]
+fn an_event_that_is_there_is_not_written_again() {
+    let mut w = half_moved(&terms());
+    w.event = Some(span(NEXT, FIRST));
+    assert_eq!(w.step(), Step::Nothing);
+}
+
+#[test]
+fn skipping_while_another_device_moves_it_still_skips() {
+    let mut w = half_moved(&terms());
+    w.record = w.after(&Step::Skip(Why::Asked));
+    // The other device's event arrives after all.
+    w.event = Some(span(NEXT, FIRST));
+    assert_eq!(w.step(), Step::Finish(None));
+}
+
+#[test]
+fn too_late_to_finish_is_decided_anew() {
+    let mut w = half_moved(&terms());
+    w.now = ts("2026-11-09T13:35");
+    assert_eq!(w.act(), Step::Move(ts("2026-11-10T14:30"), Reason::Declined));
+    assert_eq!(w.record.as_ref().unwrap().moves, 1, "the guests saw one");
+    let mut w = half_moved(&terms());
+    w.now = ts("2026-11-10T13:25");
+    assert_eq!(w.step(), Step::Ask(Reason::Declined));
+    // Not placed yet, and the slot is over.
+    let mut w = World::new(&terms());
+    w.stops();
+    w.now = ts("2026-11-10T15:00");
+    assert_eq!(w.step(), Step::Place(ts("2026-11-12T09:00")));
+}
+
+#[test]
+fn a_late_no_to_the_old_time_does_not_move_it_twice() {
+    let mut t = terms();
+    t.guests.push(guest("carl@example.org", false));
+    t.confirmed = Some(t.to_confirm());
+    let mut w = half_moved(&t);
+    w.says("mailto:carl@example.org", true);
+    assert_eq!(w.act(), Step::Finish(Some(ts(NEXT))));
+    assert_eq!(w.step(), Step::Nothing, "the provider still reports both");
+    let answers = std::mem::take(&mut w.answers);
+    assert!(
+        w.record
+            .as_mut()
+            .unwrap()
+            .hear(&answers.iter().map(|a| Answer { declined: false, ..a.clone() }).collect::<Vec<_>>())
+    );
+    w.answers = answers;
+    assert_eq!(w.step(), Step::Move(ts("2026-11-10T14:30"), Reason::Declined), "now they are new");
+}
+
+#[test]
+fn a_meeting_made_longer_moves_as_long_as_it_is() {
+    let mut w = World::placed(&terms());
+    w.event = Some(span(FIRST, "2026-11-10T15:00"));
+    w.firm = vec![span("2026-11-10T14:30", "2026-11-10T15:00")];
+    w.busy = w.firm.clone();
+    assert_eq!(w.act(), Step::Move(ts(NEXT), Reason::Conflict));
+    assert_eq!(w.event, Some(span(NEXT, "2026-11-10T14:30")));
+    assert_eq!(w.step(), Step::Nothing);
+}
+
+#[test]
+fn a_week_that_was_never_to_be_placed_is_not_reported_as_skipped() {
+    let t = Terms { first: date("2026-10-05"), ..terms() };
+    let mut w = World::new(&Terms { paused: true, ..t.clone() });
+    w.now = ts("2026-11-13T18:00");
+    // Taken up again on Friday evening.
+    let clock = |at: &str| format!("{:013}.00000.a", ts(at).as_millisecond());
+    w.standing.change(&t, &clock("2026-11-13T17:59"));
+    assert_eq!(w.step(), Step::Nothing);
+    // On Monday: then no device was running, and the week is missed.
+    let mut w = World { standing: Standing::new("s".into(), &t, &clock("2026-11-09T10:00")), ..w };
+    assert_eq!(w.act(), Step::Skip(Why::NoSlot));
+}
+
+#[test]
+fn versions_of_a_week_merge_the_same_in_any_order() {
+    let mut all = Vec::new();
+    for turn in [1, 2] {
+        for fate in [Fate::Placed(ts(FIRST)), Fate::Skipped(Why::NoSlot), Fate::Skipped(Why::Asked)] {
+            for bits in 0..8u8 {
+                let mut w = Week { turn, ..Week::new(fate) };
+                (w.done, w.stay, w.told, w.moves) = (bits & 1 > 0, bits & 2 > 0, bits & 4 > 0, bits % 3);
+                if bits & 2 > 0 {
+                    w.old_answers.insert("anna@example.org".into());
+                }
+                if bits & 4 > 0 {
+                    w.refused.insert(ts(NEXT));
+                    w.from.insert(ts(FIRST));
+                }
+                all.push(w);
+            }
+        }
+    }
+    let m = |a: &Week, b: &Week| a.clone().merge(b.clone());
+    for a in &all {
+        assert_eq!(m(a, a), *a);
+        for b in &all {
+            assert_eq!(m(a, b), m(b, a));
+            for c in &all {
+                assert_eq!(m(&m(a, b), c), m(a, &m(b, c)));
+            }
+        }
+    }
+    // What one side learned about the same step is not lost.
+    let w = Week { old_answers: ["anna@example.org".into()].into(), ..Week::new(Fate::Placed(ts(FIRST))) };
+    let (heard, sent) = (Week { old_answers: [].into(), ..w.clone() }, Week { done: true, ..w.clone() });
+    let both = m(&Week { stay: true, ..heard }, &sent);
+    assert!(both.done && both.stay && both.old_answers.is_empty());
 }
