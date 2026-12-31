@@ -675,6 +675,7 @@ impl OutlookCalendar {
         ev.organizer_self = v["isOrganizer"].as_bool().unwrap_or(true);
         ev.editable = ev.organizer_self;
         ev.declined = !ev.organizer_self && v["responseStatus"]["response"].as_str() == Some("declined");
+        ev.accepted = !ev.organizer_self && v["responseStatus"]["response"].as_str() == Some("accepted");
         if own.is_some() {
             ev.private.clone_from(&props.private);
         }
@@ -1019,6 +1020,10 @@ fn people_of(list: &Value) -> Vec<kaboome_core::people::Contact> {
 }
 
 impl CalendarApi for OutlookCalendar {
+    /// The ID is a property Kaboome looks for before it writes, not a key of Graph's.
+    fn unique_ids(&self, _cal: Cal) -> bool {
+        false
+    }
     /// `get` answers with a made-up tombstone for whatever is not there.
     fn remembers_deletions(&self, _cal: Cal) -> bool {
         false

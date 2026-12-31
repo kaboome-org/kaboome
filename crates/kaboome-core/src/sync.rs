@@ -32,6 +32,8 @@ use crate::settings::Shared;
 use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
 
+mod standings;
+
 #[derive(Debug)]
 pub struct SyncError {
     message: String,
@@ -757,6 +759,7 @@ impl Syncer<'_> {
         let clock = || now + SignedDuration::try_from(began.elapsed()).unwrap_or_default();
         self.push_shared::<AccountList>(report)?;
         self.push_shared::<Shared>(report)?;
+        self.reconcile_standings(clock(), report)?;
         let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
         let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
         for uid in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -785,6 +788,7 @@ impl Syncer<'_> {
         self.reconcile_owned(clock(), report)?;
         self.reconcile_mirrors(clock(), report)?;
         self.reconcile_invites(clock(), report)?;
+        self.finish_standings(report)?;
         self.reconcile_group_records(clock(), report)?;
         self.reconcile_dismissed(clock(), report)?;
         self.reconcile_marks(clock(), report)
@@ -924,6 +928,7 @@ impl Syncer<'_> {
                     self.reseal_shared::<AccountList>()?;
                     self.reseal_shared::<Shared>()?;
                 }
+                self.reseal_standings()?;
             }
             Cal::Primary(a) => {
                 let natives = format!("{}-%", a.as_str());
@@ -1047,6 +1052,8 @@ impl Syncer<'_> {
             (Cal::Data, Some(CLAIM)) => self.receive_claim(&ev, report)?,
             (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_shared::<AccountList>(&ev, report)?,
             (Cal::Data, Some(SETTINGS)) if !ev.cancelled => self.receive_shared::<Shared>(&ev, report)?,
+            (Cal::Data, Some(standings::STANDING)) => self.receive_standing(&ev, report)?,
+            (Cal::Data, Some(standings::WEEK)) => self.receive_week(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
             (Cal::Primary(g), Some(MEMBER)) if self.is_group(g)? => self.receive_member(g, &ev, report)?,
@@ -1122,6 +1129,7 @@ impl Syncer<'_> {
                     let key = self.keys.opaque_id(self.provider, "invitation", &[id]);
                     self.vault.set_meta(&format!("native.{key}"), uid.as_bytes())?;
                 }
+                self.note_accepted(&uid, &ev)?;
                 // A declined invitation is gone from Kaboome's point of view.
                 let remote = (!ev.cancelled && !ev.declined)
                     .then(|| (Item::Event(native_event(account, &ev, &uid)), google_clock(&ev)));
@@ -2457,11 +2465,15 @@ impl Syncer<'_> {
         let owned = self.owned_by(&key)?;
         let under_key = sent_under_key(account);
         let sent_under = self.owned_by(&under_key)?;
+        let elsewhere = self.meetings_sent_elsewhere()?;
         for ((a, id), (e, hlc, ahead)) in wanted {
             // One whose newer version was put off stays as it is until the review: the
             // guests would get a mail each time two devices correct each other.
             let waits = report.put_off.contains_key(&e.uid) || report.protected.contains(&e.uid);
             if *a != account || !*ahead || waits {
+                continue;
+            }
+            if elsewhere.contains(&e.uid) && owned.get(id).is_none_or(|(_, f)| f == ELSEWHERE) {
                 continue;
             }
             let mut ev = self.invite_event(e, id);
@@ -2515,6 +2527,7 @@ impl Syncer<'_> {
             if !tag.is_empty() {
                 self.set_owned_key(&under_key, id, "", &tag)?;
             }
+            self.hear_answers(&e.uid, &saved)?;
             report.owned_written += 1;
         }
         for (id, (etag, _)) in owned {
@@ -2640,6 +2653,38 @@ impl Syncer<'_> {
         self.set_owned_key(CLAIM, &id, &saved.etag, &claim)?;
         report.owned_written += 1;
         Ok(Sender::of(Some(&claim), &own))
+    }
+
+    /// Makes this device's calendar the one that sends, over a claim that names another. Only
+    /// if nobody has been invited.
+    fn take_claim(&mut self, account: Account, uid: &str, report: &mut Report) -> Result<bool> {
+        let Some(binding) = self.api.binding(account) else { return Ok(false) };
+        let own = self.keys.opaque_id(self.provider, "calendar", &[&binding]);
+        let id = self.claim_id(account, uid);
+        let Some((etag, _)) = self.owned_by(CLAIM)?.remove(&id) else { return Ok(false) };
+        let claim = format!("{} {own}", self.vault.tick()?);
+        let ev = self.seal_claim(&id, &claim)?;
+        match self.api.update(Cal::Data, &ev, &etag) {
+            Ok(saved) => self.set_owned_key(CLAIM, &id, &saved.etag, &claim)?,
+            // Changed meanwhile: known with the next sync.
+            Err(ApiError::PreconditionFailed) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        }
+        report.owned_written += 1;
+        Ok(true)
+    }
+
+    /// Removes one claim, if this device knows and can read it.
+    fn drop_claim(&mut self, account: Account, uid: &str, report: &mut Report) -> Result<()> {
+        let id = self.claim_id(account, uid);
+        if let Some((etag, claim)) = self.owned_by(CLAIM)?.remove(&id)
+            && claim != LOCKED
+        {
+            self.delete_remote(Cal::Data, &id, &etag)?;
+            self.forget_claim(&id)?;
+            report.owned_deleted += 1;
+        }
+        Ok(())
     }
 
     fn receive_claim(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
@@ -2852,6 +2897,7 @@ impl Syncer<'_> {
         if let Some(tag) = ev.private.get(SENT_UNDER) {
             self.set_owned_key(&sent_under_key(account), &ev.id, "", tag)?;
         }
+        self.hear_answers(&e.uid, ev)?;
         let answer = |address: &str| {
             let address = address.trim_start_matches("mailto:").to_lowercase();
             ev.attendees

@@ -7076,3 +7076,6 @@ fn an_edit_beats_a_deletion_heard_of_late() {
 
 #[path = "sync/invites.rs"]
 mod invites;
+
+#[path = "sync/standings.rs"]
+mod standings;

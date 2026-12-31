@@ -42,7 +42,7 @@ fn terms() -> Terms {
         paused: false,
         confirmed: None,
     };
-    t.confirmed = Some(t.to_confirm());
+    t.confirmed = Some(t.to_confirm("here"));
     t
 }
 
@@ -56,6 +56,7 @@ struct World {
     week: Date,
     record: Option<Week>,
     event: Option<Interval>,
+    gone: bool,
     answers: Vec<Answer>,
     busy: Vec<Interval>,
     firm: Vec<Interval>,
@@ -72,6 +73,7 @@ impl World {
             week: date(WEEK),
             record: None,
             event: None,
+            gone: false,
             answers: vec![],
             busy: vec![],
             firm: vec![],
@@ -88,6 +90,7 @@ impl World {
             week: self.week,
             record: self.record.as_ref(),
             event: self.event,
+            gone: self.gone,
             answers: &self.answers,
             busy: &self.busy,
             firm: &self.firm,
@@ -833,7 +836,7 @@ fn too_late_to_finish_is_decided_anew() {
 fn a_late_no_to_the_old_time_does_not_move_it_twice() {
     let mut t = terms();
     t.guests.push(guest("carl@example.org", false));
-    t.confirmed = Some(t.to_confirm());
+    t.confirmed = Some(t.to_confirm("here"));
     let mut w = half_moved(&t);
     w.says("mailto:carl@example.org", true);
     assert_eq!(w.act(), Step::Finish(ts(NEXT), true));
@@ -908,4 +911,14 @@ fn versions_of_a_week_merge_the_same_in_any_order() {
     let (heard, sent) = (Week { old_answers: [].into(), ..w.clone() }, Week { done: true, ..w.clone() });
     let both = m(&Week { stay: true, ..heard }, &sent);
     assert!(both.done && both.stay && both.old_answers.is_empty());
+}
+
+#[test]
+fn an_event_deleted_before_anybody_noted_it_is_not_written_again() {
+    let mut w = World::new(&terms());
+    let step = w.step();
+    w.record = w.look(|l| Week::after(l.record, &step, None, &[]));
+    assert!(matches!(w.step(), Step::Finish(_, false)), "never written: {:?}", w.step());
+    w.gone = true;
+    assert_eq!(w.step(), Step::Skip(Why::Removed));
 }
