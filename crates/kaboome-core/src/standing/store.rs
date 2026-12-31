@@ -90,6 +90,8 @@ const TERMS: &str = "standing/";
 const WEEKS: &str = "standing-week/";
 /// By the UID of the event.
 const HEARD: &str = "standing-answers/";
+/// The events of meetings this device has had, to notice that one was deleted.
+const HAD: &str = "standing-had/";
 
 impl Vault {
     pub fn standings(&self) -> Result<Vec<Standing>> {
@@ -231,6 +233,15 @@ impl Vault {
         self.write(&format!("{WEEKS}{id}"), k)
     }
 
+    /// Whether this device has had the event of a meeting.
+    pub(crate) fn had_meeting(&self, event: &str) -> Result<bool> {
+        Ok(self.read::<bool>(&format!("{HAD}{event}"))?.is_some())
+    }
+
+    pub(crate) fn note_meeting(&self, event: &str) -> Result<()> {
+        self.write(&format!("{HAD}{event}"), &true)
+    }
+
     pub(crate) fn heard(&self, event: &str) -> Result<Option<Heard>> {
         self.read(&format!("{HEARD}{event}"))
     }
@@ -242,6 +253,7 @@ impl Vault {
     pub(crate) fn drop_week(&self, id: &str) -> Result<()> {
         if let Some(k) = self.kept_week(id)? {
             self.set_meta(&format!("{HEARD}{}", k.mine.event), b"")?;
+            self.set_meta(&format!("{HAD}{}", k.mine.event), b"")?;
         }
         self.set_meta(&format!("{WEEKS}{id}"), b"")
     }

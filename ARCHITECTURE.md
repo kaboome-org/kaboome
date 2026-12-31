@@ -755,6 +755,8 @@ does it. **The app does not offer it yet**, and whether guests are free is not l
   deleted the meeting: until then the record knows where the event may still be (`from`). Anywhere else the user has put
   it, and the record follows. Finishing sends only what is still confirmed, with a day's notice and to a slot still free;
   otherwise it is decided anew. A first invitation is not finished once the terms are paused.
+  Nor if its event was deleted before `done` was noted: a device that has had the event knows, any other asks the
+  provider. Outlook does not tell "deleted" from "never written", so there such an invitation can be sent once more.
 - **Stored** in the folder's database, not in `data/`: no agent or script can set up something that invites people. An
   event it has placed is an ordinary file, and a change of that waits in the review as always; until then nothing is decided.
 - **Synced** as two kinds of sealed records in the data calendar, `standing` (terms) and `standing-week` (one per week, ID

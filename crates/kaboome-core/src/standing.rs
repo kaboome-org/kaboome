@@ -490,6 +490,9 @@ pub struct Look<'a> {
     /// The event as it is now. `None` only if it is deleted, not if it cannot be read here;
     /// and nothing is to be decided while a change of it waits for the user's review.
     pub event: Option<Interval>,
+    /// It was there and is deleted, or its invitation was called back. The record of a week not
+    /// `done` cannot tell that from an event nobody has written yet.
+    pub gone: bool,
     pub answers: &'a [Answer],
     /// When the user is not available, without this meeting: busy events of all calendars,
     /// also invitations not answered yet, and see `away`.
@@ -605,7 +608,7 @@ fn finish(terms: &Terms, tz: &TimeZone, look: &Look, record: &Week, at: Timestam
     let good = at >= look.now + NOTICE && !clash;
     let Some(event) = look.event else {
         return match choose(terms, tz, look, &record.refused, length) {
-            _ if !record.from.is_empty() => Step::Skip(Why::Removed),
+            _ if look.gone || !record.from.is_empty() => Step::Skip(Why::Removed),
             // Nobody has heard of it yet: as if it was placed only now.
             _ if !wanted(terms, look) => Step::Nothing,
             _ if good => Step::Finish(at, false),

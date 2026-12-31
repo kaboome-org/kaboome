@@ -320,6 +320,8 @@ impl Syncer<'_> {
         // Only those to the time it has now.
         let current = heard.filter(|h| meeting.is_some_and(|e| e.start == h.start));
         let answers = if current.is_some() { all.clone() } else { vec![] };
+        let gone = event.is_none() && self.was_deleted(kept.as_ref().map(|k| &k.mine.week), &uid)?
+            || event.is_some() && meeting.is_none();
         let step = {
             let around = self.vault.around_meeting(
                 &standing.uid,
@@ -336,6 +338,7 @@ impl Syncer<'_> {
                 week: monday,
                 record: kept.as_ref().map(|k| &k.mine.week),
                 event: meeting.map(|e| (e.start, e.end)),
+                gone,
                 answers: &answers,
                 busy: &around.busy,
                 firm: &around.firm,
@@ -429,7 +432,27 @@ impl Syncer<'_> {
             return Ok(());
         }
         let hlc = self.vault.tick()?;
-        Ok(self.vault.put_synced(&Item::Event(e), &hlc)?)
+        self.vault.put_synced(&Item::Event(e), &hlc)?;
+        Ok(self.vault.note_meeting(uid)?)
+    }
+
+    /// Whether the event of a week that is not `done` was deleted, rather than never written.
+    /// Outlook cannot say so: there only a device that has had the event knows.
+    fn was_deleted(&mut self, week: Option<&Week>, uid: &str) -> Result<bool> {
+        if !week.is_some_and(|w| !w.done && w.from.is_empty() && matches!(w.fate, Fate::Placed(_))) {
+            return Ok(false);
+        }
+        if self.row(uid)?.is_some() || self.vault.had_meeting(uid)? {
+            return Ok(true);
+        }
+        if !self.api.remembers_deletions(Cal::Data) {
+            return Ok(false);
+        }
+        match self.api.get(Cal::Data, &self.keys.opaque_id(self.provider, RECORD, &[uid])) {
+            Ok(ev) => Ok(ev.cancelled),
+            Err(ApiError::NotFound) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The merge of two devices' versions may have left an answer to an earlier time in the event.

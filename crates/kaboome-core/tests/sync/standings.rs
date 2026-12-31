@@ -779,3 +779,64 @@ fn two_meetings_that_met_by_chance_do_not_both_move() {
     settle(&w, &mut [&mut a, &mut b]);
     assert_eq!(mails(&w), ["invite", "invite", "update"]);
 }
+
+fn is_record(e: &RemoteEvent) -> bool {
+    !e.cancelled && e.private.get("kb").is_some_and(|m| m == "record")
+}
+
+fn delete_meeting(d: &mut Device) {
+    let uid = meeting(d).expect("placed").uid;
+    fs::remove_file(d.file(&format!("calendars/work/{uid}.ics"))).unwrap();
+    d.approve_all();
+}
+
+/// The device that sent the invitation stopped before it noted so, and the user deletes the
+/// meeting. The record looks as if nobody had been invited yet.
+#[test]
+fn a_meeting_deleted_before_it_was_noted_as_sent_stays_deleted() {
+    let mut seen = BTreeSet::new();
+    for by in ["the sender", "another device", "a device that cannot decide"] {
+        for writes in 0..10 {
+            let w = World::new("standing-gone");
+            let (mut a, mut b, mut c) = (w.device("a"), w.device("b"), w.device("c"));
+            a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+            try_sync(&mut a, &w, ts(NOW), writes, true, true);
+            let undone = |d: &Device| d.vault.standing_weeks().unwrap().first().is_some_and(|k| !k.week.done);
+            match by {
+                "the sender" => {
+                    if meeting(&a).is_none() || !undone(&a) {
+                        continue;
+                    }
+                    delete_meeting(&mut a);
+                }
+                _ => {
+                    try_sync(&mut b, &w, ts(NOW), 0, true, false);
+                    if meeting(&b).is_none() || !undone(&b) {
+                        continue;
+                    }
+                    delete_meeting(&mut b);
+                    if by == "another device" {
+                        b.sync(&w, NOW);
+                    } else {
+                        let ev = w.google().events(Cal::Data).into_iter().find(is_record).expect("the event");
+                        w.google().delete(Cal::Data, &ev.id, &ev.etag).unwrap();
+                    }
+                }
+            }
+            seen.insert(by);
+            let sent = mails(&w).iter().filter(|m| *m == "invite").count();
+            // Until it has synced, only the sender knows of the deletion.
+            if by == "the sender" {
+                a.sync(&w, NOW);
+            }
+            // A third device, which never saw the event, may be the first to look.
+            settle(&w, &mut [&mut c, &mut a, &mut b]);
+            for d in [&a, &b, &c] {
+                assert_eq!(meeting(d), None, "{by}, {writes}");
+                assert_eq!(fate(d), Fate::Skipped(Why::Removed), "{by}, {writes}");
+            }
+            assert_eq!(mails(&w).iter().filter(|m| *m == "invite").count(), sent, "{by}, {writes}: {:?}", mails(&w));
+        }
+    }
+    assert_eq!(seen.len(), 3, "every way was tried: {seen:?}");
+}
