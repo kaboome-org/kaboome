@@ -642,9 +642,9 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
    - A native event that was deleted at the provider cannot be created anew there. An edit made here, also one approved
      later in the review, goes with it: the one case in which an edit does not beat a deletion. The sync names the event.
-     So does an edit of an invitation that was declined elsewhere, and one on a device that only had a copy of the event
-     (see mirrors) and no longer gets it: it could never be sent. The message says which of the three it was, and speaks
-     of a deletion only if the provider reports one.
+     An edit also goes when the invitation was declined elsewhere, or when the device only had a copy of the event (a
+     mirror) and no longer gets it: it could never be sent. The message says which of the three it was, and speaks of a
+     deletion only if the provider reports one.
    - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED`, `X-KABOOME-ALSO` and `X-KABOOME-RELEASED` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that is **damaged** at the provider (cut off, changed by hand) does not stop the sync: it is reported
