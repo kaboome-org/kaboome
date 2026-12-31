@@ -82,7 +82,7 @@
   {/if}
   <h2>{t("mail.file")}</h2>
   <p>{t("invite.hint")}</p>
-  <label class="btn tonal pick" class:off={busy}><Icon name="inbox" size={18} />{t("mail.choose")}<input type="file" accept=".ics,.eml,text/calendar,message/rfc822" disabled={busy} onchange={(e) => { onFile(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} /></label>
+  <label class={["btn tonal pick", { off: busy }]}><Icon name="inbox" size={18} />{t("mail.choose")}<input type="file" accept=".ics,.eml,text/calendar,message/rfc822" disabled={busy} onchange={(e) => { onFile(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} /></label>
 </aside>
 
 {#if imap}

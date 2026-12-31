@@ -16,6 +16,9 @@ const ALL: [Account; 2] = [Account::PRIVATE, Account::WORK];
 const ALL_CALS: [Cal; 3] = [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)];
 use kaboome_core::vault::Vault;
 
+#[path = "sync/withdrawn.rs"]
+mod withdrawn;
+
 struct World {
     root: PathBuf,
     google: PathBuf,
@@ -7344,5 +7347,48 @@ fn a_moved_event_hidden_while_the_sync_is_held_up_still_says_so() {
     }
 }
 
+/// B takes something out of the version A wrote, while a change waits in B's review: that
+/// version still says when the event was moved, and what the mover knew.
+#[test]
+fn a_moved_event_still_says_so_when_something_is_taken_out_of_a_newer_version() {
+    for act in ["hidden", "note"] {
+        let w = World::new("moved-withdrawn");
+        let work = Account::WORK;
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let [mut a, mut b] = ["a", "b"].map(|name| {
+            let d = w.device(name);
+            let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, work, &key).unwrap();
+            d.vault.set_group_key(work, Some(sealed)).unwrap();
+            d
+        });
+        a.add(Item::Event(Event { encrypt: true, ..party() }));
+        a.sync(&w, NOW);
+        move_party(&mut a, "private", "work");
+        a.vault.save_user_item(&Item::Event(Event { encrypt: false, ..stored(&a, "party") }), true).unwrap();
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let mut e = stored(&b, "party");
+        if act == "note" {
+            e.description = String::new()
+        } else {
+            e.encrypt = true
+        }
+        b.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+        b.vault.propose_update(&Item::Event(Event { fixed: true, ..e })).unwrap();
+        a.vault.save_user_item(&Item::Event(Event { location: "Garden".into(), ..stored(&a, "party") }), true).unwrap();
+        a.sync(&w, NOW);
+        let cal = Cal::Primary(work);
+        let etag = || live(&w, cal).into_iter().find(|e| e.marker() == Some("record")).unwrap().etag;
+        let (before, theirs) = (moved_in(&w, &a, Some(&key), cal), etag());
+        assert!(before.0.as_ref().is_some_and(|m| m.1.is_some()), "{act}");
+        sync_waiting(&mut b, &mut w.google(), "party");
+        assert_ne!(etag(), theirs, "{act}: written again");
+        assert_eq!(moved_in(&w, &b, Some(&key), cal), before, "{act}");
+    }
+}
+
 #[path = "sync/invites.rs"]
 mod invites;
+
+#[path = "sync/standings.rs"]
+mod standings;

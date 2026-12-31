@@ -24,6 +24,11 @@ use crate::model::{Account, Rule, State, Task};
 use crate::schedule::{self, Input, Interval};
 use crate::vault::parse_hlc;
 
+mod store;
+
+pub(crate) use store::{Heard, Kept};
+pub use store::{Reply, WeekOf};
+
 /// Slots begin on this grid, besides the best time itself.
 const GRID: u16 = 15;
 /// How long before a week begins its meeting is placed.
@@ -72,6 +77,10 @@ pub struct Confirmed {
     pub title: String,
     pub guests: BTreeSet<String>,
     pub account: Account,
+    /// The calendar at the provider that is behind `account` on the device where they did
+    /// (`model::calendar_tag`). On another device it may be a different one, even of another
+    /// login: nobody has agreed to that.
+    pub calendar: String,
 }
 
 /// The terms as the user sets them.
@@ -148,19 +157,25 @@ impl Terms {
         SignedDuration::from_mins(self.minutes.into())
     }
 
-    /// What a confirmation has to be about.
-    pub fn to_confirm(&self) -> Confirmed {
+    /// What a confirmation has to be about, on a device where `account` is `calendar`.
+    pub fn to_confirm(&self, calendar: &str) -> Confirmed {
         Confirmed {
             title: self.title.clone(),
             guests: self.guests.iter().map(|g| plain(&g.address)).collect(),
             account: self.account,
+            calendar: calendar.to_owned(),
         }
+    }
+
+    /// Whether a device where `account` is the calendar with this tag may invite.
+    pub fn sent_from(&self, calendar: Option<&str>) -> bool {
+        self.confirmed.as_ref().is_some_and(|c| Some(c.calendar.as_str()) == calendar)
     }
 
     /// Whether the user has agreed to all that provider and guests would see. Another title,
     /// calendar or one more guest asks again; one guest less shows nobody anything new.
     pub fn is_confirmed(&self) -> bool {
-        let now = self.to_confirm();
+        let now = self.to_confirm("");
         self.confirmed
             .as_ref()
             .is_some_and(|c| c.title == now.title && c.account == now.account && now.guests.is_subset(&c.guests))
@@ -225,7 +240,7 @@ fn moment(week: Date, day: u8, at: u16, tz: &TimeZone) -> Option<Timestamp> {
 }
 
 /// An address to compare by.
-fn plain(address: &str) -> String {
+pub(crate) fn plain(address: &str) -> String {
     let a = address.trim();
     let mail = a.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"));
     a[if mail { 7 } else { 0 }..].to_lowercase()
@@ -485,6 +500,9 @@ pub struct Look<'a> {
     /// The event as it is now. `None` only if it is deleted, not if it cannot be read here;
     /// and nothing is to be decided while a change of it waits for the user's review.
     pub event: Option<Interval>,
+    /// It was there and is deleted, or its invitation was called back. The record of a week not
+    /// `done` cannot tell that from an event nobody has written yet.
+    pub gone: bool,
     pub answers: &'a [Answer],
     /// When the user is not available, without this meeting: busy events of all calendars,
     /// also invitations not answered yet, and see `away`.
@@ -600,7 +618,7 @@ fn finish(terms: &Terms, tz: &TimeZone, look: &Look, record: &Week, at: Timestam
     let good = at >= look.now + NOTICE && !clash;
     let Some(event) = look.event else {
         return match choose(terms, tz, look, &record.refused, length) {
-            _ if !record.from.is_empty() => Step::Skip(Why::Removed),
+            _ if look.gone || !record.from.is_empty() => Step::Skip(Why::Removed),
             // Nobody has heard of it yet: as if it was placed only now.
             _ if !wanted(terms, look) => Step::Nothing,
             _ if good => Step::Finish(at, false),

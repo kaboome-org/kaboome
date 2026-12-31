@@ -35,18 +35,15 @@
 <div class="agenda" role="region" aria-label={t("agenda.label", { from: fmtDayMonth(start), to: fmtDayMonth(addDays(start, count - 1)) })}>
   {#each days as d (d.day.getTime())}
     <section aria-label={fmtDayMonth(d.day)}>
-      <button class="date" class:today={sameDay(d.day, now)} onclick={() => onCreate(d.day, true)} aria-label={t("strip.dayHead", { day: fmtDayMonth(d.day), today: sameDay(d.day, now) ? t("strip.today") : "" })} title={t("strip.newAllDay")}>
+      <button class={["date", { today: sameDay(d.day, now) }]} onclick={() => onCreate(d.day, true)} aria-label={t("strip.dayHead", { day: fmtDayMonth(d.day), today: sameDay(d.day, now) ? t("strip.today") : "" })} title={t("strip.newAllDay")}>
         <span class="wd" aria-hidden="true">{fmtWeekday(d.day)}</span>
         <span class="num" aria-hidden="true">{d.day.getDate()}</span>
       </button>
       <ul>
         {#each d.entries as i (i.uid + i.start)}
-          {@const a = actions(i, new Date(i.start), now)}
+          {const a = $derived(actions(i, new Date(i.start), now))}
           <li
-            class="{i.kind} {i.status}"
-            class:past={Date.parse(i.end) < now.getTime() && i.status !== "running"}
-            class:free={i.kind === "event" && !i.busy}
-            class:highlight={highlight !== null && (i.uid === highlight || i.task_uid === highlight)}
+            class={[`${i.kind} ${i.status}`, { past: Date.parse(i.end) < now.getTime() && i.status !== "running", free: i.kind === "event" && !i.busy, highlight: highlight !== null && (i.uid === highlight || i.task_uid === highlight) }]}
             style={accountStyle(i.account)}
           >
             <button class="entry" onclick={(e) => onSelect(i, rect(e))}>
@@ -57,7 +54,7 @@
               <button class="act" onclick={(e) => onPlay(i, rect(e))} aria-label={t(a.play === "start" ? "work.startLabel" : "work.pauseLabel", { title: i.title })}><Icon name={a.play === "start" ? "play" : "pause"} size={18} /></button>
             {/if}
             {#if a.check}
-              <button class="act" class:on={a.check === "uncheck"} aria-pressed={a.check === "uncheck" ? true : undefined} onclick={(e) => onCheck(i, new Date(i.start), rect(e))} aria-label={t(CHECK_LABEL[a.check], { title: i.title })}><Icon name="check" size={18} stroke={2.4} /></button>
+              <button class={["act", { on: a.check === "uncheck" }]} aria-pressed={a.check === "uncheck" ? true : undefined} onclick={(e) => onCheck(i, new Date(i.start), rect(e))} aria-label={t(CHECK_LABEL[a.check], { title: i.title })}><Icon name="check" size={18} stroke={2.4} /></button>
             {/if}
           </li>
         {:else}

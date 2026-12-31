@@ -5,7 +5,7 @@
   let { title, hint = "", stacked = false, children }: { title: string; hint?: string; /** On phones the control goes below. */ stacked?: boolean; children: Snippet } = $props();
 </script>
 
-<div class="row" class:stacked>
+<div class={["row", { stacked }]}>
   <span class="text"><strong>{title}</strong>{#if hint}<small>{hint}</small>{/if}</span>
   <span class="control">{@render children()}</span>
 </div>

@@ -93,9 +93,9 @@
 
 <svelte:window onkeydown={onKey} onresize={() => (inner = { w: window.innerWidth, h: window.innerHeight })} />
 
-<div class="scrim" class:clear={!!at} class:above role="presentation" onclick={onClose}></div>
-<div class="wrap" class:above class:full class:at={!!place} style={place}>
-  <div class="dialog" class:full style="--w: {width}px" {role} aria-modal="true" aria-label={label} tabindex="-1" bind:this={box} bind:clientHeight={height}>
+<div class={["scrim", { clear: !!at, above }]} role="presentation" onclick={onClose}></div>
+<div class={["wrap", { above, full, at: !!place }]} style={place}>
+  <div class={["dialog", { full }]} style="--w: {width}px" {role} aria-modal="true" aria-label={label} tabindex="-1" bind:this={box} bind:clientHeight={height}>
     <div class="grip" aria-hidden="true"></div>
     <header>
       {#if onBack}<button class="icon-btn" onclick={onBack} aria-label={t("common.back")}><Icon name="back" /></button>{/if}

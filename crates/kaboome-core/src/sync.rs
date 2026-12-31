@@ -32,6 +32,8 @@ use crate::settings::Shared;
 use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
 
+mod standings;
+
 #[derive(Debug)]
 pub struct SyncError {
     message: String,
@@ -88,6 +90,22 @@ struct Record {
     hlc: String,
     over: Option<WrittenOver>,
     moved: Option<Moved>,
+}
+
+/// A record as another device left it at the provider, read but not taken over.
+struct Theirs {
+    cal: Cal,
+    ev: RemoteEvent,
+    item: Item,
+    hlc: String,
+}
+
+/// See `left_to_withdraw`.
+enum Withdrawn {
+    /// Their version without what was taken back.
+    Without(Box<Item>),
+    /// Their version holds nothing of it.
+    Already,
 }
 
 /// A record that was once written over a damaged one, see `Over`.
@@ -208,6 +226,8 @@ pub struct Report {
     /// version (`None`: deleted). What is derived from the records follows it: this
     /// device's version is older and may show what was taken back since.
     put_off: BTreeMap<String, (Cal, Option<Item>)>,
+    /// Those of them that hold nothing any more that the user took back here.
+    agreed: BTreeSet<String>,
     /// Records deleted in one calendar and kept because of an edit here. If the record
     /// turns up in another calendar, it was moved there.
     left: BTreeMap<String, Left>,
@@ -772,6 +792,7 @@ impl Syncer<'_> {
         let clock = || now + SignedDuration::try_from(began.elapsed()).unwrap_or_default();
         self.push_shared::<AccountList>(report)?;
         self.push_shared::<Shared>(report)?;
+        self.reconcile_standings(clock(), report)?;
         let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
         let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
         for uid in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -798,9 +819,11 @@ impl Syncer<'_> {
             }
         }
         self.vault.db().execute("DELETE FROM moved WHERE uid NOT IN (SELECT uid FROM snapshot)", [])?;
+        self.withdraw_put_off(clock(), report)?;
         self.reconcile_owned(clock(), report)?;
         self.reconcile_mirrors(clock(), report)?;
         self.reconcile_invites(clock(), report)?;
+        self.finish_standings(report)?;
         self.reconcile_group_records(clock(), report)?;
         self.reconcile_dismissed(clock(), report)?;
         self.reconcile_marks(clock(), report)
@@ -940,6 +963,7 @@ impl Syncer<'_> {
                     self.reseal_shared::<AccountList>()?;
                     self.reseal_shared::<Shared>()?;
                 }
+                self.reseal_standings()?;
             }
             Cal::Primary(a) => {
                 let natives = format!("{}-%", a.as_str());
@@ -1063,6 +1087,8 @@ impl Syncer<'_> {
             (Cal::Data, Some(CLAIM)) => self.receive_claim(&ev, report)?,
             (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_shared::<AccountList>(&ev, report)?,
             (Cal::Data, Some(SETTINGS)) if !ev.cancelled => self.receive_shared::<Shared>(&ev, report)?,
+            (Cal::Data, Some(standings::STANDING)) => self.receive_standing(&ev, report)?,
+            (Cal::Data, Some(standings::WEEK)) => self.receive_week(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
             (Cal::Primary(g), Some(MEMBER)) if self.is_group(g)? => self.receive_member(g, &ev, report)?,
@@ -1138,6 +1164,7 @@ impl Syncer<'_> {
                     let key = self.keys.opaque_id(self.provider, "invitation", &[id]);
                     self.vault.set_meta(&format!("native.{key}"), uid.as_bytes())?;
                 }
+                self.note_accepted(&uid, &ev)?;
                 // A declined invitation is gone from Kaboome's point of view.
                 let remote = (!ev.cancelled && !ev.declined)
                     .then(|| (Item::Event(native_event(account, &ev, &uid)), google_clock(&ev)));
@@ -1971,7 +1998,10 @@ impl Syncer<'_> {
         let mut unsent = Vec::new();
         for uid in report.protected.iter().chain(report.put_off.keys()) {
             let base = self.row(uid)?.and_then(|r| r.base);
-            if base.is_some() && snapshot.get(uid).is_some_and(|mine| Some(mine) != base.as_ref()) {
+            if base.is_some()
+                && !report.agreed.contains(uid)
+                && snapshot.get(uid).is_some_and(|mine| Some(mine) != base.as_ref())
+            {
                 unsent.push(uid);
             }
         }
@@ -2140,20 +2170,23 @@ impl Syncer<'_> {
 
     /// While a change in the review holds up the sync: takes out of the calendars what the
     /// user hid, deleted or rewrote here of events shown with details, and tells the other
-    /// devices, which would put it back. Nothing is fetched and nothing else is sent, not even
+    /// devices, which would put it back. Nothing is taken over and nothing else is sent, not even
     /// what else changed in the same event: an occurrence moved out of a series would be gone
     /// elsewhere, as the event it became waits.
     ///
     /// The copies go first, "Blocked" takes their place, also where the text only changed:
-    /// the new text is shown by the next whole sync. A record changed by another device
-    /// meanwhile stays, and the edit waits for the review like everything else.
+    /// the new text is shown by the next whole sync. If another device changed the record
+    /// meanwhile, it goes from that version (see `withdraw`); a deletion waits then.
     pub fn push_taken_back(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         let Some(local) = self.settled(now, report)? else { return Ok(()) };
         let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
         let uids = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
         drop(stmt);
-        // As the other devices know it, and the same without the details.
+        // As this device last knew it at the provider, which its entries there follow, and
+        // the same without the details.
         let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+        // Versions of other devices this one has not taken over.
+        let (mut newer, mut copies_of) = (BTreeMap::new(), BTreeMap::new());
         let mut taken_back = Vec::new();
         for uid in uids {
             let Some(row) = self.row(&uid)? else { continue };
@@ -2161,8 +2194,26 @@ impl Syncer<'_> {
             let Some(there) = row.base.as_ref().or(mine).cloned() else { continue };
             let mut then = Some(there.clone());
             if row.base.is_some()
-                && let Some(sent) = self.taken_back(&there, mine)?
+                && let Some(mut sent) = self.taken_back(&there, mine)?
             {
+                if sent.is_some()
+                    && self.reaches(row.cal.account(), report)
+                    // If it cannot be read, only this one waits: the copies go first, of all.
+                    && let Ok(Some(theirs)) = self.current(row.cal, &row.event_id)
+                    && theirs.ev.etag != row.etag
+                    && let Some(left) = self.left_to_withdraw(&uid, &theirs)?
+                {
+                    sent = Some(match left {
+                        Withdrawn::Without(item) => {
+                            copies_of.insert(uid.clone(), theirs.item.clone());
+                            *item
+                        }
+                        // Its copies are fine. Those this device knows may still be there: the
+                        // other one need not reach that calendar.
+                        Withdrawn::Already => theirs.item.clone(),
+                    });
+                    newer.insert(uid.clone(), theirs);
+                }
                 then = sent;
                 if let Some(item) = &mut then {
                     let group = self.group_of(item)?.is_some();
@@ -2184,6 +2235,9 @@ impl Syncer<'_> {
         // Copies of what is over go with the whole sync, which does not come now.
         let past = self.derived(&before, now - SignedDuration::from_hours(24 * 60), now, report)?;
         gone.extend(past.into_iter().filter(|(_, ev)| ev.marker() == Some(PLAIN)));
+        // Copies another device wrote of its version, which this one has not heard of.
+        let copies = self.derived(&copies_of, now, now, report)?;
+        let copies: Vec<_> = copies.into_iter().filter(|(_, ev)| ev.marker() == Some(PLAIN)).map(|(k, _)| k).collect();
         let owned = self.owned()?;
         for ((cal, id), ev) in wanted.iter().filter(|(k, _)| !gone.contains_key(k)) {
             if self.reaches(cal.account(), report) {
@@ -2199,18 +2253,149 @@ impl Syncer<'_> {
                 self.unless_refused(cal.account(), done, report)?;
             }
         }
+        for (cal, id) in copies.into_iter().filter(|k| !owned.contains_key(k)) {
+            if self.reaches(cal.account(), report) {
+                let done = match self.api.get(cal, &id) {
+                    Ok(ev) if !ev.cancelled => self.delete_remote(cal, &id, &ev.etag),
+                    Ok(_) | Err(ApiError::NotFound) => Ok(()),
+                    Err(e) => Err(e.into()),
+                };
+                self.unless_refused(cal.account(), done, report)?;
+            }
+        }
 
         for uid in taken_back {
             let calendars = self.calendars_of(&uid)?;
             if calendars.iter().any(|a| report.refused.contains(a)) {
                 continue;
             }
-            match self.push_over_known(&uid, now) {
+            let done = match newer.get(&uid) {
+                Some(theirs) => self.withdraw(&uid, theirs, now).map(drop),
+                None => self.push_over_known(&uid, now),
+            };
+            match done {
                 Err(e) if e.refused && !calendars.is_empty() => report.skipped.push(format!("{uid}: {e}")),
                 done => done?,
             }
         }
         Ok(())
+    }
+
+    /// What the user took back also goes from the newer versions that are put off until the
+    /// review. Else the devices that wrote them would show it until then.
+    fn withdraw_put_off(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        let waiting: Vec<_> = report
+            .put_off
+            .iter()
+            .filter(|(uid, _)| report.protected.contains(*uid))
+            .filter_map(|(uid, (cal, theirs))| Some((uid.clone(), *cal, theirs.clone()?)))
+            .collect();
+        for (uid, cal, theirs) in waiting {
+            if !matches!(&theirs, Item::Event(e) if e.origin == Origin::Local) || !self.reaches(cal.account(), report) {
+                continue;
+            }
+            let id = self.record_id(&theirs)?;
+            let done = match self.current(cal, &id) {
+                Ok(Some(theirs)) => self.withdraw(&uid, &theirs, now),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
+            match done {
+                Ok(Some(item)) => {
+                    report.put_off.insert(uid.clone(), (cal, Some(item)));
+                    report.agreed.insert(uid);
+                }
+                Ok(None) => {}
+                Err(e) if e.refused && cal != Cal::Data => report.skip(format!("{uid}: {e}")),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// The record `id` as it is at the provider now; `None` if it is gone or cannot be read.
+    fn current(&mut self, cal: Cal, id: &str) -> Result<Option<Theirs>> {
+        let ev = match self.api.get(cal, id) {
+            Ok(ev) if !ev.cancelled && ev.marker() == Some(RECORD) => ev,
+            Ok(_) | Err(ApiError::NotFound) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let opened = match cal {
+            Cal::Data => self.try_open_with(self.keys, RECORD, &ev)?,
+            Cal::Primary(g) if self.is_group(g)? => self.open_group_record(g, &ev)?,
+            Cal::Primary(_) => return Ok(None),
+        };
+        Ok(opened.ok().map(|r| Theirs { cal, ev, item: r.item, hlc: r.hlc }))
+    }
+
+    /// Whether `theirs`, which another device wrote without having heard of the edits made
+    /// here, still holds something these took back. `None`: this cannot be told.
+    fn left_to_withdraw(&self, uid: &str, theirs: &Theirs) -> Result<Option<Withdrawn>> {
+        let (Some((mine, hlc)), Some(row)) = (self.vault.item_with_clock(uid)?, self.row(uid)?) else {
+            return Ok(None);
+        };
+        let Some(base) = &row.base else { return Ok(None) };
+        let (mine, there) = (without_acks(theirs.cal, mine), without_acks(theirs.cal, theirs.item.clone()));
+        // As the next whole sync will decide it.
+        let merged = merge(Some(base), (&mine, &hlc), (&there, &theirs.hlc), self.vault.tz());
+        if let Some(Some(item)) = self.taken_back(&theirs.item, Some(&merged))? {
+            return Ok(Some(Withdrawn::Without(Box::new(item))));
+        }
+        let (Item::Event(there), Item::Event(merged)) = (&there, &merged) else { return Ok(None) };
+        let same_text = (&there.summary, &there.location, &there.description)
+            == (&merged.summary, &merged.location, &merged.description);
+        let agreed = same_text
+            && there.account == merged.account
+            && !there.invite.is_native()
+            && !merged.invite.is_native()
+            && (there.encrypt || !merged.encrypt)
+            && there.released.iter().all(|r| merged.released.contains(r));
+        Ok(agreed.then_some(Withdrawn::Already))
+    }
+
+    /// Takes out of `theirs` what the edits made here took back, and changes nothing else in
+    /// it: neither its clock nor what else it notes. This device does not take it over, the
+    /// review comes first. Returns what is there then, `None` if it could not be done.
+    fn withdraw(&mut self, uid: &str, theirs: &Theirs, now: Timestamp) -> Result<Option<Item>> {
+        let gate = self.vault.exclusive();
+        let held = self.vault.held(now)?.contains(uid);
+        let left = self.left_to_withdraw(uid, theirs)?;
+        drop(gate);
+        let item = match left {
+            None => return Ok(None),
+            Some(_) if held => return Ok(None),
+            Some(Withdrawn::Already) => return Ok(Some(theirs.item.clone())),
+            Some(Withdrawn::Without(item)) => *item,
+        };
+        let (keys, sealed) = match theirs.cal {
+            Cal::Data => (None, item.clone()),
+            Cal::Primary(g) => {
+                let Some(keys) = self.group_keys(g)? else { return Ok(None) };
+                let placeholder = Account::new(group::PLACEHOLDER).expect("valid id");
+                (Some(keys), item.clone().with_account(placeholder))
+            }
+        };
+        let keys = keys.as_ref().unwrap_or(self.keys);
+        let sealer = Sealer { provider: self.provider, keys, ivs: self.ivs };
+        let bytes = sealer.open(RECORD, &theirs.ev.id, &joined_envelope(&theirs.ev))?;
+        let mut payload: ciborium::Value =
+            ciborium::from_reader(bytes.as_slice()).map_err(|e| SyncError::new(e.to_string()))?;
+        for (key, value) in payload.as_map_mut().into_iter().flatten() {
+            match key.as_text() {
+                Some("path") => *value = sealed.rel_path().into(),
+                Some("ics") => *value = sealed.to_ics(self.vault.tz()).into(),
+                _ => {}
+            }
+        }
+        let mut bytes = zeroize::Zeroizing::new(Vec::new());
+        ciborium::into_writer(&payload, &mut *bytes).map_err(|e| SyncError::new(e.to_string()))?;
+        let ev = self.seal_bytes_with(keys, RECORD, &theirs.ev.id, &bytes)?;
+        match self.api.update(theirs.cal, &ev, &theirs.ev.etag) {
+            Ok(_) => Ok(Some(item)),
+            // Changed once more: the next sync looks again.
+            Err(ApiError::PreconditionFailed | ApiError::Conflict | ApiError::NotFound) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Sends a record only over the version this device knows. Unlike `push_item` it never
@@ -2500,11 +2685,15 @@ impl Syncer<'_> {
         let owned = self.owned_by(&key)?;
         let under_key = sent_under_key(account);
         let sent_under = self.owned_by(&under_key)?;
+        let elsewhere = self.meetings_sent_elsewhere()?;
         for ((a, id), (e, hlc, ahead)) in wanted {
             // One whose newer version was put off stays as it is until the review: the
             // guests would get a mail each time two devices correct each other.
             let waits = report.put_off.contains_key(&e.uid) || report.protected.contains(&e.uid);
             if *a != account || !*ahead || waits {
+                continue;
+            }
+            if elsewhere.contains(&e.uid) && owned.get(id).is_none_or(|(_, f)| f == ELSEWHERE) {
                 continue;
             }
             let mut ev = self.invite_event(e, id);
@@ -2558,6 +2747,7 @@ impl Syncer<'_> {
             if !tag.is_empty() {
                 self.set_owned_key(&under_key, id, "", &tag)?;
             }
+            self.hear_answers(&e.uid, &saved)?;
             report.owned_written += 1;
         }
         for (id, (etag, _)) in owned {
@@ -2683,6 +2873,38 @@ impl Syncer<'_> {
         self.set_owned_key(CLAIM, &id, &saved.etag, &claim)?;
         report.owned_written += 1;
         Ok(Sender::of(Some(&claim), &own))
+    }
+
+    /// Makes this device's calendar the one that sends, over a claim that names another. Only
+    /// if nobody has been invited.
+    fn take_claim(&mut self, account: Account, uid: &str, report: &mut Report) -> Result<bool> {
+        let Some(binding) = self.api.binding(account) else { return Ok(false) };
+        let own = self.keys.opaque_id(self.provider, "calendar", &[&binding]);
+        let id = self.claim_id(account, uid);
+        let Some((etag, _)) = self.owned_by(CLAIM)?.remove(&id) else { return Ok(false) };
+        let claim = format!("{} {own}", self.vault.tick()?);
+        let ev = self.seal_claim(&id, &claim)?;
+        match self.api.update(Cal::Data, &ev, &etag) {
+            Ok(saved) => self.set_owned_key(CLAIM, &id, &saved.etag, &claim)?,
+            // Changed meanwhile: known with the next sync.
+            Err(ApiError::PreconditionFailed) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        }
+        report.owned_written += 1;
+        Ok(true)
+    }
+
+    /// Removes one claim, if this device knows and can read it.
+    fn drop_claim(&mut self, account: Account, uid: &str, report: &mut Report) -> Result<()> {
+        let id = self.claim_id(account, uid);
+        if let Some((etag, claim)) = self.owned_by(CLAIM)?.remove(&id)
+            && claim != LOCKED
+        {
+            self.delete_remote(Cal::Data, &id, &etag)?;
+            self.forget_claim(&id)?;
+            report.owned_deleted += 1;
+        }
+        Ok(())
     }
 
     fn receive_claim(&mut self, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
@@ -2895,6 +3117,7 @@ impl Syncer<'_> {
         if let Some(tag) = ev.private.get(SENT_UNDER) {
             self.set_owned_key(&sent_under_key(account), &ev.id, "", tag)?;
         }
+        self.hear_answers(&e.uid, ev)?;
         let answer = |address: &str| {
             let address = address.trim_start_matches("mailto:").to_lowercase();
             ev.attendees

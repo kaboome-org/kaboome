@@ -315,7 +315,7 @@
   }
 </script>
 
-<aside class="chat" hidden={!shown} class:fill aria-labelledby="chat-title">
+<aside class={["chat", { fill }]} hidden={!shown} aria-labelledby="chat-title">
   <header>
     <strong id="chat-title">{t("chat.title")}</strong>
     {#if backend === "device"}<span class="name">{model}</span>{:else}
@@ -332,10 +332,10 @@
       {/if}
     </select>
     {/if}
-    <button class="icon-btn" class:on={showHistory} onclick={toggleHistory} aria-pressed={showHistory} title={t("chat.history")} aria-label={t("chat.history")}><Icon name="history" /></button>
+    <button class={["icon-btn", { on: showHistory }]} onclick={toggleHistory} aria-pressed={showHistory} title={t("chat.history")} aria-label={t("chat.history")}><Icon name="history" /></button>
     <button class="icon-btn" onclick={reset} title={t("chat.new")} aria-label={t("chat.new")}><Icon name="plus" /></button>
   </header>
-  <div class="backend" class:cloud={backend === "claude"}>
+  <div class={["backend", { cloud: backend === "claude" }]}>
     <span>{t(backend === "claude" ? "chat.backend.claude" : backend === "device" ? "chat.backend.device" : "chat.backend.local")}</span>
   </div>
 
@@ -350,7 +350,7 @@
       />
       <ul>
         {#each past as c (c.id)}
-          <li class:current={c.id === chatId}>
+          <li class={{ current: c.id === chatId }}>
             <button class="open" onclick={() => openPast(c.id)}>
               <span class="tt">{c.title || t("common.untitledPlain")}</span>
               <span class="meta">{when(c.updated)} · {c.snippet}</span>
@@ -364,7 +364,7 @@
     </div>
   {/if}
 
-  <div class="feed" class:gone={showHistory} bind:this={scroller} role="log" aria-live="polite" aria-label={t("chat.log")}>
+  <div class={["feed", { gone: showHistory }]} bind:this={scroller} role="log" aria-live="polite" aria-label={t("chat.log")}>
     {#if feed.length === 0}
       <div class="intro">
         <p>{t(backend === "claude" ? "chat.introClaude" : backend === "device" ? "chat.introDevice" : "chat.intro1")}</p>
@@ -379,7 +379,7 @@
     {/if}
     {#each feed as f, i (`${shownChat} ${i}`)}
       {#if f.kind === "step"}
-        <div class="step" class:fail={!f.step.ok} title={f.step.summary}>
+        <div class={["step", { fail: !f.step.ok }]} title={f.step.summary}>
           <Icon name={f.step.ok ? "check" : "close"} size={12} stroke={2.6} />{toolLabel(f.step.tool)}
         </div>
       {:else}

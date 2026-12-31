@@ -20,11 +20,11 @@
       <p>{@render inline(b.c)}</p>
     {:else if b.t === "h"}
       <!-- Below the headings of the app. -->
-      <div class="h" class:big={b.level < 3} role="heading" aria-level={Math.min(b.level + 2, 6)}>{@render inline(b.c)}</div>
+      <div class={["h", { big: b.level < 3 }]} role="heading" aria-level={Math.min(b.level + 2, 6)}>{@render inline(b.c)}</div>
     {:else if b.t === "list"}
       <svelte:element this={b.ordered ? "ol" : "ul"} style={b.ordered ? `padding-left: ${digits(b) + 1.5}ch` : undefined}>
         {#each b.items as item, n (n)}
-          <li value={b.ordered ? item.value : undefined} class:box={item.checked !== null}>
+          <li value={b.ordered ? item.value : undefined} class={{ box: item.checked !== null }}>
             {#if item.checked !== null}<span class="check" role="img" aria-label={t(item.checked ? "chat.boxDone" : "chat.boxOpen")}>{item.checked ? "☑" : "☐"}</span>{/if}
             {@render blocks(item.c)}
           </li>

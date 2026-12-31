@@ -295,7 +295,7 @@
         <span>{t("event.guestOnly")}</span>
         <div class="line" role="radiogroup" aria-label={t("event.answer")}>
           {#each [["ACCEPTED", "event.answerYes"], ["TENTATIVE", "event.answerMaybe"], ["DECLINED", "event.answerNo"]] as [st, key] (st)}
-            <button class="option" role="radio" aria-checked={answer === st} class:on={answer === st} onclick={() => reply(st as "ACCEPTED")}>{t(key as "event.answerYes")}</button>
+            <button class={["option", { on: answer === st }]} role="radio" aria-checked={answer === st} onclick={() => reply(st as "ACCEPTED")}>{t(key as "event.answerYes")}</button>
           {/each}
         </div>
       </div>
@@ -310,9 +310,9 @@
         {#if !google && !guestOnly}
           <div class="line" role="radiogroup" aria-label={t("event.repeat")}>
             {#each REPEATS as [id, label] (id)}
-              <button class="option" role="radio" aria-checked={chosen === id} class:on={chosen === id} onclick={() => setRepeat(id)}>{t(label)}</button>
+              <button class={["option", { on: chosen === id }]} role="radio" aria-checked={chosen === id} onclick={() => setRepeat(id)}>{t(label)}</button>
             {/each}
-            <button class="option" role="radio" aria-checked={chosen === "custom"} class:on={chosen === "custom"} onclick={openRule}>{t("rrule.custom")}</button>
+            <button class={["option", { on: chosen === "custom" }]} role="radio" aria-checked={chosen === "custom"} onclick={openRule}>{t("rrule.custom")}</button>
           </div>
           {#if repeatId !== "none"}<span class="hint">{describeRule(currentRule(), startDate)}</span>{/if}
         {/if}
@@ -325,19 +325,17 @@
         <div class="col">
           <div class="line" role="radiogroup" aria-label={t("event.calendar")}>
             {#each accounts.list as a (a.account)}
-              <button class="option" role="radio" aria-checked={e.account === a.account} class:on={e.account === a.account} onclick={() => (e.account = a.account)}><i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}</button>
+              <button class={["option", { on: e.account === a.account }]} role="radio" aria-checked={e.account === a.account} onclick={() => (e.account = a.account)}><i class="dot" style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}</button>
             {/each}
           </div>
           {#if others.length && !inGroup}
             <span class="lbl" id="ev-also">{t("event.also")}</span>
             <div class="line" role="group" aria-labelledby="ev-also" aria-describedby="ev-also-hint">
               {#each others as a (a.account)}
-                {@const st = alsoState(a.account)}
+                {const st = $derived(alsoState(a.account))}
                 <button
                   type="button"
-                  class="option"
-                  class:on={st !== "off"}
-                  class:details={st === "details"}
+                  class={["option", { on: st !== "off", details: st === "details" }]}
                   aria-pressed={st !== "off"}
                   aria-label={`${accountLabel(a.account)}: ${t(`event.also.${st}`)}`}
                   onclick={() => (e.also = cycleAlso(e.also, a.account))}
@@ -371,10 +369,9 @@
             <div class="line" role="radiogroup" aria-label={t("event.invite")} aria-describedby="ev-invite-hint">
               {#each MODES as m (m)}
                 <button
-                  class="option"
+                  class={["option", { on: e.invite === m }]}
                   role="radio"
                   aria-checked={e.invite === m}
-                  class:on={e.invite === m}
                   disabled={m !== "private" && repeatId !== "none"}
                   onclick={() => (e.invite = m)}
                 >{t(`event.invite.${m}`)}</button>
@@ -390,7 +387,7 @@
         <div class="col">
           <div class="line" role="radiogroup" aria-label={t("reminder.title")}>
             {#each ["none", ...REMINDERS] as const as c (c)}
-              <button class="option" role="radio" aria-checked={reminder === c} class:on={reminder === c} onclick={() => (e.notes = writeReminder(e.notes, c))}>{t(`reminder.${c}` as Key)}</button>
+              <button class={["option", { on: reminder === c }]} role="radio" aria-checked={reminder === c} onclick={() => (e.notes = writeReminder(e.notes, c))}>{t(`reminder.${c}` as Key)}</button>
             {/each}
           </div>
           {#if reminder === "other"}<span class="hint">{t("reminder.other")}</span>{/if}
@@ -429,8 +426,8 @@
       <span class="ic"><Icon name="focus" size={22} /></span>
       <div class="col">
         <div class="line" role="radiogroup" aria-label={t("event.timeIs")} aria-describedby={e.busy ? "ev-busy-hint" : undefined}>
-          <button class="option" role="radio" aria-checked={e.busy} class:on={e.busy} onclick={() => (e.busy = true)}>{t("event.busy")}</button>
-          <button class="option" role="radio" aria-checked={!e.busy} class:on={!e.busy} onclick={() => (e.busy = false)}>{t("event.free")}</button>
+          <button class={["option", { on: e.busy }]} role="radio" aria-checked={e.busy} onclick={() => (e.busy = true)}>{t("event.busy")}</button>
+          <button class={["option", { on: !e.busy }]} role="radio" aria-checked={!e.busy} onclick={() => (e.busy = false)}>{t("event.free")}</button>
         </div>
         {#if e.busy}<span class="hint" id="ev-busy-hint">{t("event.busyHint")}</span>{/if}
       </div>
@@ -451,7 +448,7 @@
       <div class="row">
         <span class="ic"><Icon name={e.encrypt ? "hidden" : "eye"} size={22} /></span>
         <label class="switchrow">
-          <span><strong>{t("event.encrypt")}</strong><small class:warn={!e.encrypt} role={e.encrypt ? undefined : "alert"}>{t(e.encrypt ? "event.encryptHint" : "event.plainWarn")}</small></span>
+          <span><strong>{t("event.encrypt")}</strong><small class={{ warn: !e.encrypt }} role={e.encrypt ? undefined : "alert"}>{t(e.encrypt ? "event.encryptHint" : "event.plainWarn")}</small></span>
           <input type="checkbox" class="switch" bind:checked={e.encrypt} />
         </label>
       </div>

@@ -496,16 +496,14 @@
 <svelte:window onpointermove={pointerMove} onpointerup={pointerUp} onpointercancel={pointerCancel} onpointerdowncapture={anyPointerDown} />
 
 <div
-  class="grid"
-  class:dragging={drag?.moved}
-  class:marking={mark?.moved}
+  class={["grid", { dragging: drag?.moved, marking: mark?.moved }]}
   role="region"
   aria-label={visibleCount > 1
     ? t("strip.rangeTo", { from: fmtDayMonth(start), to: fmtDayMonth(lastVisible) })
     : t("strip.range", { from: fmtDayMonth(start) })}
   style="--cols: {days.length}; --col: {colW}px; --hour: {HOUR}px"
 >
-  <div class="scroll" class:snap={coarse} bind:this={scroller} onscroll={onScroll}>
+  <div class={["scroll", { snap: coarse }]} bind:this={scroller} onscroll={onScroll}>
     <div class="canvas">
       <div class="top">
         <div class="head">
@@ -514,12 +512,9 @@
                Re-ordering 21 columns under the sticky header left WebKit with
                half-painted frames (empty day heads, a cut-off grid). -->
           {#each days as day, col (col)}
-            {@const c = committed.get(dayKey(day))}
+            {const c = $derived(committed.get(dayKey(day)))}
             <button
-              class="dayhead"
-              class:today={sameDay(day, now)}
-              class:drop={dropDay === dayKey(day)}
-              class:late={lateDays.has(dayKey(day))}
+              class={["dayhead", { today: sameDay(day, now), drop: dropDay === dayKey(day), late: lateDays.has(dayKey(day)) }]}
               onclick={() => onCreate(startOfDay(day), true)}
               ondragover={(e) => dragOver(e, day)}
               ondragleave={() => (dropDay = null)}
@@ -542,9 +537,7 @@
               <div class="adcell" role="group" aria-label={t("strip.allDayCell", { day: fmtDayMonth(day) })}>
                 {#each allDays[col] as item (keyOf(item))}
                   <button
-                    class={classes(item)}
-                    class:from={Date.parse(item.start) >= day.getTime()}
-                    class:to={Date.parse(item.end) <= addDays(day, 1).getTime()}
+                    class={[classes(item), { from: Date.parse(item.start) >= day.getTime(), to: Date.parse(item.end) <= addDays(day, 1).getTime() }]}
                     style={accountStyle(item.account)}
                     data-uid={item.uid}
                     onclick={(e) => click(e, item)}
@@ -572,9 +565,7 @@
             <!-- Mouse shortcut; keyboard users create events with "e". -->
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
             <div
-              class="col"
-              class:weekend={day.getDay() === 0 || day.getDay() === 6}
-              class:drop={dropDay === dayKey(day)}
+              class={["col", { weekend: day.getDay() === 0 || day.getDay() === 6, drop: dropDay === dayKey(day) }]}
               ondragover={(e) => dragOver(e, day)}
               ondragleave={() => (dropDay = null)}
               ondrop={(e) => drop(e, day)}
@@ -586,8 +577,7 @@
               {#each layouts[col] as p (keyOf(p.item) + day.getTime())}
                 <!-- Short entries (under ~40 min) get one line: "Title, 10:00", like Google Calendar. -->
                 <button
-                  class={classes(p.item)}
-                  class:short={p.height < SHORT_PX}
+                  class={[classes(p.item), { short: p.height < SHORT_PX }]}
                   data-uid={p.item.uid}
                   data-focus={isFocus(p.item) && p.item.status === "planned" ? p.item.uid : undefined}
                   style="{accountStyle(p.item.account)}; top: {p.top}px; height: {p.height}px; left: calc({p.left * 100}% + 1px); width: calc({p.width * 100}% - 4px){p.height < SHORT_PX ? `; --h: ${p.height}px` : ''}"
@@ -616,18 +606,16 @@
                     <span class="handle" aria-hidden="true"></span>
                   {/if}
                 </button>
-                {@const a = actions(p.item, p.start, now)}
+                {const a = $derived(actions(p.item, p.start, now))}
                 {#if (a.play || a.check) && !(drag?.moved && drag.key === keyOf(p.item))}
                   <!-- Next to the entry, not inside it: buttons cannot nest. -->
                   <div
-                    class="acts"
-                    class:tiny={p.height < SHORT_PX}
+                    class={["acts", { tiny: p.height < SHORT_PX }]}
                     style="top: {p.top + (p.height < SHORT_PX ? 0 : 2)}px; left: calc({(p.left + p.width) * 100}% - 5px); --h: {Math.min(p.height, 22)}px"
                   >
                     {#if a.play}
                       <button
-                        class="act play"
-                        class:pause={a.play === "pause"}
+                        class={["act play", { pause: a.play === "pause" }]}
                         onclick={(e) => act(e, (r) => onPlay(p.item, r))}
                         title={a.play === "start" ? t("work.start") : t("work.pauseLabel", { title: p.item.title })}
                         aria-label={t(a.play === "start" ? "work.startLabel" : "work.pauseLabel", { title: p.item.title })}
@@ -635,8 +623,7 @@
                     {/if}
                     {#if a.check}
                       <button
-                        class="act check"
-                        class:on={a.check === "uncheck"}
+                        class={["act check", { on: a.check === "uncheck" }]}
                         onclick={(e) => act(e, (r) => onCheck(p.item, p.start, r))}
                         aria-pressed={a.check === "uncheck" ? true : undefined}
                         title={t(CHECK_LABEL[a.check], { title: p.item.title })}
@@ -657,17 +644,17 @@
                 </div>
               {/if}
               {#if draft && draft.start < addDays(startOfDay(day), 1) && draft.end > startOfDay(day)}
-                {@const from = Math.max(0, (draft.start.getTime() - startOfDay(day).getTime()) / 3_600_000)}
-                {@const to = Math.min(24, (draft.end.getTime() - startOfDay(day).getTime()) / 3_600_000)}
+                {const from = $derived(Math.max(0, (draft.start.getTime() - startOfDay(day).getTime()) / 3_600_000))}
+                {const to = $derived(Math.min(24, (draft.end.getTime() - startOfDay(day).getTime()) / 3_600_000))}
                 <div class="ev draft" style="top: {from * HOUR}px; height: {Math.max(HOUR / 4, (to - from) * HOUR) - 1}px; left: 1px; width: calc(100% - 4px)" aria-hidden="true">
                   <span class="t">{draft.title || t("event.new")}</span>
                   <span class="when">{fmtTime(draft.start)} – {fmtTime(draft.end)}</span>
                 </div>
               {/if}
               {#if mark?.moved && sameDay(mark.day, day)}
-                {@const [a, b] = markSpan(mark)}
-                {@const ms = new Date(startOfDay(day).getTime() + a * 60_000)}
-                {@const me = new Date(startOfDay(day).getTime() + b * 60_000)}
+                {const [a, b] = $derived(markSpan(mark))}
+                {const ms = $derived(new Date(startOfDay(day).getTime() + a * 60_000))}
+                {const me = $derived(new Date(startOfDay(day).getTime() + b * 60_000))}
                 <div class="ev ghost marked" style="top: {(a / 60) * HOUR}px; height: {((b - a) / 60) * HOUR - 1}px; left: 1px; width: calc(100% - 4px)" aria-hidden="true">
                   <span class="t">{t("common.untitled")}</span>
                   <span class="when">{fmtTime(ms)} – {fmtTime(me)}</span>
