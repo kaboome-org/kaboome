@@ -37,8 +37,10 @@ releases with fixes only raise the patch version. The rolling `nightly` pre-rele
    runs again by itself for the published release. It has no accounts, so it says nothing about sync or mail.
 3. The Build workflow publishes the release with the notes from the changelog as soon as all desktop and Android
    builds are green. The iOS build is added when it is done. If a build never got a runner, use "Re-run failed
-   jobs" on that run; the finished builds are kept. Then check that the release has all files, including
-   `SHA256SUMS`: without it the Android app does not offer the update. The iOS build has a `.sha256` of its own.
+   jobs" on that run; the finished builds are kept. The release appears only once all files are uploaded and checked,
+   and files that are out are never replaced (`.github/scripts/publish.mjs`). Then check that the release has all
+   files, including `SHA256SUMS`: without it the Android app does not offer the update. The iOS build has a `.sha256`
+   of its own.
 
 **Release candidates** go the same way with a version like `0.2.0-rc.1` everywhere (manifests, lock files, a section
 `[0.2.0-rc.1]` in the changelog) and the tag `v0.2.0-rc.1`. They are published as a pre-release and never as the latest
