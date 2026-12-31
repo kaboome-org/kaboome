@@ -1017,10 +1017,8 @@ impl Syncer<'_> {
             if seen.contains(&event_id) || native_uid(account, &event_id) != uid {
                 continue;
             }
-            let gone = RemoteEvent {
-                cancelled: true,
-                ..RemoteEvent::new(event_id, Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH)
-            };
+            // Not `cancelled`: that it was deleted is likely, but not said.
+            let gone = RemoteEvent::new(event_id, Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH);
             self.apply(&uid, None, cal, &gone, report)?;
         }
         Ok(())
@@ -1572,11 +1570,15 @@ impl Syncer<'_> {
                 }
                 _ => false,
             };
-            if let Some((l, _)) = local
-                && (base.as_ref() == Some(&l) || only_marks(&l))
+            if let Some((l, _)) = &local
+                && (base.as_ref() == Some(l) || only_marks(l))
             {
                 self.vault.remove_synced(uid)?;
                 report.removed += 1;
+            } else if let Some((l, _)) = &local
+                && is_native(l)
+            {
+                self.drop_gone_native(uid, l, cal, ev, report)?;
             } else {
                 if was_here && self.vault.item_with_clock(uid)?.is_some() {
                     self.set_brought_back(uid, cal)?;
@@ -1712,6 +1714,13 @@ impl Syncer<'_> {
                     if current.cancelled && report.protected.contains(uid) {
                         return Ok(());
                     }
+                    if current.cancelled
+                        && let Some((l, _)) = self.vault.item_with_clock(uid)?.filter(|(l, _)| is_native(l))
+                    {
+                        self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+                        self.drop_gone_native(uid, &l, cal, &current, report)?;
+                        return Ok(());
+                    }
                     if current.cancelled {
                         // Perhaps moved to another calendar since the pull: then it is new
                         // there, and is merged against the base this row still has. (No
@@ -1795,6 +1804,30 @@ impl Syncer<'_> {
         Ok(())
     }
 
+    /// An event of the provider's own is gone for this device and was edited here. Kaboome
+    /// cannot create it anew there, so it goes here as well, and the sync says why, and that
+    /// the edit went with it.
+    fn drop_gone_native(
+        &mut self,
+        uid: &str,
+        item: &Item,
+        cal: Cal,
+        ev: &RemoteEvent,
+        report: &mut Report,
+    ) -> Result<()> {
+        self.vault.remove_synced(uid)?;
+        report.removed += 1;
+        let title = item.summary();
+        report.skip(match cal {
+            Cal::Primary(_) if ev.declined && !ev.cancelled => t!("sync.nativeDeclined", title = title),
+            Cal::Primary(_) if ev.cancelled => t!("sync.nativeDeleted", title = title),
+            // Only the copy another device made of it, or no longer listed: nobody says that
+            // the event itself was deleted.
+            _ => t!("sync.nativeGone", title = title),
+        });
+        Ok(())
+    }
+
     /// The event, if nothing but guests' answers changed here (see `same_but_answers`).
     fn only_answered(&self, uid: &str) -> Result<Option<Event>> {
         let base = self.row(uid)?.and_then(|r| r.base);
@@ -1814,8 +1847,7 @@ impl Syncer<'_> {
     /// waits for the review, and so does the edit.
     fn sends_own_edit(&self, uid: &str, report: &Report) -> Result<bool> {
         let Some((item, _)) = self.vault.item_with_clock(uid)? else { return Ok(false) };
-        let native = matches!(&item, Item::Event(e) if e.origin == Origin::Google);
-        Ok(!native && !report.put_off.contains_key(uid) && self.row(uid)?.is_some_and(|r| r.base.is_some()))
+        Ok(!is_native(&item) && !report.put_off.contains_key(uid) && self.row(uid)?.is_some_and(|r| r.base.is_some()))
     }
 
     /// Whether the record of `uid`, gone from `cal` since the pull, turns up in another
@@ -4149,6 +4181,11 @@ fn merge_runs(mut v: Vec<(Interval, String)>, gap: SignedDuration) -> Vec<(Inter
         }
     }
     out
+}
+
+/// An event that belongs to the provider, not to Kaboome.
+fn is_native(item: &Item) -> bool {
+    matches!(item, Item::Event(e) if e.origin == Origin::Google)
 }
 
 /// Takes the details of an event back from every calendar at the provider, except for an
