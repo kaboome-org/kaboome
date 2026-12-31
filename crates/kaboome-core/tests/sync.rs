@@ -4525,6 +4525,36 @@ fn delete(d: &mut Device, uid: &str) -> kaboome_core::undo::Undo {
     })
 }
 
+/// Signing out, choosing another calendar and removing the account: what the account's calendar
+/// showed is gone here, so undo must not bring any of it back. If the calendar could not be left
+/// (offline), undo is still there.
+#[test]
+fn nothing_can_be_undone_once_its_calendar_was_left() {
+    for (keep_plain, offline) in [(true, false), (false, false), (false, true)] {
+        let case = format!("keep plain: {keep_plain}, offline: {offline}");
+        let w = World::new("undo-left");
+        let mut a = w.device("a");
+        w.own_native(Account::WORK, "lunch", "Lunch", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
+        let Item::Event(own) = event("own") else { unreachable!() };
+        a.add(Item::Event(Event { account: Account::WORK, ..own }));
+        a.sync(&w, NOW);
+        let uids: Vec<String> = a.vault.snapshot().unwrap().into_keys().collect();
+        let lunch = uids.iter().find(|u| u.ends_with("lunch")).unwrap().clone();
+        let undos = [delete(&mut a, &lunch), delete(&mut a, "own")];
+
+        let writes = if offline { 0 } else { usize::MAX };
+        let mut api = withdrawn::Cut(Bound { google: w.google(), to: office() }, writes);
+        let left = Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+            .leave_calendar(Account::WORK, true, keep_plain);
+        assert_eq!(left.is_err(), offline, "{case}");
+        for undo in &undos {
+            assert_eq!(a.vault.undo(undo, ts(WITHIN)).is_ok(), offline, "{case}");
+        }
+        let there = a.vault.snapshot().unwrap();
+        assert_eq!([&lunch, "own"].map(|u| there.contains_key(u)), [offline; 2], "{case}");
+    }
+}
+
 /// The provider's side of removing an event: an invitation is declined (its
 /// organizer hears of it), an own one deleted. Neither happens while it can be undone.
 #[test]
