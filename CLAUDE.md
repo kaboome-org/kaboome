@@ -40,6 +40,9 @@ calendar shows what really happened.
    tokens and contents never appear in logs or error messages.
 9. **Never lose user data.** Offline edits on several devices are merged field by field, and an edit beats a
    deletion. Migrations make a backup first and survive an interruption.
+   One exception, decided by the owner (#266): an event that belongs to Google or Outlook and was deleted there goes
+   here too, even if it was edited here, and the sync says so once. Kaboome cannot create it anew there (see
+   ARCHITECTURE.md, also for declined invitations and events a device only has a copy of).
 
 When a feature conflicts with one of these, say so before building it. A new way for data to leave the device needs
 a test that looks for the plaintext in **every** calendar it could end up in, including those of other members.
