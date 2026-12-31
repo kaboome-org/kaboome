@@ -723,6 +723,9 @@ impl Syncer<'_> {
         if full && let Cal::Primary(account) = cal {
             self.drop_unlisted(cal, account, &seen, report)?;
         }
+        if full {
+            self.hear_deletions(cal, &seen, report)?;
+        }
         self.vault.db().execute(
             "INSERT INTO sync_tokens (calendar, token) VALUES (?1, ?2)
              ON CONFLICT(calendar) DO UPDATE SET token = excluded.token",
@@ -956,6 +959,35 @@ impl Syncer<'_> {
                 ..RemoteEvent::new(event_id, Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH)
             };
             self.apply(&uid, None, cal, &gone, report)?;
+        }
+        Ok(())
+    }
+
+    /// A full listing names no deletions: records this device knows and did not get are asked
+    /// for one by one. Only what the provider calls deleted goes. Merely not found, it stays:
+    /// the calendar may have been deleted and made anew, and this may be the last copy. Outlook
+    /// cannot tell the two apart, so there a deletion missed like this is not noticed.
+    fn hear_deletions(&mut self, cal: Cal, seen: &BTreeSet<String>, report: &mut Report) -> Result<()> {
+        if !self.api.remembers_deletions(cal) {
+            return Ok(());
+        }
+        let rows: Vec<(String, String)> = {
+            let mut stmt = self.vault.db().prepare("SELECT uid, event_id FROM remote WHERE calendar = ?1")?;
+            let rows = stmt.query_map(params![cal.key()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        // All are asked for first: what `apply` keeps in `left` for a record that turns up in
+        // another calendar is gone if the connection ends in between.
+        let mut gone = Vec::new();
+        for (uid, event_id) in rows.into_iter().filter(|(_, id)| !seen.contains(id)) {
+            match self.api.get(cal, &event_id) {
+                Ok(ev) if ev.cancelled => gone.push((uid, ev)),
+                Ok(_) | Err(ApiError::NotFound) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        for (uid, ev) in gone {
+            self.apply(&uid, None, cal, &ev, report)?;
         }
         Ok(())
     }
