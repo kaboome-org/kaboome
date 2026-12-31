@@ -6772,3 +6772,115 @@ fn only_what_is_taken_back_for_good_goes_while_the_review_holds_up_the_sync() {
     assert!(!text.contains("Dentist"), "shown only after the review: {text}");
     assert_eq!(mails(&w), mail);
 }
+
+/// One occurrence of a series shown with details is moved: the series without it and the
+/// event it became belong together, and the latter waits. So no appointment is missing on
+/// the other device meanwhile and work is busy, also if the series is hidden or its text
+/// changed as well.
+#[test]
+fn no_occurrence_is_missing_while_the_review_holds_up_the_sync() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for act in ["nothing", "hidden", "note"] {
+            let run = |held: bool| {
+                let case = format!("way {way}, {act}, held: {held}");
+                let w = World::new(&format!("held-up-series-{way}"));
+                let [mut a, mut b] = ["a", "b"].map(|n| device_at(&w, n, office()));
+                a.add(Item::Event(Event { rrule: Some("FREQ=DAILY;COUNT=3".into()), ..ev.clone() }));
+                for _ in 0..2 {
+                    sync_bound(&mut a, &w, office());
+                    sync_bound(&mut b, &w, office());
+                }
+                let mut series = stored(&b, "party");
+                let day = SignedDuration::from_hours(24);
+                let mut one = series.detach(series.start + day, "moved".into());
+                one.start += SignedDuration::from_hours(3);
+                one.end += SignedDuration::from_hours(3);
+                if act == "hidden" {
+                    for e in [&mut series, &mut one] {
+                        (e.also, e.encrypt) = (vec![], true);
+                        e.normalize_released();
+                    }
+                } else if act == "note" {
+                    series.description = String::new();
+                }
+                b.vault.save_user_item(&Item::Event(series.clone()), true).unwrap();
+                b.vault.save_user_item(&Item::Event(one), true).unwrap();
+                if held {
+                    let before = w.google().events(Cal::Primary(office()));
+                    let mut api = Bound { google: w.google(), to: office() };
+                    let r = held_up(&mut b, &mut api, usize::MAX).unwrap();
+                    if act == "nothing" {
+                        assert_eq!(r.owned_written + r.owned_deleted, 0, "{case}");
+                        assert_eq!(w.google().events(Cal::Primary(office())), before, "{case}");
+                    } else {
+                        assert_eq!(readable_in(&w), vec![], "{case}");
+                    }
+                    let busy = |w: &World| {
+                        let mut all: Vec<_> =
+                            live(w, Cal::Primary(office())).iter().map(|e| (e.start, e.end)).collect();
+                        all.sort();
+                        all
+                    };
+                    let hour = SignedDuration::from_hours(1);
+                    let days = [0, 1, 2].map(|n| series.start + day * n).map(|s| (s, s + hour));
+                    assert_eq!(busy(&w), days, "{case}: busy each time");
+                    sync_bound(&mut a, &w, office());
+                    assert_eq!(busy(&w), days, "{case}, after A: busy each time");
+                    let there = stored(&a, "party");
+                    assert_eq!(there.exdates, vec![], "{case}: A still shows each appointment");
+                    assert_eq!(there.released.is_empty(), act == "hidden", "{case}");
+                    assert_eq!(there.description.is_empty(), act == "note", "{case}");
+                    // The rest of the edit is still to be sent, and does not go again before.
+                    held_up(&mut b, &mut api, 0).unwrap();
+                    assert_eq!(stored(&b, "party"), series, "{case}");
+                }
+                for _ in 0..2 {
+                    sync_bound(&mut b, &w, office());
+                    sync_bound(&mut a, &w, office());
+                }
+                for d in [&mut b, &mut a] {
+                    let r = sync_bound(d, &w, office());
+                    assert_eq!((r.pushed, r.owned_written, r.owned_deleted), (0, 0, 0), "{case}: at rest");
+                    assert_eq!(stored(d, "party"), series, "{case}");
+                }
+                (stored(&a, "moved"), readable_in(&w))
+            };
+            assert_eq!(run(true), run(false), "way {way}, {act}");
+        }
+    }
+}
+
+/// Checking an event off, answering its reminder, moving it or keeping its time takes
+/// nothing back: nothing is written until the review is decided.
+#[test]
+fn marks_and_times_wait_while_the_review_holds_up_the_sync() {
+    for (way, ev) in released_both_ways().into_iter().enumerate() {
+        for act in ["done", "answered", "moved", "kept", "repeats"] {
+            let w = World::new(&format!("held-up-marks-{way}"));
+            let mut b = device_at(&w, "b", office());
+            b.add(Item::Event(ev.clone()));
+            sync_bound(&mut b, &w, office());
+            let mut e = stored(&b, "party");
+            match act {
+                "done" => e.set_done_at(e.start, true),
+                "moved" => {
+                    (e.start, e.end) = (e.start + SignedDuration::from_hours(2), e.end + SignedDuration::from_hours(2))
+                }
+                "kept" => e.fixed = true,
+                "repeats" => e.rrule = Some("FREQ=DAILY;COUNT=2".into()),
+                _ => {}
+            }
+            let before = stored(&b, "party");
+            if act == "answered" {
+                b.vault.ack_reminder("party", "start", ts(NOW)).unwrap();
+            } else {
+                b.vault.save_user_item(&Item::Event(e), true).unwrap();
+            }
+            assert_ne!(stored(&b, "party"), before, "{act}");
+            let mut api = Bound { google: w.google(), to: office() };
+            let r = held_up(&mut b, &mut api, 0).unwrap();
+            assert_eq!(r.owned_written + r.owned_deleted, 0, "way {way}, {act}");
+            assert_eq!(readable_in(&w), vec![Cal::Primary(office())], "way {way}, {act}");
+        }
+    }
+}

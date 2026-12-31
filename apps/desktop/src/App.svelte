@@ -464,11 +464,14 @@
         if (!auto) toast(t("toast.offline"), "info");
         return;
       }
+      if (r.review_first) {
+        if (!auto && !reviewFirst) toast(t("toast.reviewFirst"), "info");
+        return;
+      }
       if (!r.held) synced(taken);
       report(r, auto);
     } catch (e) {
-      // That the review comes first is shown already.
-      if (!reviewFirst) toast(t("toast.syncFailed", { error: String(e) }), "error");
+      toast(t("toast.syncFailed", { error: String(e) }), "error");
     } finally {
       syncing = false;
       await refresh();
@@ -500,8 +503,7 @@
     if (s.result) {
       lastAutoError = "";
       report(s.result, true);
-    } else if (s.error && s.error !== lastAutoError && (android || pending === 0) && status?.ready !== false) {
-      // (On a computer it cannot sync while changes wait for the review; the badge says so.)
+    } else if (s.error && s.error !== lastAutoError && status?.ready !== false) {
       lastAutoError = s.error;
       toast(t("toast.syncFailed", { error: s.error }), "error");
     }

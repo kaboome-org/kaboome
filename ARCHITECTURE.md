@@ -228,9 +228,11 @@ in a single data calendar, at fake dates.
     On a computer and iOS most waiting changes hold up the whole sync. **What the user took back** of an event shown with
     details (hidden, encrypted again, rewritten or deleted) leaves the calendars all the same (`Syncer::push_taken_back`):
     first the copies, with "Blocked" in their place, then the record, so that the other devices do not put them back.
-    Nothing is fetched and nothing else is sent. The record only goes over the version this device knows; if there is a
-    newer one, or it is gone, the edit waits, and until then another device may write the copies again (#273). An event
-    moved to another calendar and a sent invitation wait as well.
+    Nothing is fetched and nothing else is sent: the record goes out as it was, with only the new texts and without the
+    releases taken back. Times, occurrences left out and marks wait, as an occurrence moved out of a series is a new
+    event, which waits too. The record only goes over the version this device knows; if there is a newer one, or it is
+    gone, the edit waits, and until then another device may write the copies again (#273). An event moved to another
+    calendar and a sent invitation wait as well.
 - **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
   in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
   calendar, ends the sync. Such a calendar can still be exchanged for another one or signed out: Kaboome's entries

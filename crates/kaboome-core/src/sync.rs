@@ -2020,7 +2020,9 @@ impl Syncer<'_> {
 
     /// While a change in the review holds up the sync: takes out of the calendars what the
     /// user hid, deleted or rewrote here of events shown with details, and tells the other
-    /// devices, which would put it back. Nothing is fetched and nothing else is sent.
+    /// devices, which would put it back. Nothing is fetched and nothing else is sent, not even
+    /// what else changed in the same event: an occurrence moved out of a series would be gone
+    /// elsewhere, as the event it became waits.
     ///
     /// The copies go first, "Blocked" takes their place, also where the text only changed:
     /// the new text is shown by the next whole sync. A record changed by another device
@@ -2038,8 +2040,10 @@ impl Syncer<'_> {
             let mine = local.get(&uid).map(|(i, _)| i);
             let Some(there) = row.base.as_ref().or(mine).cloned() else { continue };
             let mut then = Some(there.clone());
-            if row.base.is_some() && self.takes_back(&there, mine)? {
-                then = mine.cloned();
+            if row.base.is_some()
+                && let Some(sent) = self.taken_back(&there, mine)?
+            {
+                then = sent;
                 if let Some(item) = &mut then {
                     let group = self.group_of(item)?.is_some();
                     hide(item, group);
@@ -2097,33 +2101,46 @@ impl Syncer<'_> {
         let local = self.vault.item_with_clock(uid)?;
         let Some(row) = self.row(uid)? else { return Ok(()) };
         drop(gate);
+        let Some(base) = &row.base else { return Ok(()) };
+        let Some(sent) = self.taken_back(base, local.as_ref().map(|(i, _)| i))? else { return Ok(()) };
+        // What else changed here is sent later: it still differs from the version then known.
+        let sent = sent.zip(local.map(|(_, hlc)| hlc));
         if held || row.over.is_some() || self.newer_records()?.contains(&row.event_id) {
             return Ok(());
         }
-        self.push_record(uid, local, Some(row)).map(drop)
+        self.push_record(uid, sent, Some(row)).map(drop)
     }
 
-    /// Whether `mine` (`None`: deleted) takes back something others can read in `there`, the
-    /// version at the provider, and shows nothing new to anybody. Not for an invitation,
-    /// which stays as it is until the review, for an event moved to another calendar, or for
-    /// one somebody else hosts.
-    fn takes_back(&self, there: &Item, mine: Option<&Item>) -> Result<bool> {
-        let Item::Event(was) = there else { return Ok(false) };
+    /// What to send if `mine` (`None`: deleted) takes back something others can read in
+    /// `there`, the version at the provider: that version without it (`Some(None)`: the
+    /// deletion). `None` if it takes nothing back or shows the event to somebody new. Also
+    /// for an invitation, which stays as it is until the review, for an event moved to
+    /// another calendar, and for one somebody else hosts.
+    fn taken_back(&self, there: &Item, mine: Option<&Item>) -> Result<Option<Option<Item>>> {
+        let Item::Event(was) = there else { return Ok(None) };
         let shown = hide(&mut there.clone(), self.group_of(there)?.is_some());
         if !shown || was.origin != Origin::Local || was.invite.is_native() || was.hosted_by_other(&self.member_tag()) {
-            return Ok(false);
+            return Ok(None);
         }
-        Ok(match mine {
-            None => true,
-            Some(Item::Event(is)) => {
-                is != was
-                    && is.account == was.account
-                    && !is.invite.is_native()
-                    && (is.encrypt || !was.encrypt)
-                    && is.released.iter().all(|r| was.released.contains(r))
-            }
-            Some(_) => false,
-        })
+        let is = match mine {
+            None => return Ok(Some(None)),
+            Some(Item::Event(is)) if is.account == was.account && !is.invite.is_native() => is,
+            Some(_) => return Ok(None),
+        };
+        if (was.encrypt && !is.encrypt) || !is.released.iter().all(|r| was.released.contains(r)) {
+            return Ok(None);
+        }
+        // What a copy shows, and where.
+        let mut sent = was.clone();
+        sent.summary.clone_from(&is.summary);
+        sent.location.clone_from(&is.location);
+        sent.description.clone_from(&is.description);
+        if (is.encrypt, &is.released) != (was.encrypt, &was.released) {
+            sent.encrypt = is.encrypt;
+            sent.released.clone_from(&is.released);
+            sent.also.clone_from(&is.also);
+        }
+        Ok((sent != *was).then_some(Some(Item::Event(sent))))
     }
 
     /// Writes a blocker or plaintext copy, unless it is there already (`known`: etag and
