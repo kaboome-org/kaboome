@@ -1330,15 +1330,23 @@ impl Syncer<'_> {
     fn apply_record(&mut self, r: Record, cal: Cal, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
         let uid = r.item.uid().to_owned();
         self.apply_over(&uid, Some((r.item, r.hlc)), r.over, cal, ev, report)?;
-        // Nothing is decided by it yet. Missing: never moved, or an older version wrote the
-        // record; then what is known here stays.
-        if let Some(m) = &r.moved
-            && self.row(&uid)?.is_some_and(|row| row.cal == cal && row.etag == ev.etag)
-        {
-            self.vault.observe(&m.at)?;
-            self.set_moved(&uid, m)?;
+        // Nothing is decided by it yet. Not if the record was put off.
+        if !self.row(&uid)?.is_some_and(|row| row.cal == cal && row.etag == ev.etag) {
+            return Ok(());
         }
-        Ok(())
+        // Missing: never moved here, or an older version wrote the record. That one moved
+        // nothing, so the time stays if it was in this calendar. But it may have seen
+        // more than the mover had, and nobody knows what.
+        match r.moved.or(self.moved(&uid, cal)?.map(|m| Moved { seen: None, ..m })) {
+            Some(m) => {
+                self.vault.observe(&m.at)?;
+                self.set_moved(&uid, cal, &m)
+            }
+            None => {
+                self.vault.db().execute("DELETE FROM moved WHERE uid = ?1", params![uid])?;
+                Ok(())
+            }
+        }
     }
 
     /// Takes over a remote version (or deletion) of `uid`, merging with local edits.
@@ -1747,7 +1755,7 @@ impl Syncer<'_> {
             // Noted first: if the sync breaks off after the deletion, it is still known.
             if local.is_some() {
                 let seen = Some(r.hlc.clone()).filter(|h| r.over.is_none() && !h.is_empty());
-                self.set_moved(uid, &Moved { at: self.vault.tick()?, seen })?;
+                self.set_moved(uid, cal, &Moved { at: self.vault.tick()?, seen })?;
             }
             match self.api.delete(r.cal, &r.event_id, &r.etag) {
                 Ok(()) | Err(ApiError::NotFound) => {}
@@ -1782,7 +1790,7 @@ impl Syncer<'_> {
             }
             None => r.written_over.take().map(|o| WrittenOver { unsent: false, ..o }),
         });
-        let moved = self.moved(uid)?;
+        let moved = self.moved(uid, cal)?;
         let ev = match &written_over {
             Some(o) => {
                 let known = o.known.clone().map(|(k, h)| {
@@ -3472,15 +3480,18 @@ impl Syncer<'_> {
     }
 
     /// Notes with the row of `uid` what its record says about a damage.
-    fn moved(&self, uid: &str) -> Result<Option<Moved>> {
+    /// What is known about the move of `uid` to `cal`; nothing if it was moved elsewhere.
+    fn moved(&self, uid: &str, cal: Cal) -> Result<Option<Moved>> {
+        let sql = "SELECT at, seen FROM moved WHERE uid = ?1 AND calendar = ?2";
         let get = |r: &rusqlite::Row| Ok(Moved { at: r.get(0)?, seen: r.get(1)? });
-        Ok(self.vault.db().query_row("SELECT at, seen FROM moved WHERE uid = ?1", params![uid], get).optional()?)
+        Ok(self.vault.db().query_row(sql, params![uid, cal.key()], get).optional()?)
     }
 
-    fn set_moved(&self, uid: &str, m: &Moved) -> Result<()> {
-        self.vault
-            .db()
-            .execute("INSERT OR REPLACE INTO moved (uid, at, seen) VALUES (?1, ?2, ?3)", params![uid, m.at, m.seen])?;
+    fn set_moved(&self, uid: &str, cal: Cal, m: &Moved) -> Result<()> {
+        self.vault.db().execute(
+            "INSERT OR REPLACE INTO moved (uid, calendar, at, seen) VALUES (?1, ?2, ?3, ?4)",
+            params![uid, cal.key(), m.at, m.seen],
+        )?;
         Ok(())
     }
 

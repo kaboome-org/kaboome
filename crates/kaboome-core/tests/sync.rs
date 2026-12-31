@@ -6563,6 +6563,21 @@ fn moved_in(w: &World, d: &Device, group: Option<&MasterKeys>, cal: Cal) -> (Opt
     (moved, text(p.remove("hlc").unwrap()))
 }
 
+/// Writes the record in `cal` again as a version does that does not know `moved`.
+fn without_move(w: &World, d: &Device, group: &MasterKeys, cal: Cal) {
+    let keys = group.derive(&AwsLc).unwrap();
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &keys, ivs: &d.ivs };
+    let mut ev = live(w, cal).into_iter().find(|e| e.marker() == Some("record")).unwrap();
+    let bytes = sealer.open("record", &ev.id, &ev.description).unwrap();
+    let mut p: std::collections::BTreeMap<String, ciborium::Value> = ciborium::from_reader(bytes.as_slice()).unwrap();
+    assert!(p.remove("moved").is_some());
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&p, &mut bytes).unwrap();
+    ev.description = sealer.seal_compressed("record", &ev.id, &bytes).unwrap();
+    let etag = ev.etag.clone();
+    w.google().update(cal, &ev, &etag).unwrap();
+}
+
 /// A record says when it was moved to its calendar, and which version the mover knew at
 /// the old place. An edit on another device carries that on; only a further move changes
 /// it. A record that was never moved says nothing.
@@ -6616,6 +6631,14 @@ fn a_moved_record_says_when_and_what_the_mover_knew() {
             d.sync(&w, NOW);
             assert_eq!(moved_in(&w, d, Some(&key), new).0.as_ref(), Some(&first), "{case}: {place}");
         }
+        // An older version edits it and drops both: it moved nothing, but may have seen more.
+        without_move(&w, &a, &key, new);
+        a.sync(&w, NOW);
+        assert_eq!(moved_in(&w, &a, Some(&key), new).0, None, "{case}: nothing is sent for that alone");
+        edit(&mut a, "Loft");
+        a.sync(&w, NOW);
+        let after = moved_in(&w, &a, Some(&key), new).0;
+        assert_eq!(after, Some((first.0.clone(), None)), "{case}: when, but not what");
         b.sync(&w, NOW);
         let (_, known) = moved_in(&w, &b, Some(&key), new);
         mv(&mut b, "work", "private");
