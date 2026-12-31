@@ -174,10 +174,10 @@ fn without_a_command_the_help_is_printed() {
 fn an_unknown_command_fails_with_a_hint() {
     let w = World::new("unknown");
     let err = w.fails(&["bogus"]);
-    assert!(err.contains("unknown command \"bogus\"") && err.contains("kb --help"), "{err}");
-    assert!(w.fails(&["task", "bogus"]).contains("unknown command: task bogus"));
-    assert!(w.fails(&["account", "bogus"]).contains("unknown command: account bogus"));
-    assert!(w.fails(&["mock", "bogus"]).contains("unknown command: mock bogus"));
+    assert!(err.contains("unknown command") && err.contains("kb --help"), "{err}");
+    assert!(w.fails(&["task", "bogus"]).contains("unknown command after kb task"));
+    assert!(w.fails(&["account", "bogus"]).contains("unknown command after kb account"));
+    assert!(w.fails(&["mock", "bogus"]).contains("unknown command after kb mock"));
     assert!(w.fails(&["key", "bogus"]).contains("unknown command: use kb key rotate"));
     assert!(w.fails(&["--bogus"]).contains("--bogus"));
 }
@@ -1112,7 +1112,15 @@ fn an_error_never_repeats_a_code() {
     let (code, invitation) = ("ABCD-EFGH-SECRETCODE", "KBG1:SECRETCODE:cal@example.org");
     for args in [
         &["init", "--join", code][..],
+        &["init", &format!("--join={code}")],
         &["init", code],
+        &[code],
+        &["sync", code],
+        &["schedule", code],
+        &["account", invitation],
+        &["account", "login", invitation],
+        &["task", code],
+        &["mcp", code],
         &["key", code],
         &["group", code],
         &["group", "join", invitation],
@@ -1127,5 +1135,6 @@ fn an_error_never_repeats_a_code() {
     assert!(w.kb(&["init", "--join", code]).err.contains("read from stdin"));
     assert!(w.kb(&["key", code]).err.contains("rekey"));
     assert!(w.kb(&["group", "join", invitation]).err.contains("kb group join <account> <code>"));
+    assert!(w.kb(&["init", &format!("--join={code}")]).err.contains("--join takes no value"));
     assert!(w.kb(&["init", "--bogus"]).err.contains("--bogus"));
 }
