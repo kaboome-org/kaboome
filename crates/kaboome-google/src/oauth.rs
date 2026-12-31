@@ -32,6 +32,10 @@ pub const SCOPES: &[&str] = &[
 pub const CONTACT_SCOPES: &[&str] =
     &["https://www.googleapis.com/auth/contacts.readonly", "https://www.googleapis.com/auth/contacts.other.readonly"];
 
+/// Optional: when guests are busy, for meetings that schedule themselves. Only times, and only
+/// of people who share them with the user. The narrowest scope `freeBusy.query` takes.
+pub const FREEBUSY_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events.freebusy";
+
 /// A new login: the refresh token and which of the optional scopes asked for
 /// were granted (users may untick them on the consent screen).
 pub struct Grant {
