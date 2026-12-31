@@ -6684,3 +6684,95 @@ fn a_move_that_breaks_off_is_finished_and_still_says_so() {
     let (moved, _) = moved_in(&w, &a, Some(&key), Cal::Primary(work));
     assert_eq!(moved.expect("moved").1, Some(known));
 }
+
+/// Moves the file of the party to the calendar `to` and approves it.
+fn move_party(d: &mut Device, from: &str, to: &str) {
+    fs::create_dir_all(d.file(&format!("calendars/{to}"))).unwrap();
+    let [old, new] = [from, to].map(|c| d.file(&format!("calendars/{c}/party.ics")));
+    fs::rename(old, new).unwrap();
+    d.vault.approve(&["party".into()], true).unwrap();
+}
+
+/// What a move adds to the record may be what no longer fits into one entry. The event
+/// moves all the same, and one that does not fit at all stays where it is.
+#[test]
+fn a_move_does_not_make_a_long_event_too_long() {
+    let w = World::new("moved-long");
+    let work = Account::WORK;
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    let mut a = w.device("a");
+    let sealed = kaboome_core::group::seal_key(&AwsLc, &a.keys, &a.ivs, work, &key).unwrap();
+    a.vault.set_group_key(work, Some(sealed)).unwrap();
+    // Text that cannot be compressed, the same in every run.
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let text: String = std::iter::repeat_with(|| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[(seed >> 58) as usize])
+    })
+    .take(40_000)
+    .collect();
+    let long = |len: usize| Event { encrypt: true, description: text[..len].into(), ..party() };
+    let save = |a: &mut Device, len| a.vault.save_user_item(&Item::Event(long(len)), true).unwrap();
+    let push = |a: &mut Device| {
+        let mut google = w.google();
+        let mut s = Syncer { vault: &mut a.vault, api: &mut google, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+        s.push(ts(NOW), &mut Report::default()).is_ok()
+    };
+    a.add(Item::Event(long(100)));
+    a.sync(&w, NOW);
+    let (mut fits, mut not) = (100, text.len());
+    while not - fits > 1 {
+        let mid = usize::midpoint(fits, not);
+        save(&mut a, mid);
+        if push(&mut a) { fits = mid } else { not = mid }
+    }
+    let records = |c| live(&w, c).iter().filter(|e| e.marker() == Some("record")).count();
+    for len in [fits, fits - 20, fits - 60] {
+        save(&mut a, len);
+        assert!(push(&mut a), "{len} of {fits}");
+        for (from, to) in [("private", "work"), ("work", "private")] {
+            move_party(&mut a, from, to);
+            let moved = push(&mut a);
+            let (there, here) = (records(Cal::Primary(work)), records(Cal::Data));
+            assert_eq!(there + here, 1, "{len} of {fits}, to {to}");
+            // Its path and account may be longer in the other calendar: then it stays.
+            assert!(moved || len > fits - 60, "{len} of {fits}, to {to}");
+        }
+    }
+}
+
+/// A move the provider refuses, taken back by the user: the record still says when it was
+/// moved to where it is.
+#[test]
+fn a_move_taken_back_leaves_the_earlier_one() {
+    for sync_between in [false, true] {
+        let w = World::new("moved-taken-back");
+        let work = Account::WORK;
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let mut a = w.device("a");
+        let sealed = kaboome_core::group::seal_key(&AwsLc, &a.keys, &a.ivs, work, &key).unwrap();
+        a.vault.set_group_key(work, Some(sealed)).unwrap();
+        a.add(Item::Event(Event { encrypt: true, ..party() }));
+        a.sync(&w, NOW);
+        move_party(&mut a, "private", "work");
+        a.sync(&w, NOW);
+        let (moved, _) = moved_in(&w, &a, Some(&key), Cal::Primary(work));
+        assert!(moved.is_some());
+        move_party(&mut a, "work", "private");
+        if sync_between {
+            let answer = kaboome_core::google::ApiError::Refused("403 read-only".into());
+            sync_with(&mut a, &mut Refusing { google: w.google(), account: work, reading: false, answer });
+        }
+        move_party(&mut a, "private", "work");
+        let e = Event { location: "Garden".into(), ..stored(&a, "party") };
+        a.vault.save_user_item(&Item::Event(e), true).unwrap();
+        a.sync(&w, NOW);
+        assert_eq!(moved_in(&w, &a, Some(&key), Cal::Primary(work)).0, moved, "sync between: {sync_between}");
+        // The next move that goes through is noted as usual.
+        move_party(&mut a, "work", "private");
+        a.sync(&w, NOW);
+        assert!(moved_in(&w, &a, None, Cal::Data).0.unwrap().0 > moved.unwrap().0);
+    }
+}

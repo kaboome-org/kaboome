@@ -1695,7 +1695,8 @@ fn open_db(path: &Path) -> Result<Connection> {
          -- When an item was last moved to another calendar (see `Moved` in sync.rs). Not tied
          -- to `remote`: that row goes for a moment while the record moves.
          CREATE TABLE IF NOT EXISTS moved (
-             uid TEXT PRIMARY KEY, calendar TEXT NOT NULL, at TEXT NOT NULL, seen TEXT);
+             uid TEXT NOT NULL, calendar TEXT NOT NULL, at TEXT NOT NULL, seen TEXT,
+             PRIMARY KEY (uid, calendar));
          -- Events Kaboome owns in primary calendars (blockers, plaintext copies).
          CREATE TABLE IF NOT EXISTS owned (
              calendar TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, fingerprint TEXT NOT NULL,
