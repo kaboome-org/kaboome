@@ -6580,6 +6580,80 @@ fn a_deletion_is_noticed_although_everything_is_listed_anew() {
     }
 }
 
+/// Two events moved into a group while the place in the list was lost, and edited here. The
+/// connection ends while the deletions are asked for: the edits must not lose what they were
+/// made on.
+#[test]
+fn a_connection_lost_while_asking_for_deletions_loses_no_edit() {
+    let group = Account::WORK;
+    for gets in 0..4 {
+        let w = World::new("unheard-offline");
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let [mut a, mut b] = ["a", "b"].map(|name| {
+            let d = w.device(name);
+            let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, group, &key).unwrap();
+            d.vault.set_group_key(group, Some(sealed)).unwrap();
+            d
+        });
+        let uids = ["one", "two"];
+        for uid in uids {
+            a.add(Item::Event(Event { uid: uid.into(), account: Account::PRIVATE, ..party() }));
+        }
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        fs::create_dir_all(a.file("calendars/work")).unwrap();
+        for uid in uids {
+            fs::rename(a.file(&format!("calendars/private/{uid}.ics")), a.file(&format!("calendars/work/{uid}.ics")))
+                .unwrap();
+            let e = Event { location: "Cellar".into(), ..stored(&b, uid) };
+            b.vault.propose_update(&Item::Event(e)).unwrap();
+        }
+        a.approve_all();
+        a.sync(&w, NOW);
+        b.approve_all();
+        b.vault.reset_sync_tokens().unwrap();
+        let mut api = Asking(w.google(), gets);
+        let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+        let ended = s.pull(&mut Report::default()).is_err();
+        assert_eq!(ended, gets < 2, "{gets}");
+        for _ in 0..3 {
+            b.sync(&w, NOW);
+            a.sync(&w, NOW);
+        }
+        for d in [&a, &b] {
+            for uid in uids {
+                let e = stored(d, uid);
+                assert_eq!((e.account, e.location.as_str()), (group, "Cellar"), "{uid}, {gets}");
+            }
+        }
+    }
+}
+
+/// Goes offline after so many entries were asked for.
+struct Asking(MockGoogle, usize);
+
+impl CalendarApi for Asking {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.1 = self.1.checked_sub(1).ok_or_else(|| ApiError::Other("offline".into()))?;
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+}
+
 /// Like Outlook: what is not there looks deleted.
 struct Forgetful(MockGoogle);
 
