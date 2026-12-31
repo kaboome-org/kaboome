@@ -644,17 +644,28 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - Field-by-field 3-way merge against the base. If both sides changed the same field, the higher HLC wins.
    - Retry.
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
+   - A native event that was deleted at the provider cannot be created anew there. An edit made here, also one approved
+     later in the review, goes with it: the one case in which an edit does not beat a deletion. The sync names the event.
+     An edit also goes when the invitation was declined elsewhere, or when the device only had a copy of the event (a
+     mirror) and no longer gets it: it could never be sent. The message says which of the three it was, and speaks of a
+     deletion only if the provider reports one.
    - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED`, `X-KABOOME-ALSO` and `X-KABOOME-RELEASED` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that is **damaged** at the provider (cut off, changed by hand) does not stop the sync: it is reported
      with its calendar, ID and length. A device that has the item sends its version again over it, also one that
      made the item itself (a block with a derived UID); one that does not skips it and lists it again next time.
      Nobody can tell what the damaged record held, so the version written over it says so (`over`): which damage,
-     and, encrypted like the rest, the newest version from before it that its device knew. A device that hears of
-     this damage for the first time merges against that version or the one it knew itself, whichever is older: the
-     newer one holds an edit the other side has not seen. After that its usual base is right again. Every later
-     version of the record carries the note on (locally: `written_over`), because some device may still not have
-     heard; whoever knew a newer version puts that one in and sends the record again, even if nothing else changed.
+     and, encrypted like the rest, the newest version from before it that its device knew. Between two damages every
+     version builds on the one before. So after several damages the note says for each such stretch how far this
+     version contains it (`sync/damages.rs`); clocks only tell the order within a stretch, where no version
+     goes over one with a newer clock (it gets a new one). A device merges against the
+     newest version of its own stretch that both sides contain. If they share versions of other stretches, too, a
+     field that is as in any of them counts as unchanged on that side; if they do not agree whether it is encrypted, it is.
+     Every later
+     version of the record carries the note on (locally: `written_over` and `contained`), because some device may still
+     not have heard; whoever knew more puts that in and sends the record again, even if nothing else changed. If the
+     record gets too long, the versions of the oldest stretches are left out first. Versions up to 0.4.0 note and read
+     only the last damage.
      A deletion does not go over a damaged record: the item comes back,
      is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.
      Perhaps the damaged record said that the user took details back. So a device that finds or first hears of the
@@ -692,7 +703,9 @@ guests get a mail, or a text a provider has read cannot be taken back.
   field: only what the action changed goes back, and only where nobody changed it since. If a record was deleted since, if one the action
   created was changed since, or if a change to one waits in the review, or if another device
   touched the record and undo would show it to more people again, undo is refused with the reason.
-- After the 10 seconds the core refuses, too. The Sync button means "send now" and ends the offers.
+- After the 10 seconds the core refuses, too. The Sync button means "send now" and ends the offers. So do signing out,
+  choosing another calendar and removing an account, also on another device: undo would bring back an event whose calendar
+  is gone here (`leave_calendar`). Without its hold an action cannot be undone.
 - No undo: creating something (delete it), answers to group events someone else hosts (answer again), approvals in the review, mails.
 
 ## Scheduler

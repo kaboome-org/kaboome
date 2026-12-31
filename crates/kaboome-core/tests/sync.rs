@@ -16,6 +16,8 @@ const ALL: [Account; 2] = [Account::PRIVATE, Account::WORK];
 const ALL_CALS: [Cal; 3] = [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)];
 use kaboome_core::vault::Vault;
 
+#[path = "sync/damaged.rs"]
+mod damaged;
 #[path = "sync/withdrawn.rs"]
 mod withdrawn;
 
@@ -1954,12 +1956,16 @@ fn a_damaged_record_of_an_item_both_devices_make_is_written_over() {
 
 /// Cuts the end off a sealed record, as it stands at the provider.
 fn damage(w: &World, id: &str) {
+    damage_in(w, Cal::Data, id);
+}
+
+fn damage_in(w: &World, cal: Cal, id: &str) {
     let mut g = w.google();
-    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.id == id).expect("the record");
+    let mut rec = g.events(cal).into_iter().find(|e| e.id == id).expect("the record");
     let etag = rec.etag.clone();
     rec.description.truncate(rec.description.len() - 8);
     rec.private.retain(|k, _| k == "kb");
-    g.update(Cal::Data, &rec, &etag).unwrap();
+    g.update(cal, &rec, &etag).unwrap();
 }
 
 fn record_id(d: &Device, uid: &str) -> String {
@@ -4525,6 +4531,36 @@ fn delete(d: &mut Device, uid: &str) -> kaboome_core::undo::Undo {
     })
 }
 
+/// Signing out, choosing another calendar and removing the account: what the account's calendar
+/// showed is gone here, so undo must not bring any of it back. If the calendar could not be left
+/// (offline), undo is still there.
+#[test]
+fn nothing_can_be_undone_once_its_calendar_was_left() {
+    for (keep_plain, offline) in [(true, false), (false, false), (false, true)] {
+        let case = format!("keep plain: {keep_plain}, offline: {offline}");
+        let w = World::new("undo-left");
+        let mut a = w.device("a");
+        w.own_native(Account::WORK, "lunch", "Lunch", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
+        let Item::Event(own) = event("own") else { unreachable!() };
+        a.add(Item::Event(Event { account: Account::WORK, ..own }));
+        a.sync(&w, NOW);
+        let uids: Vec<String> = a.vault.snapshot().unwrap().into_keys().collect();
+        let lunch = uids.iter().find(|u| u.ends_with("lunch")).unwrap().clone();
+        let undos = [delete(&mut a, &lunch), delete(&mut a, "own")];
+
+        let writes = if offline { 0 } else { usize::MAX };
+        let mut api = withdrawn::Cut(Bound { google: w.google(), to: office() }, writes);
+        let left = Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+            .leave_calendar(Account::WORK, true, keep_plain);
+        assert_eq!(left.is_err(), offline, "{case}");
+        for undo in &undos {
+            assert_eq!(a.vault.undo(undo, ts(WITHIN)).is_ok(), offline, "{case}");
+        }
+        let there = a.vault.snapshot().unwrap();
+        assert_eq!([&lunch, "own"].map(|u| there.contains_key(u)), [offline; 2], "{case}");
+    }
+}
+
 /// The provider's side of removing an event: an invitation is declined (its
 /// organizer hears of it), an own one deleted. Neither happens while it can be undone.
 #[test]
@@ -5918,11 +5954,11 @@ fn an_entry_of_another_person_does_not_set_devices_against_each_other() {
     at_rest(&mut new, &mut old);
     assert!(titled(&new, "Dinner at Kim's").is_some() && titled(&old, "Dinner at Kim's").is_none());
 
-    // The user gives it a title of their own, then its author deletes it: the edit keeps it here.
+    // The user gives it a title of their own, then its author deletes it: it goes here as well.
     new.edit("calendars/work/work-0123456789abcdef.ics", |t| t.replace("Dinner at Kim's", "My dinner"));
     w.google().delete(Cal::Primary(Account::WORK), &ev.id, &ev.etag).unwrap();
     at_rest(&mut new, &mut old);
-    assert!(titled(&new, "My dinner").is_some());
+    assert!(titled(&new, "My dinner").is_none() && titled(&new, "Dinner at Kim's").is_none());
 }
 
 /// Two people, each with their own Kaboome and keys: what one writes into the other's
@@ -6404,6 +6440,115 @@ fn details_hidden_here_go_at_once_while_a_change_waits_for_the_review() {
             assert!(!text.contains(DETAILS[2]), "{case}: the note is gone");
         }
     }
+}
+
+/// An event of the provider's own is deleted there while B has an edit of it, or a change
+/// that is approved later: it goes on B as well, which says so once. No sync could bring
+/// it back, nor clear it away.
+#[test]
+fn an_edited_event_of_the_provider_goes_when_it_was_deleted_there() {
+    for (waits, between) in [(false, false), (false, true), (true, false)] {
+        let case = format!("waits in the review: {waits}, between pull and push: {between}");
+        let w = World::new("native-gone");
+        let mut b = w.device("b");
+        w.own_native(Account::WORK, "standup1", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        b.sync(&w, NOW);
+        let uid = "work-standup1";
+        let e = Item::Event(Event { location: "Cellar".into(), ..stored(&b, uid) });
+        if waits {
+            b.vault.propose_update(&e).unwrap();
+        } else {
+            b.vault.save_user_item(&e, true).unwrap();
+        }
+        let mut report = Report::default();
+        if between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        let mut g = w.google();
+        let cal = Cal::Primary(Account::WORK);
+        let etag = g.get(cal, "standup1").unwrap().etag;
+        g.delete(cal, "standup1", &etag).unwrap();
+        drop(g);
+        if waits {
+            sync_waiting(&mut b, &mut w.google(), uid);
+            assert!(b.vault.comes_back(uid).unwrap(), "{case}");
+            b.vault.approve(&[uid.into()], true).unwrap();
+        }
+        if !between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        half_sync(&mut b, &mut w.google(), &mut report, true);
+        let said = "“Standup” was deleted in its calendar meanwhile, so your change to it is gone too";
+        assert_eq!(report.skipped, [said], "{case}");
+        assert!(!b.vault.snapshot().unwrap().contains_key(uid), "{case}: gone here too");
+        assert!(live(&w, cal).iter().all(|e| e.id != "standup1"), "{case}: and stays so there");
+        let r = b.sync(&w, NOW);
+        assert!(r.skipped.is_empty() && r.pushed == 0, "{case}: at rest: {r:?}");
+    }
+}
+
+/// The same with an invitation the user declines elsewhere: nobody deleted it, and the sync
+/// does not say so.
+#[test]
+fn an_edit_of_an_invitation_declined_elsewhere_goes_with_it() {
+    for between in [false, true] {
+        let case = format!("between pull and push: {between}");
+        let w = World::new("native-declined");
+        let mut b = w.device("b");
+        // Its guests may change it.
+        let mut ev = RemoteEvent::new("meeting1".into(), ts("2026-11-03T08:00:00"), ts("2026-11-03T09:00:00"));
+        (ev.summary, ev.organizer) = ("Review".into(), Some("mailto:boss@company.example".into()));
+        (ev.organizer_self, ev.editable) = (false, true);
+        w.google().insert(Cal::Primary(Account::WORK), &ev).unwrap();
+        b.sync(&w, NOW);
+        let uid = "work-meeting1";
+        let e = Item::Event(Event { location: "Cellar".into(), ..stored(&b, uid) });
+        b.vault.save_user_item(&e, true).unwrap();
+        let mut report = Report::default();
+        if between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        let cal = Cal::Primary(Account::WORK);
+        let etag = w.google().get(cal, "meeting1").unwrap().etag;
+        w.google().decline(cal, "meeting1", &etag).unwrap();
+        if !between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        half_sync(&mut b, &mut w.google(), &mut report, true);
+        let said = "The invitation “Review” was declined meanwhile, so your change to it is gone too";
+        assert_eq!(report.skipped, [said], "{case}");
+        assert!(!b.vault.snapshot().unwrap().contains_key(uid), "{case}");
+        let r = b.sync(&w, NOW);
+        assert!(r.skipped.is_empty() && r.pushed == 0, "{case}: at rest: {r:?}");
+    }
+}
+
+/// A phone sees the events of "work" through copies. The computer that writes them signs out
+/// of "work": the event is still there, only the phone no longer hears of it. Its edit could
+/// never be sent, and the sync does not call the event deleted.
+#[test]
+fn an_edit_of_an_event_that_is_no_longer_passed_on_goes_with_it() {
+    let w = World::new("native-copy-gone");
+    let (mut mac, mut phone) = (w.device("mac"), w.device("phone"));
+    w.own_native(Account::WORK, "standup1", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+    mac.sync(&w, NOW);
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    let uid = "work-standup1";
+    let e = Item::Event(Event { location: "Cellar".into(), ..stored(&phone, uid) });
+    phone.vault.save_user_item(&e, true).unwrap();
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(stored(&phone, uid).location, "Cellar", "kept as long as the event reaches the phone");
+    let mut api = w.google();
+    Syncer { vault: &mut mac.vault, api: &mut api, provider: &AwsLc, keys: &mac.keys, ivs: &mac.ivs }
+        .leave_calendar(Account::WORK, true, false)
+        .unwrap();
+    drop(api);
+    let r = phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(r.skipped, ["“Standup” no longer reaches this device, so your change to it is gone too"]);
+    assert!(!phone.vault.snapshot().unwrap().contains_key(uid));
+    assert!(live(&w, Cal::Primary(Account::WORK)).iter().any(|e| e.id == "standup1"), "still takes place");
+    let r = phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert!(r.skipped.is_empty() && r.pushed == 0, "at rest: {r:?}");
 }
 
 /// B hides an event, or takes its note out, and a further change waits in B's review. A
