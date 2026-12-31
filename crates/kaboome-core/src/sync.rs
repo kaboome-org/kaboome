@@ -2611,8 +2611,7 @@ impl Syncer<'_> {
         // Exactly this: no second mail. (Under a claim that is gone: marked anew, or a
         // device that sent it would take it for a duplicate.)
         let under = cur.private.get(SENT_UNDER);
-        if cur.private.get(SENT) == ev.private.get(SENT)
-            && under.is_none_or(|u| Some(u) == ev.private.get(SENT_UNDER))
+        if cur.private.get(SENT) == ev.private.get(SENT) && under.is_none_or(|u| Some(u) == ev.private.get(SENT_UNDER))
         {
             return Ok(Sent::Yes(cur));
         }

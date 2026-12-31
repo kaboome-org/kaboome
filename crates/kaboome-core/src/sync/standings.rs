@@ -315,11 +315,20 @@ impl Syncer<'_> {
         };
         // Called back at the provider, or made private here: no meeting with guests any more.
         let meeting = event.as_ref().filter(|e| e.invite.is_native());
+        let heard = self.vault.heard(&uid)?;
+        let all = heard.as_ref().map(Heard::answers).unwrap_or_default();
         // Only those to the time it has now.
-        let heard = self.vault.heard(&uid)?.filter(|h| meeting.is_some_and(|e| e.start == h.start));
-        let answers = heard.as_ref().map(Heard::answers).unwrap_or_default();
+        let current = heard.filter(|h| meeting.is_some_and(|e| e.start == h.start));
+        let answers = if current.is_some() { all.clone() } else { vec![] };
         let step = {
-            let around = self.vault.around_meeting(&standing.uid, &uid, terms, monday, &self.listed(ACCEPTED)?, &self.member_tag())?;
+            let around = self.vault.around_meeting(
+                &standing.uid,
+                &uid,
+                terms,
+                monday,
+                &self.listed(ACCEPTED)?,
+                &self.member_tag(),
+            )?;
             let room = |slot: Interval| self.vault.meeting_leaves_room(&around, slot, terms.priority, now);
             standing::decide(&Look {
                 now,
@@ -334,16 +343,15 @@ impl Syncer<'_> {
                 leaves_room: &room,
             })
         };
-        let next = Week::after(kept.as_ref().map(|k| &k.mine.week), &step, meeting.map(|e| e.start), &answers);
+        // Where the user has moved it nobody has said no yet.
+        let known = if matches!(step, Step::Follow(_)) { &all } else { &answers };
+        let next = Week::after(kept.as_ref().map(|k| &k.mine.week), &step, meeting.map(|e| e.start), known);
         let first = kept.is_none();
         let mut kept = match (kept, &next) {
             (Some(k), _) => k,
-            (None, Some(w)) => Kept::new(WeekOf {
-                standing: standing.uid.clone(),
-                monday,
-                event: uid.clone(),
-                week: w.clone(),
-            }),
+            (None, Some(w)) => {
+                Kept::new(WeekOf { standing: standing.uid.clone(), monday, event: uid.clone(), week: w.clone() })
+            }
             (None, None) => return Ok(()),
         };
         // 1. The record.
@@ -363,11 +371,13 @@ impl Syncer<'_> {
                 self.put_meeting(&uid, terms, event, at)?;
             }
             Step::Nothing if kept.mine.week.done => {
-                if let (Some(e), Some(heard)) = (event, heard) {
+                if let (Some(e), Some(heard)) = (event, current) {
                     self.show_answers(e, &heard)?;
                 }
             }
-            Step::Skip(Why::Removed) | Step::Follow(_) | Step::Nothing | Step::Ask(_) => {}
+            // The guests are asked anew, as after a move by Kaboome.
+            Step::Follow(at) => self.put_meeting(&uid, terms, event, at)?,
+            Step::Skip(Why::Removed) | Step::Nothing | Step::Ask(_) => {}
             Step::Skip(_) | Step::Finish(None) | Step::Cancel => {
                 let _gate = self.vault.exclusive();
                 self.vault.remove_synced(&uid)?;
@@ -404,12 +414,15 @@ impl Syncer<'_> {
 
     fn put_meeting(&mut self, uid: &str, terms: &Terms, event: Option<Event>, at: Timestamp) -> Result<()> {
         let _gate = self.vault.exclusive();
-        let mut e = event.unwrap_or_else(|| terms.event(uid, at));
+        let mut e = event.clone().unwrap_or_else(|| terms.event(uid, at));
         // As long as it is: the user may have made it longer.
         (e.start, e.end) = (at, at + e.end.duration_since(e.start));
         // They were asked about another time.
         for a in &mut e.attendees {
             a.status = "NEEDS-ACTION".into();
+        }
+        if event.as_ref() == Some(&e) {
+            return Ok(());
         }
         let hlc = self.vault.tick()?;
         Ok(self.vault.put_synced(&Item::Event(e), &hlc)?)

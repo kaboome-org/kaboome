@@ -197,6 +197,9 @@ in a single data calendar, at fake dates.
     one without (sent by an older version) is left alone. A claim that is gone while its invitation stands is
     made anew with the invitation's tag. The record goes when the event is deleted, private or in another
     account.
+    If another device has changed the invitation meanwhile: the same content is not sent again, a device whose own
+    event is behind waits for the next sync, and answers to the same time are kept. Answers alone do not bring back
+    an event that was deleted elsewhere; an edit does.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
     choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar
@@ -728,8 +731,8 @@ reserves **focus time** on each day that adds up to what is committed to it.
 
 ## Standing meetings (being built, #277)
 
-One-on-ones and the like that find their own time. **So far only the deciding part exists (`standing.rs`)**: nothing
-stores, syncs or sends it, and the app does not offer it.
+One-on-ones and the like that find their own time. `standing.rs` decides, `standing/store.rs` keeps, `sync/standings.rs`
+does it. **The app does not offer it yet**, and whether guests are free is not looked up. Tested on the simulated calendar only.
 
 - **Terms** (`Standing`): who, how long, every 1, 2 or 4 weeks, the best time, the allowed ones, priority and time zone. Merged
   field by field, the later change wins; fields of a newer version are kept. Ending beats only the changes it knew of.
@@ -751,6 +754,19 @@ stores, syncs or sends it, and the app does not offer it.
   (`done`). So a device that stopped half way is finished by another, and is not taken for the user having moved or
   deleted the meeting: until then the record knows where the event may still be (`from`). Anywhere else the user has put
   it, and the record follows. Finishing sends only what is still confirmed, with a day's notice; otherwise it is decided anew.
+- **Stored** in the folder's database, not in `data/`: no agent or script can set up something that invites people. An
+  event it has placed is an ordinary file, and a change of that waits in the review as always; until then nothing is decided.
+- **Synced** as two kinds of sealed records in the data calendar, `standing` (terms) and `standing-week` (one per week, ID
+  `HMAC(K_id, "standing-week" ‖ uid ‖ Monday)`). Versions up to 0.3.0 ignore both. Weeks are deleted four weeks after they are over.
+- **One sender.** The record of the week is written only over the version that was read (`If-Match`), so of two devices one
+  decides. Then the event, then the invitation as for any event, and `done` only once the event is at the provider.
+  Outlook cannot refuse a second entry with the same ID, so there a first record is read back with the next sync before
+  anybody is invited. Only a device that reaches the calendar of the invitation decides; what the user says on another one
+  (skip, leave it there, end) travels in the records.
+- **Answers** come from the invitation at the provider, together with the time they are about (`Heard`), not from the
+  event: merging two devices' versions of that can bring back an old "no".
+- **A meeting gives way** to events of the user and to invitations they accepted (`responseStatus`), not to unanswered ones. Of two
+  standing meetings in one place only the one with the larger UID gives way, or both would move.
 
 ## Actual times
 
