@@ -1720,6 +1720,10 @@ fn open_db(path: &Path) -> Result<Connection> {
              uid TEXT NOT NULL REFERENCES remote (uid) ON DELETE CASCADE, n INTEGER NOT NULL,
              damage TEXT NOT NULL, stretch TEXT NOT NULL, path TEXT, ics TEXT, hlc TEXT,
              PRIMARY KEY (uid, n));
+         -- What the guests of an event were shown since such a damage (see sync/invited.rs).
+         CREATE TABLE IF NOT EXISTS shown_to_guests (
+             uid TEXT PRIMARY KEY REFERENCES remote (uid) ON DELETE CASCADE,
+             heard TEXT NOT NULL, parts TEXT NOT NULL);
          -- When an item was last moved to another calendar (see `Moved` in sync.rs). Not tied
          -- to `remote`: that row goes for a moment while the record moves.
          CREATE TABLE IF NOT EXISTS moved (

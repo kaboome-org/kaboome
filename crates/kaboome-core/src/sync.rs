@@ -33,9 +33,11 @@ use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
 
 mod damages;
+mod invited;
 mod standings;
 
 use damages::{Contained, WrittenOver};
+use invited::{Differs, guests};
 
 #[derive(Debug)]
 pub struct SyncError {
@@ -2704,13 +2706,7 @@ impl Syncer<'_> {
     /// Fingerprint of an invitation: what Kaboome decides, not the guests' answers
     /// (an answer must not make Kaboome write, and so notify everyone, again).
     fn invite_fingerprint(&self, ev: &RemoteEvent) -> String {
-        let mut guests: Vec<String> = ev
-            .attendees
-            .iter()
-            .map(|a| format!("{}/{}", a.address.trim_start_matches("mailto:").to_lowercase(), a.optional))
-            .collect();
-        guests.sort();
-        let text = format!("{}\0{}", self.fingerprint(ev), guests.join(","));
+        let text = format!("{}\0{}", self.fingerprint(ev), guests(ev));
         data_encoding::HEXLOWER.encode(&self.provider.sha384(text.as_bytes())[..16])
     }
 
@@ -2774,7 +2770,7 @@ impl Syncer<'_> {
                 continue;
             }
             let mut ev = self.invite_event(e, id);
-            let fp = self.invite_fingerprint(&ev);
+            let mut fp = self.invite_fingerprint(&ev);
             if let Some((etag, f)) = owned.get(id)
                 && f == CANCELLED
             {
@@ -2799,6 +2795,17 @@ impl Syncer<'_> {
             if !tag.is_empty() {
                 ev.private.insert(SENT_UNDER.into(), tag.clone());
             }
+            let mut known = None;
+            if let Some((etag, f)) = owned.get(id).filter(|(_, f)| f != ELSEWHERE) {
+                match self.after_damage(cal, e, &mut ev, etag, *f == fp)? {
+                    Differs::Send(parts) => known = parts,
+                    // The mark of its claim may be out of date all the same.
+                    Differs::Leave if under.is_none_or(|u| *u == tag) => continue,
+                    Differs::Leave => {}
+                    Differs::Later => continue,
+                }
+                fp = self.invite_fingerprint(&ev);
+            }
             let saved = match owned.get(id) {
                 // Up to date, and not marked with a claim that is gone.
                 Some((_, f)) if *f == fp && under.is_none_or(|u| *u == tag) => {
@@ -2821,6 +2828,9 @@ impl Syncer<'_> {
                 Sent::Later => continue,
             };
             self.set_owned_key(&key, id, &saved.etag, &fp)?;
+            if let Some(parts) = known {
+                self.note_shown(&e.uid, &parts)?;
+            }
             if !tag.is_empty() {
                 self.set_owned_key(&under_key, id, "", &tag)?;
             }

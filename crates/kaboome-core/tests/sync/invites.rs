@@ -150,3 +150,211 @@ fn an_edit_still_brings_a_deleted_event_back() {
     assert_eq!(stored(&a, "x").summary, "Planning");
     assert_eq!(stored(&b, "x").summary, "Planning");
 }
+
+// ---- After the record of the event was damaged (#260) ---------------------------
+
+const NOTE: &str = "Bring the slides";
+
+fn guest(email: &str) -> Attendee {
+    Attendee { address: format!("mailto:{email}"), ..Default::default() }
+}
+
+/// An invitation with details and two guests, sent and known on all three devices.
+fn sent(name: &str) -> (World, [Device; 3]) {
+    let w = World::new(name);
+    let mut ds = ["a", "b", "c"].map(|n| w.device(n));
+    let e = open_event("shop", Account::PRIVATE);
+    let attendees = vec![guest("kim@x.org"), guest("lou@y.de")];
+    let (description, location) = (NOTE.into(), "Room 1".into());
+    ds[0].add(Item::Event(Event { description, location, attendees, invite: Invite::OpenDetails, ..e }));
+    for d in &mut ds {
+        d.sync(&w, NOW);
+    }
+    assert_eq!(w.google().notices().len(), 1);
+    (w, ds)
+}
+
+fn change(d: &mut Device, f: impl FnOnce(&mut Event)) {
+    let mut e = stored(d, "shop");
+    f(&mut e);
+    d.vault.save_user_item(&Item::Event(e), true).unwrap();
+}
+
+/// What the guests see: title, notes, place, start and who else is invited.
+fn shown(w: &World) -> (String, String, String, Timestamp, usize) {
+    let e = invitation(w, Account::PRIVATE).expect("sent");
+    (e.summary, e.description, e.location, e.start, e.attendees.len())
+}
+
+/// A changes the invitation, then the record is damaged before the others have heard of it.
+/// None of them, nor a new device, sends the guests the old version again.
+#[test]
+fn guests_do_not_get_an_old_version_after_the_record_was_damaged() {
+    let changes: [(&str, fn(&mut Event)); 5] = [
+        ("note", |e| e.description.clear()),
+        ("only the title", |e| e.invite = Invite::Open),
+        ("title", |e| e.summary = "Another title".into()),
+        ("time", |e| e.end = ts("2026-11-04T14:00:00")),
+        ("guest", |e| drop(e.attendees.pop())),
+    ];
+    for (what, f) in changes {
+        for first in 0..3 {
+            let case = format!("{what}, first: {first}");
+            let (w, [mut a, mut b, mut c]) = sent("invited-old");
+            change(&mut a, f);
+            a.sync(&w, NOW);
+            let after = shown(&w);
+            assert_eq!(w.google().notices().len(), 2, "{case}");
+            damage(&w, &record_id(&a, "shop"));
+            let mut new = w.device("new");
+            // Someone who has the item writes over the record; then the others hear of it.
+            for d in match first {
+                0 => [&mut b, &mut c, &mut new],
+                1 => [&mut c, &mut new, &mut b],
+                _ => [&mut new, &mut b, &mut c],
+            } {
+                d.sync(&w, NOW);
+                assert_eq!(shown(&w), after, "{case}");
+            }
+            for _ in 0..3 {
+                for d in [&mut a, &mut b, &mut new, &mut c] {
+                    d.sync(&w, NOW);
+                    assert_eq!(shown(&w), after, "{case}");
+                }
+            }
+            assert_eq!(w.google().notices().len(), 2, "{case}: {:?}", w.google().notices());
+            assert_eq!(stored(&a, "shop"), stored(&b, "shop"), "{case}");
+            // Nothing is held for good, not even a change back to what it was.
+            for note in ["New note", NOTE] {
+                change(&mut b, |e| (e.description, e.invite) = (note.into(), Invite::OpenDetails));
+                b.sync(&w, NOW);
+                assert_eq!(shown(&w).1, note, "{case}");
+            }
+        }
+    }
+}
+
+/// B has changed the time and not sent it yet: the guests get that, and only that.
+#[test]
+fn an_own_change_reaches_the_guests_without_the_old_note() {
+    for later in [false, true] {
+        let (w, [mut a, mut b, mut c]) = sent("invited-own");
+        change(&mut a, |e| e.description.clear());
+        a.sync(&w, NOW);
+        damage(&w, &record_id(&a, "shop"));
+        let start = ts("2026-11-04T12:30:00");
+        if later {
+            b.sync(&w, NOW);
+        }
+        change(&mut b, |e| e.start = start);
+        b.sync(&w, NOW);
+        for _ in 0..3 {
+            for d in [&mut c, &mut b, &mut a] {
+                d.sync(&w, NOW);
+                let s = shown(&w);
+                assert_eq!((s.1.as_str(), s.3), ("", start), "later: {later}");
+            }
+        }
+        assert_eq!(w.google().notices().len(), 3, "later: {later}: {:?}", w.google().notices());
+        // A change and the way back, also while A is still asleep.
+        for title in ["Changed", "Client workshop"] {
+            change(&mut b, |e| e.summary = title.into());
+            b.sync(&w, NOW);
+            assert_eq!(shown(&w).0, title, "later: {later}");
+        }
+    }
+}
+
+/// A sent the changed record but broke off before the invitation, then the record was
+/// damaged. B knows the new version: the guests have to hear of it.
+#[test]
+fn a_change_the_guests_have_not_got_is_still_sent() {
+    let (w, [mut a, mut b, _]) = sent("invited-behind");
+    change(&mut a, |e| e.summary = "Another title".into());
+    let mut api = Failing(w.google(), 1);
+    let mut r = Report::default();
+    let mut s = Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+    s.pull(&mut r).unwrap();
+    assert!(s.push(ts(NOW), &mut r).is_err());
+    assert_eq!(shown(&w).0, "Client workshop");
+    // B takes the record over, but does not get to the invitation either.
+    let mut api = Failing(w.google(), 0);
+    let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+    s.pull(&mut r).unwrap();
+    assert!(s.push(ts(NOW), &mut r).is_err());
+    assert_eq!(stored(&b, "shop").summary, "Another title");
+    damage(&w, &record_id(&a, "shop"));
+    b.sync(&w, NOW);
+    assert_eq!(shown(&w).0, "Another title");
+}
+
+/// Three devices change a field each, in any order, and the record is damaged now and then:
+/// no guest sees an older value again, and in the end the invitation is as the event.
+#[test]
+fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
+    let runs = std::env::var("KB_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(12);
+    let run = |seed: u64, damages: usize| -> Result<(), String> {
+        let mut rnd = damaged::random(seed);
+        let (w, mut ds) = sent("invited-random");
+        let mut last = [0u64; 3];
+        let mut seen = [0u64; 3];
+        let mut log = vec![];
+        let mut at: Vec<u64> = (0..damages).map(|_| 2 + rnd(10)).collect();
+        at.sort_unstable();
+        // Title, note and place end with a number that rises.
+        let number = |s: &str| s.rsplit(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let mut look = |w: &World, log: &Vec<String>| {
+            let s = shown(w);
+            for (n, now) in [&s.0, &s.1, &s.2].map(|t| number(t)).into_iter().enumerate() {
+                if now < seen[n] {
+                    return Err(format!("seed {seed}: part {n} back to {now} from {}: {}", seen[n], log.join(", ")));
+                }
+                seen[n] = now;
+            }
+            Ok(seen)
+        };
+        for d in &mut ds {
+            change(d, |e| (e.summary, e.description, e.location) = ("t 0".into(), "n 0".into(), "p 0".into()));
+            d.sync(&w, NOW);
+        }
+        for n in 1..=16 {
+            if at.contains(&n) {
+                damage(&w, &record_id(&ds[0], "shop"));
+                log.push("DAMAGE".to_owned());
+            }
+            let i = rnd(3) as usize;
+            if rnd(2) == 0 {
+                change(&mut ds[i], |e| match i {
+                    0 => e.summary = format!("t {n}"),
+                    1 => e.description = format!("n {n}"),
+                    _ => e.location = format!("p {n}"),
+                });
+                last[i] = n;
+                log.push(format!("edit {i}"));
+            } else {
+                ds[i].sync(&w, NOW);
+                log.push(format!("sync {i}"));
+                look(&w, &log)?;
+            }
+        }
+        let mut now = [0; 3];
+        let mut mails = 0;
+        for _ in 0..5 {
+            mails = w.google().notices().len();
+            for d in &mut ds {
+                d.sync(&w, NOW);
+                now = look(&w, &log)?;
+            }
+        }
+        if now != last || mails != w.google().notices().len() {
+            return Err(format!("seed {seed}: {now:?}, not {last:?}, or not at rest: {}", log.join(", ")));
+        }
+        Ok(())
+    };
+    for damages in 1..=3 {
+        // The first ones went wrong while only one version from before the damage was looked at.
+        let known: &[u64] = [&[898, 972][..], &[], &[156, 261]][damages - 1];
+        let failed: Vec<_> = known.iter().copied().chain(1..=runs).filter_map(|s| run(s, damages).err()).collect();
+        assert!(failed.is_empty(), "{damages} damages, {} of {runs}:\n{}", failed.len(), failed.join("\n"));
+    }
+}
