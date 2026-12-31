@@ -181,6 +181,29 @@ pub struct Member {
 type DbVersion = (i64, i64);
 type Snapshot = Arc<BTreeMap<String, Item>>;
 
+/// What the planner plans with (see `Vault::planning`).
+pub(crate) struct Planning {
+    tasks: Vec<Task>,
+    blocks: Vec<Block>,
+    states: Vec<State>,
+    busy: Vec<schedule::Interval>,
+    me: Option<String>,
+}
+
+impl Planning {
+    pub(crate) fn input<'a>(&'a self, settings: &'a Settings, now: jiff::Timestamp) -> Input<'a> {
+        Input {
+            now,
+            settings,
+            tasks: &self.tasks,
+            busy: &self.busy,
+            blocks: &self.blocks,
+            states: &self.states,
+            me: self.me.as_deref(),
+        }
+    }
+}
+
 /// Keeps local read-modify-write steps of several connections to one folder
 /// apart (the app's and the sync's, see `Vault::sibling`). Held only briefly,
 /// never across network calls. Re-entrant: a thread that holds it may take it again.
@@ -463,7 +486,7 @@ impl Vault {
     /// Forgets everything known about the Google side (e.g. when switching from the
     /// mock to real Google). The next sync starts from scratch; local items stay.
     pub fn reset_sync_state(&self) -> Result<()> {
-        self.db.execute_batch("DELETE FROM remote; DELETE FROM owned; DELETE FROM sync_tokens;")?;
+        self.db.execute_batch("DELETE FROM remote; DELETE FROM moved; DELETE FROM owned; DELETE FROM sync_tokens;")?;
         Ok(())
     }
 
@@ -1112,11 +1135,25 @@ impl Vault {
         self.reload_settings()?;
         self.settle_history(now)?;
         let snapshot = self.snapshot()?;
+        let planning = self.planning(&snapshot, now)?;
+        // Local block UIDs only need to be deterministic; Google sees HMAC-derived IDs.
+        let block_id = |task: &str, idx: u32| {
+            let h = AwsLc.sha384(format!("kaboome/block/v1\0{task}\0{idx}").as_bytes());
+            data_encoding::HEXLOWER.encode(&h[..16])
+        };
+        let input = planning.input(&self.settings, now);
+        let plan = schedule::schedule(&input, &block_id).map_err(VaultError::Invalid)?;
+        let skipped = self.apply_plan(&plan.blocks)?;
+        Ok((plan, skipped))
+    }
+
+    /// What the planner plans with, from `snapshot`.
+    pub(crate) fn planning(&self, snapshot: &BTreeMap<String, Item>, now: jiff::Timestamp) -> Result<Planning> {
         // Weeks whose goal is reached need no more focus time.
         let tasks: Vec<Task> = snapshot
             .values()
             .filter_map(
-                |i| if let Item::Task(t) = i { Some(crate::goal::settled(t, &snapshot, &self.tz)) } else { None },
+                |i| if let Item::Task(t) = i { Some(crate::goal::settled(t, snapshot, &self.tz)) } else { None },
             )
             .collect();
         let blocks: Vec<Block> =
@@ -1127,27 +1164,10 @@ impl Vault {
         let busy =
             BusySources::collect(snapshot.values(), &self.tz, now - SignedDuration::from_hours(24), now + horizon)
                 .for_scheduler();
-        // Local block UIDs only need to be deterministic; Google sees HMAC-derived IDs.
-        let block_id = |task: &str, idx: u32| {
-            let h = AwsLc.sha384(format!("kaboome/block/v1\0{task}\0{idx}").as_bytes());
-            data_encoding::HEXLOWER.encode(&h[..16])
-        };
         // The scheduler's horizon, not the wider one for busy time above.
         let plan_to = now + SignedDuration::from_hours(24 * self.settings.horizon_days as i64);
         let tasks = schedule::plannable_tasks(&tasks, &blocks, &states, &self.tz, now, plan_to);
-        let me = self.member()?;
-        let input = Input {
-            now,
-            settings: &self.settings,
-            tasks: &tasks,
-            busy: &busy,
-            blocks: &blocks,
-            states: &states,
-            me: me.as_deref(),
-        };
-        let plan = schedule::schedule(&input, &block_id).map_err(VaultError::Invalid)?;
-        let skipped = self.apply_plan(&plan.blocks)?;
-        Ok((plan, skipped))
+        Ok(Planning { tasks, blocks, states, busy, me: self.member()? })
     }
 
     /// The items with unreviewed folder edits, also those whose file cannot be read.
@@ -1234,7 +1254,7 @@ impl Vault {
         self.state_dir().join(format!("dev-token-{account}"))
     }
 
-    fn calendar_tag(&self, account: Account) -> Result<Option<String>> {
+    pub(crate) fn calendar_tag(&self, account: Account) -> Result<Option<String>> {
         Ok(self.calendar_binding(account)?.map(|b| crate::model::calendar_tag(&AwsLc, &b)))
     }
 
@@ -1692,6 +1712,11 @@ fn open_db(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS written_over (
              uid TEXT PRIMARY KEY REFERENCES remote (uid) ON DELETE CASCADE,
              damage TEXT NOT NULL, path TEXT, ics TEXT, hlc TEXT, unsent INTEGER NOT NULL);
+         -- When an item was last moved to another calendar (see `Moved` in sync.rs). Not tied
+         -- to `remote`: that row goes for a moment while the record moves.
+         CREATE TABLE IF NOT EXISTS moved (
+             uid TEXT NOT NULL, calendar TEXT NOT NULL, at TEXT NOT NULL, seen TEXT,
+             PRIMARY KEY (uid, calendar));
          -- Events Kaboome owns in primary calendars (blockers, plaintext copies).
          CREATE TABLE IF NOT EXISTS owned (
              calendar TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, fingerprint TEXT NOT NULL,

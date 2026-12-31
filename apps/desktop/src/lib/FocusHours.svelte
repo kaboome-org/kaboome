@@ -40,19 +40,19 @@
 
 <div class="hours">
   <div class="segmented" role="radiogroup" aria-label={t("hours.title")}>
-    <button type="button" role="radio" aria-checked={!value} class:on={!value} onclick={() => ((open = null), onChange(null))}>{t("hours.any")}</button>
-    <button type="button" role="radio" aria-checked={!!value} class:on={!!value} onclick={() => !value && onChange(last)}>{t("hours.fixed")}</button>
+    <button type="button" role="radio" aria-checked={!value} class={{ on: !value }} onclick={() => ((open = null), onChange(null))}>{t("hours.any")}</button>
+    <button type="button" role="radio" aria-checked={!!value} class={{ on: !!value }} onclick={() => !value && onChange(last)}>{t("hours.fixed")}</button>
   </div>
   {#if value}
     <div class="days" role="group" aria-label={t("hours.days")}>
       {#each [0, 1, 2, 3, 4, 5, 6] as d (d)}
-        <button type="button" class="option" class:on={value.days.includes(d)} aria-pressed={value.days.includes(d)} aria-label={weekdayName(d)} onclick={() => toggle(d)}>{weekdayName(d, "short").replace(".", "").slice(0, 2)}</button>
+        <button type="button" class={["option", { on: value.days.includes(d) }]} aria-pressed={value.days.includes(d)} aria-label={weekdayName(d)} onclick={() => toggle(d)}>{weekdayName(d, "short").replace(".", "").slice(0, 2)}</button>
       {/each}
     </div>
     <div class="times">
-      <button type="button" class="field" class:open={open === "from"} aria-expanded={open === "from"} onclick={() => (open = open === "from" ? null : "from")} aria-label={t("when.from", { time: value.from })}>{value.from}</button>
+      <button type="button" class={["field", { open: open === "from" }]} aria-expanded={open === "from"} onclick={() => (open = open === "from" ? null : "from")} aria-label={t("when.from", { time: value.from })}>{value.from}</button>
       <span>{t("task.to")}</span>
-      <button type="button" class="field" class:open={open === "to"} aria-expanded={open === "to"} onclick={() => (open = open === "to" ? null : "to")} aria-label={t("when.to", { time: value.to }) + (overnight ? `, ${t("hours.nextDay")}` : "")}>{value.to}{#if overnight}<small>{t("hours.nextDay")}</small>{/if}</button>
+      <button type="button" class={["field", { open: open === "to" }]} aria-expanded={open === "to"} onclick={() => (open = open === "to" ? null : "to")} aria-label={t("when.to", { time: value.to }) + (overnight ? `, ${t("hours.nextDay")}` : "")}>{value.to}{#if overnight}<small>{t("hours.nextDay")}</small>{/if}</button>
     </div>
     {#if open}{#key open}<!-- A time field knows no 24:00. --><TimePanel value={value[open] === "24:00" ? "00:00" : value[open]} onPick={pick} />{/key}{/if}
   {/if}

@@ -34,7 +34,7 @@
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && done()} />
 
-<div class="card {id}" class:narrow role="dialog" aria-label={t("tour.title")} aria-live="polite">
+<div class={[`card ${id}`, { narrow }]} role="dialog" aria-label={t("tour.title")} aria-live="polite">
   <small>{t("tour.step", { n: step + 1, of: STEPS.length })}</small>
   <h2>{t(`tour.${id}`)}</h2>
   <p>{t(narrow && id !== "calendar" ? `tour.${id}Phone` : `tour.${id}Text`)}</p>

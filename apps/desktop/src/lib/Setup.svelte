@@ -221,10 +221,10 @@
       {#if step >= 0 && !only}<small>{t("setup.step", { n: step + 1, of: steps.length })}</small>{/if}
     </header>
     {#if step >= 0 && !only}
-      <div class="dots" aria-hidden="true">{#each steps as s, i (s)}<i class:on={i <= step}></i>{/each}</div>
+      <div class="dots" aria-hidden="true">{#each steps as s, i (s)}<i class={{ on: i <= step }}></i>{/each}</div>
     {/if}
 
-    <div class="body" class:welcome={mode === "choose"}>
+    <div class={["body", { welcome: mode === "choose" }]}>
       {#if mode === "choose"}
         <h1 id="setup-title">{t("setup.welcome")}</h1>
         <p>{t("setup.welcomeText")}</p>
@@ -247,7 +247,7 @@
         </div>
         <label class="check"><input type="checkbox" bind:checked={saved} /> {t("setup.saved")}</label>
       {:else if mode === "connect" && provider && needsClient}
-        {@const p = provider}
+        {const p = $derived(provider)}
         <h1 id="setup-title">{t(p === "google" ? "clientSetup.titleGoogle" : "clientSetup.titleOutlook")}</h1>
         <p>{t(p === "google" ? "clientSetup.whyGoogle" : "clientSetup.whyOutlook")}</p>
         <ol>
@@ -278,7 +278,7 @@
         <input class="first" placeholder={t("setup.firstPlaceholder")} aria-label={t("setup.firstLabel")} bind:value={task} maxlength="200" />
         <div class="line" role="radiogroup" aria-label={t("task.effort")}>
           {#each [30, 60, 120] as d (d)}
-            <button class="option" role="radio" aria-checked={duration === d} class:on={duration === d} onclick={() => (duration = d)}>{fmtMinutes(d)}</button>
+            <button class={["option", { on: duration === d }]} role="radio" aria-checked={duration === d} onclick={() => (duration = d)}>{fmtMinutes(d)}</button>
           {/each}
         </div>
         <label class="ring"><span>{t("device.ring")}<small>{t("device.ringHint")}</small></span><input type="checkbox" class="switch" bind:checked={rings} /></label>
@@ -297,7 +297,7 @@
         <span></span>
         <button class="btn primary go" onclick={toConnect} disabled={!saved}>{t("setup.continue")}</button>
       {:else if mode === "connect" && provider && needsClient}
-        {@const p = provider}
+        {const p = $derived(provider)}
         <button class="btn text go" onclick={() => ((needsClient = false), (provider = null), (error = ""))}>{t("setup.back")}</button>
         <span class="space"></span>
         <button class="btn text go" onclick={() => connect(p)} disabled={busy}>{t("setup.retry")}</button>

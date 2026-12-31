@@ -42,7 +42,7 @@
   const box = (d: number, h: number, l: number) => `left: calc(${(d / 7) * 100}% + 3px); width: calc(${100 / 7}% - 6px); top: ${((h - 7) / 15) * 100}%; height: calc(${(l / 15) * 100}% - 3px);`;
 </script>
 
-<div class="picture" class:chaos aria-hidden="true">
+<div class={["picture", { chaos }]} aria-hidden="true">
   <div class="card">
     <div class="heads">{#each [0, 1, 2, 3, 4, 5, 6] as d (d)}<span>{weekdayName(d, "short").replace(".", "").slice(0, 2)}</span>{/each}</div>
     <div class="grid">
@@ -50,7 +50,7 @@
       {#each ENTRIES as [d, h, l, kind, key, x, y, turn], i (i)}
         <span class={kind} style="{box(d, h, l)} --x: {x}; --y: {y}; --turn: {turn}deg">{t(`setup.pic.${key}`)}</span>
       {/each}
-      {#each focus as [d, h, l], i (i)}<span class="focus" class:there={connected} style={box(d, h, l)}>{t("strip.focus")}</span>{/each}
+      {#each focus as [d, h, l], i (i)}<span class={["focus", { there: connected }]} style={box(d, h, l)}>{t("strip.focus")}</span>{/each}
     </div>
   </div>
 </div>
