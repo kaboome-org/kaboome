@@ -74,7 +74,7 @@ These errors are in 0.3.0 as well. Where something helps until all your devices 
   - **If an event has already come back, hide its details again, also after the update:** 0.4.0 does not do that by itself.
 - **Security: details you had hidden stayed readable while another change to the event waited in the review.** If that change
   came in before the next sync, the calendars showed the details until you had decided; with 0.2.0, your other devices put
-  them back at each sync. Now they are hidden right away, unless another device has edited the event in the meantime: then
+  them back at each sync. Now the next sync hides them, unless another device has edited the event in the meantime: then
   this lasts until you have decided, as before (#273). (#269)
   - *With 0.3.0:* sync right after you hide the details. If a change to the event comes into the review before that, decide
     on it soon.
