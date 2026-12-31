@@ -753,7 +753,8 @@ does it. **The app does not offer it yet**, and whether guests are free is not l
 - **The record of a week** (`Week`) is written before the event is touched, and says whether the event has followed
   (`done`). So a device that stopped half way is finished by another, and is not taken for the user having moved or
   deleted the meeting: until then the record knows where the event may still be (`from`). Anywhere else the user has put
-  it, and the record follows. Finishing sends only what is still confirmed, with a day's notice; otherwise it is decided anew.
+  it, and the record follows. Finishing sends only what is still confirmed, with a day's notice and to a slot still free;
+  otherwise it is decided anew. A first invitation is not finished once the terms are paused.
 - **Stored** in the folder's database, not in `data/`: no agent or script can set up something that invites people. An
   event it has placed is an ordinary file, and a change of that waits in the review as always; until then nothing is decided.
 - **Synced** as two kinds of sealed records in the data calendar, `standing` (terms) and `standing-week` (one per week, ID

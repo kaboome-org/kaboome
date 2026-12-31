@@ -343,6 +343,10 @@ impl Syncer<'_> {
                 leaves_room: &room,
             })
         };
+        // `finish_standings` does, once it is at the provider.
+        if step == Step::Note {
+            return Ok(());
+        }
         // Where the user has moved it nobody has said no yet.
         let known = if matches!(step, Step::Follow(_)) { &all } else { &answers };
         let next = Week::after(kept.as_ref().map(|k| &k.mine.week), &step, meeting.map(|e| e.start), known);
@@ -367,7 +371,7 @@ impl Syncer<'_> {
         }
         // 2. The event.
         match step {
-            Step::Place(at) | Step::Move(at, _) | Step::Finish(Some(at)) => {
+            Step::Place(at) | Step::Move(at, _) | Step::Finish(at, _) => {
                 self.put_meeting(&uid, terms, event, at)?;
             }
             Step::Nothing if kept.mine.week.done => {
@@ -376,9 +380,9 @@ impl Syncer<'_> {
                 }
             }
             // The guests are asked anew, as after a move by Kaboome.
-            Step::Follow(at) => self.put_meeting(&uid, terms, event, at)?,
-            Step::Skip(Why::Removed) | Step::Nothing | Step::Ask(_) => {}
-            Step::Skip(_) | Step::Finish(None) | Step::Cancel => {
+            Step::Follow(at) if current.is_none() => self.put_meeting(&uid, terms, event, at)?,
+            Step::Skip(Why::Removed) | Step::Follow(_) | Step::Nothing | Step::Note | Step::Ask(_) => {}
+            Step::Skip(_) | Step::Cancel => {
                 let _gate = self.vault.exclusive();
                 self.vault.remove_synced(&uid)?;
             }

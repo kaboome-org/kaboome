@@ -148,8 +148,8 @@ impl Vault {
             }
             match (reply, w.fate) {
                 (Reply::Told, _) => w.told = true,
-                (Reply::Stay, Fate::Placed(at)) if at > now => w.stay = true,
-                (Reply::Skip, Fate::Placed(at)) if at > now => {
+                (Reply::Stay, Fate::Placed(_)) if begins.is_some_and(|s| s > now) => w.stay = true,
+                (Reply::Skip, Fate::Placed(at)) if begins.unwrap_or(at) > now => {
                     if let Some(next) = Week::after(Some(w), &Step::Skip(Why::Asked), begins, &[]) {
                         *w = next;
                     }

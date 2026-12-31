@@ -118,12 +118,12 @@ impl World {
             self.record = Some(w);
         }
         match step {
-            Step::Place(at) | Step::Move(at, _) | Step::Finish(Some(at)) => {
+            Step::Place(at) | Step::Move(at, _) | Step::Finish(at, _) => {
                 let length = self.event.map_or(SignedDuration::from_mins(30), |(s, e)| e.duration_since(s));
                 self.event = Some((at, at + length));
             }
-            Step::Skip(_) | Step::Finish(None) | Step::Cancel => self.event = None,
-            Step::Nothing | Step::Follow(_) | Step::Ask(_) => {}
+            Step::Skip(_) | Step::Cancel => self.event = None,
+            Step::Nothing | Step::Note | Step::Follow(_) | Step::Ask(_) => return step,
         }
         if let Some(r) = self.record.as_mut() {
             r.done = true;
@@ -433,19 +433,19 @@ fn a_device_that_stopped_half_way_is_neither_undone_nor_repeated() {
     let mut w = World::new(&terms());
     let step = w.step();
     w.record = w.after(&step);
-    assert_eq!(w.step(), Step::Finish(Some(ts("2026-11-10T14:00"))), "not: the user deleted it");
+    assert_eq!(w.step(), Step::Finish(ts("2026-11-10T14:00"), false), "not: the user deleted it");
     w.act();
     assert_eq!(w.act(), Step::Nothing);
     // The same with a move: not "the user moved it back".
     w.says(ANNA, true);
     let step = w.step();
     w.record = w.after(&step);
-    assert_eq!(w.step(), Step::Finish(Some(ts("2026-11-10T13:30"))));
+    assert_eq!(w.step(), Step::Finish(ts("2026-11-10T13:30"), false));
     assert_eq!(w.record.as_ref().unwrap().moves, 1);
     // And with a week that is skipped.
     let step = Step::Skip(Why::Asked);
     w.record = w.after(&step);
-    assert_eq!(w.act(), Step::Finish(None));
+    assert_eq!(w.act(), Step::Cancel);
     assert_eq!((w.event, w.step()), (None, Step::Nothing));
 }
 
@@ -718,7 +718,7 @@ fn finishing_sends_nothing_that_is_no_longer_agreed_to() {
         w.standing.change(&Terms { title: "Salary".into(), ..agreed.clone() }, "2");
         assert_eq!(w.step(), Step::Nothing, "moved: {moved}");
         w.standing.change(&agreed, "3");
-        assert!(matches!(w.step(), Step::Finish(Some(_))), "moved: {moved}");
+        assert!(matches!(w.step(), Step::Finish(..)), "moved: {moved}");
     }
 }
 
@@ -734,7 +734,7 @@ fn what_the_user_does_to_a_half_done_step_counts() {
     let mut w = World::placed(&Terms { allowed: vec![Hours { day: 1, from: 14 * 60, to: 14 * 60 + 30 }], ..terms() });
     w.firm = vec![span(FIRST, "2026-11-10T15:00")];
     assert_eq!(w.stops(), Step::Skip(Why::NoSlot));
-    assert_eq!(w.step(), Step::Finish(None));
+    assert_eq!(w.step(), Step::Cancel);
     w.event = Some(span("2026-11-12T10:00", "2026-11-12T10:30"));
     assert_eq!(w.step(), Step::Follow(ts("2026-11-12T10:00")));
 }
@@ -743,7 +743,65 @@ fn what_the_user_does_to_a_half_done_step_counts() {
 fn an_event_that_is_there_is_not_written_again() {
     let mut w = half_moved(&terms());
     w.event = Some(span(NEXT, FIRST));
+    w.answers.clear();
+    assert!(!w.record.as_ref().unwrap().done);
+    assert_eq!(w.act(), Step::Note, "and is noted, whoever sees it");
     assert_eq!(w.step(), Step::Nothing);
+    // So that what comes later counts.
+    w.record.as_mut().unwrap().hear(&[]);
+    w.says(ANNA, true);
+    assert_eq!(w.step(), Step::Move(ts("2026-11-10T14:30"), Reason::Declined));
+}
+
+#[test]
+fn a_first_invitation_that_is_not_wanted_any_more_is_not_finished() {
+    for change in [Terms { paused: true, ..terms() }, Terms { first: date("2026-12-07"), ..terms() }] {
+        let mut w = World::new(&terms());
+        w.stops();
+        w.standing.change(&change, "2");
+        assert_eq!(w.step(), Step::Nothing);
+        w.now = ts("2026-11-09T15:00");
+        assert_eq!(w.step(), Step::Nothing, "nor placed anew");
+        // One the guests know of goes on.
+        let mut w = half_moved(&terms());
+        w.standing.change(&change, "2");
+        assert_eq!(w.step(), Step::Finish(ts(NEXT), false));
+    }
+}
+
+#[test]
+fn leave_it_counts_for_a_half_done_move() {
+    let mut w = half_moved(&terms());
+    w.record.as_mut().unwrap().stay = true;
+    assert_eq!(w.act(), Step::Follow(ts(FIRST)));
+    let r = w.record.as_ref().unwrap();
+    assert!(r.stay && r.done && r.fate == Fate::Placed(ts(FIRST)));
+    w.now = ts("2026-11-10T13:00");
+    assert_eq!(w.step(), Step::Nothing, "and nobody is asked again");
+}
+
+#[test]
+fn a_slot_taken_meanwhile_is_not_finished() {
+    let mut w = half_moved(&terms());
+    w.firm = vec![span(NEXT, FIRST)];
+    assert_eq!(w.act(), Step::Move(ts("2026-11-10T14:30"), Reason::Declined));
+    assert_eq!(w.record.as_ref().unwrap().moves, 1);
+    let mut w = World::new(&terms());
+    w.stops();
+    w.firm = vec![span(FIRST, "2026-11-10T14:30")];
+    assert_eq!(w.step(), Step::Place(ts(NEXT)));
+}
+
+#[test]
+fn only_a_guest_who_is_needed_rules_a_slot_out() {
+    for (who, needed) in [(BEN, false), (ANNA, true)] {
+        let mut w = World::placed(&terms());
+        w.firm = vec![span(FIRST, "2026-11-10T14:30")];
+        assert_eq!(w.stops(), Step::Move(ts(NEXT), Reason::Conflict));
+        w.says(who, true);
+        assert_eq!(w.act(), Step::Finish(ts(NEXT), needed));
+        assert_eq!(w.record.as_ref().unwrap().refused.contains(&ts(FIRST)), needed);
+    }
 }
 
 #[test]
@@ -752,7 +810,7 @@ fn skipping_while_another_device_moves_it_still_skips() {
     w.record = w.after(&Step::Skip(Why::Asked));
     // The other device's event arrives after all.
     w.event = Some(span(NEXT, FIRST));
-    assert_eq!(w.step(), Step::Finish(None));
+    assert_eq!(w.step(), Step::Cancel);
 }
 
 #[test]
@@ -778,7 +836,7 @@ fn a_late_no_to_the_old_time_does_not_move_it_twice() {
     t.confirmed = Some(t.to_confirm());
     let mut w = half_moved(&t);
     w.says("mailto:carl@example.org", true);
-    assert_eq!(w.act(), Step::Finish(Some(ts(NEXT))));
+    assert_eq!(w.act(), Step::Finish(ts(NEXT), true));
     assert_eq!(w.step(), Step::Nothing, "the provider still reports both");
     let answers = std::mem::take(&mut w.answers);
     assert!(

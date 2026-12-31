@@ -875,3 +875,34 @@ fn a_group_calendar_sends_nothing() {
     assert!(meeting(&m.device).is_none());
     assert!(MockGoogle::open(&shared).unwrap().notices().is_empty());
 }
+
+#[test]
+fn two_meetings_that_met_by_chance_do_not_both_move() {
+    let w = World::new("standing-met");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let mut other = terms(Account::WORK);
+    other.title = "Budget".into();
+    other.confirmed = Some(other.to_confirm());
+    a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+    a.vault.save_standing(None, &other).unwrap();
+    let far = "2026-10-01T08:00:00";
+    a.sync(&w, far);
+    b.sync(&w, far);
+    // A writes down the first one and stops. B, which has not seen its event, places the second
+    // one there as well, and A goes on without having looked.
+    half_sync(&mut b, &mut w.google(), &mut Report::default(), false);
+    try_sync(&mut a, &w, ts(NOW), 1, true, true);
+    half_sync(&mut b, &mut w.google(), &mut Report::default(), true);
+    half_sync(&mut a, &mut w.google(), &mut Report::default(), true);
+    let sent: Vec<_> =
+        live(&w, Cal::Primary(Account::WORK)).into_iter().filter(|e| e.marker() == Some("invite")).collect();
+    assert_eq!(sent.iter().map(|e| e.start).collect::<Vec<_>>(), [ts(BEST), ts(BEST)], "in one place");
+    // Both devices see it at the same moment.
+    for push in [false, true] {
+        for d in [&mut a, &mut b] {
+            half_sync(d, &mut w.google(), &mut Report::default(), push);
+        }
+    }
+    settle(&w, &mut [&mut a, &mut b]);
+    assert_eq!(mails(&w), ["invite", "invite", "update"]);
+}
