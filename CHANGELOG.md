@@ -116,9 +116,9 @@ These errors are in 0.3.0 as well. Where something helps until all your devices 
 ### Known limitations
 
 - **Hardly tried on real devices or accounts yet.** What is new was tested automatically, with simulated calendars and in a
-  browser. The updates and the widgets were tried in an Android emulator only, without a connected calendar. PENDING: the
-  alarm checks on a real phone (#248, #254), and the update from 0.2.0. Not tried for real: inviting a guest whose calendar
-  is connected, the assistant on a phone, a complete sign-in to Claude, and real Gmail, Outlook, IMAP and SMTP accounts.
+  browser. The updates from 0.2.0 and 0.3.0 and the widgets were tried in an Android emulator only, without a connected
+  calendar. PENDING: the alarm checks on a real phone (#248, #254). Not tried for real: inviting a guest whose calendar is
+  connected, the assistant on a phone, a complete sign-in to Claude, and real Gmail, Outlook, IMAP and SMTP accounts.
   Your reports help.
 - **Let all your devices sync before you move an event to another calendar or group,** and again before you edit it on
   another device. If another device has changed the event and cannot reach the new calendar at that moment, its change can
