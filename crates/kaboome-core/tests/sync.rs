@@ -6776,3 +6776,6 @@ fn a_move_taken_back_leaves_the_earlier_one() {
         assert!(moved_in(&w, &a, None, Cal::Data).0.unwrap().0 > moved.unwrap().0);
     }
 }
+
+#[path = "sync/invites.rs"]
+mod invites;
