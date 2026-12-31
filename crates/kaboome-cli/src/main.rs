@@ -328,7 +328,8 @@ fn run() -> Res<()> {
                     kaboome_google::device::rekey(&mut v, &code)?;
                     println!("Key taken over.");
                 }
-                other => return Err(format!("unknown command: key {other}").into()),
+                // Perhaps the recovery code: not repeated.
+                _ => return Err("unknown command: use kb key rotate, or kb key rekey, which reads the recovery code from stdin".into()),
             }
             Ok(())
         }
@@ -352,6 +353,8 @@ fn init(p: &mut lexopt::Parser, dir: &std::path::Path) -> Res<()> {
         match arg {
             Long("mock-google") => google = Some(PathBuf::from(p.value()?)),
             Long("join") => join = true,
+            // Perhaps the recovery code: not repeated.
+            Value(_) => return Err("unexpected argument; with --join the recovery code is read from stdin".into()),
             other => return Err(other.unexpected().into()),
         }
     }
@@ -877,7 +880,10 @@ fn parse_day(s: &str) -> Res<jiff::civil::Date> {
 
 fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
     let cmd = p.value()?.string()?;
-    let account = account_arg(p)?;
+    // Perhaps the invitation code, here and below: not repeated.
+    let account = p.value().ok().and_then(|a| Account::parse(&a.string().ok()?)).ok_or(
+        "unknown or missing account (see kb account list): kb group create|invite|rotate <account>, kb group join <account> <code>",
+    )?;
     match cmd.as_str() {
         "create" => {
             kaboome_google::device::make_group(v, account)?;
@@ -898,7 +904,7 @@ fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             kaboome_google::device::rotate_group_key(v, account)?;
             println!("New group key. The other members need a new invitation.");
         }
-        other => return Err(format!("unknown command: group {other}").into()),
+        _ => return Err("unknown command: use kb group create, invite, join or rotate".into()),
     }
     Ok(())
 }

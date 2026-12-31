@@ -178,7 +178,7 @@ fn an_unknown_command_fails_with_a_hint() {
     assert!(w.fails(&["task", "bogus"]).contains("unknown command: task bogus"));
     assert!(w.fails(&["account", "bogus"]).contains("unknown command: account bogus"));
     assert!(w.fails(&["mock", "bogus"]).contains("unknown command: mock bogus"));
-    assert!(w.fails(&["key", "bogus"]).contains("unknown command: key bogus"));
+    assert!(w.fails(&["key", "bogus"]).contains("unknown command: use kb key rotate"));
     assert!(w.fails(&["--bogus"]).contains("--bogus"));
 }
 
@@ -880,7 +880,7 @@ fn a_group_can_be_created_from_another_account() {
     let out = w.ok(&["group", "create", "family"]);
     assert!(out.contains("Family is a group now"), "{out}");
     assert!(w.vault().is_group(Account::parse("family").unwrap()).unwrap());
-    assert!(w.fails(&["group", "dance", "family"]).contains("unknown command: group dance"));
+    assert!(w.fails(&["group", "dance", "family"]).contains("unknown command: use kb group create"));
 }
 
 // ---------------------------------------------------------------- mcp
@@ -1102,4 +1102,30 @@ fn mcp_survives_nonsense() {
     assert_eq!(c.ask("tools/call", Value::Null)["error"]["code"], -32602);
     assert_eq!(c.call("list_calendar", json!("?"))["result"]["isError"], true);
     assert_eq!(c.ask("ping", json!({}))["error"], Value::Null, "still there");
+}
+
+/// Codes belong on stdin, or behind the calendar. Given in the wrong place they are not
+/// repeated in the error, which ends up in issues, in chats and with a harness (#292).
+#[test]
+fn an_error_never_repeats_a_code() {
+    let w = World::new("codes");
+    let (code, invitation) = ("ABCD-EFGH-SECRETCODE", "KBG1:SECRETCODE:cal@example.org");
+    for args in [
+        &["init", "--join", code][..],
+        &["init", code],
+        &["key", code],
+        &["group", code],
+        &["group", "join", invitation],
+        &["group", invitation, "private"],
+        &["group", "join", "private", invitation],
+    ] {
+        let r = w.kb(args);
+        assert!(!r.ok, "{args:?}");
+        assert!(!r.out.contains("SECRETCODE") && !r.err.contains("SECRETCODE"), "{args:?}: {}{}", r.out, r.err);
+    }
+    // It says where the code goes, and other mistakes are still named.
+    assert!(w.kb(&["init", "--join", code]).err.contains("read from stdin"));
+    assert!(w.kb(&["key", code]).err.contains("rekey"));
+    assert!(w.kb(&["group", "join", invitation]).err.contains("kb group join <account> <code>"));
+    assert!(w.kb(&["init", "--bogus"]).err.contains("--bogus"));
 }
