@@ -20,6 +20,14 @@ fn party(d: &Device) -> Event {
     }
 }
 
+/// Where a title, place or note of `run` can be read, in any calendar.
+fn plaintext(w: &World) -> Vec<String> {
+    let words = ["Dentist", "title ", "place ", "notes "];
+    let found = ALL_CALS.into_iter().flat_map(|c| live(w, c).into_iter().map(move |e| (c, e)));
+    let found = found.filter(|(_, e)| words.iter().any(|t| format!("{e:?}").contains(t)));
+    found.map(|(c, e)| format!("{c:?}: {} {} {}", e.summary, e.location, e.description)).collect()
+}
+
 /// Three devices, each editing only a field of its own, so the right result is known. In a
 /// `group`, the last one also opens the event for the others' provider and encrypts it again.
 fn run(seed: u64, damages: usize, group: bool) -> Result<(), String> {
@@ -46,6 +54,8 @@ fn run(seed: u64, damages: usize, group: bool) -> Result<(), String> {
     let fields = |e: &Event| [e.summary.clone(), e.location.clone(), e.description.clone()];
     let mut want = fields(&party(&ds[0]));
     let mut encrypted = true;
+    // Encrypted, and the provider has heard of it: from then on nothing may be readable.
+    let mut closed = true;
     let mut log = vec![];
     let mut at: Vec<u64> = (0..damages).map(|_| 3 + rnd(STEPS - 5)).collect();
     at.sort_unstable();
@@ -59,6 +69,7 @@ fn run(seed: u64, damages: usize, group: bool) -> Result<(), String> {
         if edits && group && i == 2 && rnd(2) == 0 {
             let e = party(&ds[2]);
             encrypted = !e.encrypt;
+            closed &= encrypted;
             ds[2].vault.save_user_item(&Item::Event(Event { encrypt: encrypted, ..e }), true).unwrap();
             log.push(format!("encrypt {encrypted}"));
         } else if edits {
@@ -71,11 +82,27 @@ fn run(seed: u64, damages: usize, group: bool) -> Result<(), String> {
         } else {
             ds[i].sync(&w, NOW);
             log.push(format!("sync {i}"));
+            closed |= encrypted && i == 2;
+            let readable = plaintext(&w);
+            if closed && !readable.is_empty() {
+                return Err(format!("seed {seed}: readable {readable:?}: {}", log.join(", ")));
+            }
         }
     }
     let mut last = 0;
-    for _ in 0..5 {
-        last = ds.iter_mut().map(|d| d.sync(&w, NOW).pushed).sum();
+    for round in 0..5 {
+        last = 0;
+        for (i, d) in ds.iter_mut().enumerate() {
+            last += d.sync(&w, NOW).pushed;
+            closed |= encrypted && i == 2;
+            let readable = plaintext(&w);
+            if closed && !readable.is_empty() {
+                return Err(format!(
+                    "seed {seed}, round {round}, device {i}: readable {readable:?}: {}",
+                    log.join(", ")
+                ));
+            }
+        }
     }
     for (i, d) in ds.iter().enumerate() {
         let got = fields(&party(d));
