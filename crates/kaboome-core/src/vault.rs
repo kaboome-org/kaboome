@@ -181,6 +181,29 @@ pub struct Member {
 type DbVersion = (i64, i64);
 type Snapshot = Arc<BTreeMap<String, Item>>;
 
+/// What the planner plans with (see `Vault::planning`).
+pub(crate) struct Planning {
+    tasks: Vec<Task>,
+    blocks: Vec<Block>,
+    states: Vec<State>,
+    busy: Vec<schedule::Interval>,
+    me: Option<String>,
+}
+
+impl Planning {
+    pub(crate) fn input<'a>(&'a self, settings: &'a Settings, now: jiff::Timestamp) -> Input<'a> {
+        Input {
+            now,
+            settings,
+            tasks: &self.tasks,
+            busy: &self.busy,
+            blocks: &self.blocks,
+            states: &self.states,
+            me: self.me.as_deref(),
+        }
+    }
+}
+
 /// Keeps local read-modify-write steps of several connections to one folder
 /// apart (the app's and the sync's, see `Vault::sibling`). Held only briefly,
 /// never across network calls. Re-entrant: a thread that holds it may take it again.
@@ -1112,11 +1135,25 @@ impl Vault {
         self.reload_settings()?;
         self.settle_history(now)?;
         let snapshot = self.snapshot()?;
+        let planning = self.planning(&snapshot, now)?;
+        // Local block UIDs only need to be deterministic; Google sees HMAC-derived IDs.
+        let block_id = |task: &str, idx: u32| {
+            let h = AwsLc.sha384(format!("kaboome/block/v1\0{task}\0{idx}").as_bytes());
+            data_encoding::HEXLOWER.encode(&h[..16])
+        };
+        let input = planning.input(&self.settings, now);
+        let plan = schedule::schedule(&input, &block_id).map_err(VaultError::Invalid)?;
+        let skipped = self.apply_plan(&plan.blocks)?;
+        Ok((plan, skipped))
+    }
+
+    /// What the planner plans with, from `snapshot`.
+    pub(crate) fn planning(&self, snapshot: &BTreeMap<String, Item>, now: jiff::Timestamp) -> Result<Planning> {
         // Weeks whose goal is reached need no more focus time.
         let tasks: Vec<Task> = snapshot
             .values()
             .filter_map(
-                |i| if let Item::Task(t) = i { Some(crate::goal::settled(t, &snapshot, &self.tz)) } else { None },
+                |i| if let Item::Task(t) = i { Some(crate::goal::settled(t, snapshot, &self.tz)) } else { None },
             )
             .collect();
         let blocks: Vec<Block> =
@@ -1127,27 +1164,10 @@ impl Vault {
         let busy =
             BusySources::collect(snapshot.values(), &self.tz, now - SignedDuration::from_hours(24), now + horizon)
                 .for_scheduler();
-        // Local block UIDs only need to be deterministic; Google sees HMAC-derived IDs.
-        let block_id = |task: &str, idx: u32| {
-            let h = AwsLc.sha384(format!("kaboome/block/v1\0{task}\0{idx}").as_bytes());
-            data_encoding::HEXLOWER.encode(&h[..16])
-        };
         // The scheduler's horizon, not the wider one for busy time above.
         let plan_to = now + SignedDuration::from_hours(24 * self.settings.horizon_days as i64);
         let tasks = schedule::plannable_tasks(&tasks, &blocks, &states, &self.tz, now, plan_to);
-        let me = self.member()?;
-        let input = Input {
-            now,
-            settings: &self.settings,
-            tasks: &tasks,
-            busy: &busy,
-            blocks: &blocks,
-            states: &states,
-            me: me.as_deref(),
-        };
-        let plan = schedule::schedule(&input, &block_id).map_err(VaultError::Invalid)?;
-        let skipped = self.apply_plan(&plan.blocks)?;
-        Ok((plan, skipped))
+        Ok(Planning { tasks, blocks, states, busy, me: self.member()? })
     }
 
     /// The items with unreviewed folder edits, also those whose file cannot be read.

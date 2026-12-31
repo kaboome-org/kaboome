@@ -32,6 +32,8 @@ use crate::settings::Shared;
 use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
 
+mod standings;
+
 #[derive(Debug)]
 pub struct SyncError {
     message: String,
@@ -734,6 +736,7 @@ impl Syncer<'_> {
         let clock = || now + SignedDuration::try_from(began.elapsed()).unwrap_or_default();
         self.push_shared::<AccountList>(report)?;
         self.push_shared::<Shared>(report)?;
+        self.reconcile_standings(clock(), report)?;
         let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
         let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
         for uid in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -762,6 +765,7 @@ impl Syncer<'_> {
         self.reconcile_owned(clock(), report)?;
         self.reconcile_mirrors(clock(), report)?;
         self.reconcile_invites(clock(), report)?;
+        self.finish_standings(report)?;
         self.reconcile_group_records(clock(), report)?;
         self.reconcile_dismissed(clock(), report)?;
         self.reconcile_marks(clock(), report)
@@ -901,6 +905,7 @@ impl Syncer<'_> {
                     self.reseal_shared::<AccountList>()?;
                     self.reseal_shared::<Shared>()?;
                 }
+                self.reseal_standings()?;
             }
             Cal::Primary(a) => {
                 let natives = format!("{}-%", a.as_str());
@@ -995,6 +1000,8 @@ impl Syncer<'_> {
             (Cal::Data, Some(CLAIM)) => self.receive_claim(&ev, report)?,
             (Cal::Data, Some(ACCOUNTS)) if !ev.cancelled => self.receive_shared::<AccountList>(&ev, report)?,
             (Cal::Data, Some(SETTINGS)) if !ev.cancelled => self.receive_shared::<Shared>(&ev, report)?,
+            (Cal::Data, Some(standings::STANDING)) => self.receive_standing(&ev, report)?,
+            (Cal::Data, Some(standings::WEEK)) => self.receive_week(&ev, report)?,
             // Anything else in the data calendar is not ours.
             (Cal::Data, _) => {}
             (Cal::Primary(g), Some(MEMBER)) if self.is_group(g)? => self.receive_member(g, &ev, report)?,
@@ -1070,6 +1077,7 @@ impl Syncer<'_> {
                     let key = self.keys.opaque_id(self.provider, "invitation", &[id]);
                     self.vault.set_meta(&format!("native.{key}"), uid.as_bytes())?;
                 }
+                self.note_accepted(&uid, &ev)?;
                 // A declined invitation is gone from Kaboome's point of view.
                 let remote = (!ev.cancelled && !ev.declined)
                     .then(|| (Item::Event(native_event(account, &ev, &uid)), google_clock(&ev)));
@@ -2296,6 +2304,7 @@ impl Syncer<'_> {
             if !tag.is_empty() {
                 self.set_owned_key(&under_key, id, "", &tag)?;
             }
+            self.hear_answers(&e.uid, &saved)?;
             report.owned_written += 1;
         }
         for (id, (etag, _)) in owned {
@@ -2520,7 +2529,20 @@ impl Syncer<'_> {
         match self.api.update(cal, ev, etag) {
             Err(ApiError::PreconditionFailed) => match self.api.get(cal, &ev.id) {
                 Ok(cur) if cur.cancelled => Ok(None),
-                Ok(cur) => Ok(Some(self.api.update(cal, ev, &cur.etag)?)),
+                // Another device of the user has sent exactly this: no second mail.
+                Ok(cur) if [SENT, SENT_UNDER].iter().all(|k| cur.private.get(*k) == ev.private.get(*k)) => Ok(Some(cur)),
+                Ok(cur) => {
+                    let mut ev = ev.clone();
+                    // Answered meanwhile, about the same time: not overwritten with what was known.
+                    if (cur.start, cur.end) == (ev.start, ev.end) {
+                        for a in &mut ev.attendees {
+                            if let Some(now) = cur.attendees.iter().find(|c| c.address.eq_ignore_ascii_case(&a.address)) {
+                                a.status.clone_from(&now.status);
+                            }
+                        }
+                    }
+                    Ok(Some(self.api.update(cal, &ev, &cur.etag)?))
+                }
                 Err(ApiError::NotFound) => Ok(None),
                 Err(e) => Err(e.into()),
             },
@@ -2610,6 +2632,7 @@ impl Syncer<'_> {
         if let Some(tag) = ev.private.get(SENT_UNDER) {
             self.set_owned_key(&sent_under_key(account), &ev.id, "", tag)?;
         }
+        self.hear_answers(&e.uid, ev)?;
         let answer = |address: &str| {
             let address = address.trim_start_matches("mailto:").to_lowercase();
             ev.attendees

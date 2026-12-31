@@ -103,7 +103,7 @@ impl World {
     /// Decides and does it, like the sync will: the record first, then the event.
     fn act(&mut self) -> Step {
         let step = self.step();
-        if let Some(w) = self.look(|l| Week::after(self.record.as_ref(), &step, l)) {
+        if let Some(w) = Week::after(self.record.as_ref(), &step, &self.answers) {
             self.record = Some(w);
         }
         match step {
@@ -420,19 +420,19 @@ fn a_device_that_stopped_half_way_is_neither_undone_nor_repeated() {
     // The record is written, the event is not: another device finishes it.
     let mut w = World::new(&terms());
     let step = w.step();
-    w.record = w.look(|l| Week::after(None, &step, l));
+    w.record = Week::after(None, &step, &w.answers);
     assert_eq!(w.step(), Step::Finish(Some(ts("2026-11-10T14:00"))), "not: the user deleted it");
     w.act();
     assert_eq!(w.act(), Step::Nothing);
     // The same with a move: not "the user moved it back".
     w.says(ANNA, true);
     let step = w.step();
-    w.record = w.look(|l| Week::after(w.record.as_ref(), &step, l));
+    w.record = Week::after(w.record.as_ref(), &step, &w.answers);
     assert_eq!(w.step(), Step::Finish(Some(ts("2026-11-10T13:30"))));
     assert_eq!(w.record.as_ref().unwrap().moves, 1);
     // And with a week that is skipped.
     let step = Step::Skip(Why::Asked);
-    w.record = w.look(|l| Week::after(w.record.as_ref(), &step, l));
+    w.record = Week::after(w.record.as_ref(), &step, &w.answers);
     assert_eq!(w.act(), Step::Finish(None));
     assert_eq!((w.event, w.step()), (None, Step::Nothing));
 }

@@ -341,12 +341,9 @@ impl GoogleCalendar {
         // Own events have no organizer entry or one with self=true.
         ev.organizer_self = v["organizer"]["self"].as_bool().unwrap_or(v["organizer"].is_null());
         ev.editable = ev.organizer_self || v["guestsCanModify"].as_bool().unwrap_or(false);
-        ev.declined = !ev.organizer_self
-            && v["attendees"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|a| a["self"].as_bool() == Some(true) && a["responseStatus"].as_str() == Some("declined"));
+        let own = v["attendees"].as_array().into_iter().flatten().find(|a| a["self"].as_bool() == Some(true));
+        let answer = own.filter(|_| !ev.organizer_self).and_then(|a| a["responseStatus"].as_str());
+        (ev.declined, ev.accepted) = (answer == Some("declined"), answer == Some("accepted"));
         if let Some(p) = v["extendedProperties"]["private"].as_object() {
             ev.private =
                 p.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned()))).collect::<BTreeMap<_, _>>();

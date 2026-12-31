@@ -735,11 +735,11 @@ fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Pla
     v.reload_settings()?;
     // Event details (attendees, video link …) came with schema 2, invitations
     // (declined ones left out) with schema 3, iCalendar identities with schema 4, guests'
-    // suggestions with schema 5, events others wrote into this calendar with schema 6:
-    // list everything once more.
-    if v.meta("sync.schema")?.as_deref() != Some(b"6") {
+    // suggestions with schema 5, events others wrote into this calendar with schema 6, which
+    // invitations the user accepted with schema 7: list everything once more.
+    if v.meta("sync.schema")?.as_deref() != Some(b"7") {
         v.reset_sync_tokens()?;
-        v.set_meta("sync.schema", b"6")?;
+        v.set_meta("sync.schema", b"7")?;
     }
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;

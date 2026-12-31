@@ -23,6 +23,11 @@ use crate::crypto::{CryptoProvider, WorkingKeys};
 use crate::model::{Account, Rule, State, Task};
 use crate::schedule::{self, Input, Interval};
 
+mod store;
+
+pub(crate) use store::{Heard, Kept};
+pub use store::{Reply, WeekOf};
+
 /// Slots begin on this grid, besides the best time itself.
 const GRID: u16 = 15;
 /// How long before a week begins its meeting is placed.
@@ -224,7 +229,7 @@ fn moment(week: Date, day: u8, at: u16, tz: &TimeZone) -> Option<Timestamp> {
 }
 
 /// An address to compare by.
-fn plain(address: &str) -> String {
+pub(crate) fn plain(address: &str) -> String {
     let a = address.trim();
     let mail = a.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"));
     a[if mail { 7 } else { 0 }..].to_lowercase()
@@ -321,7 +326,7 @@ fn later(a: &Field, b: &Field) -> bool {
 
 // ---- What became of a week ----------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Why {
     /// No slot suits everybody.
     NoSlot,
@@ -333,7 +338,7 @@ pub enum Why {
     Asked,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Fate {
     Placed(Timestamp),
     Skipped(Why),
@@ -375,7 +380,7 @@ impl Week {
 
     /// The record after `step`, to be written before anything else happens. `None` if the
     /// step changes nothing in it.
-    pub fn after(before: Option<&Week>, step: &Step, look: &Look) -> Option<Week> {
+    pub fn after(before: Option<&Week>, step: &Step, answers: &[Answer]) -> Option<Week> {
         let fate = match step {
             Step::Place(at) | Step::Move(at, _) | Step::Follow(at) => Fate::Placed(*at),
             Step::Skip(why) => Fate::Skipped(*why),
@@ -392,7 +397,7 @@ impl Week {
             }
         }
         if let Fate::Placed(_) = fate {
-            w.old_answers = look.answers.iter().filter(|a| a.declined).map(|a| plain(&a.address)).collect();
+            w.old_answers = answers.iter().filter(|a| a.declined).map(|a| plain(&a.address)).collect();
         }
         // The user did both themselves.
         w.told = matches!(fate, Fate::Skipped(Why::Removed | Why::Asked));
@@ -410,26 +415,21 @@ impl Week {
         self.old_answers.len() != before
     }
 
-    /// Of two versions of a week. Only with a private calendar at Outlook can there be two for
-    /// one turn (its entries cannot be refused): then any fixed order will do.
+    /// Of two versions of a week, the later step counts. What is only noted along the way
+    /// (seen, stays, done, who has answered anew) adds up. Only with a private calendar at
+    /// Outlook can there be two steps for one turn: then any fixed order will do.
     pub fn merge(self, other: Week) -> Week {
-        let told = (self.turn == other.turn && self.fate == other.fate) && (self.told || other.told);
-        let first = {
-            let order = |w: &Week| {
-                let skipped = matches!(w.fate, Fate::Skipped(_));
-                (w.turn, skipped, w.slot(), w.done, w.stay, w.moves, w.refused.clone(), w.old_answers.clone())
-            };
-            order(&self) >= order(&other)
-        };
-        let mut w = if first { self } else { other };
-        w.told |= told;
-        w
-    }
-
-    fn slot(&self) -> Option<Timestamp> {
-        match self.fate {
-            Fate::Placed(at) => Some(at),
-            Fate::Skipped(_) => None,
+        let step = |w: &Week| (w.turn, matches!(w.fate, Fate::Skipped(_)), w.fate, w.moves, w.refused.clone());
+        let (first, second) = if step(&self) >= step(&other) { (self, other) } else { (other, self) };
+        if step(&first) != step(&second) {
+            return first;
+        }
+        Week {
+            done: first.done || second.done,
+            stay: first.stay || second.stay,
+            told: first.told || second.told,
+            old_answers: first.old_answers.intersection(&second.old_answers).cloned().collect(),
+            ..first
         }
     }
 }
