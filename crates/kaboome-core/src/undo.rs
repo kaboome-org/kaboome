@@ -104,10 +104,13 @@ impl Vault {
     }
 
     /// Takes an action back, all of it or nothing: a record is as before, except for
-    /// what was changed since. Refused once the change may have been sent.
+    /// what was changed since. Refused once the change may have been sent, or if the hold
+    /// ended before (see `release_held`).
     pub fn undo(&mut self, undo: &Undo, now: Timestamp) -> Result<()> {
         let _gate = self.exclusive();
-        if undo.is_over(now) {
+        let held = self.held(now)?;
+        let mut changed = undo.steps.iter().filter_map(|(b, a)| b.as_ref().or(a.as_ref()));
+        if undo.is_over(now) || !changed.all(|i| held.contains(i.uid())) {
             return Err(VaultError::Invalid(t!("undo.late")));
         }
         let pending: Vec<String> = self.review()?.iter().map(|c| c.key().to_owned()).collect();
@@ -197,7 +200,8 @@ impl Vault {
         Ok(self.holds(now)?.into_iter().map(|(_, uid)| uid).collect())
     }
 
-    /// Ends every hold: the user wants to send now, and gives up undoing.
+    /// Ends every hold, and with it what can be undone: the user wants to send now, or a
+    /// calendar was left.
     pub fn release_held(&self) -> Result<()> {
         self.set_meta(HELD, b"")
     }

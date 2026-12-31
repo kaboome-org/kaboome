@@ -703,7 +703,9 @@ guests get a mail, or a text a provider has read cannot be taken back.
   field: only what the action changed goes back, and only where nobody changed it since. If a record was deleted since, if one the action
   created was changed since, or if a change to one waits in the review, or if another device
   touched the record and undo would show it to more people again, undo is refused with the reason.
-- After the 10 seconds the core refuses, too. The Sync button means "send now" and ends the offers.
+- After the 10 seconds the core refuses, too. The Sync button means "send now" and ends the offers. So do signing out,
+  choosing another calendar and removing an account, also on another device: undo would bring back an event whose calendar
+  is gone here (`leave_calendar`). Without its hold an action cannot be undone.
 - No undo: creating something (delete it), answers to group events someone else hosts (answer again), approvals in the review, mails.
 
 ## Scheduler

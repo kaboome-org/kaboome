@@ -889,6 +889,8 @@ impl Syncer<'_> {
                 }
             }
         }
+        // Undo must not bring back what the calendar showed.
+        self.vault.release_held()?;
         let db = self.vault.db();
         // Invitations stay at the provider: the guests keep them. That they were sent
         // stays known here, so another login or calendar does not send them again.
