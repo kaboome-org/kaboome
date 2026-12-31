@@ -956,12 +956,18 @@ impl Syncer<'_> {
             let rows = stmt.query_map(params![cal.key()], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<std::result::Result<_, _>>()?
         };
+        // All are asked for first: what `apply` keeps in `left` for a record that turns up in
+        // another calendar is gone if the connection ends in between.
+        let mut gone = Vec::new();
         for (uid, event_id) in rows.into_iter().filter(|(_, id)| !seen.contains(id)) {
             match self.api.get(cal, &event_id) {
-                Ok(ev) if ev.cancelled => self.apply(&uid, None, cal, &ev, report)?,
+                Ok(ev) if ev.cancelled => gone.push((uid, ev)),
                 Ok(_) | Err(ApiError::NotFound) => {}
                 Err(e) => return Err(e.into()),
             }
+        }
+        for (uid, ev) in gone {
+            self.apply(&uid, None, cal, &ev, report)?;
         }
         Ok(())
     }
