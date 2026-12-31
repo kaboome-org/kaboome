@@ -6537,3 +6537,6 @@ fn an_own_edit_waits_when_the_record_is_damaged_during_a_review() {
         }
     }
 }
+
+#[path = "sync/invites.rs"]
+mod invites;
