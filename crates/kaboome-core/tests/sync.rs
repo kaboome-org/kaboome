@@ -6538,6 +6538,121 @@ fn an_own_edit_waits_when_the_record_is_damaged_during_a_review() {
     }
 }
 
+/// A deletion this device never got: its place in the list was lost (#280). A full listing
+/// names no deletions.
+#[test]
+fn a_deletion_is_noticed_although_everything_is_listed_anew() {
+    for case in ["new key", "expired"] {
+        for open in [false, true] {
+            let w = World::new("unheard");
+            let (mut a, mut b) = (w.device("a"), w.device("b"));
+            let invite = if open { Invite::Open } else { Invite::Private };
+            a.add(Item::Event(Event { invite, ..open_event("x", Account::WORK) }));
+            a.add(Item::Event(open_event("y", Account::WORK)));
+            a.sync(&w, NOW);
+            b.sync(&w, NOW);
+            if case == "new key" {
+                let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
+                for d in [&mut b, &mut a] {
+                    let old = std::mem::replace(&mut d.keys, new.derive(&AwsLc).unwrap());
+                    Syncer { vault: &mut d.vault, api: &mut w.google(), provider: &AwsLc, keys: &d.keys, ivs: &d.ivs }
+                        .reseal_own(&old)
+                        .unwrap();
+                    d.sync(&w, NOW);
+                }
+            }
+            fs::remove_file(a.file("calendars/work/x.ics")).unwrap();
+            a.approve_all();
+            a.sync(&w, NOW);
+            if case == "expired" {
+                b.vault.reset_sync_tokens().unwrap();
+            }
+            for _ in 0..3 {
+                let r = b.sync(&w, NOW);
+                assert!(r.skipped.is_empty(), "{case}, open: {open}: {:?}", r.skipped);
+                a.sync(&w, NOW);
+            }
+            for d in [&a, &b] {
+                let left: Vec<String> = d.vault.snapshot().unwrap().into_keys().collect();
+                assert_eq!(left, ["y"], "{case}, open: {open}");
+            }
+        }
+    }
+}
+
+/// Like Outlook: what is not there looks deleted.
+struct Forgetful(MockGoogle);
+
+impl CalendarApi for Forgetful {
+    fn remembers_deletions(&self, _cal: Cal) -> bool {
+        false
+    }
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        match self.0.get(cal, id) {
+            Err(ApiError::NotFound) => {
+                let gone = RemoteEvent::new(id.into(), Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH);
+                Ok(RemoteEvent { cancelled: true, ..gone })
+            }
+            other => other,
+        }
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+}
+
+/// The user deletes the Kaboome calendar at the provider, and an empty one takes its place.
+#[test]
+fn a_new_empty_calendar_does_not_empty_the_devices() {
+    for outlook in [false, true] {
+        let w = World::new("emptied");
+        let (mut a, mut b) = (w.device("a"), w.device("b"));
+        a.add(event("x"));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        fs::remove_file(&w.google).unwrap();
+        for d in [&mut a, &mut b] {
+            d.vault.reset_sync_tokens().unwrap();
+            let mut api: Box<dyn CalendarApi> =
+                if outlook { Box::new(Forgetful(w.google())) } else { Box::new(w.google()) };
+            sync_with(d, api.as_mut());
+            assert!(d.vault.snapshot().unwrap().contains_key("x"), "outlook: {outlook}");
+        }
+    }
+}
+
+/// An edit made meanwhile still beats the deletion, however it is heard of.
+#[test]
+fn an_edit_beats_a_deletion_heard_of_late() {
+    let w = World::new("unheard-edit");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.add(Item::Event(Event { invite: Invite::Private, ..open_event("x", Account::WORK) }));
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    b.edit("calendars/work/x.ics", |t| t.replace("Client workshop", "Planning"));
+    fs::remove_file(a.file("calendars/work/x.ics")).unwrap();
+    a.approve_all();
+    a.sync(&w, NOW);
+    b.vault.reset_sync_tokens().unwrap();
+    for _ in 0..2 {
+        b.sync(&w, NOW);
+        a.sync(&w, NOW);
+    }
+    assert_eq!((stored(&a, "x").summary, stored(&b, "x").summary), ("Planning".into(), "Planning".into()));
+}
+
 #[path = "sync/invites.rs"]
 mod invites;
 
