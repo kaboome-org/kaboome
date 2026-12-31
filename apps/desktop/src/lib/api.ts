@@ -297,6 +297,8 @@ export interface Done<T> {
 export interface SyncResult {
   /** No connection: nothing happened; the app tries again by itself. */
   offline: boolean;
+  /** The changes in the review come first; only what the user hid was sent. */
+  review_first: boolean;
   received: number;
   merged: number;
   removed: number;
