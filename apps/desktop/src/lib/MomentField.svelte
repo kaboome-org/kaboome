@@ -42,9 +42,9 @@
 
 <div class="moment">
   <div class="fields" role="group" aria-label={label}>
-    <button type="button" class="field day" class:open={open === "day"} class:none={!value} aria-expanded={open === "day"} onclick={() => toggle("day")} aria-label={`${label}: ${day}`}>{day}</button>
+    <button type="button" class={["field day", { open: open === "day", none: !value }]} aria-expanded={open === "day"} onclick={() => toggle("day")} aria-label={`${label}: ${day}`}>{day}</button>
     {#if value}
-      <button type="button" class="field" class:open={open === "time"} aria-expanded={open === "time"} onclick={() => toggle("time")} aria-label={`${label}: ${timeOf(value)}`}>{timeOf(value)}</button>
+      <button type="button" class={["field", { open: open === "time" }]} aria-expanded={open === "time"} onclick={() => toggle("time")} aria-label={`${label}: ${timeOf(value)}`}>{timeOf(value)}</button>
       {#if empty}<button type="button" class="icon-btn" onclick={() => pick("")} aria-label={t("when.remove", { what: label })}><Icon name="close" size={16} /></button>{/if}
     {/if}
   </div>

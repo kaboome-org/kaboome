@@ -82,7 +82,7 @@
 
   <div class="list">
     {#each items as item (item.key)}
-      <article class="card {item.change}" class:plain={item.exposes_plaintext} aria-label="{labels[item.change]()}: {kinds[item.item_kind]()} „{item.title || t('common.untitledPlain')}“">
+      <article class={[`card ${item.change}`, { plain: item.exposes_plaintext }]} aria-label="{labels[item.change]()}: {kinds[item.item_kind]()} „{item.title || t('common.untitledPlain')}“">
         <div class="top">
           <span class="chip kind-{item.change}">{labels[item.change]()}</span>
           <span class="chip">{kinds[item.item_kind]()}</span>
@@ -94,7 +94,7 @@
         {#if item.time_before || item.time_after}
           <div class="timeline">
             {#if item.time_before}
-              {@const b = bar(item.time_before)}
+              {const b = $derived(bar(item.time_before))}
               <div class="track">
                 <span class="lbl">{t("review.before")}</span>
                 <div class="bar" aria-hidden="true"><i class="old" style="left:{b.left}%; width:{b.width}%"></i></div>
@@ -102,7 +102,7 @@
               </div>
             {/if}
             {#if item.time_after}
-              {@const a = bar(item.time_after)}
+              {const a = $derived(bar(item.time_after))}
               <div class="track">
                 <span class="lbl">{t("review.after")}</span>
                 <div class="bar" aria-hidden="true"><i class="new" style="left:{a.left}%; width:{a.width}%"></i></div>

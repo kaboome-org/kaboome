@@ -27,12 +27,10 @@
   <div class="grid">
     {#each [0, 1, 2, 3, 4, 5, 6] as d (d)}<span aria-hidden="true">{weekdayName(d, "short").replace(".", "").slice(0, 2)}</span>{/each}
     {#each grid as d (d.getTime())}
-      {@const key = toDateInput(d)}
+      {const key = $derived(toDateInput(d))}
       <button
         type="button"
-        class:on={key === value}
-        class:today={sameDay(d, today)}
-        class:other={d.getMonth() !== month.getMonth()}
+        class={{ on: key === value, today: sameDay(d, today), other: d.getMonth() !== month.getMonth() }}
         disabled={!!min && key < min}
         aria-pressed={key === value}
         aria-label={`${fmtDayMonth(d)} ${d.getFullYear()}`}

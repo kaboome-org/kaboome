@@ -179,7 +179,7 @@ impl Syncer<'_> {
     }
 
     /// What stands there now. `false`: it was deleted, and may be written over with this etag.
-    fn current(&mut self, id: &str) -> Result<Option<RemoteEvent>> {
+    fn kept_at_provider(&mut self, id: &str) -> Result<Option<RemoteEvent>> {
         match self.api.get(Cal::Data, id) {
             Ok(ev) => Ok(Some(ev)),
             Err(ApiError::NotFound) => Ok(None),
@@ -205,7 +205,7 @@ impl Syncer<'_> {
                     report.owned_written += 1;
                 }
                 // Merged now, written with the next sync.
-                None => match self.current(&id)? {
+                None => match self.kept_at_provider(&id)? {
                     Some(ev) if !ev.cancelled => self.receive_standing(&ev, report)?,
                     gone => {
                         let there = gone.map(|ev| (ev.etag, None));
@@ -241,7 +241,7 @@ impl Syncer<'_> {
                 Ok(Written::Yes)
             }
             None => {
-                match self.current(id)? {
+                match self.kept_at_provider(id)? {
                     Some(ev) if !ev.cancelled => self.receive_week(&ev, report)?,
                     // Deleted there, but not by this device: next time over it.
                     gone => {
