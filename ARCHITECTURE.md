@@ -760,12 +760,15 @@ does it. **The app does not offer it yet**, and whether guests are free is not l
 - **Stored** in the folder's database, not in `data/`: no agent or script can set up something that invites people. An
   event it has placed is an ordinary file, and a change of that waits in the review as always; until then nothing is decided.
 - **Synced** as two kinds of sealed records in the data calendar, `standing` (terms) and `standing-week` (one per week, ID
-  `HMAC(K_id, "standing-week" ‖ uid ‖ Monday)`). Versions up to 0.3.0 ignore both. Weeks are deleted four weeks after they are over.
+  `HMAC(K_id, "standing-week" ‖ uid ‖ Monday)`). Versions up to 0.4.0 ignore both. Weeks are deleted four weeks after they are over.
 - **One sender.** The record of the week is written only over the version that was read (`If-Match`), so of two devices one
   decides. Then the event, then the invitation as for any event, and `done` only once the event is at the provider.
   Outlook cannot refuse a second entry with the same ID, so there a first record is read back with the next sync before
-  anybody is invited. Only a device that reaches the calendar of the invitation decides; what the user says on another one
-  (skip, leave it there, end) travels in the records.
+  anybody is invited. What the user says on a device that does not decide (skip, leave it there, end) travels in the records.
+- **Only from the confirmed calendar.** The confirmation names title, guests and the calendar at the provider (`calendar_tag`),
+  not only the account: another device may use another calendar for it. Only a device that uses the confirmed one decides, and
+  only such a one sends the first invitation, also if the event is there already (`meetings_sent_elsewhere`). Without one
+  the meeting waits (`sends_standing` tells the app). Ending it works everywhere, as that shows nobody anything.
 - **Answers** come from the invitation at the provider, together with the time they are about (`Heard`), not from the
   event: merging two devices' versions of that can bring back an old "no".
 - **A meeting gives way** to events of the user and to invitations they accepted (`responseStatus`), not to unanswered ones. Of two

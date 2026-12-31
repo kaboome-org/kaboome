@@ -2328,11 +2328,15 @@ impl Syncer<'_> {
         let owned = self.owned_by(&key)?;
         let under_key = sent_under_key(account);
         let sent_under = self.owned_by(&under_key)?;
+        let elsewhere = self.meetings_sent_elsewhere()?;
         for ((a, id), (e, hlc, ahead)) in wanted {
             // One whose newer version was put off stays as it is until the review: the
             // guests would get a mail each time two devices correct each other.
             let waits = report.put_off.contains_key(&e.uid) || report.protected.contains(&e.uid);
             if *a != account || !*ahead || waits {
+                continue;
+            }
+            if elsewhere.contains(&e.uid) && owned.get(id).is_none_or(|(_, f)| f == ELSEWHERE) {
                 continue;
             }
             let mut ev = self.invite_event(e, id);

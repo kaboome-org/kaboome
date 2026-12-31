@@ -279,6 +279,10 @@ impl Syncer<'_> {
             if !self.reaches(terms.account, report) || groups.contains(&terms.account) {
                 continue;
             }
+            // Nor from a calendar nobody has confirmed. To end it shows nobody anything.
+            if !k.mine.is_ended() && !terms.sent_from(self.tag_of(terms.account).as_deref()) {
+                continue;
+            }
             let mut weeks: BTreeSet<Date> = terms.weeks(now).into_iter().collect();
             let known = self.vault.kept_weeks()?.into_iter().map(|(_, w)| w.mine);
             weeks.extend(known.filter(|w| w.standing == k.mine.uid).map(|w| w.monday));
@@ -287,6 +291,25 @@ impl Syncer<'_> {
             }
         }
         self.tidy_weeks(now, report)
+    }
+
+    /// The calendar at the provider this device uses for the account.
+    fn tag_of(&self, account: Account) -> Option<String> {
+        Some(crate::model::calendar_tag(self.provider, &self.api.binding(account)?))
+    }
+
+    /// The meetings this device must not send a first invitation for: the user has confirmed
+    /// another calendar than the one it uses. What it has sent already it goes on updating.
+    pub(super) fn meetings_sent_elsewhere(&self) -> Result<BTreeSet<String>> {
+        let here: BTreeSet<String> = self
+            .vault
+            .kept_standings()?
+            .into_iter()
+            .filter(|k| k.mine.terms().is_some_and(|t| t.sent_from(self.tag_of(t.account).as_deref())))
+            .map(|k| k.mine.uid)
+            .collect();
+        let weeks = self.vault.kept_weeks()?.into_iter().map(|(_, w)| w.mine);
+        Ok(weeks.filter(|w| !here.contains(&w.standing)).map(|w| w.event).collect())
     }
 
     fn settle_week(

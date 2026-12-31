@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{Answer, Fate, Standing, Step, Terms, Week, Why, away, leaves_room, moment, plain};
+use super::{Answer, Confirmed, Fate, Standing, Step, Terms, Week, Why, away, leaves_room, moment, plain};
 use crate::model::{Attendee, Event, Invite, Item, Origin, Transp};
 use crate::schedule::{BusySources, Interval};
 use crate::vault::{Planning, Vault, VaultError};
@@ -103,6 +103,18 @@ impl Vault {
         let mut out: Vec<WeekOf> = self.kept_weeks()?.into_iter().map(|(_, k)| k.mine).collect();
         out.sort_by(|a, b| (a.monday, &a.standing).cmp(&(b.monday, &b.standing)));
         Ok(out)
+    }
+
+    /// What the user agrees to by confirming these terms on this device. `None`: it does not
+    /// reach the calendar, so it cannot say which one that is.
+    pub fn confirm_standing(&self, terms: &Terms) -> Result<Option<Confirmed>> {
+        Ok(self.calendar_tag(terms.account)?.map(|c| terms.to_confirm(&c)))
+    }
+
+    /// Whether this device sends the invitations. Otherwise it waits for one that uses the
+    /// calendar the user has confirmed, and the app has to say so.
+    pub fn sends_standing(&self, terms: &Terms) -> Result<bool> {
+        Ok(terms.sent_from(self.calendar_tag(terms.account)?.as_deref()))
     }
 
     /// Saves the terms as the user set them, new ones without `uid`. Whether they may be used

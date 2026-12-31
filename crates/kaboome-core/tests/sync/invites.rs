@@ -3,16 +3,16 @@
 use super::*;
 
 /// Goes offline after so many writes.
-pub struct Failing(pub MockGoogle, pub usize);
+pub struct Failing<T>(pub T, pub usize);
 
-impl Failing {
+impl<T> Failing<T> {
     fn left(&mut self) -> Answer<()> {
         self.1 = self.1.checked_sub(1).ok_or_else(|| ApiError::Other("offline".into()))?;
         Ok(())
     }
 }
 
-impl CalendarApi for Failing {
+impl<T: CalendarApi> CalendarApi for Failing<T> {
     fn binding(&self, a: Account) -> Option<String> {
         self.0.binding(a)
     }

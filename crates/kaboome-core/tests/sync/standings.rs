@@ -6,6 +6,11 @@ use kaboome_core::standing::{Best, Fate, Guest, Hours, Reply, Terms, WeekOf, Why
 
 const TITLE: &str = "One-on-one Zanzibar";
 
+/// What a device that uses `account` for it confirms.
+fn calendar(account: Account) -> String {
+    kaboome_core::model::calendar_tag(&AwsLc, &format!("mock/{account}"))
+}
+
 fn terms(account: Account) -> Terms {
     let guest = |address: &str, optional| Guest { address: address.into(), name: String::new(), optional };
     let mut t = Terms {
@@ -22,7 +27,7 @@ fn terms(account: Account) -> Terms {
         paused: false,
         confirmed: None,
     };
-    t.confirmed = Some(t.to_confirm());
+    t.confirmed = Some(t.to_confirm(&calendar(account)));
     t
 }
 
@@ -138,7 +143,7 @@ fn a_week_without_a_free_slot_is_left_out_and_said_once() {
     let (mut a, mut b) = (w.device("a"), w.device("b"));
     let mut t = terms(Account::WORK);
     t.allowed = vec![Hours { day: 1, from: 14 * 60, to: 14 * 60 + 30 }];
-    t.confirmed = Some(t.to_confirm());
+    t.confirmed = Some(t.to_confirm(&calendar(Account::WORK)));
     a.vault.save_standing(None, &t).unwrap();
     settle(&w, &mut [&mut a, &mut b]);
     says(&w, Account::WORK, "kim@x.org", "DECLINED");
@@ -457,7 +462,7 @@ fn of_two_meetings_in_one_place_one_gives_way() {
     let (mut a, mut b) = (w.device("a"), w.device("b"));
     let mut other = terms(Account::WORK);
     other.title = "Budget".into();
-    other.confirmed = Some(other.to_confirm());
+    other.confirmed = Some(other.to_confirm(&calendar(Account::WORK)));
     a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
     a.vault.save_standing(None, &other).unwrap();
     settle(&w, &mut [&mut a, &mut b]);
@@ -755,7 +760,7 @@ fn two_meetings_that_met_by_chance_do_not_both_move() {
     let (mut a, mut b) = (w.device("a"), w.device("b"));
     let mut other = terms(Account::WORK);
     other.title = "Budget".into();
-    other.confirmed = Some(other.to_confirm());
+    other.confirmed = Some(other.to_confirm(&calendar(Account::WORK)));
     a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
     a.vault.save_standing(None, &other).unwrap();
     let far = "2026-10-01T08:00:00";
@@ -839,4 +844,65 @@ fn a_meeting_deleted_before_it_was_noted_as_sent_stays_deleted() {
         }
     }
     assert_eq!(seen.len(), 3, "every way was tried: {seen:?}");
+}
+
+/// "Work" is one calendar on A, where the user confirmed, and another one on B. Whichever
+/// syncs first, also if A stops half way: title and guests only ever reach A's.
+#[test]
+fn only_the_confirmed_calendar_sends() {
+    let sync = |d: &mut Device, w: &World, to: Account, now: &str, writes: usize| {
+        let mut api = Failing(Bound { google: w.google(), to }, writes);
+        let mut report = Report::default();
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        let _ = s.pull(&mut report).and_then(|()| s.push(ts(now), &mut report));
+    };
+    let shown_in = |w: &World| -> Vec<Cal> {
+        let all = [Account::PRIVATE, Account::WORK, office(), projects()].map(Cal::Primary);
+        let shows = |c: &Cal| {
+            let text = format!("{:?}", w.google().events(*c));
+            [TITLE, "kim@x.org", "lou@y.de"].iter().any(|s| text.contains(s))
+        };
+        all.into_iter().chain([Cal::Data]).filter(shows).collect()
+    };
+    let (early, later) = ("2026-10-20T08:00:00", NOW);
+    let mut half_way = 0;
+    for writes in (0..8).chain([usize::MAX]) {
+        let w = World::new("standing-other-calendar");
+        let (mut a, mut b) = (device_at(&w, "a", office()), device_at(&w, "b", projects()));
+        let mut t = terms(Account::WORK);
+        t.confirmed = a.vault.confirm_standing(&t).unwrap();
+        a.vault.save_standing(None, &t).unwrap();
+        for _ in 0..2 {
+            sync(&mut a, &w, office(), early, usize::MAX);
+            sync(&mut b, &w, projects(), early, usize::MAX);
+        }
+        assert!(a.vault.sends_standing(&t).unwrap() && !b.vault.sends_standing(&t).unwrap());
+        assert_eq!(shown_in(&w), vec![], "not due yet");
+        // The week comes within reach.
+        sync(&mut b, &w, projects(), later, usize::MAX);
+        assert_eq!((shown_in(&w), mails(&w).len()), (vec![], 0), "B waits for A");
+        assert!(meeting(&b).is_none() && b.vault.standing_weeks().unwrap().is_empty(), "nor does it decide");
+        sync(&mut a, &w, office(), later, writes);
+        sync(&mut b, &w, projects(), later, usize::MAX);
+        half_way += usize::from(meeting(&b).is_some() && mails(&w).is_empty());
+        assert!(!shown_in(&w).contains(&Cal::Primary(projects())), "A stopped after {writes}");
+        for _ in 0..3 {
+            sync(&mut a, &w, office(), later, usize::MAX);
+            sync(&mut b, &w, projects(), later, usize::MAX);
+        }
+        assert_eq!(shown_in(&w), vec![Cal::Primary(office())], "A stopped after {writes}");
+        assert_eq!(mails(&w), ["invite"], "A stopped after {writes}");
+        assert_eq!(meeting(&b).unwrap().start, ts(BEST));
+        // Ended on B: A calls the invitation back.
+        let uid = b.vault.standings().unwrap()[0].uid.clone();
+        b.vault.end_standing(&uid).unwrap();
+        sync(&mut b, &w, projects(), later, usize::MAX);
+        assert!(meeting(&b).is_none(), "gone at once, also if A never syncs again");
+        for _ in 0..2 {
+            sync(&mut b, &w, projects(), later, usize::MAX);
+            sync(&mut a, &w, office(), later, usize::MAX);
+        }
+        assert_eq!(mails(&w), ["invite", "cancel"], "A stopped after {writes}");
+    }
+    assert!(half_way > 0, "B was seen with a meeting nobody was invited to yet");
 }

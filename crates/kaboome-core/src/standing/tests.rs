@@ -42,7 +42,7 @@ fn terms() -> Terms {
         paused: false,
         confirmed: None,
     };
-    t.confirmed = Some(t.to_confirm());
+    t.confirmed = Some(t.to_confirm("here"));
     t
 }
 
@@ -836,7 +836,7 @@ fn too_late_to_finish_is_decided_anew() {
 fn a_late_no_to_the_old_time_does_not_move_it_twice() {
     let mut t = terms();
     t.guests.push(guest("carl@example.org", false));
-    t.confirmed = Some(t.to_confirm());
+    t.confirmed = Some(t.to_confirm("here"));
     let mut w = half_moved(&t);
     w.says("mailto:carl@example.org", true);
     assert_eq!(w.act(), Step::Finish(ts(NEXT), true));
