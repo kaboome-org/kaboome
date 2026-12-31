@@ -994,10 +994,8 @@ impl Syncer<'_> {
             if seen.contains(&event_id) || native_uid(account, &event_id) != uid {
                 continue;
             }
-            let gone = RemoteEvent {
-                cancelled: true,
-                ..RemoteEvent::new(event_id, Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH)
-            };
+            // Not `cancelled`: that it was deleted is likely, but not said.
+            let gone = RemoteEvent::new(event_id, Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH);
             self.apply(&uid, None, cal, &gone, report)?;
         }
         Ok(())
@@ -1548,7 +1546,7 @@ impl Syncer<'_> {
             } else if let Some((l, _)) = &local
                 && is_native(l)
             {
-                self.drop_gone_native(uid, l, report)?;
+                self.drop_gone_native(uid, l, cal, ev, report)?;
             } else if let Some(base) = mine_left {
                 let hidden = self.hide_details(uid)?;
                 report.left.insert(uid.to_owned(), Left { base, hidden });
@@ -1683,7 +1681,7 @@ impl Syncer<'_> {
                         && let Some((l, _)) = self.vault.item_with_clock(uid)?.filter(|(l, _)| is_native(l))
                     {
                         self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
-                        self.drop_gone_native(uid, &l, report)?;
+                        self.drop_gone_native(uid, &l, cal, &current, report)?;
                         return Ok(());
                     }
                     if current.cancelled {
@@ -1764,13 +1762,27 @@ impl Syncer<'_> {
         Ok(())
     }
 
-    /// An event of the provider's own was deleted there and edited here. Kaboome cannot
-    /// create it anew there, so it goes here as well, and the sync says that the edit
-    /// went with it.
-    fn drop_gone_native(&mut self, uid: &str, item: &Item, report: &mut Report) -> Result<()> {
+    /// An event of the provider's own is gone for this device and was edited here. Kaboome
+    /// cannot create it anew there, so it goes here as well, and the sync says why, and that
+    /// the edit went with it.
+    fn drop_gone_native(
+        &mut self,
+        uid: &str,
+        item: &Item,
+        cal: Cal,
+        ev: &RemoteEvent,
+        report: &mut Report,
+    ) -> Result<()> {
         self.vault.remove_synced(uid)?;
         report.removed += 1;
-        report.skip(t!("sync.nativeGone", title = item.summary()));
+        let title = item.summary();
+        report.skip(match cal {
+            Cal::Primary(_) if ev.declined && !ev.cancelled => t!("sync.nativeDeclined", title = title),
+            Cal::Primary(_) if ev.cancelled => t!("sync.nativeDeleted", title = title),
+            // Only the copy another device made of it, or no longer listed: nobody says that
+            // the event itself was deleted.
+            _ => t!("sync.nativeGone", title = title),
+        });
         Ok(())
     }
 

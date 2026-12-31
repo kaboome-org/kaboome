@@ -6442,12 +6442,77 @@ fn an_edited_event_of_the_provider_goes_when_it_was_deleted_there() {
             half_sync(&mut b, &mut w.google(), &mut report, false);
         }
         half_sync(&mut b, &mut w.google(), &mut report, true);
-        assert_eq!(report.skipped.iter().filter(|s| s.contains("Standup")).count(), 1, "{case}: {report:?}");
+        let said = "“Standup” was deleted in its calendar meanwhile, so your change to it is gone too";
+        assert_eq!(report.skipped, [said], "{case}");
         assert!(!b.vault.snapshot().unwrap().contains_key(uid), "{case}: gone here too");
         assert!(live(&w, cal).iter().all(|e| e.id != "standup1"), "{case}: and stays so there");
         let r = b.sync(&w, NOW);
         assert!(r.skipped.is_empty() && r.pushed == 0, "{case}: at rest: {r:?}");
     }
+}
+
+/// The same with an invitation the user declines elsewhere: nobody deleted it, and the sync
+/// does not say so.
+#[test]
+fn an_edit_of_an_invitation_declined_elsewhere_goes_with_it() {
+    for between in [false, true] {
+        let case = format!("between pull and push: {between}");
+        let w = World::new("native-declined");
+        let mut b = w.device("b");
+        // Its guests may change it.
+        let mut ev = RemoteEvent::new("meeting1".into(), ts("2026-11-03T08:00:00"), ts("2026-11-03T09:00:00"));
+        (ev.summary, ev.organizer) = ("Review".into(), Some("mailto:boss@company.example".into()));
+        (ev.organizer_self, ev.editable) = (false, true);
+        w.google().insert(Cal::Primary(Account::WORK), &ev).unwrap();
+        b.sync(&w, NOW);
+        let uid = "work-meeting1";
+        let e = Item::Event(Event { location: "Cellar".into(), ..stored(&b, uid) });
+        b.vault.save_user_item(&e, true).unwrap();
+        let mut report = Report::default();
+        if between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        let cal = Cal::Primary(Account::WORK);
+        let etag = w.google().get(cal, "meeting1").unwrap().etag;
+        w.google().decline(cal, "meeting1", &etag).unwrap();
+        if !between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        half_sync(&mut b, &mut w.google(), &mut report, true);
+        let said = "The invitation “Review” was declined meanwhile, so your change to it is gone too";
+        assert_eq!(report.skipped, [said], "{case}");
+        assert!(!b.vault.snapshot().unwrap().contains_key(uid), "{case}");
+        let r = b.sync(&w, NOW);
+        assert!(r.skipped.is_empty() && r.pushed == 0, "{case}: at rest: {r:?}");
+    }
+}
+
+/// A phone sees the events of "work" through copies. The computer that writes them signs out
+/// of "work": the event is still there, only the phone no longer hears of it. Its edit could
+/// never be sent, and the sync does not call the event deleted.
+#[test]
+fn an_edit_of_an_event_that_is_no_longer_passed_on_goes_with_it() {
+    let w = World::new("native-copy-gone");
+    let (mut mac, mut phone) = (w.device("mac"), w.device("phone"));
+    w.own_native(Account::WORK, "standup1", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+    mac.sync(&w, NOW);
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    let uid = "work-standup1";
+    let e = Item::Event(Event { location: "Cellar".into(), ..stored(&phone, uid) });
+    phone.vault.save_user_item(&e, true).unwrap();
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(stored(&phone, uid).location, "Cellar", "kept as long as the event reaches the phone");
+    let mut api = w.google();
+    Syncer { vault: &mut mac.vault, api: &mut api, provider: &AwsLc, keys: &mac.keys, ivs: &mac.ivs }
+        .leave_calendar(Account::WORK, true, false)
+        .unwrap();
+    drop(api);
+    let r = phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(r.skipped, ["“Standup” no longer reaches this device, so your change to it is gone too"]);
+    assert!(!phone.vault.snapshot().unwrap().contains_key(uid));
+    assert!(live(&w, Cal::Primary(Account::WORK)).iter().any(|e| e.id == "standup1"), "still takes place");
+    let r = phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert!(r.skipped.is_empty() && r.pushed == 0, "at rest: {r:?}");
 }
 
 /// B hides an event, or takes its note out, and a further change waits in B's review. A

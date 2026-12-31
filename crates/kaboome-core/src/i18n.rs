@@ -461,7 +461,17 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "{uid}: zu viele gleichzeitige Änderungen, der nächste Sync versucht es erneut",
     ),
     (
+        "sync.nativeDeclined",
+        "The invitation “{title}” was declined meanwhile, so your change to it is gone too",
+        "Die Einladung „{title}“ wurde inzwischen abgelehnt, damit entfällt auch deine Änderung daran",
+    ),
+    (
         "sync.nativeGone",
+        "“{title}” no longer reaches this device, so your change to it is gone too",
+        "„{title}“ kommt auf diesem Gerät nicht mehr an, damit entfällt auch deine Änderung daran",
+    ),
+    (
+        "sync.nativeDeleted",
         "“{title}” was deleted in its calendar meanwhile, so your change to it is gone too",
         "„{title}“ wurde inzwischen im zugehörigen Kalender gelöscht, damit entfällt auch deine Änderung daran",
     ),
