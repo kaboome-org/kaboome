@@ -726,6 +726,31 @@ reserves **focus time** on each day that adds up to what is committed to it.
 - **Triggers** for replanning: a change to a task (day, effort), new or changed busy events, a state, the
   passage of time.
 
+## Standing meetings (being built, #277)
+
+One-on-ones and the like that find their own time. **So far only the deciding part exists (`standing.rs`)**: nothing
+stores, syncs or sends it, and the app does not offer it.
+
+- **Terms** (`Standing`): who, how long, every 1, 2 or 4 weeks, the best time, the allowed ones, priority and time zone. Merged
+  field by field, the later change wins; fields of a newer version are kept. Ending beats only the changes it knew of.
+  Provider and guests see title, guests and the meeting's time, so nothing is placed or moved until the user has confirmed
+  title, guests and calendar, and again after a change that shows more.
+- **Each week** is one ordinary single event with an invitation. Its UID is `HMAC(K_id, "standing" ‖ uid ‖ Monday)`, the only
+  link to the terms.
+- **The slot** (`choose`): on a 15-minute grid within the allowed times, at least 24 hours away, where the user and the
+  required guests (as far as known) are free; the nearest to the best time, on a tie the earlier one.
+- **More important tasks keep their time** (`leaves_room`): the planner is asked with and without the slot. It must not leave more focus
+  time unplaced, over all days, nor less of it before the deadline of such a task, nor may the slot lie on focus time the
+  user holds.
+- **A placed meeting moves** (`decide`) only if a required guest declines, or something the user accepted or entered lies
+  there. Not for a better slot, so that calendars do not flap. At most three times a week; under two hours before it
+  Kaboome asks. Nothing that overlaps a declined slot is offered again in that week. No slot: the week is skipped, and the user is told.
+- **An answer counts for the slot it was given for.** After a move the provider may go on reporting the old "no"; it counts
+  again only once it was gone (`Week::hear`).
+- **The record of a week** (`Week`) is written before the event is touched, and says whether the event has followed
+  (`done`). So a device that stopped half way is finished by another, and is not taken for the user having moved or
+  deleted the meeting. If the user does that, the record follows.
+
 ## Actual times
 
 The future is the plan, the past is what really happened (`work.rs`).
