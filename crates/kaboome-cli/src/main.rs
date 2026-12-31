@@ -561,12 +561,14 @@ fn account_arg(p: &mut lexopt::Parser) -> Res<Account> {
 }
 
 fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
-    // Guests' suggestions may wait, see `device::sync`.
-    if !v.own_review()?.is_empty() {
-        status(v)?;
-        return Err("approve or discard the pending changes first, then run kb sync again".into());
-    }
-    let (report, plan) = kaboome_google::device::sync(v, now)?;
+    // Some changes may wait, and what the user hid goes in any case, see `device::sync`.
+    let (report, plan) = match kaboome_google::device::sync(v, now) {
+        Err(_) if !v.own_review()?.is_empty() => {
+            status(v)?;
+            return Err("approve or discard the pending changes first, then run kb sync again".into());
+        }
+        r => r?,
+    };
     println!(
         "Received {} · merged {} · deleted {} · uploaded {} · deleted at Google {} · conflicts resolved {}",
         report.received, report.merged, report.removed, report.pushed, report.deleted_remote, report.retries

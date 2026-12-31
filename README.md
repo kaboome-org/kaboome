@@ -11,8 +11,9 @@ as a single word: `Blocked`.
 > It has been rebuilt from scratch as a local-first app. The previous code stays in the history; its
 > last state is commit [`23fc246`](../../tree/23fc246e10d7969a5129b98d1097e12c238b954e).
 
-> **Using version 0.1.0 or 0.2.0?** Please install [0.3.0](../../releases/tag/v0.3.0) on all your devices. It fixes privacy
-> issues. On Android, 0.2.0 offers it by itself; everywhere else, and with 0.1.0, install it by hand over the existing app.
+> **Using version 0.1.0, 0.2.0 or 0.3.0?** Please install [0.4.0](../../releases/tag/v0.4.0) on all your devices. It fixes
+> privacy issues. On Android, 0.2.0 and 0.3.0 offer it by themselves; everywhere else, and with 0.1.0, install it by hand
+> over the existing app.
 > If Android says "App not installed", you have a test build from before 27 December 2026 with another signature: sync,
 > uninstall it once, and add the phone again with "Add device".
 

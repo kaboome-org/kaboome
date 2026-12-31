@@ -197,6 +197,9 @@ in a single data calendar, at fake dates.
     one without (sent by an older version) is left alone. A claim that is gone while its invitation stands is
     made anew with the invitation's tag. The record goes when the event is deleted, private or in another
     account.
+    If another device has changed the invitation meanwhile: the same content is not sent again, a device whose own
+    event is behind waits for the next sync, and answers to the same time are kept. Answers alone do not bring back
+    an event that was deleted elsewhere; an edit does.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
     choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar
@@ -222,8 +225,17 @@ in a single data calendar, at fake dates.
     "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
   - **While a change waits in the review**, a newer version of the record at the provider is put off. What this device
     derives from the records (copies, "Blocked") then follows that version, not the older one here: what another
-    device took back, changed or deleted does not return. If this device has an edit it has not sent, only the
-    busy time shows. A sent invitation stays as it is until the review.
+    device took back, changed or deleted does not return. An edit the user made here before is still sent, so that the
+    others hear of it, but only over the version it was made on. If a newer one is there, the edit waits as well, and
+    only the busy time shows. A sent invitation stays as it is until the review.
+    On a computer and iOS most waiting changes hold up the whole sync. **What the user took back** of an event shown with
+    details (hidden, encrypted again, rewritten or deleted) leaves the calendars all the same (`Syncer::push_taken_back`):
+    first the copies, with "Blocked" in their place, then the record, so that the other devices do not put them back.
+    Nothing is fetched and nothing else is sent: the record goes out as it was, with only the new texts and without the
+    releases taken back. Times, occurrences left out and marks wait, as an occurrence moved out of a series is a new
+    event, which waits too. The record only goes over the version this device knows; if there is a newer one, or it is
+    gone, the edit waits, and until then another device may write the copies again (#273). An event moved to another
+    calendar and a sent invitation wait as well.
 - **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
   in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
   calendar, ends the sync. Such a calendar can still be exchanged for another one or signed out: Kaboome's entries
@@ -611,7 +623,8 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      `Vault::comes_back` says that approving it would bring the event back. The review, the chat card and `kb status`
      show that before the decision; for a native event they say that it stays deleted, as only the provider can create
      it. A computer (and iOS) mostly learns of the deletion too late for it: a change from the folder or the assistant
-     holds up its whole sync, only changes from mails do not.
+     holds up its whole sync, only changes from mails do not (what was taken back goes all the same, see "While a
+     change waits in the review").
 2. **Local changes** (from the app UI or review approval) go into the outbox and remember their base version.
 3. **Push of the records** to the Kaboome calendar with `If-Match: <etag>`. On `412`:
    - Fetch the remote version.
@@ -727,6 +740,33 @@ reserves **focus time** on each day that adds up to what is committed to it.
 - **Triggers** for replanning: a change to a task (day, effort), new or changed busy events, a state, the
   passage of time.
 
+## Standing meetings (being built, #277)
+
+One-on-ones and the like that find their own time. **So far only the deciding part exists (`standing.rs`)**: nothing
+stores, syncs or sends it, and the app does not offer it.
+
+- **Terms** (`Standing`): who, how long, every 1, 2 or 4 weeks, the best time, the allowed ones, priority and time zone. Merged
+  field by field, the later change wins; fields of a newer version are kept. Ending beats only the changes it knew of.
+  Provider and guests see title, guests and the meeting's time, so nothing is placed or moved until the user has confirmed
+  title, guests and calendar, and again after a change that shows more.
+- **Each week** is one ordinary single event with an invitation. Its UID is `HMAC(K_id, "standing" ‖ uid ‖ Monday)`, the only
+  link to the terms.
+- **The slot** (`choose`): on a 15-minute grid within the allowed times, at least 24 hours away, where the user and the
+  required guests (as far as known) are free; the nearest to the best time, on a tie the earlier one.
+- **More important tasks keep their time** (`leaves_room`): the planner is asked with and without the slot. It must not leave more focus
+  time unplaced, over all days, nor less of it before the deadline of such a task, nor may the slot lie on focus time the
+  user holds.
+- **A placed meeting moves** (`decide`) only if a required guest declines, or something the user accepted or entered lies
+  there. Not for a better slot, so that calendars do not flap. At most three times a week; under two hours before it
+  Kaboome asks. Nothing that overlaps a declined slot is offered again in that week. No slot: the week is skipped, and the user is told.
+- **An answer counts for the slot it was given for.** After a move the provider may go on reporting the old "no"; it counts
+  again only once it was gone (`Week::hear`).
+- **The record of a week** (`Week`) is written before the event is touched, and says whether the event has followed
+  (`done`). So a device that stopped half way is finished by another, and is not taken for the user having moved or
+  deleted the meeting: until then the record knows where the event may still be (`from`). Anywhere else the user has put
+  it, and the record follows. Finishing sends only what is still confirmed, with a day's notice and to a slot still free;
+  otherwise it is decided anew. A first invitation is not finished once the terms are paused.
+
 ## Actual times
 
 The future is the plan, the past is what really happened (`work.rs`).
@@ -792,7 +832,7 @@ the next day's own hours overlap, it still counts to the night. `22:00-00:00` is
 **Older devices**: the plan has to be the same everywhere, so all devices must know a rule before one writes it. Version
 0.1 knows no `focushours` at all, 0.2.0-rc.1 and rc.2 none that cross midnight. All of them stop their sync at such a
 record with an error that names it: they neither receive nor send anything until they are updated, and lose nothing. Every version since 0.2.0
-plans with hours over midnight, so the version after 0.3.0 lets the user set them. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
+plans with hours over midnight, so 0.4.0 lets the user set them. From the version after 0.2.0-rc.2 on, a record this version does not understand is skipped and
 named, the rest of the sync goes on, the device keeps the version of the item it had, plans with that, and never writes
 over the newer one, also after a new personal key (`Unopened::Newer`; the entry IDs are kept in `meta`). It is read again on every sync, so an update is all it takes.
 
@@ -887,7 +927,7 @@ three things that are useful on their own: **recurring tasks**, **checklists in 
     leave the series"), each day once. A day that was moved counts in the week where the rule has it.
   - `goal::settled` checks the remaining days off in memory only, for the planner, the reminders and the lists. It is
     never saved.
-  - **Devices**: readable since 0.3.0, to be set since the version after it. 0.2.0 and older plan without the goal and
+  - **Devices**: readable since 0.3.0, to be set since 0.4.0. 0.2.0 and older plan without the goal and
     drop it when they change the task, also when they check off a day; the editor says so.
   - A goal asks for less than the rule does (`goal::most_days`): the editor and the assistant offer only that, as many
     days as the rule has are "every time". One in a file that asks for more is kept; it is never reached.

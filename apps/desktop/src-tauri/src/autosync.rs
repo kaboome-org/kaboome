@@ -82,6 +82,8 @@ pub enum Failed {
     Busy(String),
     /// No connection: nothing to report.
     Offline,
+    /// The changes in the review come first.
+    Review(String),
     Error(String),
 }
 
@@ -160,13 +162,18 @@ fn run_with(
     };
     LAST_ATTEMPT.store(now_secs(), Ordering::Relaxed);
     let r = sync(&mut own);
+    // Also after an error: what was hidden goes although the review holds up the sync.
+    let held = match &r {
+        Ok(r) => r.held,
+        Err(_) => own.held(Timestamp::now()).is_ok_and(|h| !h.is_empty()),
+    };
     drop(own);
+    if held {
+        LAST_ATTEMPT.store(now_secs() - EVERY + RETRY_HELD, Ordering::Relaxed);
+    }
     match r {
         Ok(r) => {
             LAST_OFFLINE.store(false, Ordering::Relaxed);
-            if r.held {
-                LAST_ATTEMPT.store(now_secs() - EVERY + RETRY_HELD, Ordering::Relaxed);
-            }
             Ok(r)
         }
         // The connection went away midway (or was never really there): quiet.
@@ -176,7 +183,7 @@ fn run_with(
         }
         Err(e) => {
             LAST_OFFLINE.store(false, Ordering::Relaxed);
-            Err(Failed::Error(e))
+            Err(if e == t!("device.pendingReview") { Failed::Review(e) } else { Failed::Error(e) })
         }
     }
 }
@@ -194,6 +201,9 @@ fn report(r: Result<SyncResult, Failed>) -> Option<Synced> {
     match r {
         Ok(r) => Some(Synced { result: Some(r), error: None }),
         Err(Failed::Error(e)) => Some(Synced { result: None, error: Some(e) }),
+        // A computer shows what waits. On the phone only a broken file holds up the sync.
+        Err(Failed::Review(e)) if cfg!(target_os = "android") => Some(Synced { result: None, error: Some(e) }),
+        Err(Failed::Review(_)) => None,
         Err(Failed::Offline | Failed::Busy(_)) => None,
     }
 }
@@ -203,7 +213,10 @@ fn button_result(r: Result<SyncResult, Failed>) -> Res<SyncResult> {
     match r {
         Ok(r) => Ok(r),
         Err(Failed::Offline) => Ok(SyncResult { offline: true, ..Default::default() }),
-        Err(Failed::Busy(e) | Failed::Error(e)) => Err(e),
+        Err(Failed::Review(_)) if !cfg!(target_os = "android") => {
+            Ok(SyncResult { review_first: true, ..Default::default() })
+        }
+        Err(Failed::Busy(e) | Failed::Review(e) | Failed::Error(e)) => Err(e),
     }
 }
 
@@ -360,6 +373,22 @@ mod tests {
         let last = LAST_ATTEMPT.load(Ordering::Relaxed);
         assert!(!due_at(now_secs(), last, false), "not while it is held");
         assert!(due_at(now_secs() + RETRY_HELD, last, false));
+
+        // The same when the review holds up the sync: what was hidden goes all the same.
+        for held in [false, true] {
+            if held {
+                let mut guard = vault.lock().unwrap();
+                let v = guard.as_mut().unwrap();
+                let before = v.undo_begin(Timestamp::now()).unwrap();
+                let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:x\r\nSUMMARY:Tax return\r\nX-KABOOME-DURATION:PT1H\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+                let item = kaboome_core::model::Item::from_ics(ics, "tasks/x.ics", v.tz()).unwrap();
+                v.save_user_item(&item, true).unwrap();
+                v.undo_note(before, Timestamp::now()).unwrap().unwrap();
+            }
+            assert!(run_with(&vault, || true, |_| Err("review".into())).is_err());
+            let last = LAST_ATTEMPT.load(Ordering::Relaxed);
+            assert_eq!(due_at(now_secs() + RETRY_HELD, last, false), held);
+        }
     }
 
     #[test]
@@ -482,6 +511,11 @@ mod tests {
         let r = run_with(&vault, || true, |_| Err("token expired".into()));
         assert!(matches!(r, Err(Failed::Error(e)) if e == "token expired"));
         assert!(!LAST_OFFLINE.load(Ordering::Relaxed), "ten minutes until the next attempt");
+        // That the review comes first is no error: the app shows what waits.
+        let r = run_with(&vault, || true, |_| Err(t!("device.pendingReview")));
+        assert!(matches!(&r, Err(Failed::Review(_))));
+        assert!(button_result(r).is_ok_and(|r| r.review_first));
+        assert!(report(Err(Failed::Review("first".into()))).is_none());
     }
 
     #[test]

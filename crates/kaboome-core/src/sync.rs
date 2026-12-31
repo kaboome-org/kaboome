@@ -527,6 +527,26 @@ fn split_marks(s: &str) -> BTreeSet<String> {
     s.lines().map(str::to_owned).collect()
 }
 
+/// What came of sending an invitation.
+enum Sent {
+    Yes(RemoteEvent),
+    /// The user cancelled it at the provider.
+    Cancelled,
+    /// This device is behind: the next sync sends it, if it is still needed.
+    Later,
+}
+
+/// Whether only the guests' answers differ. The provider reports them: nobody has edited the
+/// event, so they do not bring it back when it was deleted elsewhere.
+fn same_but_answers(a: &Event, b: &Event) -> bool {
+    let plain = |e: &Event| {
+        let mut e = e.clone();
+        e.attendees.iter_mut().for_each(|g| g.status.clear());
+        e
+    };
+    a.invite.is_native() && plain(a) == plain(b)
+}
+
 /// Whether two versions of an event differ in their marks only.
 fn same_but_marks(a: &Event, b: &Event) -> bool {
     let mut a = a.clone();
@@ -741,7 +761,7 @@ impl Syncer<'_> {
         }
         drop(stmt);
         for uid in uids {
-            if report.protected.contains(&uid) {
+            if report.protected.contains(&uid) && !self.sends_own_edit(&uid, report)? {
                 continue;
             }
             let calendars = self.calendars_of(&uid)?;
@@ -1339,6 +1359,13 @@ impl Syncer<'_> {
         report: &mut Report,
     ) -> Result<()> {
         if report.protected.contains(uid) {
+            // Nothing newer: what this device sent itself.
+            if let (Some(r), Some((theirs, _)), None) = (self.row(uid)?, &remote, &over)
+                && (r.cal, &r.event_id) == (cal, &ev.id)
+                && r.base.as_ref() == Some(&without_acks(cal, theirs.clone()))
+            {
+                return self.set_row(uid, cal, &ev.id, &ev.etag, r.base.as_ref(), &r.hlc);
+            }
             report.put_off(uid, cal, remote.as_ref().map(|(r, _)| r));
             return Ok(());
         }
@@ -1421,7 +1448,9 @@ impl Syncer<'_> {
             // edit: the host's cancellation reaches them.
             let me = self.member_tag();
             let only_marks = |l: &Item| match (l, &base) {
-                (Item::Event(l), Some(Item::Event(b))) => l.hosted_by_other(&me) && same_but_marks(l, b),
+                (Item::Event(l), Some(Item::Event(b))) => {
+                    (l.hosted_by_other(&me) && same_but_marks(l, b)) || same_but_answers(l, b)
+                }
                 _ => false,
             };
             if let Some((l, _)) = &local
@@ -1444,6 +1473,7 @@ impl Syncer<'_> {
         match local {
             // Deleted here, unchanged there: the deletion is pushed later.
             None if base.as_ref() == Some(&r) => {}
+            None if matches!((&base, &r), (Some(Item::Event(b)), Item::Event(r)) if same_but_answers(r, b)) => {}
             // New, or edited there while deleted here (the edit wins).
             None => {
                 self.vault.put_synced(&r, &rh)?;
@@ -1558,6 +1588,10 @@ impl Syncer<'_> {
                 Outcome::Retry(cal, id) => {
                     report.retries += 1;
                     let current = self.api.get(cal, &id)?;
+                    // Deleted or moved while a change waits: the next pull puts that off.
+                    if current.cancelled && report.protected.contains(uid) {
+                        return Ok(());
+                    }
                     if current.cancelled
                         && let Some((l, _)) = self.vault.item_with_clock(uid)?.filter(|(l, _)| is_native(l))
                     {
@@ -1571,11 +1605,21 @@ impl Syncer<'_> {
                         // base: the pull has seen the deletion, and nothing elsewhere.)
                         let row = self.row(uid)?.filter(|r| (r.cal, &r.event_id) == (cal, &id));
                         if !native && row.is_some_and(|r| r.base.is_some()) {
+                            // Asked first: that its invitation is gone makes the event private.
+                            let answered = self.only_answered(uid)?;
                             if self.moved_since(uid, cal, &id, report)? {
                                 continue;
                             }
                             // There, but it waits for the review: so does this edit.
                             if report.put_off.contains_key(uid) {
+                                return Ok(());
+                            }
+                            if let Some(event) = answered {
+                                let gone = self.invite_gone(&event);
+                                report.skipped.retain(|s| *s != gone);
+                                self.vault.remove_synced(uid)?;
+                                self.vault.db().execute("DELETE FROM remote WHERE uid = ?1", params![uid])?;
+                                report.removed += 1;
                                 return Ok(());
                             }
                             if let Some((shown, _)) = self.hide_details(uid)? {
@@ -1641,6 +1685,28 @@ impl Syncer<'_> {
         report.removed += 1;
         report.skip(t!("sync.nativeGone", title = item.summary()));
         Ok(())
+    }
+
+    /// The event, if nothing but guests' answers changed here (see `same_but_answers`).
+    fn only_answered(&self, uid: &str) -> Result<Option<Event>> {
+        let base = self.row(uid)?.and_then(|r| r.base);
+        Ok(match (self.vault.item_with_clock(uid)?, base) {
+            (Some((Item::Event(l), _)), Some(Item::Event(b))) if same_but_answers(&l, &b) => Some(l),
+            _ => None,
+        })
+    }
+
+    fn invite_gone(&self, e: &Event) -> String {
+        t!("sync.inviteCancelled", when = crate::diff::local(e.start, self.vault.tz()))
+    }
+
+    /// Whether an edit the user made here before another change came into the review is
+    /// sent although that one waits. Otherwise the other devices would not hear of it and
+    /// go on showing what it took back. Only over the version it was made on: a newer one
+    /// waits for the review, and so does the edit.
+    fn sends_own_edit(&self, uid: &str, report: &Report) -> Result<bool> {
+        let Some((item, _)) = self.vault.item_with_clock(uid)? else { return Ok(false) };
+        Ok(!is_native(&item) && !report.put_off.contains_key(uid) && self.row(uid)?.is_some_and(|r| r.base.is_some()))
     }
 
     /// Whether the record of `uid`, gone from `cal` since the pull, turns up in another
@@ -1869,11 +1935,37 @@ impl Syncer<'_> {
                 hide(item, group);
             }
         }
-        let settings = self.vault.settings().clone();
-        let gap = SignedDuration::from_mins(settings.blocker_merge_gap_mins as i64);
         // Only what is still ahead: the past is Kaboome's alone. Whatever Kaboome
         // put into a calendar goes again once it is over; only native events stay.
-        let (lo, hi) = (now, now + SignedDuration::from_hours(24 * settings.horizon_days as i64));
+        let desired = self.derived(&snapshot, now, now, report)?;
+        let owned = self.owned()?;
+        for ((cal, id), ev) in &desired {
+            if self.reaches(cal.account(), report) {
+                let done = self.write_owned(*cal, ev, owned.get(&(*cal, id.clone())), report);
+                self.unless_refused(cal.account(), done, report)?;
+            }
+        }
+        for ((cal, id), (etag, _)) in owned {
+            if !desired.contains_key(&(cal, id.clone())) && self.reaches(cal.account(), report) {
+                let done = self.delete_owned(cal, &id, &etag, report);
+                self.unless_refused(cal.account(), done, report)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The blockers and plaintext copies that `snapshot` implies, from `lo` to the horizon
+    /// after `now`.
+    fn derived(
+        &self,
+        snapshot: &BTreeMap<String, Item>,
+        lo: Timestamp,
+        now: Timestamp,
+        report: &Report,
+    ) -> Result<BTreeMap<(Cal, String), RemoteEvent>> {
+        let settings = self.vault.settings().clone();
+        let gap = SignedDuration::from_mins(settings.blocker_merge_gap_mins as i64);
+        let hi = now + SignedDuration::from_hours(24 * settings.horizon_days as i64);
         let tz = self.vault.tz().clone();
         let known = self.accounts()?;
         let groups = self.groups()?;
@@ -1989,21 +2081,132 @@ impl Syncer<'_> {
                 }
             }
         }
+        Ok(desired)
+    }
 
+    /// While a change in the review holds up the sync: takes out of the calendars what the
+    /// user hid, deleted or rewrote here of events shown with details, and tells the other
+    /// devices, which would put it back. Nothing is fetched and nothing else is sent, not even
+    /// what else changed in the same event: an occurrence moved out of a series would be gone
+    /// elsewhere, as the event it became waits.
+    ///
+    /// The copies go first, "Blocked" takes their place, also where the text only changed:
+    /// the new text is shown by the next whole sync. A record changed by another device
+    /// meanwhile stays, and the edit waits for the review like everything else.
+    pub fn push_taken_back(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
+        let Some(local) = self.settled(now, report)? else { return Ok(()) };
+        let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
+        let uids = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        // As the other devices know it, and the same without the details.
+        let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+        let mut taken_back = Vec::new();
+        for uid in uids {
+            let Some(row) = self.row(&uid)? else { continue };
+            let mine = local.get(&uid).map(|(i, _)| i);
+            let Some(there) = row.base.as_ref().or(mine).cloned() else { continue };
+            let mut then = Some(there.clone());
+            if row.base.is_some()
+                && let Some(sent) = self.taken_back(&there, mine)?
+            {
+                then = sent;
+                if let Some(item) = &mut then {
+                    let group = self.group_of(item)?.is_some();
+                    hide(item, group);
+                }
+                taken_back.push(uid.clone());
+            }
+            if let Some(item) = then {
+                after.insert(uid.clone(), item);
+            }
+            before.insert(uid, there);
+        }
+        if taken_back.is_empty() {
+            return Ok(());
+        }
+
+        let wanted = self.derived(&after, now, now, report)?;
+        let mut gone = self.derived(&before, now, now, report)?;
+        // Copies of what is over go with the whole sync, which does not come now.
+        let past = self.derived(&before, now - SignedDuration::from_hours(24 * 60), now, report)?;
+        gone.extend(past.into_iter().filter(|(_, ev)| ev.marker() == Some(PLAIN)));
         let owned = self.owned()?;
-        for ((cal, id), ev) in &desired {
+        for ((cal, id), ev) in wanted.iter().filter(|(k, _)| !gone.contains_key(k)) {
             if self.reaches(cal.account(), report) {
                 let done = self.write_owned(*cal, ev, owned.get(&(*cal, id.clone())), report);
                 self.unless_refused(cal.account(), done, report)?;
             }
         }
-        for ((cal, id), (etag, _)) in owned {
-            if !desired.contains_key(&(cal, id.clone())) && self.reaches(cal.account(), report) {
-                let done = self.delete_owned(cal, &id, &etag, report);
+        for (cal, id) in gone.into_keys().filter(|k| !wanted.contains_key(k)) {
+            if let Some((etag, _)) = owned.get(&(cal, id.clone()))
+                && self.reaches(cal.account(), report)
+            {
+                let done = self.delete_owned(cal, &id, etag, report);
                 self.unless_refused(cal.account(), done, report)?;
             }
         }
+
+        for uid in taken_back {
+            let calendars = self.calendars_of(&uid)?;
+            if calendars.iter().any(|a| report.refused.contains(a)) {
+                continue;
+            }
+            match self.push_over_known(&uid, now) {
+                Err(e) if e.refused && !calendars.is_empty() => report.skipped.push(format!("{uid}: {e}")),
+                done => done?,
+            }
+        }
         Ok(())
+    }
+
+    /// Sends a record only over the version this device knows. Unlike `push_item` it never
+    /// fetches a newer one: the edit then waits for the next whole sync.
+    fn push_over_known(&mut self, uid: &str, now: Timestamp) -> Result<()> {
+        let gate = self.vault.exclusive();
+        let held = self.vault.held(now)?.contains(uid);
+        let local = self.vault.item_with_clock(uid)?;
+        let Some(row) = self.row(uid)? else { return Ok(()) };
+        drop(gate);
+        let Some(base) = &row.base else { return Ok(()) };
+        let Some(sent) = self.taken_back(base, local.as_ref().map(|(i, _)| i))? else { return Ok(()) };
+        // What else changed here is sent later: it still differs from the version then known.
+        let sent = sent.zip(local.map(|(_, hlc)| hlc));
+        if held || row.over.is_some() || self.newer_records()?.contains(&row.event_id) {
+            return Ok(());
+        }
+        self.push_record(uid, sent, Some(row)).map(drop)
+    }
+
+    /// What to send if `mine` (`None`: deleted) takes back something others can read in
+    /// `there`, the version at the provider: that version without it (`Some(None)`: the
+    /// deletion). `None` if it takes nothing back or shows the event to somebody new. Also
+    /// for an invitation, which stays as it is until the review, for an event moved to
+    /// another calendar, and for one somebody else hosts.
+    fn taken_back(&self, there: &Item, mine: Option<&Item>) -> Result<Option<Option<Item>>> {
+        let Item::Event(was) = there else { return Ok(None) };
+        let shown = hide(&mut there.clone(), self.group_of(there)?.is_some());
+        if !shown || was.origin != Origin::Local || was.invite.is_native() || was.hosted_by_other(&self.member_tag()) {
+            return Ok(None);
+        }
+        let is = match mine {
+            None => return Ok(Some(None)),
+            Some(Item::Event(is)) if is.account == was.account && !is.invite.is_native() => is,
+            Some(_) => return Ok(None),
+        };
+        if (was.encrypt && !is.encrypt) || !is.released.iter().all(|r| was.released.contains(r)) {
+            return Ok(None);
+        }
+        // What a copy shows, and where.
+        let mut sent = was.clone();
+        sent.summary.clone_from(&is.summary);
+        sent.location.clone_from(&is.location);
+        sent.description.clone_from(&is.description);
+        if (is.encrypt, &is.released) != (was.encrypt, &was.released) {
+            sent.encrypt = is.encrypt;
+            sent.released.clone_from(&is.released);
+            sent.also.clone_from(&is.also);
+        }
+        Ok((sent != *was).then_some(Some(Item::Event(sent))))
     }
 
     /// Writes a blocker or plaintext copy, unless it is there already (`known`: etag and
@@ -2284,13 +2487,17 @@ impl Syncer<'_> {
                     continue;
                 }
                 // Back at the calendar it was sent from.
-                Some((_, f)) if f == ELSEWHERE => self.send_invite(cal, &ev, hlc)?,
-                Some((etag, _)) => self.update_invite(cal, &ev, etag)?,
-                None => self.send_invite(cal, &ev, hlc)?,
+                Some((_, f)) if f == ELSEWHERE => self.send_invite(cal, &ev, &e.uid, hlc)?,
+                Some((etag, _)) => self.update_invite(cal, &ev, &e.uid, etag)?,
+                None => self.send_invite(cal, &ev, &e.uid, hlc)?,
             };
-            let Some(saved) = saved else {
-                self.invite_cancelled(account, id, "", report)?;
-                continue;
+            let saved = match saved {
+                Sent::Yes(saved) => saved,
+                Sent::Cancelled => {
+                    self.invite_cancelled(account, id, "", report)?;
+                    continue;
+                }
+                Sent::Later => continue,
             };
             self.set_owned_key(&key, id, &saved.etag, &fp)?;
             if !tag.is_empty() {
@@ -2514,43 +2721,66 @@ impl Syncer<'_> {
         Ok(())
     }
 
-    /// Changes an invitation that was sent. `None`: it is no longer there, so
-    /// the user deleted it at the provider (which told the guests).
-    fn update_invite(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Result<Option<RemoteEvent>> {
+    /// Changes an invitation that was sent. No longer there: the user deleted it at the
+    /// provider (which told the guests).
+    fn update_invite(&mut self, cal: Cal, ev: &RemoteEvent, uid: &str, etag: &str) -> Result<Sent> {
         match self.api.update(cal, ev, etag) {
             Err(ApiError::PreconditionFailed) => match self.api.get(cal, &ev.id) {
-                Ok(cur) if cur.cancelled => Ok(None),
-                Ok(cur) => Ok(Some(self.api.update(cal, ev, &cur.etag)?)),
-                Err(ApiError::NotFound) => Ok(None),
+                Ok(cur) if cur.cancelled => Ok(Sent::Cancelled),
+                Ok(cur) => self.send_over(cal, ev, uid, cur),
+                Err(ApiError::NotFound) => Ok(Sent::Cancelled),
                 Err(e) => Err(e.into()),
             },
-            Err(ApiError::NotFound) => Ok(None),
-            other => Ok(Some(other?)),
+            Err(ApiError::NotFound) => Ok(Sent::Cancelled),
+            other => Ok(Sent::Yes(other?)),
         }
     }
 
-    /// Sends an invitation this device does not know as sent. `None`: it was sent
-    /// before and cancelled at the provider after the event's last change (`hlc`).
+    /// Sends an invitation this device does not know as sent. If it was sent before and
+    /// cancelled at the provider after the event's last change (`hlc`), it stays cancelled.
     /// A later change (set to private and open again) invites the guests anew.
-    fn send_invite(&mut self, cal: Cal, ev: &RemoteEvent, hlc: &str) -> Result<Option<RemoteEvent>> {
+    fn send_invite(&mut self, cal: Cal, ev: &RemoteEvent, uid: &str, hlc: &str) -> Result<Sent> {
         match self.api.insert(cal, ev) {
             Err(ApiError::Conflict) => {}
-            other => return Ok(Some(other?)),
+            other => return Ok(Sent::Yes(other?)),
         }
         let cur = self.api.get(cal, &ev.id)?;
-        if cur.cancelled && parse_hlc(&google_clock(&cur)).0 > parse_hlc(hlc).0 {
-            return Ok(None);
+        if !cur.cancelled {
+            return self.send_over(cal, ev, uid, cur);
         }
-        // Another device has sent exactly this. (Under a claim that is gone: marked anew,
-        // or a device that sent it would take it for a duplicate.)
+        if parse_hlc(&google_clock(&cur)).0 > parse_hlc(hlc).0 {
+            return Ok(Sent::Cancelled);
+        }
+        Ok(Sent::Yes(self.api.update(cal, ev, &cur.etag)?))
+    }
+
+    /// Sends `ev` over `cur`, which another device of the user has sent meanwhile.
+    fn send_over(&mut self, cal: Cal, ev: &RemoteEvent, uid: &str, cur: RemoteEvent) -> Result<Sent> {
+        // Exactly this: no second mail. (Under a claim that is gone: marked anew, or a
+        // device that sent it would take it for a duplicate.)
         let under = cur.private.get(SENT_UNDER);
-        if !cur.cancelled
-            && cur.private.get(SENT) == ev.private.get(SENT)
-            && under.is_none_or(|u| Some(u) == ev.private.get(SENT_UNDER))
+        if cur.private.get(SENT) == ev.private.get(SENT) && under.is_none_or(|u| Some(u) == ev.private.get(SENT_UNDER))
         {
-            return Ok(Some(cur));
+            return Ok(Sent::Yes(cur));
         }
-        Ok(Some(self.api.update(cal, ev, &cur.etag)?))
+        // The event changed as well since the pull: the guests would hear of an old version.
+        if let Some(row) = self.row(uid)? {
+            match self.api.get(row.cal, &row.event_id) {
+                Ok(now) if now.etag == row.etag => {}
+                Ok(_) | Err(ApiError::NotFound) => return Ok(Sent::Later),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let mut ev = ev.clone();
+        // Answers to the same time are not overwritten with what was known.
+        if (cur.start, cur.end) == (ev.start, ev.end) {
+            for a in &mut ev.attendees {
+                if let Some(now) = cur.attendees.iter().find(|c| c.address.eq_ignore_ascii_case(&a.address)) {
+                    a.status.clone_from(&now.status);
+                }
+            }
+        }
+        Ok(Sent::Yes(self.api.update(cal, &ev, &cur.etag)?))
     }
 
     /// An invitation was cancelled at the provider: the user's decision. Its event
@@ -2565,7 +2795,7 @@ impl Syncer<'_> {
                 return self.set_owned_key(&key, id, etag, CANCELLED);
             }
             e.invite = Invite::Private;
-            report.skipped.push(t!("sync.inviteCancelled", when = crate::diff::local(e.start, self.vault.tz())));
+            report.skipped.push(self.invite_gone(&e));
             let hlc = self.vault.tick()?;
             self.vault.put_synced(&Item::Event(e), &hlc)?;
         }
