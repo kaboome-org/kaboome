@@ -70,10 +70,12 @@ These errors are in 0.3.0 as well. Where something helps until all your devices 
     device had a change to it that was not sent yet and a further one waiting in the review. (#265)
   - *With 0.3.0:* before you delete such an event, decide on your other devices what waits for it, sync them, and then sync
     this one. If you have deleted it already, reject what waits for it on the other devices; approving brings it back
-    readable. If an event came back, hide its details again.
-- **Security: details you had hidden came back while another change to the event waited in the review.** Your other devices
-  put them back into the calendars at each sync until you had decided. Now they stay hidden, unless another device has
-  edited the event in the meantime: then this lasts until you have decided, as before (#273). (#269)
+    readable.
+  - **If an event has already come back, hide its details again, also after the update:** 0.4.0 does not do that by itself.
+- **Security: details you had hidden stayed readable while another change to the event waited in the review.** If that change
+  came in before the next sync, the calendars showed the details until you had decided; with 0.2.0, your other devices put
+  them back at each sync. Now they are hidden right away, unless another device has edited the event in the meantime: then
+  this lasts until you have decided, as before (#273). (#269)
   - *With 0.3.0:* sync right after you hide the details. If a change to the event comes into the review before that, decide
     on it soon.
 - **Security: details you had taken back could show up again if an entry in your Kaboome calendar was damaged,** for
