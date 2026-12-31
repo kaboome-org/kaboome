@@ -366,3 +366,201 @@ fn the_same_change_from_two_devices_is_one_mail_and_keeps_the_answers() {
     half_sync(&mut b, &mut w.google(), &mut Report::default(), true);
     assert_eq!(invitation(&w, Account::WORK).unwrap().attendees[0].status, "TENTATIVE");
 }
+
+/// Goes offline after so many writes.
+struct Failing(MockGoogle, usize);
+
+impl Failing {
+    fn left(&mut self) -> Answer<()> {
+        self.1 = self.1.checked_sub(1).ok_or_else(|| ApiError::Other("offline".into()))?;
+        Ok(())
+    }
+}
+
+impl CalendarApi for Failing {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.left()?;
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.left()?;
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.left()?;
+        self.0.delete(cal, id, etag)
+    }
+    fn cancel(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.left()?;
+        self.0.cancel(cal, id, etag)
+    }
+}
+
+fn try_sync(d: &mut Device, w: &World, writes: usize, pull: bool, push: bool) {
+    let mut api = Failing(w.google(), writes);
+    let mut report = Report::default();
+    let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+    if pull && s.pull(&mut report).is_err() {
+        return;
+    }
+    if push {
+        let _ = s.push(ts(NOW), &mut report);
+    }
+}
+
+/// Whatever is interrupted wherever, and in whatever order the devices sync: one invitation,
+/// one mail per move, and in the end everybody has the same.
+#[test]
+fn interrupted_and_interleaved_syncs_send_no_mail_too_many() {
+    let from: u64 = std::env::var("KB_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let runs: u64 = std::env::var("KB_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(12);
+    for seed in from..from + runs {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) % n
+        };
+        let w = World::new("standing-probe");
+        let mut devices = [w.device("a"), w.device("b"), w.device("c")];
+        devices[0].vault.save_standing(None, &terms(Account::WORK)).unwrap();
+        let mut log = Vec::new();
+        for _ in 0..25 {
+            let d = next(3) as usize;
+            let act = next(8);
+            let writes = next(7) as usize;
+            log.push((d, act, writes));
+            match act {
+                0 | 1 => try_sync(&mut devices[d], &w, writes, true, true),
+                2 => try_sync(&mut devices[d], &w, usize::MAX, true, false),
+                3 => try_sync(&mut devices[d], &w, usize::MAX, false, true),
+                4 => {
+                    if let Some(i) = invitation(&w, Account::WORK) {
+                        let who = ["kim@x.org", "lou@y.de"][writes % 2];
+                        let what = ["DECLINED", "ACCEPTED"][d % 2];
+                        w.google().answer(Cal::Primary(Account::WORK), &i.id, who, what).unwrap();
+                    }
+                }
+                _ => try_sync(&mut devices[d], &w, usize::MAX, true, true),
+            }
+        }
+        let [a, b, c] = &mut devices;
+        settle(&w, &mut [a, b, c]);
+        settle(&w, &mut [a, b, c]);
+        let case = format!("seed {seed}: {log:?}\n{:?}", mails(&w));
+        let weeks: Vec<_> = devices.iter().map(|d| d.vault.standing_weeks().unwrap()).collect();
+        assert!(weeks.iter().all(|x| *x == weeks[0] && x.len() == 1), "{case}\n{weeks:#?}");
+        let week = &weeks[0][0].week;
+        let count = |kind: &str| mails(&w).iter().filter(|m| *m == kind).count();
+        assert_eq!(count("invite"), 1, "{case}");
+        assert_eq!(count("update"), week.moves as usize, "{case}\n{week:?}");
+        assert!(week.done, "{case}\n{week:?}");
+        match week.fate {
+            Fate::Placed(at) => {
+                assert_eq!(count("cancel"), 0, "{case}");
+                assert_eq!(invitation(&w, Account::WORK).unwrap().start, at, "{case}");
+                assert!(devices.iter().all(|d| meeting(d).unwrap().start == at), "{case}");
+            }
+            Fate::Skipped(why) => {
+                assert_eq!((count("cancel"), why), (1, Why::TooOften), "{case}");
+                assert!(devices.iter().all(|d| meeting(d).is_none()), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_key_changes_nothing_for_the_guests() {
+    let w = World::new("standing-key");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    let uid = a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+    settle(&w, &mut [&mut a, &mut b]);
+    let new = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().rotated(&AwsLc).unwrap();
+    let rekey = |d: &mut Device| {
+        let old = std::mem::replace(&mut d.keys, new.derive(&AwsLc).unwrap());
+        Syncer { vault: &mut d.vault, api: &mut w.google(), provider: &AwsLc, keys: &d.keys, ivs: &d.ivs }
+            .reseal_own(&old)
+            .unwrap();
+    };
+    rekey(&mut b);
+    b.sync(&w, NOW);
+    let records = |marker: &str| live(&w, Cal::Data).into_iter().filter(|e| e.marker() == Some(marker)).collect();
+    let [terms, weeks]: [Vec<RemoteEvent>; 2] = ["standing", "standing-week"].map(records);
+    assert!(terms.len() == 1 && terms[0].description.contains(b.keys.key_id()), "sealed anew");
+    assert!(weeks.len() == 1 && weeks[0].description.contains(b.keys.key_id()), "sealed anew");
+    // One without it writes over nothing, whatever it wants to change.
+    says(&w, Account::WORK, "kim@x.org", "DECLINED");
+    a.vault.end_standing(&uid).unwrap();
+    a.sync(&w, NOW);
+    let now: [Vec<RemoteEvent>; 2] = ["standing", "standing-week"].map(records);
+    assert_eq!(now, [terms, weeks]);
+    assert_eq!(mails(&w), ["invite"]);
+    let mut c = w.device("c");
+    c.keys = new.derive(&AwsLc).unwrap();
+    settle(&w, &mut [&mut c]);
+    assert_eq!(mails(&w), ["invite", "update"], "one set up with it goes on");
+    rekey(&mut a);
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    settle(&w, &mut [&mut a, &mut b, &mut c]);
+    assert_eq!(mails(&w), ["invite", "update", "cancel"], "ended on a meanwhile");
+}
+
+#[test]
+fn damaged_or_deleted_records_are_written_again() {
+    let w = World::new("standing-damaged");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+    settle(&w, &mut [&mut a, &mut b]);
+    for gone in [false, true] {
+        for marker in ["standing", "standing-week"] {
+            let ev = live(&w, Cal::Data).into_iter().find(|e| e.marker() == Some(marker)).unwrap();
+            if gone {
+                w.google().delete(Cal::Data, &ev.id, &ev.etag).unwrap();
+            } else {
+                let bad = RemoteEvent { description: ev.description[..ev.description.len() / 2].into(), ..ev.clone() };
+                w.google().update(Cal::Data, &bad, &ev.etag).unwrap();
+            }
+        }
+        a.sync(&w, NOW);
+        settle(&w, &mut [&mut a, &mut b]);
+        assert_eq!(mails(&w), ["invite"], "gone: {gone}");
+        assert_eq!(a.vault.standings().unwrap(), b.vault.standings().unwrap());
+        // A device set up now still learns of both.
+        let mut c = w.device(if gone { "c" } else { "d" });
+        settle(&w, &mut [&mut c]);
+        assert_eq!(c.vault.standings().unwrap(), a.vault.standings().unwrap());
+        assert_eq!(c.vault.standing_weeks().unwrap(), a.vault.standing_weeks().unwrap());
+    }
+    assert_eq!(mails(&w), ["invite"]);
+}
+
+#[test]
+fn only_a_device_that_reaches_the_calendar_decides() {
+    let w = World::new("standing-reach");
+    let (mut phone, mut desk) = (w.device("phone"), w.device("desk"));
+    phone.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert!(meeting(&phone).is_none() && phone.vault.standing_weeks().unwrap().is_empty());
+    desk.sync(&w, NOW);
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(meeting(&phone).unwrap().start, ts(BEST));
+    // What the user says on the phone reaches the guests by the other device.
+    let event = meeting(&phone).unwrap().uid;
+    phone.vault.answer_standing(&event, Reply::Skip, ts(NOW)).unwrap();
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    settle(&w, &mut [&mut desk]);
+    assert_eq!(mails(&w), ["invite", "cancel"]);
+    assert_eq!(fate(&desk), Fate::Skipped(Why::Asked));
+}

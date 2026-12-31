@@ -217,6 +217,18 @@ impl Syncer<'_> {
         Ok(())
     }
 
+    /// An answer heard or a reply of the user, that is only known here. Also from a device that
+    /// does not reach the calendar the invitations are sent from: another one acts on it.
+    fn push_weeks(&mut self, report: &mut Report) -> Result<()> {
+        for (id, mut kept) in self.vault.kept_weeks()? {
+            if !kept.locked && kept.there.as_ref().is_none_or(|(_, t)| t.as_ref() != Some(&kept.mine)) {
+                let week = kept.mine.week.clone();
+                self.write_week(&id, &mut kept, week, report)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Writes the record of a week, on the condition that it still is what this device read.
     fn write_week(&mut self, id: &str, kept: &mut Kept<WeekOf>, week: Week, report: &mut Report) -> Result<Written> {
         let next = WeekOf { week, ..kept.mine.clone() };
@@ -251,6 +263,7 @@ impl Syncer<'_> {
             return Ok(());
         }
         self.push_standings(report)?;
+        self.push_weeks(report)?;
         let kept = self.vault.kept_standings()?;
         if kept.is_empty() {
             return Ok(());
@@ -333,15 +346,7 @@ impl Syncer<'_> {
             (None, None) => return Ok(()),
         };
         // 1. The record.
-        let to_send = match next {
-            Some(week) => Some(week),
-            // An answer heard, or a reply of the user, that is only known here.
-            None if !kept.there.as_ref().is_some_and(|(_, t)| t.as_ref() == Some(&kept.mine)) => {
-                Some(kept.mine.week.clone())
-            }
-            None => None,
-        };
-        if let Some(week) = to_send {
+        if let Some(week) = next {
             if let Written::No = self.write_week(&id, &mut kept, week, report)? {
                 return Ok(());
             }
