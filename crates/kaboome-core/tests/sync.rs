@@ -7392,3 +7392,6 @@ mod invites;
 
 #[path = "sync/standings.rs"]
 mod standings;
+
+#[path = "sync/brought_back.rs"]
+mod brought_back;

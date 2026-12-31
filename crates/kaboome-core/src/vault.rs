@@ -486,7 +486,10 @@ impl Vault {
     /// Forgets everything known about the Google side (e.g. when switching from the
     /// mock to real Google). The next sync starts from scratch; local items stay.
     pub fn reset_sync_state(&self) -> Result<()> {
-        self.db.execute_batch("DELETE FROM remote; DELETE FROM moved; DELETE FROM owned; DELETE FROM sync_tokens;")?;
+        self.db.execute_batch(
+            "DELETE FROM remote; DELETE FROM moved; DELETE FROM brought_back; DELETE FROM owned;
+             DELETE FROM sync_tokens;",
+        )?;
         Ok(())
     }
 
@@ -1717,6 +1720,9 @@ fn open_db(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS moved (
              uid TEXT NOT NULL, calendar TEXT NOT NULL, at TEXT NOT NULL, seen TEXT,
              PRIMARY KEY (uid, calendar));
+         -- Where an edit brought a deleted record back (see `Place` in sync.rs).
+         CREATE TABLE IF NOT EXISTS brought_back (
+             uid TEXT NOT NULL, calendar TEXT NOT NULL, PRIMARY KEY (uid, calendar));
          -- Events Kaboome owns in primary calendars (blockers, plaintext copies).
          CREATE TABLE IF NOT EXISTS owned (
              calendar TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, fingerprint TEXT NOT NULL,
