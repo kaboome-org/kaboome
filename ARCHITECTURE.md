@@ -197,6 +197,9 @@ in a single data calendar, at fake dates.
     one without (sent by an older version) is left alone. A claim that is gone while its invitation stands is
     made anew with the invitation's tag. The record goes when the event is deleted, private or in another
     account.
+    If another device has changed the invitation meanwhile: the same content is not sent again, a device whose own
+    event is behind waits for the next sync, and answers to the same time are kept. Answers alone do not bring back
+    an event that was deleted elsewhere; an edit does.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
     choice explicit) or `DETAILS` (a plaintext copy with title, location and notes). The home calendar
