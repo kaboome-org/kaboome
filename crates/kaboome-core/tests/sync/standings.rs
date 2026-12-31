@@ -223,7 +223,8 @@ fn only_the_invitation_shows_title_and_guests() {
                 let sent = cal == Cal::Primary(account) && e.marker() == Some("invite");
                 assert_eq!(text.contains("Zanzibar"), sent, "{cal:?} {:?}", e.marker());
                 assert_eq!(text.contains("kim@x.org"), sent, "{cal:?} {:?}", e.marker());
-                for word in ["Europe/Berlin", "timezone", "best", "allowed", "refused", "Monday"] {
+                // Long ones only: "best" turns up in sealed text (Base64) by chance.
+                for word in ["Europe/Berlin", "2026-11-16", "timezone", "allowed", "refused"] {
                     assert!(!text.contains(word), "{word} in {cal:?} {:?}", e.marker());
                 }
             }
