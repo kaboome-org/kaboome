@@ -182,6 +182,11 @@ pub trait CalendarApi {
     fn connected(&self, _account: Account) -> bool {
         true
     }
+    /// Whether `get` tells a deleted entry from one that was never there. If not, a calendar
+    /// made anew looks as if everything in it had been deleted.
+    fn remembers_deletions(&self, _cal: Cal) -> bool {
+        true
+    }
     /// Which calendar of which login this device uses for the account, the same on
     /// every device that uses it. `None`: not known.
     fn binding(&self, _account: Account) -> Option<String> {
@@ -252,6 +257,9 @@ impl Router {
 impl CalendarApi for Router {
     fn connected(&self, account: Account) -> bool {
         self.accounts.get(&account).is_some_and(|api| api.connected(account))
+    }
+    fn remembers_deletions(&self, cal: Cal) -> bool {
+        self.accounts.get(&cal.account()).is_some_and(|api| api.remembers_deletions(cal))
     }
     fn binding(&self, account: Account) -> Option<String> {
         self.bindings.get(&account).cloned()
