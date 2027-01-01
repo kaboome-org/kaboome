@@ -1184,3 +1184,49 @@ fn at_outlook_a_deleted_meeting_is_not_sent_again_by_a_device_that_never_had_it(
     }
     assert_eq!(seen.len(), 4, "every way was tried: {seen:?}");
 }
+
+/// The meeting goes to another account while its first week is half done: a claim under the
+/// account it had is not a deleted event. At Outlook that is so between any two syncs.
+#[test]
+fn a_meeting_moved_to_another_account_half_way_is_still_sent() {
+    let club = Account::new("club").unwrap();
+    for outlook in [false, true] {
+        let mut half = 0;
+        for (removed, writes) in [false, true].into_iter().flat_map(|r| (0..9).chain([usize::MAX]).map(move |n| (r, n)))
+        {
+            let w = World::new("standing-other-account");
+            let mut a = w.device("a");
+            a.vault.update_account(club, Some("Club"), None).unwrap();
+            let uid = a.vault.save_standing(None, &terms(club)).unwrap();
+            let sync = |d: &mut Device, writes: usize| {
+                let (mut loose, mut google) = (Failing(Loose(w.google()), writes), Failing(w.google(), writes));
+                let api: &mut dyn CalendarApi = if outlook { &mut loose } else { &mut google };
+                let mut report = Report::default();
+                let mut s = Syncer { vault: &mut d.vault, api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+                let _ = s.pull(&mut report).and_then(|()| s.push(ts(NOW), &mut report));
+            };
+            sync(&mut a, writes);
+            if !mails(&w).is_empty() || meeting(&a).is_some() {
+                continue;
+            }
+            let claimed = w.google().events(Cal::Data).iter().any(|e| e.marker() == Some("claim"));
+            half += usize::from(claimed);
+            let recorded = !a.vault.standing_weeks().unwrap().is_empty();
+            a.vault.save_standing(Some(&uid), &terms(Account::WORK)).unwrap();
+            if removed {
+                a.vault.remove_account(club).unwrap();
+            }
+            for _ in 0..4 {
+                sync(&mut a, usize::MAX);
+            }
+            let case = format!("outlook {outlook}, removed {removed}, {writes}");
+            assert_eq!(fate(&a), Fate::Placed(ts(BEST)), "{case}");
+            assert_eq!(mails(&w), ["invite"], "{case}");
+            assert_eq!(invitation(&w, Account::WORK).unwrap().start, ts(BEST), "{case}");
+            let claims = live(&w, Cal::Data).iter().filter(|e| e.marker() == Some("claim")).count();
+            // Without a record nobody knows that a removed account had one: it stays, sealed.
+            assert!(claims == 1 || removed && !recorded, "the other one is gone: {case}, {claims}");
+        }
+        assert!(half > 0, "a claim under the first account was seen");
+    }
+}

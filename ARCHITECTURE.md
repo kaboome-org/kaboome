@@ -806,7 +806,7 @@ does it. **The app does not offer it yet.** Tested on the simulated calendar onl
   otherwise it is decided anew. A first invitation is not finished once the terms are paused.
   Nor if its event was deleted before `done` was noted. Every device that deletes it says so in the record before the
   deletion goes out (`note_deleted`), also one that decides nothing else. An older version does not, but it removes the
-  claim with the event, and that was written before the record: a record without a claim had an event (`was_deleted`).
+  claim with the event, and that was written before the record: a record without a claim, under whatever account, had an event (`was_deleted`).
   So this does not depend on the provider, which at Outlook does not tell "deleted" from "never written". What is left there:
   an older version that deletes the event and is stopped before it removes the claim.
 - **Stored** in the folder's database, not in `data/`: no agent or script can set up something that invites people. An
