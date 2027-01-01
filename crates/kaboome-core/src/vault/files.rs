@@ -46,6 +46,9 @@ mod ends {
 
 pub(super) use ends::step;
 
+/// `meta` key: this folder has been looked through for what older versions left.
+pub(super) const CHECKED: &str = "files.checked";
+
 impl Vault {
     /// Changes the database with `change`, writes the files of `write` and removes `remove`
     /// (relative paths): all of it, or after a break with the next opening.
@@ -118,6 +121,76 @@ impl Vault {
             tx.execute("DELETE FROM unwritten WHERE path = ?1", params![path])?;
         }
         Ok(tx.commit()?)
+    }
+
+    /// Once for a folder of a version up to 0.4.0, which noted nothing: files a sync was
+    /// about to write when the app ended. Only what cannot well be an edit, the rest goes to the
+    /// review as it did. A file that is replaced or removed is kept in `.kaboome/`.
+    pub(super) fn finish_files_of_older_versions(&self) -> Result<()> {
+        if self.meta(CHECKED)?.is_some() {
+            return Ok(());
+        }
+        for change in self.review()? {
+            match change {
+                // The file says what was there before the newer version came in, and is older than it.
+                Change::Modified { before, .. } => {
+                    let (path, uid) = (before.rel_path(), before.uid());
+                    let Some((_, hlc)) = self.item_with_clock(uid)? else { continue };
+                    let written = fs::metadata(self.data.join(&path)).and_then(|m| m.modified()).ok();
+                    let written = written.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+                    if self.says_what_was_synced(uid, &path)?
+                        && written.is_some_and(|t| t.as_millis() < u128::from(parse_hlc(&hlc).0))
+                    {
+                        self.keep_aside(&path)?;
+                        self.write_item(&before)?;
+                    }
+                }
+                // Deleted elsewhere: the record is still noted as it was, and the item is gone.
+                Change::Added(item) if self.item_with_clock(item.uid())?.is_none() => {
+                    let path = item.rel_path();
+                    if self.says_what_was_synced(item.uid(), &path)? {
+                        self.keep_aside(&path)?;
+                        self.remove_file(&path)?;
+                    }
+                }
+                // Came from another device, and the sync had not even noted that it has it.
+                Change::Deleted(item) => {
+                    let Some((_, hlc)) = self.item_with_clock(item.uid())? else { continue };
+                    let noted = self.synced(item.uid())?.is_some();
+                    if !noted && !hlc.ends_with(&format!(".{}", self.device)) {
+                        self.write_item(&item)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.set_meta(CHECKED, b"1")
+    }
+
+    /// The version last known at the provider: path and ICS.
+    fn synced(&self, uid: &str) -> Result<Option<(Option<String>, Option<String>)>> {
+        let sql = "SELECT path, ics FROM remote WHERE uid = ?1";
+        Ok(self.db.query_row(sql, params![uid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    fn says_what_was_synced(&self, uid: &str, path: &str) -> Result<bool> {
+        let Some((Some(there), Some(ics))) = self.synced(uid)? else { return Ok(false) };
+        // For whom details are released is no file's to say.
+        let read = |text: &str| {
+            let mut item = Item::from_ics(text, path, &self.tz).ok()?;
+            if let Item::Event(e) = &mut item {
+                e.released.clear();
+            }
+            Some(item)
+        };
+        let file = self.read_file(path).ok().and_then(|t| read(&t));
+        Ok(there == path && file.is_some() && file == read(&ics))
+    }
+
+    fn keep_aside(&self, path: &str) -> Result<()> {
+        let Ok(text) = self.read_file(path) else { return Ok(()) };
+        let name = path.replace('/', "-");
+        write_private(&self.state_dir().join("left-behind").join(name), text.as_bytes())
     }
 }
 
@@ -279,5 +352,91 @@ mod tests {
                 break;
             }
         }
+    }
+
+    /// How 0.4.0 left a folder when it ended during a sync: the database is new, the file and
+    /// what is noted of the provider are not.
+    fn left_by_an_older_version(v: &mut Vault, uid: &str, old: Option<&Item>, new: Option<&Item>, hlc: &str) {
+        let tz = v.tz.clone();
+        let tx = v.db.transaction().unwrap();
+        if let Some(old) = old {
+            tx.execute(
+                "INSERT INTO remote (uid, calendar, event_id, etag, path, ics, hlc) VALUES (?1, 'private/kaboome', ?1, '1', ?2, ?3, '1')",
+                params![uid, old.rel_path(), old.to_ics(&tz)],
+            )
+            .unwrap();
+        }
+        match new {
+            Some(new) => upsert(&tx, new, &tz, hlc).unwrap(),
+            None => drop(tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![uid]).unwrap()),
+        }
+        tx.execute("DELETE FROM meta WHERE key = ?1", params![CHECKED]).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn at(offset: i64) -> String {
+        format!("{:013}.00000.another", jiff::Timestamp::now().as_millisecond() + offset)
+    }
+
+    #[test]
+    fn what_an_older_version_left_is_finished_once() {
+        let (old, new) = (item("x", "Old", Account::PRIVATE), item("x", "New", Account::PRIVATE));
+        let other = item("n", "New", Account::PRIVATE);
+        for (what, uid, before, after) in [
+            ("an edit", "x", Some(&old), Some(&new)),
+            ("a deletion", "x", Some(&old), None),
+            ("a new one", "n", None, Some(&other)),
+        ] {
+            let (d, mut v) = folder();
+            left_by_an_older_version(&mut v, uid, before, after, &at(60_000));
+            assert_eq!(v.review().unwrap().len(), 1, "{what}: as 0.4.0 shows it");
+            drop(v);
+            let v = Vault::open(&d.0).unwrap();
+            let all = agreed(&v, what);
+            assert_eq!(all.get(uid).cloned(), after.map(|i| format!("{} {}", i.rel_path(), i.to_ics(&v.tz))), "{what}");
+            let kept = v.state_dir().join("left-behind/calendars-private-x.ics");
+            assert_eq!(fs::read_to_string(kept).ok(), before.map(|i| i.to_ics(&v.tz)), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_edit_in_the_folder_is_not_taken_for_something_left() {
+        let (old, new) = (item("x", "Old", Account::PRIVATE), item("x", "New", Account::PRIVATE));
+        let mine = item("x", "Mine", Account::PRIVATE);
+        let file = |d: &Folder| d.0.join("data/calendars/private/x.ics");
+        let waits = |d: &Folder, what: &str| {
+            let waits = Vault::open(&d.0).unwrap().review().unwrap();
+            assert_eq!(waits.len(), 1, "{what}: {waits:?}");
+        };
+        // Put back to the old version by hand, after the newer one was there.
+        let (d, mut v) = folder();
+        left_by_an_older_version(&mut v, "x", Some(&old), Some(&new), &at(-60_000));
+        waits(&d, "put back");
+        // Another text than the old version, whenever it was written.
+        let (d, mut v) = folder();
+        left_by_an_older_version(&mut v, "x", Some(&old), Some(&new), &at(60_000));
+        fs::write(file(&d), mine.to_ics(&v.tz)).unwrap();
+        waits(&d, "edited");
+        // Edited, and deleted elsewhere.
+        let (d, mut v) = folder();
+        left_by_an_older_version(&mut v, "x", Some(&old), None, "");
+        fs::write(file(&d), mine.to_ics(&v.tz)).unwrap();
+        waits(&d, "edited, deleted elsewhere");
+        // A file deleted in the folder, of an item the provider has.
+        let (d, mut v) = folder();
+        left_by_an_older_version(&mut v, "x", Some(&old), Some(&old), &at(-60_000));
+        fs::remove_file(file(&d)).unwrap();
+        waits(&d, "deleted in the folder");
+        // And of one made here that no provider has yet.
+        let (d, mut v) = folder();
+        let own = v.tick().unwrap();
+        left_by_an_older_version(&mut v, "x", None, Some(&old), &own);
+        fs::remove_file(file(&d)).unwrap();
+        waits(&d, "made here and deleted in the folder");
+        // Looked at only once: later the note says it.
+        let (d, mut v) = folder();
+        left_by_an_older_version(&mut v, "x", Some(&old), Some(&new), &at(60_000));
+        v.set_meta(CHECKED, b"1").unwrap();
+        waits(&d, "looked through before");
     }
 }

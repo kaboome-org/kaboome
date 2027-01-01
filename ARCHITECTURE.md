@@ -355,6 +355,11 @@ Kaboome/                    # encrypted APFS volume
   transaction. Interruption-safe: a restart resumes. Blockers and mirrors get new IDs and are
   replaced on the next sync. Old names are still understood when reading (records from other devices).
 - **Snapshot**: `state.db` holds the last confirmed, canonical version of every item.
+  What Kaboome saves goes into it first, in the same step with a note of the files still to be written and what they said until
+  then (`unwritten`, `vault/files.rs`). If the app ends before the files are done, whoever opens the folder next finishes them, or
+  the old files would wait in the review as edits. A file that says something else by then was edited, and is shown there.
+  Once, a folder is looked through for what versions up to 0.4.0 left like this; a file replaced or removed for that is kept in
+  `.kaboome/left-behind/`.
   This is the "in-memory state", stored persistently.
 - **Sync button**:
   1. The app compares `data/` with the snapshot.

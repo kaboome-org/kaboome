@@ -342,7 +342,7 @@ impl Vault {
         };
         if update {
             // What the last one did not get done. If it cannot be done now, `review` says why.
-            let _ = vault.finish_files();
+            let _ = vault.finish_files().and_then(|()| vault.finish_files_of_older_versions());
         }
         Ok(vault)
     }
