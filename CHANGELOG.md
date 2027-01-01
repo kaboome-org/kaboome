@@ -55,6 +55,8 @@ PENDING: which earlier versions have each of them, measured or read in the code.
 - "Undo" is no longer offered after you sign out, choose another calendar or remove an account. It could bring an
   event back into Kaboome whose calendar was gone. (#228)
   - *With 0.4.0:* delete such an event by hand in Kaboome.
+- Scrolling up or down through the day on the phone no longer lands on the previous or next day. Only a clear swipe
+  sideways changes the day. The same goes for the 3-day and week view on touch screens. (#315)
 - `kb` no longer repeats a recovery or invitation code in an error message, wherever it was typed by mistake. Such
   messages end up in issues and chats. (#292)
 - `kb` no longer runs a command with a word too many. So far it ignored the word: `kb key rotate <code>`, typed instead
