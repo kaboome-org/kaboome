@@ -250,19 +250,24 @@ fn a_long_event_is_sent_although_its_record_was_damaged_twice() {
 }
 
 /// The same with edits that go back to the first value, which a version from before a damage
-/// has as well. Runs that lost one while the older of two shared versions was the base. A few
-/// are still lost (#301): `KB_RUNS` counts them.
+/// has as well (#301). The first two runs lost one while any shared version was taken for what
+/// both sides had last. `KB_RUNS` does more.
 #[test]
 fn an_edit_back_to_an_earlier_value_survives_two_damages() {
     if let Some(runs) = std::env::var("KB_RUNS").ok().and_then(|n| n.parse::<u64>().ok()) {
         for (damages, group) in [(1, false), (2, false), (2, true), (3, false), (3, true)] {
             let failed: Vec<_> = (1..=runs).filter_map(|s| run(s, damages, group, true).err()).collect();
-            println!("RETURNS {damages} damages, group {group}: {} of {runs}\n{}", failed.len(), failed.join("\n"));
+            assert!(
+                failed.is_empty(),
+                "{damages} damages, group {group}: {} of {runs}\n{}",
+                failed.len(),
+                failed.join("\n")
+            );
         }
         return;
     }
-    let known: [(usize, u64, bool); 0] = [];
-    for (damages, seed, group) in known {
+    let more = [(2, 1, true), (2, 2, false), (3, 1, true), (4, 1, true), (4, 2, false)];
+    for (damages, seed, group) in [(2, 4644, false), (3, 709, false)].into_iter().chain(more) {
         assert_eq!(run(seed, damages, group, true), Ok(()));
     }
 }

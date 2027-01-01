@@ -169,6 +169,10 @@ impl WrittenOver {
             // An older version of the app drops all but one: not sent again each time.
             more |= said_more && (!over.only_last || stretch.is_empty());
         }
+        // Dropped by an older version of the app, or for the length.
+        for (stretch, fork) in noted.iter().flat_map(|n| &n.forks) {
+            over.forks.entry(stretch.clone()).or_insert_with(|| fork.clone());
+        }
         (over.unsent, over.only_last) = (more, false);
         Heard { over, base, news }
     }
