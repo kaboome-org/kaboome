@@ -202,7 +202,7 @@ in a single data calendar, at fake dates.
     says, sealed, from which version of the event's record it was made (`extendedProperties.private.kbv*`). If the record was damaged
     (see the sync), the guests may have got a change already that is missing in it. As long as the invitation names a version
     this device has not heard of, it only sends the parts (title, text, place, time, guests) that the user changed on this device
-    (`invite_edits`) and leaves the others as they stand. Once the record contains that version, all is sent as usual (`sync/invited.rs`). Answers alone do not bring back
+    (`invite_edits`; showing more or less, as "only the title", counts as a change of the first three) and leaves the others as they stand. Once the record contains that version, all is sent as usual (`sync/invited.rs`). Answers alone do not bring back
     an event that was deleted elsewhere; an edit does.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
@@ -663,12 +663,15 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      version builds on the one before. So after several damages the note says for each such stretch how far this
      version contains it (`sync/damages.rs`); clocks only tell the order within a stretch, where no version
      goes over one with a newer clock (it gets a new one). A device merges against the
-     newest version of its own stretch that both sides contain. If they share versions of other stretches, too, a
-     field that is as in any of them counts as unchanged on that side; if they do not agree whether it is encrypted, it is.
+     version that both sides have in common. If that is not one version but several of different stretches, none of which
+     contains the others, it puts them together: the note also says which version of another stretch each one had taken
+     over, so what each of them changed since is known. Where that is missing (left out for the length, dropped by an older
+     version of the app), a field that is as in any of them counts as unchanged on that side; if they do not agree whether
+     the event is encrypted, it is.
      Every later
-     version of the record carries the note on (locally: `written_over` and `contained`), because some device may still
+     version of the record carries the note on (locally: `written_over`, `contained` and `forks`), because some device may still
      not have heard; whoever knew more puts that in and sends the record again, even if nothing else changed. If the
-     record gets too long, the versions of the oldest stretches are left out first. Versions up to 0.4.0 note and read
+     record gets too long, `forks` is left out first, then the versions of the oldest stretches. Versions up to 0.4.0 note and read
      only the last damage.
      A deletion does not go over a damaged record: the item comes back,
      is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.

@@ -1720,6 +1720,10 @@ fn open_db(path: &Path) -> Result<Connection> {
              uid TEXT NOT NULL REFERENCES remote (uid) ON DELETE CASCADE, n INTEGER NOT NULL,
              damage TEXT NOT NULL, stretch TEXT NOT NULL, path TEXT, ics TEXT, hlc TEXT,
              PRIMARY KEY (uid, n));
+         CREATE TABLE IF NOT EXISTS forks (
+             uid TEXT NOT NULL REFERENCES remote (uid) ON DELETE CASCADE, stretch TEXT NOT NULL,
+             went_on_from TEXT NOT NULL, path TEXT NOT NULL, ics TEXT NOT NULL, hlc TEXT NOT NULL,
+             PRIMARY KEY (uid, stretch));
          -- Parts of sent invitations changed here and not sent yet, as bits (see sync/invited.rs).
          CREATE TABLE IF NOT EXISTS invite_edits (
              uid TEXT PRIMARY KEY REFERENCES remote (uid) ON DELETE CASCADE, parts INTEGER NOT NULL);
