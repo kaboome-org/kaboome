@@ -661,7 +661,9 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      goes over one with a newer clock (it gets a new one). A device merges against the
      version that both sides have in common. If that is not one version but several of different stretches, none of which
      contains the others, it puts them together: the note also says which version of another stretch each one had taken
-     over, so what each of them changed since is known.
+     over, so what each of them changed since is known. Where that is missing (left out for the length, dropped by an older
+     version of the app), a field that is as in any of them counts as unchanged on that side; if they do not agree whether
+     the event is encrypted, it is.
      Every later
      version of the record carries the note on (locally: `written_over`, `contained` and `forks`), because some device may still
      not have heard; whoever knew more puts that in and sends the record again, even if nothing else changed. If the

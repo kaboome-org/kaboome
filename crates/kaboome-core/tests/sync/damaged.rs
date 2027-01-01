@@ -30,25 +30,36 @@ fn plaintext(w: &World) -> Vec<String> {
 
 /// Three devices, each editing only a field of its own, so the right result is known. In a
 /// `group`, the last one also opens the event for the others' provider and encrypts it again.
-/// With `returns`, some edits go back to the first value.
-fn run(seed: u64, damages: usize, group: bool, returns: bool) -> Result<(), String> {
+///
+/// `kind` can name: `returns`, some edits go back to the first value; `long`, the record has no
+/// room for all that is noted about the damages; `drops`, the second device leaves out of the
+/// note what it does not know, as an older version of the app does.
+fn run(seed: u64, damages: usize, group: bool, kind: &str) -> Result<(), String> {
     const STEPS: u64 = 14;
     let mut rnd = random(seed);
     let w = World::new(&format!("damaged-{damages}-{seed}"));
     let mut ds = ["a", "b", "c"].map(|n| w.device(n));
-    let (cal, id) = if group {
+    let (cal, id, keys) = if group {
         let key = MasterKeys::generate(&AwsLc).unwrap();
         for d in &ds {
             let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, Account::WORK, &key).unwrap();
             d.vault.set_group_key(Account::WORK, Some(sealed)).unwrap();
         }
         let keys = key.derive(&AwsLc).unwrap();
-        (Cal::Primary(Account::WORK), keys.opaque_id(&AwsLc, "record", &["party"]))
+        (Cal::Primary(Account::WORK), keys.opaque_id(&AwsLc, "record", &["party"]), keys)
     } else {
-        (Cal::Data, record_id(&ds[0], "party"))
+        let keys = MasterKeys::from_recovery_code(&AwsLc, &w.recovery).unwrap().derive(&AwsLc).unwrap();
+        (Cal::Data, record_id(&ds[0], "party"), keys)
     };
-    let Item::Event(e) = event("party") else { unreachable!() };
-    ds[0].add(Item::Event(Event { account: if group { Account::WORK } else { e.account }, ..e }));
+    let Item::Event(mut e) = event("party") else { unreachable!() };
+    if group {
+        e.account = Account::WORK;
+    }
+    if kind.contains("long") {
+        // Nothing that could be compressed well.
+        e.description = (0..30_500).map(|_| char::from(b'0' + rnd(75) as u8)).filter(|c| *c != '\\').collect();
+    }
+    ds[0].add(Item::Event(e));
     for d in &mut ds {
         d.sync(&w, NOW);
     }
@@ -76,17 +87,21 @@ fn run(seed: u64, damages: usize, group: bool, returns: bool) -> Result<(), Stri
             log.push(format!("encrypt {encrypted}"));
         } else if edits {
             let mut e = party(&ds[i]);
-            let v = match returns && rnd(2) == 0 {
+            let v = match kind.contains("returns") && rnd(2) == 0 {
                 true => first[i].clone(),
+                false if i == 2 && first[2].len() > 99 => format!("notes {n:4}{}", &first[2][10..]),
                 false => format!("{} {n}", ["title", "place", "notes"][i]),
             };
             *[&mut e.summary, &mut e.location, &mut e.description][i] = v.clone();
             ds[i].vault.save_user_item(&Item::Event(e), false).unwrap();
             want[i] = v;
-            log.push(format!("edit {i} {:?}", want[i]));
+            log.push(format!("edit {i} {:?}", want[i].get(..12).unwrap_or(&want[i])));
         } else {
             ds[i].sync(&w, NOW);
             log.push(format!("sync {i}"));
+            if i == 1 && kind.contains("drops") {
+                drop_forks(&w, &ds[1], cal, &id, &keys);
+            }
             closed |= encrypted && i == 2;
             let readable = plaintext(&w);
             if closed && !readable.is_empty() {
@@ -142,9 +157,7 @@ fn no_edit_is_lost_when_a_record_is_damaged_more_than_once() {
                 let part = all.iter().skip(n).step_by(8);
                 s.spawn(move || {
                     part.filter_map(|&(damages, seed, group)| {
-                        run(seed, damages, group, false)
-                            .err()
-                            .map(|e| format!("{damages} damages, group: {group}, {e}"))
+                        run(seed, damages, group, "").err().map(|e| format!("{damages} damages, group: {group}, {e}"))
                     })
                     .collect::<Vec<_>>()
                 })
@@ -249,25 +262,66 @@ fn a_long_event_is_sent_although_its_record_was_damaged_twice() {
     }
 }
 
-/// The same with edits that go back to the first value, which a version from before a damage
-/// has as well (#301). The first two runs lost one while any shared version was taken for what
-/// both sides had last. `KB_RUNS` does more.
+/// The record as the second device leaves it: without the part of the note on damages that
+/// versions before #301 do not know.
+fn drop_forks(w: &World, d: &Device, cal: Cal, id: &str, keys: &kaboome_core::crypto::WorkingKeys) {
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys, ivs: &d.ivs };
+    let Some(mut ev) = live(w, cal).into_iter().find(|e| e.id == id) else { return };
+    let Ok(bytes) = sealer.open("record", id, &ev.description) else { return };
+    let mut record: std::collections::BTreeMap<String, ciborium::Value> =
+        ciborium::from_reader(bytes.as_slice()).unwrap();
+    let Some(ciborium::Value::Map(over)) = record.get_mut("over") else { return };
+    let before = over.len();
+    over.retain(|(k, _)| k.as_text() != Some("forks"));
+    if over.len() < before {
+        let mut out = Vec::new();
+        ciborium::into_writer(&record, &mut out).unwrap();
+        ev.description = sealer.seal_compressed("record", id, &out).unwrap();
+        let etag = ev.etag.clone();
+        w.google().update(cal, &ev, &etag).unwrap();
+    }
+}
+
+/// Edits that go back to the first value, which a version from before a damage has as well
+/// (#301), very long events, and a device with an older version of the app. `KB_RUNS`
+/// does more; about 1 of 130 very long ones still loses an edit, as no older version at all fits in.
 #[test]
-fn an_edit_back_to_an_earlier_value_survives_two_damages() {
-    if let Some(runs) = std::env::var("KB_RUNS").ok().and_then(|n| n.parse::<u64>().ok()) {
-        for (damages, group) in [(1, false), (2, false), (2, true), (3, false), (3, true)] {
-            let failed: Vec<_> = (1..=runs).filter_map(|s| run(s, damages, group, true).err()).collect();
-            assert!(
-                failed.is_empty(),
-                "{damages} damages, group {group}: {} of {runs}\n{}",
-                failed.len(),
-                failed.join("\n")
-            );
-        }
-        return;
-    }
-    let more = [(2, 1, true), (2, 2, false), (3, 1, true), (4, 1, true), (4, 2, false)];
-    for (damages, seed, group) in [(2, 4644, false), (3, 709, false)].into_iter().chain(more) {
-        assert_eq!(run(seed, damages, group, true), Ok(()));
-    }
+fn no_edit_is_lost_whatever_the_record_says_about_the_damages() {
+    // Lost while any shared version was taken for what both sides had last, and while one of
+    // them had to do if the record did not say where they parted.
+    let known: &[(&str, usize, u64, bool)] = &[
+        ("returns", 2, 4644, false),
+        ("returns", 3, 709, false),
+        ("drops", 2, 39, false),
+        ("drops", 3, 6, true),
+        ("long", 2, 10, false),
+        ("long", 2, 17, true),
+        ("long returns", 2, 32, false),
+        ("long returns", 3, 25, true),
+    ];
+    let runs = std::env::var("KB_RUNS").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(1);
+    let more = ["returns", "long", "drops", "long returns"].into_iter().flat_map(|kind| {
+        let cases = [(1, false), (2, false), (2, true), (3, false), (3, true)];
+        cases.into_iter().flat_map(move |(n, group)| (1..=runs).map(move |seed| (kind, n, seed, group)))
+    });
+    let all: Vec<_> = known.iter().copied().chain(more).collect();
+    let failed: Vec<String> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..8)
+            .map(|n| {
+                let part = all.iter().skip(n).step_by(8);
+                s.spawn(move || {
+                    part.filter_map(|&(kind, damages, seed, group)| {
+                        let e = run(seed, damages, group, kind).err()?;
+                        Some(format!(
+                            "{kind}, {damages} damages, group: {group}, {}",
+                            e.chars().take(900).collect::<String>()
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(failed.is_empty(), "{} of {}:\n{}", failed.len(), all.len(), failed.join("\n"));
 }
