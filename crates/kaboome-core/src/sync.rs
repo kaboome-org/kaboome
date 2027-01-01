@@ -24,7 +24,7 @@ use crate::checklist::{Op, Tick, normalize};
 use crate::crypto::{CryptoError, CryptoProvider, IvSequence, Sealer, WorkingKeys};
 use crate::google::{ApiError, Cal, CalendarApi, RemoteEvent};
 use crate::group;
-use crate::merge::{merge, merge_sharing};
+use crate::merge::merge;
 use crate::model::{Account, BlockStatus, Event, Invite, Item, Origin, Transp};
 use crate::reminders::has_happened;
 use crate::schedule::{Interval, subtract};
@@ -359,6 +359,9 @@ struct Over {
     /// before that one. `None`: written by a version up to 0.4.0. See sync/damages.rs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     earlier: Option<(String, Vec<Earlier>)>,
+    /// Where stretches begin: which one, after which one, from which version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    forks: Vec<(String, String, (String, String, String))>,
 }
 
 /// See `damages::Contained`.
@@ -1373,6 +1376,9 @@ impl Syncer<'_> {
             for c in &mut over.contains {
                 c.newest = c.newest.take().map(|(b, h)| (b.with_account(g), h));
             }
+            for (_, (b, _)) in over.forks.values_mut() {
+                *b = b.clone().with_account(g);
+            }
         }
         // Only what belongs into a group comes from there.
         if self.group_of(&record.item)? != Some(g) {
@@ -1524,21 +1530,20 @@ impl Syncer<'_> {
         // Written over a damaged record by a device that did not know what was in it: then the
         // base may be an older one. What comes of it contains what both sides knew. (A device
         // that never had the item just takes it.)
-        let (mut over, mut first_heard, mut shared) = (over, false, vec![]);
+        let (mut over, mut first_heard) = (over, false);
         if let Some(theirs) = over.take_if(|_| had) {
-            let heard = theirs.heard(noted.as_ref(), mine);
+            let heard = theirs.heard(noted.as_ref(), mine, self.vault.tz());
             unknown_base = heard.base.is_none();
             base = heard.base.map(|(b, _)| b);
-            (over, first_heard, shared) = (Some(heard.over), heard.news, heard.shared);
+            (over, first_heard) = (Some(heard.over), heard.news);
         }
         let mut base = base.map(|b| without_acks(cal, b));
-        let mut shared: Vec<_> = shared.into_iter().map(|b| without_acks(cal, b)).collect();
         // What the other version shows was confirmed after the damage, and counts.
         if first_heard {
             if let Some((shown, _)) = self.hide_details(uid)? {
                 self.say_hidden(&shown, "sync.hiddenInGroup", report)?;
             }
-            for b in base.iter_mut().chain(&mut shared) {
+            if let Some(b) = &mut base {
                 let group = self.group_of(b)?.is_some();
                 hide(b, group);
             }
@@ -1610,7 +1615,7 @@ impl Syncer<'_> {
                 report.merged += 1;
             }
             Some((l, lh)) => {
-                let merged = merge_sharing(base.as_ref(), &shared, (&l, &lh), (&r, &rh), self.vault.tz());
+                let merged = merge(base.as_ref(), (&l, &lh), (&r, &rh), self.vault.tz());
                 // Without a base the newer version stays as it is, and as old as it is: with
                 // a new clock it would win over one that is newer still.
                 let hlc = if base.is_none() { lh.max(rh.clone()) } else { self.vault.tick()? };
@@ -1958,8 +1963,8 @@ impl Syncer<'_> {
         // Without what else is noted if it only fits like that.
         let ev = match &written_over {
             Some(o) => {
-                // The versions known before the damages go first, the oldest first.
-                let mut forms = (0..=o.contains.len()).flat_map(|left_out| {
+                // Where stretches begin goes first, then the versions known, the oldest first.
+                let mut forms = (0..=o.contains.len() + 1).flat_map(|left_out| {
                     let over = || self.over_to_seal(o, left_out, group.is_some());
                     [(Some(over()), place.clone()), (Some(over()), Place::default())]
                 });
@@ -2618,7 +2623,8 @@ impl Syncer<'_> {
             let (stretch, earlier) = o.earlier.unwrap_or_default();
             let earlier = earlier.into_iter().map(|(stretch, known)| part(stretch, known));
             let contains = earlier.chain([part(stretch, o.known)]).collect();
-            WrittenOver { damage: o.damage, contains, unsent: false, only_last }
+            let forks = o.forks.into_iter().filter_map(|(s, from, v)| Some((s, (from, version(Some(v))?)))).collect();
+            WrittenOver { damage: o.damage, contains, forks, unsent: false, only_last }
         });
         // Copies written by older versions carry German account names in native UIDs.
         Ok(Ok(Record { item: item.modernize(), hlc: p.hlc, over, place: Place { moved: p.moved, back: p.back } }))
@@ -4004,22 +4010,23 @@ impl Syncer<'_> {
         }))
     }
 
-    /// `over` as it goes into the record, without the first `left_out` versions.
+    /// `over` as it goes into the record. `left_out`: 1 = without `forks`, from 2 on also without
+    /// the first versions of `contains`.
     fn over_to_seal(&self, over: &WrittenOver, left_out: usize, in_group: bool) -> Over {
+        let sealed = |(k, h): &(Item, String)| {
+            let k = match in_group {
+                true => k.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
+                false => k.clone(),
+            };
+            (k.rel_path(), k.to_ics(self.vault.tz()), h.clone())
+        };
         let mut parts: Vec<Earlier> = (over.contains.iter().enumerate())
-            .map(|(n, c)| {
-                let known = c.newest.clone().filter(|_| n >= left_out).map(|(k, h)| {
-                    let k = match in_group {
-                        true => k.with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
-                        false => k,
-                    };
-                    (k.rel_path(), k.to_ics(self.vault.tz()), h)
-                });
-                (c.stretch.clone(), known)
-            })
+            .map(|(n, c)| (c.stretch.clone(), c.newest.as_ref().filter(|_| n + 1 >= left_out).map(sealed)))
             .collect();
         let (stretch, known) = parts.pop().expect("never empty");
-        Over { damage: over.damage.clone(), known, earlier: Some((stretch, parts)) }
+        let forks = over.forks.iter().filter(|_| left_out == 0);
+        let forks = forks.map(|(s, (from, v))| (s.clone(), from.clone(), sealed(v))).collect();
+        Over { damage: over.damage.clone(), known, earlier: Some((stretch, parts)), forks }
     }
 
     /// Versions up to 0.4.0 read and write only the table `written_over`.
@@ -4050,7 +4057,14 @@ impl Syncer<'_> {
         if contains.is_empty() {
             contains.push(Contained { stretch: String::new(), newest: known });
         }
-        Ok(Some(WrittenOver { damage, contains, unsent, only_last: false }))
+        let mut stmt =
+            db.prepare_cached("SELECT stretch, path, ics, hlc, 0, went_on_from FROM forks WHERE uid = ?1")?;
+        let mut forks = BTreeMap::new();
+        for fork in stmt.query_map(params![uid], |r| Ok((r.get::<_, String>(5)?, read(r)?)))? {
+            let (from, (stretch, version, _)) = fork?;
+            forks.extend(version.map(|v| (stretch, (from, v))));
+        }
+        Ok(Some(WrittenOver { damage, contains, forks, unsent, only_last: false }))
     }
 
     /// Notes with the row of `uid` what its record says about damages.
@@ -4058,7 +4072,14 @@ impl Syncer<'_> {
         let db = self.vault.db();
         db.execute("DELETE FROM written_over WHERE uid = ?1", params![uid])?;
         db.execute("DELETE FROM contained WHERE uid = ?1", params![uid])?;
+        db.execute("DELETE FROM forks WHERE uid = ?1", params![uid])?;
         let Some(o) = over else { return Ok(()) };
+        for (stretch, (from, (i, hlc))) in &o.forks {
+            db.execute(
+                "INSERT INTO forks (uid, stretch, went_on_from, path, ics, hlc) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![uid, stretch, from, i.rel_path(), i.to_ics(self.vault.tz()), hlc],
+            )?;
+        }
         for (n, c) in o.contains.iter().enumerate() {
             let k = c.newest.as_ref();
             let (path, ics) = (k.map(|(i, _)| i.rel_path()), k.map(|(i, _)| i.to_ics(self.vault.tz())));
