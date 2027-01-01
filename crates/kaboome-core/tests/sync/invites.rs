@@ -13,6 +13,12 @@ impl<T> Failing<T> {
 }
 
 impl<T: CalendarApi> CalendarApi for Failing<T> {
+    fn unique_ids(&self, cal: Cal) -> bool {
+        self.0.unique_ids(cal)
+    }
+    fn remembers_deletions(&self, cal: Cal) -> bool {
+        self.0.remembers_deletions(cal)
+    }
     fn binding(&self, a: Account) -> Option<String> {
         self.0.binding(a)
     }

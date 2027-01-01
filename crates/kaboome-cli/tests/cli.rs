@@ -174,11 +174,11 @@ fn without_a_command_the_help_is_printed() {
 fn an_unknown_command_fails_with_a_hint() {
     let w = World::new("unknown");
     let err = w.fails(&["bogus"]);
-    assert!(err.contains("unknown command \"bogus\"") && err.contains("kb --help"), "{err}");
-    assert!(w.fails(&["task", "bogus"]).contains("unknown command: task bogus"));
-    assert!(w.fails(&["account", "bogus"]).contains("unknown command: account bogus"));
-    assert!(w.fails(&["mock", "bogus"]).contains("unknown command: mock bogus"));
-    assert!(w.fails(&["key", "bogus"]).contains("unknown command: key bogus"));
+    assert!(err.contains("unknown command") && err.contains("kb --help"), "{err}");
+    assert!(w.fails(&["task", "bogus"]).contains("unknown command after kb task"));
+    assert!(w.fails(&["account", "bogus"]).contains("unknown command after kb account"));
+    assert!(w.fails(&["mock", "bogus"]).contains("unknown command after kb mock"));
+    assert!(w.fails(&["key", "bogus"]).contains("unknown command: use kb key rotate"));
     assert!(w.fails(&["--bogus"]).contains("--bogus"));
 }
 
@@ -880,7 +880,7 @@ fn a_group_can_be_created_from_another_account() {
     let out = w.ok(&["group", "create", "family"]);
     assert!(out.contains("Family is a group now"), "{out}");
     assert!(w.vault().is_group(Account::parse("family").unwrap()).unwrap());
-    assert!(w.fails(&["group", "dance", "family"]).contains("unknown command: group dance"));
+    assert!(w.fails(&["group", "dance", "family"]).contains("unknown command: use kb group create"));
 }
 
 // ---------------------------------------------------------------- mcp
@@ -1102,4 +1102,176 @@ fn mcp_survives_nonsense() {
     assert_eq!(c.ask("tools/call", Value::Null)["error"]["code"], -32602);
     assert_eq!(c.call("list_calendar", json!("?"))["result"]["isError"], true);
     assert_eq!(c.ask("ping", json!({}))["error"], Value::Null, "still there");
+}
+
+/// Codes belong on stdin, or behind the calendar. Given in the wrong place they are not
+/// repeated in the error, which ends up in issues, in chats and with a harness (#292).
+#[test]
+fn an_error_never_repeats_a_code() {
+    let w = World::new("codes");
+    let (code, invitation) = ("ABCD-EFGH-SECRETCODE", "KBG1:SECRETCODE:cal@example.org");
+    for args in [
+        &["init", "--join", code][..],
+        &["init", &format!("--join={code}")],
+        &["init", code],
+        &[code],
+        &["sync", code],
+        &["schedule", code],
+        &["account", invitation],
+        &["account", "login", invitation],
+        &["task", code],
+        &["mcp", code],
+        &["key", code],
+        &["group", code],
+        &["group", "join", invitation],
+        &["group", invitation, "private"],
+        &["group", "join", "private", invitation],
+    ] {
+        let r = w.kb(args);
+        assert!(!r.ok, "{args:?}");
+        assert!(!r.out.contains("SECRETCODE") && !r.err.contains("SECRETCODE"), "{args:?}: {}{}", r.out, r.err);
+    }
+    // It says where the code goes, and other mistakes are still named.
+    assert!(w.kb(&["init", "--join", code]).err.contains("read from stdin"));
+    assert!(w.kb(&["key", code]).err.contains("rekey"));
+    assert!(w.kb(&["group", "join", invitation]).err.contains("kb group join <account> <code>"));
+    assert!(w.kb(&["init", &format!("--join={code}")]).err.contains("--join takes no value"));
+    assert!(w.kb(&["init", "--bogus"]).err.contains("--bogus"));
+}
+/// Whatever a code is typed for, a task or a time say, no error shows it. Other words are still
+/// repeated, so that a slip of the pen is found.
+#[test]
+fn a_code_in_place_of_any_word_is_not_repeated() {
+    let w = World::new("codes-anywhere");
+    let out = w.ok(&["key", "rotate"]);
+    let recovery = out.lines().map(str::trim).max_by_key(|l| if l.contains(' ') { 0 } else { l.len() }).unwrap();
+    assert!(recovery.len() > 100 && recovery.contains('-'), "{out}");
+    let lower = recovery.to_lowercase();
+    let invitation = "KBG1:Zm9vYmFyYmF6cXV4:cal@group.calendar.google.com";
+    let time = "2026-11-05T10:00";
+    // "?" is where the code stands.
+    let places: &[&[&str]] = &[
+        &["reject", "?"],
+        &["task", "start", "?"],
+        &["task", "commit", "?", "none"],
+        &["task", "done", "?"],
+        &["task", "log", "?", time, time],
+        &["task", "add", "Title", "--duration", "?"],
+        &["task", "add", "Title", "--duration", "1h", "--due", "?"],
+        &["task", "add", "Title", "--duration", "1h", "--day", "?"],
+        &["sync", "--now", "?"],
+        &["agenda", "?"],
+        &["lines", "?"],
+        &["account", "use", "work", "?"],
+        &["google", "setup", "?"],
+        &["mock", "invite", "--account", "work", "--title", "t", "--start", "?", "--end", time],
+    ];
+    let between = |with: &str| recovery.replace('-', with);
+    // Misread: every tenth letter or so is one that no code has.
+    let misread: String = recovery.char_indices().map(|(n, c)| if n % 11 == 7 && c != '-' { '0' } else { c }).collect();
+    let typed =
+        [between(""), between(" "), between("\n"), between("."), between("_"), between(" – "), between("—"), misread];
+    let invited = "KBG1: Zm9vYmFyYmF6cXV4 : cal@group.calendar.google.com";
+    for code in
+        [recovery, &lower, &recovery[..60], invitation, invited].into_iter().chain(typed.iter().map(String::as_str))
+    {
+        for args in places {
+            let args: Vec<&str> = args.iter().map(|a| if *a == "?" { code } else { a }).collect();
+            let r = w.kb(&args);
+            let shown = r.out + &r.err;
+            let part: String = code.chars().skip(5).take(14).collect();
+            assert!(!r.ok && !shown.contains(&part), "{args:?}: {shown}");
+            assert!(shown.contains("<code>"), "{args:?}: {shown}");
+        }
+    }
+    let uid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+    for (args, word) in
+        [(&["task", "done", "Reprt"][..], "Reprt"), (&["lines", uid], uid), (&["sync", "--now", "noon"], "noon")]
+    {
+        assert!(w.fails(args).contains(word), "{args:?}");
+    }
+}
+
+/// Someone may have meant another command, `kb key rekey` say, and a new key cannot be taken
+/// back. So nothing is done if there is a word too many, and the word is not repeated.
+#[test]
+fn a_word_too_many_stops_every_command_before_it_does_anything() {
+    let w = World::new("extra-words");
+    w.add_task(&["Report", "--duration", "1h"]);
+    w.approve_all();
+    let (word, setup) = ("SECRETWORD", w.root.join("client.json"));
+    fs::write(&setup, r#"{"installed": {"client_id": "x", "client_secret": "y"}}"#).unwrap();
+    let day = "2026-11-05";
+    // With all they need, and then one more.
+    let commands: &[&[&str]] = &[
+        &["init"],
+        &["sync"],
+        &["status"],
+        &["task", "add", "Title", "--duration", "1h"],
+        &["task", "commit", "Report", day],
+        &["task", "start", "Report"],
+        &["task", "stop"],
+        &["task", "log", "Report", "2026-11-05T10:00", "2026-11-05T11:00"],
+        &["task", "done", "Report"],
+        &["schedule"],
+        &["group", "create", "work"],
+        &["group", "invite", "work"],
+        &["group", "join", "work", "code"],
+        &["group", "rotate", "work"],
+        &["key", "rotate"],
+        &["key", "rekey"],
+        &["agenda", day],
+        &["plan"],
+        &["blockers"],
+        &["mcp", "allow"],
+        &["mcp", "deny"],
+        &["account", "list"],
+        &["account", "add", "Club"],
+        &["account", "rename", "work", "Job"],
+        &["account", "provider", "work", "outlook"],
+        &["account", "remove", "work"],
+        &["account", "login", "work"],
+        &["account", "logout", "work"],
+        &["account", "calendars", "work"],
+        &["account", "use", "work", "primary"],
+        &["account", "show"],
+        &["google", "setup", setup.to_str().unwrap()],
+        &["links", "https://example.org"],
+        &["mock", "show"],
+        &["mock", "invite"],
+        &["mock", "cancel", "--account", "work", "id"],
+    ];
+    // They take as many words as you like.
+    let open = ["approve", "reject", "find", "lines", "check"];
+    let help = w.ok(&["--help"]);
+    for line in help.lines().filter(|l| l.starts_with("  ") && !l.starts_with("   ")) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let known =
+            commands.iter().any(|c| words.starts_with(&c[..c.len().min(2)]) || (c.len() == 1 && words[0] == c[0]));
+        let told =
+            known || commands.iter().any(|c| c[0] == words[0] && !words[1].chars().all(|c| c.is_ascii_lowercase()));
+        // An older spelling of `account`, and a variable.
+        let other = line.contains("same as") || line.contains("google login") || words[0].starts_with('$');
+        assert!(told || other || open.contains(&words[0]), "not in this test: {line}");
+    }
+
+    let state = || {
+        let keys = fs::read(w.dir().join(".kaboome/dev-keys")).unwrap();
+        let google = fs::read(w.google()).unwrap_or_default();
+        let v = w.vault();
+        (
+            keys,
+            google,
+            v.snapshot().unwrap(),
+            format!("{:?}", v.accounts().unwrap()),
+            v.meta("google").unwrap(),
+            v.settings().link_base.clone(),
+        )
+    };
+    let before = state();
+    for c in commands {
+        let said = w.fails(&[*c, &[word]].concat());
+        assert!(said.contains("unexpected argument") && !said.contains(word), "{c:?}: {said}");
+        assert!(state() == before, "{c:?} did something");
+    }
 }
