@@ -3438,6 +3438,7 @@
   }
   .toast {
     display: flex;
+    touch-action: pan-y pinch-zoom; /* see .fab */
     align-items: center;
     gap: 12px;
     background: var(--text);
@@ -3661,6 +3662,8 @@
   }
   .fab {
     position: fixed;
+    /* A finger that lands here still scrolls the calendar below: up and down only. */
+    touch-action: pan-y pinch-zoom;
     right: calc(16px + env(safe-area-inset-right));
     bottom: calc(94px + env(safe-area-inset-bottom));
     z-index: 8;
