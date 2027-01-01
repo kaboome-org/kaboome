@@ -16,7 +16,7 @@
 
 {#if svg}
   <!-- The SVG comes from our own backend (qrcode crate), not from user input. -->
-  <div class="qr" class:device role="img" aria-label={t("device.qrLabel")}>{@html svg}</div>
+  <div class={["qr", { device }]} role="img" aria-label={t("device.qrLabel")}>{@html svg}</div>
 {/if}
 
 <style>

@@ -23,13 +23,13 @@
         {#if letter.calendar}
           <button class="btn primary" disabled={busy} onclick={propose}>{t("client.propose")}</button>
         {:else if detected?.day && detected.start != null}
-          {@const begin = time(detected.day, detected.start)}
-          {@const end = detected.end == null ? null : time(detected.day, detected.end)}
+          {const begin = $derived(time(detected.day, detected.start))}
+          {const end = $derived(detected.end == null ? null : time(detected.day, detected.end))}
           <span>{fmtDayMonth(begin)} · {fmtTime(begin)}{end ? " – " + fmtTime(end) : ""}</span>
           <button class="btn tonal" onclick={() => onEvent(row.title, begin, end, letter?.meeting ?? "")}>{t("client.event")}</button>
         {/if}
         {#if letter.meeting}
-          {@const url = letter.meeting}
+          {const url = $derived(letter.meeting)}
           <button class="btn tonal" onclick={() => api.openUrl(url)}>{t("client.join")}</button>
         {/if}
       </section>

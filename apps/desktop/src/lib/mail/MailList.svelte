@@ -17,15 +17,15 @@
 <div class="tools">
   <label><Icon name="search" size={18}/><input type="search" bind:value={query} placeholder={t("client.search")} aria-label={t("client.search")} /></label>
   <div class="filters">
-    <button class:on={!unread} aria-pressed={!unread} onclick={() => unread = false}>{t("client.all")}</button>
-    <button class:on={unread} aria-pressed={unread} onclick={() => unread = true}>{t("client.unread")} · {rows.filter(r => r.unread).length}</button>
+    <button class={{ on: !unread }} aria-pressed={!unread} onclick={() => unread = false}>{t("client.all")}</button>
+    <button class={{ on: unread }} aria-pressed={unread} onclick={() => unread = true}>{t("client.unread")} · {rows.filter(r => r.unread).length}</button>
   </div>
 </div>
 <div class="messages">
   {#each matches as r, i (r.id)}
-    {@const at = new Date(r.at)}
+    {const at = $derived(new Date(r.at))}
     {#if !i || !sameDay(at, new Date(matches[i-1].at))}<h3>{fmtDayMonth(at)}</h3>{/if}
-    <button class="row" class:selected={r.id === selected} class:unread={r.unread} onclick={() => onSelect(r)}>
+    <button class={["row", { selected: r.id === selected, unread: r.unread }]} onclick={() => onSelect(r)}>
       <span class="avatar" aria-hidden="true">{r.sender.replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 1).toUpperCase() || "@"}</span>
       <span class="summary"><span class="sender">{r.sender}</span><span>{r.title || t("common.untitled")}</span></span>
       <span class="when">{fmtTime(at)}{#if r.unread}<span class="dot" aria-label={t("client.unread")}>●</span>{/if}</span>

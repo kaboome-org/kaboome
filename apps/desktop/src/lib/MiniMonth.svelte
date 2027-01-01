@@ -32,7 +32,7 @@
   const last = $derived(addDays(start, days - 1));
 </script>
 
-<div class="month" class:big>
+<div class={["month", { big }]}>
   <div class="head">
     <strong aria-live="polite">{fmtMonth(month)}</strong>
     <button class="icon-btn" onclick={() => (month = shiftMonth(month, -1))} aria-label={t("month.prev")}><Icon name="left" size={big ? 20 : 16} /></button>
@@ -41,13 +41,9 @@
   <div class="grid">
     {#each [0, 1, 2, 3, 4, 5, 6] as d (d)}<span class="wd" aria-hidden="true">{weekdayName(d, "short").replace(".", "").slice(0, 2)}</span>{/each}
     {#each grid as d (d.getTime())}
-      {@const today = sameDay(d, now)}
+      {const today = $derived(sameDay(d, now))}
       <button
-        class:today
-        class:shown={days < 14 && d >= start && d <= last}
-        class:first={sameDay(d, start)}
-        class:last={sameDay(d, last)}
-        class:other={d.getMonth() !== month.getMonth()}
+        class={{ today, shown: days < 14 && d >= start && d <= last, first: sameDay(d, start), last: sameDay(d, last), other: d.getMonth() !== month.getMonth() }}
         aria-current={today ? "date" : undefined}
         aria-label={fmtDayMonth(d)}
         onclick={() => onPick(d)}

@@ -170,7 +170,7 @@
     {/if}
     <div class="segmented" role="radiogroup" aria-label={t("quick.type")}>
       {#each TYPES as [id, label] (id)}
-        <button type="button" role="radio" aria-checked={type === id} class:on={type === id} onclick={() => (type = id)}>{t(label)}</button>
+        <button type="button" role="radio" aria-checked={type === id} class={{ on: type === id }} onclick={() => (type = id)}>{t(label)}</button>
       {/each}
     </div>
 
@@ -178,7 +178,7 @@
       <SpanField {span} allDay={allDay && type === "event"} onChange={(next) => (span = next)} />
       <div class="line" role="radiogroup" aria-label={t("event.calendar")}>
         {#each accounts.list as a (a.account)}
-          <button type="button" class="option" role="radio" aria-checked={account === a.account} class:on={account === a.account} onclick={() => (account = a.account)}><i style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}</button>
+          <button type="button" class={["option", { on: account === a.account }]} role="radio" aria-checked={account === a.account} onclick={() => (account = a.account)}><i style={accountStyle(a.account)} aria-hidden="true"></i>{accountLabel(a.account)}</button>
         {/each}
       </div>
       {#if type === "focus"}
@@ -187,14 +187,14 @@
     {:else if type === "task"}
       <div class="line even" role="radiogroup" aria-label={t("task.effort")}>
         {#each DURATIONS as d (d)}
-          <button type="button" class="option" role="radio" aria-checked={duration === d} class:on={duration === d} onclick={() => (duration = d)}>{fmtMinutes(d)}</button>
+          <button type="button" class={["option", { on: duration === d }]} role="radio" aria-checked={duration === d} onclick={() => (duration = d)}>{fmtMinutes(d)}</button>
         {/each}
       </div>
       <MomentField value={due} label={t("task.deadline")} empty={t("task.noDeadline")} time="18:00" onChange={(v) => (due = v)} />
     {:else}
       <div class="line">
         {#each KINDS as k (k)}
-          <button type="button" class="option" class:on={title === t(k)} onclick={() => (title = t(k))}>{t(k)}</button>
+          <button type="button" class={["option", { on: title === t(k) }]} onclick={() => (title = t(k))}>{t(k)}</button>
         {/each}
       </div>
       <SpanField {span} allDay onChange={(next) => (span = next)} />

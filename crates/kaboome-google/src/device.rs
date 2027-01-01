@@ -375,6 +375,40 @@ pub fn disable_contacts(v: &mut Vault, account: Account) -> Res<()> {
     Ok(())
 }
 
+/// What to ask for when the user lets Kaboome look up when guests are free: what the login
+/// has plus the scope for it. Outlook needs none beyond the calendar's.
+pub fn extras_with_free_busy(v: &Vault, account: Account) -> Res<Vec<String>> {
+    let mut extra = login_extras(v, account)?;
+    if matches!(provider(v, account)?, Provider::Google) && !extra.iter().any(|s| s == crate::oauth::FREEBUSY_SCOPE) {
+        extra.push(crate::oauth::FREEBUSY_SCOPE.to_owned());
+    }
+    Ok(extra)
+}
+
+/// Somebody else signed in for the account: what was chosen for the login before is not for
+/// this one, neither its calendar nor asking its provider when guests are free.
+fn other_login(v: &Vault, account: Account) -> Res<()> {
+    set_binding(v, account, "primary", "")?;
+    Ok(v.ask_when_guests_are_free(account, false)?)
+}
+
+/// Notes what a sign-in was granted.
+fn set_login_extras(v: &Vault, account: Account, extra: &[String]) -> Res<()> {
+    v.set_meta(&key("extra", account), extra.join(" ").as_bytes())?;
+    // Not granted, or no longer: asking when guests are free would only be refused.
+    if extras_with_free_busy(v, account)? != extra {
+        v.ask_when_guests_are_free(account, false)?;
+    }
+    Ok(())
+}
+
+/// Whether guests' free times are looked up: the user wants it, and the permission is there.
+pub fn free_busy_enabled(v: &Vault, account: Account) -> Res<bool> {
+    Ok(v.asks_when_guests_are_free(account)?
+        && token_path(v, account).exists()
+        && extras_with_free_busy(v, account)? == login_extras(v, account)?)
+}
+
 /// How often the address books are fetched again.
 const CONTACTS_EVERY: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
 
@@ -464,10 +498,10 @@ pub fn finish_login(v: &Vault, client: LoginClient, account: Account, grant: cra
         write_secret(&path, &token)?;
     }
     v.set_meta(&key("email", account), email.as_bytes())?;
-    v.set_meta(&key("extra", account), extra.join(" ").as_bytes())?;
+    set_login_extras(v, account, &extra)?;
     let _ = std::fs::remove_file(crate::oauth::expired_marker(&path));
     if previous.as_deref() != Some(email.as_str()) {
-        set_binding(v, account, "primary", "")?;
+        other_login(v, account)?;
     }
     if let Some(mine) = binding(v, account)?
         && taken_by(v, account, &mine)?.is_some()
@@ -610,6 +644,7 @@ pub fn remove_account(v: &mut Vault, account: Account) -> Res<Removed> {
         v.set_meta(&key(what, account), b"")?;
     }
     v.save_contacts(account, &[])?;
+    v.ask_when_guests_are_free(account, false)?;
     let name = v.account_label(account);
     let notice = match v.remove_account(account)? {
         0 => None,
@@ -752,11 +787,11 @@ fn sync_past(v: &mut Vault, now: Timestamp, proposals: bool) -> Res<(Report, Pla
     v.reload_settings()?;
     // Event details (attendees, video link …) came with schema 2, invitations
     // (declined ones left out) with schema 3, iCalendar identities with schema 4, guests'
-    // suggestions with schema 5, events others wrote into this calendar with schema 6:
-    // list everything once more.
-    if v.meta("sync.schema")?.as_deref() != Some(b"6") {
+    // suggestions with schema 5, events others wrote into this calendar with schema 6, which
+    // invitations the user accepted with schema 7: list everything once more.
+    if v.meta("sync.schema")?.as_deref() != Some(b"7") {
         v.reset_sync_tokens()?;
-        v.set_meta("sync.schema", b"6")?;
+        v.set_meta("sync.schema", b"7")?;
     }
     let keys = keystore(v).load(&AwsLc)?.derive(&AwsLc)?;
     let ivs = IvSequence::new(&AwsLc)?;
@@ -990,6 +1025,25 @@ mod tests {
     }
 
     #[test]
+    fn free_busy_ends_with_a_sign_in_that_does_not_grant_it() {
+        let (dir, v) = vault("freebusy");
+        let work = Account::WORK;
+        let wanted = extras_with_free_busy(&v, work).unwrap();
+        assert_eq!(wanted, [crate::oauth::FREEBUSY_SCOPE]);
+        v.ask_when_guests_are_free(work, true).unwrap();
+        set_login_extras(&v, work, &wanted).unwrap();
+        assert!(v.asks_when_guests_are_free(work).unwrap());
+        set_login_extras(&v, work, &contact_scopes(Provider::Google)).unwrap();
+        assert!(!v.asks_when_guests_are_free(work).unwrap());
+        // Another login that has the permission as well has not been asked.
+        v.ask_when_guests_are_free(work, true).unwrap();
+        set_login_extras(&v, work, &wanted).unwrap();
+        other_login(&v, work).unwrap();
+        assert!(!v.asks_when_guests_are_free(work).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn imported_files_are_checked_and_kept() {
         let (dir, v) = vault("import");
         assert!(import_client(&v, Provider::Google, r#"{"client_id": "x"}"#).is_err());
@@ -1000,6 +1054,38 @@ mod tests {
         assert_eq!(client(&v).unwrap().client_id, "id.apps.googleusercontent.com");
         assert_eq!(outlook_client(&v).unwrap().client_id, GUID);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Each of them takes away what the account's calendar showed: undo must not bring it back.
+    #[test]
+    fn signing_out_another_calendar_and_removing_the_account_end_undo() {
+        type Leave = fn(&mut Vault, Account) -> Res<()>;
+        let ways: [(&str, Leave); 3] = [
+            ("sign out", |v, a| logout(v, a).map(drop)),
+            ("another calendar", |v, a| {
+                let choice = CalendarChoice { id: "other".into(), name: "Other".into(), primary: false };
+                set_calendar(v, a, &choice).map(drop)
+            }),
+            ("remove", |v, a| remove_account(v, a).map(drop)),
+        ];
+        for (way, leave) in ways {
+            let [(da, mut a), (db, _)] = pair();
+            let work = Account::WORK;
+            a.update_account(work, Some("Work"), None).unwrap();
+            let Item::Task(t) = task("Report") else { unreachable!() };
+            let uid = t.uid.clone();
+            a.save_user_item(&Item::Task(Task { account: work, ..t }), false).unwrap();
+            let now = Timestamp::now();
+            let before = a.undo_begin(now).unwrap();
+            a.delete_user_item(&uid).unwrap();
+            let undo = a.undo_note(before, now).unwrap().unwrap();
+            leave(&mut a, work).unwrap();
+            assert!(a.undo(&undo, now).is_err(), "{way}");
+            assert!(!a.snapshot().unwrap().contains_key(&uid), "{way}");
+            for d in [da, db] {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
     }
 
     /// Two devices with the same key on one mock calendar.

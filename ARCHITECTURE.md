@@ -198,7 +198,11 @@ in a single data calendar, at fake dates.
     made anew with the invitation's tag. The record goes when the event is deleted, private or in another
     account.
     If another device has changed the invitation meanwhile: the same content is not sent again, a device whose own
-    event is behind waits for the next sync, and answers to the same time are kept. Answers alone do not bring back
+    event is behind waits for the next sync, and answers to the same time are kept. An invitation also
+    says, sealed, from which version of the event's record it was made (`extendedProperties.private.kbv*`). If the record was damaged
+    (see the sync), the guests may have got a change already that is missing in it. As long as the invitation names a version
+    this device has not heard of, it only sends the parts (title, text, place, time, guests) that the user changed on this device
+    (`invite_edits`; showing more or less, as "only the title", counts as a change of the first three) and leaves the others as they stand. Once the record contains that version, all is sent as usual (`sync/invited.rs`). Answers alone do not bring back
     an event that was deleted elsewhere; an edit does.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
@@ -224,18 +228,21 @@ in a single data calendar, at fake dates.
     Versions before 0.2.0 do not know the property and drop it with their next change to the event: then it is
     "Blocked" everywhere until confirmed again. This is why it could be written without a release that only reads it.
   - **While a change waits in the review**, a newer version of the record at the provider is put off. What this device
-    derives from the records (copies, "Blocked") then follows that version, not the older one here: what another
-    device took back, changed or deleted does not return. An edit the user made here before is still sent, so that the
-    others hear of it, but only over the version it was made on. If a newer one is there, the edit waits as well, and
-    only the busy time shows. A sent invitation stays as it is until the review.
+    derives from the records (copies, "Blocked") then follows that version, not the older one here: what another device
+    took back, changed or deleted does not return. An edit the user made here before is still sent, so that the others
+    hear of it, but only over the version it was made on. If a newer one is there, the edit waits as well, but not
+    **what it took back** (`Syncer::withdraw`): this device sends the newer version again without it, over its etag,
+    with the same clock and everything else in it unchanged. It takes nothing over and keeps its base, so the other
+    device's edit is merged after the review as usual. Which text counts is decided as in that merge. If this cannot be
+    done, only the busy time shows. A sent invitation stays as it is until the review.
     On a computer and iOS most waiting changes hold up the whole sync. **What the user took back** of an event shown with
     details (hidden, encrypted again, rewritten or deleted) leaves the calendars all the same (`Syncer::push_taken_back`):
     first the copies, with "Blocked" in their place, then the record, so that the other devices do not put them back.
-    Nothing is fetched and nothing else is sent: the record goes out as it was, with only the new texts and without the
+    Nothing is taken over and nothing else is sent: the record goes out as it was, with only the new texts and without the
     releases taken back. Times, occurrences left out and marks wait, as an occurrence moved out of a series is a new
-    event, which waits too. The record only goes over the version this device knows; if there is a newer one, or it is
-    gone, the edit waits, and until then another device may write the copies again (#273). An event moved to another
-    calendar and a sent invitation wait as well.
+    event, which waits too. If another device has written a newer version, that one record is read and what was taken
+    back goes from it in the same way. If the record is gone or cannot be read, the edit waits. An event moved to
+    another calendar and a sent invitation wait as well.
 - **A calendar the provider refuses** (access withdrawn, read-only, deleted there) is left out of that sync and named
   in the report. The others get their entries, and the next sync tries it again. Any other error, and a refused data
   calendar, ends the sync. Such a calendar can still be exchanged for another one or signed out: Kaboome's entries
@@ -617,6 +624,16 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      are listed again before the edit revives the record. A device that does not reach the new calendar just then
      takes the move for a deletion, and its edit brings the event back in the old one. When it reaches the calendar
      again, the move wins, and that edit is lost (#242).
+   - A moved record says in its ciphertext when it was moved and which version the mover knew at the old place
+     (`moved`). Only a further move changes that; edits carry it on. Nothing is decided by it yet: it is there to tell
+     which of two records of one event stays (#274). Versions up to 0.4.0 drop it with their next change. A device that
+     knew it then keeps the time, for that calendar only, but not what the mover knew: the older version may have seen
+     more. It is left out where the event would otherwise not fit into one entry. The new record is sealed before the
+     old one is deleted, so an event too long for the other calendar stays where it is.
+   - A record that was deleted and that an edit brought back says so in its ciphertext (`back`), until it is moved. An
+     older version may have moved the event on without saying so (no `moved`); the record brought back at the place
+     before must then not count as the later one. Nothing is decided by it yet, and versions up to 0.4.0 drop it.
+     Carried on and left out like `moved`.
    - An event deleted elsewhere and edited here comes back, as an edit beats a deletion, but **without its details**: its
      releases are taken back (in a group: it is encrypted, and the sync says so), and the user is asked again. An
      invitation comes back as a private event. A moved event keeps its details. If the edit still waits in the review,
@@ -631,17 +648,31 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - Field-by-field 3-way merge against the base. If both sides changed the same field, the higher HLC wins.
    - Retry.
    - For native events without an HLC, a conflict in the same field is won by the newer `updated` timestamp.
+   - A native event that was deleted at the provider cannot be created anew there. An edit made here, also one approved
+     later in the review, goes with it: the one case in which an edit does not beat a deletion. The sync names the event.
+     An edit also goes when the invitation was declined elsewhere, or when the device only had a copy of the event (a
+     mirror) and no longer gets it: it could never be sent. The message says which of the three it was, and speaks of a
+     deletion only if the provider reports one.
    - `X-KABOOME-DONE`, `X-KABOOME-TICKS`, `X-KABOOME-MOVED`, `X-KABOOME-ALSO` and `X-KABOOME-RELEASED` are sets, not fields: what one side added stays, what one side
      removed goes. Check marks made on two devices before they synced both survive.
    - A record that is **damaged** at the provider (cut off, changed by hand) does not stop the sync: it is reported
      with its calendar, ID and length. A device that has the item sends its version again over it, also one that
      made the item itself (a block with a derived UID); one that does not skips it and lists it again next time.
      Nobody can tell what the damaged record held, so the version written over it says so (`over`): which damage,
-     and, encrypted like the rest, the newest version from before it that its device knew. A device that hears of
-     this damage for the first time merges against that version or the one it knew itself, whichever is older: the
-     newer one holds an edit the other side has not seen. After that its usual base is right again. Every later
-     version of the record carries the note on (locally: `written_over`), because some device may still not have
-     heard; whoever knew a newer version puts that one in and sends the record again, even if nothing else changed.
+     and, encrypted like the rest, the newest version from before it that its device knew. Between two damages every
+     version builds on the one before. So after several damages the note says for each such stretch how far this
+     version contains it (`sync/damages.rs`); clocks only tell the order within a stretch, where no version
+     goes over one with a newer clock (it gets a new one). A device merges against the
+     version that both sides have in common. If that is not one version but several of different stretches, none of which
+     contains the others, it puts them together: the note also says which version of another stretch each one had taken
+     over, so what each of them changed since is known. Where that is missing (left out for the length, dropped by an older
+     version of the app), a field that is as in any of them counts as unchanged on that side; if they do not agree whether
+     the event is encrypted, it is.
+     Every later
+     version of the record carries the note on (locally: `written_over`, `contained` and `forks`), because some device may still
+     not have heard; whoever knew more puts that in and sends the record again, even if nothing else changed. If the
+     record gets too long, `forks` is left out first, then the versions of the oldest stretches. Versions up to 0.4.0 note and read
+     only the last damage.
      A deletion does not go over a damaged record: the item comes back,
      is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.
      Perhaps the damaged record said that the user took details back. So a device that finds or first hears of the
@@ -679,7 +710,9 @@ guests get a mail, or a text a provider has read cannot be taken back.
   field: only what the action changed goes back, and only where nobody changed it since. If a record was deleted since, if one the action
   created was changed since, or if a change to one waits in the review, or if another device
   touched the record and undo would show it to more people again, undo is refused with the reason.
-- After the 10 seconds the core refuses, too. The Sync button means "send now" and ends the offers.
+- After the 10 seconds the core refuses, too. The Sync button means "send now" and ends the offers. So do signing out,
+  choosing another calendar and removing an account, also on another device: undo would bring back an event whose calendar
+  is gone here (`leave_calendar`). Without its hold an action cannot be undone.
 - No undo: creating something (delete it), answers to group events someone else hosts (answer again), approvals in the review, mails.
 
 ## Scheduler
@@ -740,8 +773,8 @@ reserves **focus time** on each day that adds up to what is committed to it.
 
 ## Standing meetings (being built, #277)
 
-One-on-ones and the like that find their own time. **So far only the deciding part exists (`standing.rs`)**: nothing
-stores, syncs or sends it, and the app does not offer it.
+One-on-ones and the like that find their own time. `standing.rs` decides, `standing/store.rs` keeps, `sync/standings.rs`
+does it. **The app does not offer it yet.** Tested on the simulated calendar only.
 
 - **Terms** (`Standing`): who, how long, every 1, 2 or 4 weeks, the best time, the allowed ones, priority and time zone. Merged
   field by field, the later change wins; fields of a newer version are kept. Ending beats only the changes it knew of.
@@ -759,11 +792,40 @@ stores, syncs or sends it, and the app does not offer it.
   Kaboome asks. Nothing that overlaps a declined slot is offered again in that week. No slot: the week is skipped, and the user is told.
 - **An answer counts for the slot it was given for.** After a move the provider may go on reporting the old "no"; it counts
   again only once it was gone (`Week::hear`).
+- **Whether guests are free** is asked only if the user turned it on for the account on this device
+  (`ask_when_guests_are_free`), and only when a slot is about to be chosen: the guests who are needed, that one week. It
+  tells the provider whom the user wants to meet before an invitation is sent. Google (`freeBusy.query`) needs a scope of
+  its own, `calendar.events.freebusy`, asked for then; Outlook (`getSchedule`) none, but works for work and school accounts only.
+  Only times are read, nothing is stored or logged. No answer, or nothing shared: the meeting is set up all the same.
+  Refused, the scope not granted at a sign-in, or another login: it is turned off on this device. A refusal is told once.
+  A guest's calendar filling up later moves nothing.
 - **The record of a week** (`Week`) is written before the event is touched, and says whether the event has followed
   (`done`). So a device that stopped half way is finished by another, and is not taken for the user having moved or
   deleted the meeting: until then the record knows where the event may still be (`from`). Anywhere else the user has put
   it, and the record follows. Finishing sends only what is still confirmed, with a day's notice and to a slot still free;
   otherwise it is decided anew. A first invitation is not finished once the terms are paused.
+  Nor if its event was deleted before `done` was noted. Every device that deletes it says so in the record before the
+  deletion goes out (`note_deleted`), also one that decides nothing else. An older version does not, but it removes the
+  claim with the event, and that was written before the record: a record without a claim, under whatever account, had an event (`was_deleted`).
+  So this does not depend on the provider, which at Outlook does not tell "deleted" from "never written". What is left there:
+  an older version that deletes the event and is stopped before it removes the claim.
+- **Stored** in the folder's database, not in `data/`: no agent or script can set up something that invites people. An
+  event it has placed is an ordinary file, and a change of that waits in the review as always; until then nothing is decided.
+- **Synced** as two kinds of sealed records in the data calendar, `standing` (terms) and `standing-week` (one per week, ID
+  `HMAC(K_id, "standing-week" ‖ uid ‖ Monday)`). Versions up to 0.4.0 ignore both. Weeks are deleted four weeks after they are over.
+- **One sender.** The record of the week is written only over the version that was read (`If-Match`), so of two devices one
+  decides. Then the event, then the invitation as for any event, and `done` only once the event is at the provider.
+  Outlook cannot refuse a second entry with the same ID, so there a first record is read back with the next sync before
+  anybody is invited. What the user says on a device that does not decide (skip, leave it there, end) travels in the records.
+- **Only from the confirmed calendar.** The confirmation names title, guests and the calendar at the provider (`calendar_tag`),
+  not only the account: another device may use another calendar for it. Only a device that uses the confirmed one decides, and
+  only such a one sends the first invitation, also if the event is there already (`meetings_sent_elsewhere`). Without one
+  the meeting waits (`sends_standing` tells the app). A version up to 0.4.0 knows none of this, and to it the event is one like
+  any other: so the claim of the invitation, which it does respect, is written **before** the record and the event. Ending it works everywhere, as that shows nobody anything.
+- **Answers** come from the invitation at the provider, together with the time they are about (`Heard`), not from the
+  event: merging two devices' versions of that can bring back an old "no".
+- **A meeting gives way** to events of the user and to invitations they accepted (`responseStatus`), not to unanswered ones. Of two
+  standing meetings in one place only the one with the larger UID gives way, or both would move.
 
 ## Actual times
 

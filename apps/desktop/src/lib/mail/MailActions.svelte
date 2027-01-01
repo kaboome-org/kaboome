@@ -44,12 +44,12 @@
 </fieldset>
 {#if error && !dialog}<p role="alert">{error}</p>{/if}
 {#if dialog}
-  {@const title = t(dialog === "later" ? "client.later" : "client.confirm")}
+  {const title = $derived(t(dialog === "later" ? "client.later" : "client.confirm"))}
   <Dialog {title} label={title} onClose={() => { if (!busy) dialog=null; }}>
     <p>{row.title}</p>
     {#if dialog === "later"}
       {#each (["tonight","tomorrow","monday"] as const) as name}
-        {@const date = presets(now)[name]}
+        {const date = $derived(presets(now)[name])}
         {#if date > now}
           <button class="btn tonal" disabled={busy} onclick={() => value=toLocalInput(date.toISOString())}>
             {t(`client.${name}`)} · {fmtDayMonth(date)} {fmtTime(date)}

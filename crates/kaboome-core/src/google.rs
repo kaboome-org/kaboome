@@ -82,6 +82,9 @@ pub struct RemoteEvent {
     /// The signed-in user is a guest and has declined. Treated like a deletion.
     #[serde(default)]
     pub declined: bool,
+    /// The signed-in user is a guest and has accepted: more than not having answered yet.
+    #[serde(default)]
+    pub accepted: bool,
     /// Kaboome's own event that invites its `attendees`: they are written to the
     /// provider and notified of creation, changes and cancellation. Every other
     /// write goes out without notifications and without attendees.
@@ -118,6 +121,7 @@ impl RemoteEvent {
             editable: true,
             organizer_self: true,
             declined: false,
+            accepted: false,
             invite: false,
             private: BTreeMap::new(),
             updated: Timestamp::UNIX_EPOCH,
@@ -182,6 +186,11 @@ pub trait CalendarApi {
     fn connected(&self, _account: Account) -> bool {
         true
     }
+    /// Whether a second entry with an ID that is taken is refused. If not, two devices can
+    /// write one within the same moment.
+    fn unique_ids(&self, _cal: Cal) -> bool {
+        true
+    }
     /// Whether `get` tells a deleted entry from one that was never there. If not, a calendar
     /// made anew looks as if everything in it had been deleted.
     fn remembers_deletions(&self, _cal: Cal) -> bool {
@@ -236,6 +245,18 @@ pub trait CalendarApi {
     fn contacts(&mut self, _account: Account) -> Result<Vec<crate::people::Contact>, ApiError> {
         Ok(Vec::new())
     }
+    /// When these people (plain addresses) are busy between `from` and `to`: times only.
+    /// Who does not share that, or is not known to the provider, is left out. Tells the
+    /// provider whom the user wants to meet, so only called when the user turned it on.
+    fn guests_busy(
+        &mut self,
+        _account: Account,
+        _who: &[String],
+        _from: Timestamp,
+        _to: Timestamp,
+    ) -> Result<Vec<(Timestamp, Timestamp)>, ApiError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Several providers behind one `CalendarApi`: each account has its own (Google
@@ -257,6 +278,9 @@ impl Router {
 impl CalendarApi for Router {
     fn connected(&self, account: Account) -> bool {
         self.accounts.get(&account).is_some_and(|api| api.connected(account))
+    }
+    fn unique_ids(&self, cal: Cal) -> bool {
+        self.accounts.get(&cal.account()).is_none_or(|api| api.unique_ids(cal))
     }
     fn remembers_deletions(&self, cal: Cal) -> bool {
         self.accounts.get(&cal.account()).is_some_and(|api| api.remembers_deletions(cal))
@@ -300,6 +324,15 @@ impl CalendarApi for Router {
     fn contacts(&mut self, account: Account) -> Result<Vec<crate::people::Contact>, ApiError> {
         self.api(Cal::Primary(account))?.contacts(account)
     }
+    fn guests_busy(
+        &mut self,
+        account: Account,
+        who: &[String],
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<(Timestamp, Timestamp)>, ApiError> {
+        self.api(Cal::Primary(account))?.guests_busy(account, who, from, to)
+    }
     fn cancel(&mut self, cal: Cal, id: &str, if_match: &str) -> Result<(), ApiError> {
         self.api(cal)?.cancel(cal, id, if_match)
     }
@@ -325,6 +358,12 @@ struct MockState {
     /// What guests were told: `invite:<id>`, `update:<id>`, `cancel:<id>`.
     #[serde(default)]
     notices: Vec<String>,
+    /// Per address, when it is busy.
+    #[serde(default)]
+    guests: BTreeMap<String, Vec<(Timestamp, Timestamp)>>,
+    /// Whose busy times were asked for, and for which time.
+    #[serde(default)]
+    asked: Vec<(String, Timestamp, Timestamp)>,
 }
 
 impl MockGoogle {
@@ -354,6 +393,16 @@ impl MockGoogle {
             a.status = status.to_owned();
         }
         self.store(cal, ev).map(drop)
+    }
+
+    /// Somebody who shares when they are busy. For tests.
+    pub fn set_guest_busy(&mut self, guest: &str, busy: Vec<(Timestamp, Timestamp)>) -> Result<(), ApiError> {
+        self.state.guests.insert(guest.to_owned(), busy);
+        self.save()
+    }
+
+    pub fn asked(&self) -> &[(String, Timestamp, Timestamp)] {
+        &self.state.asked
     }
 
     /// Removes an event without a trace (no tombstone), as providers do when a
@@ -401,6 +450,19 @@ impl MockGoogle {
 }
 
 impl CalendarApi for MockGoogle {
+    fn guests_busy(
+        &mut self,
+        _account: Account,
+        who: &[String],
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<(Timestamp, Timestamp)>, ApiError> {
+        self.state.asked.extend(who.iter().map(|w| (w.clone(), from, to)));
+        self.save()?;
+        let busy = who.iter().filter_map(|w| self.state.guests.get(w)).flatten();
+        Ok(busy.filter(|(s, e)| *s < to && from < *e).copied().collect())
+    }
+
     fn connected(&self, account: Account) -> bool {
         !self.unreachable.contains(&account)
     }

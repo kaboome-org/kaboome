@@ -16,6 +16,11 @@ const ALL: [Account; 2] = [Account::PRIVATE, Account::WORK];
 const ALL_CALS: [Cal; 3] = [Cal::Data, Cal::Primary(Account::PRIVATE), Cal::Primary(Account::WORK)];
 use kaboome_core::vault::Vault;
 
+#[path = "sync/damaged.rs"]
+mod damaged;
+#[path = "sync/withdrawn.rs"]
+mod withdrawn;
+
 struct World {
     root: PathBuf,
     google: PathBuf,
@@ -1951,12 +1956,16 @@ fn a_damaged_record_of_an_item_both_devices_make_is_written_over() {
 
 /// Cuts the end off a sealed record, as it stands at the provider.
 fn damage(w: &World, id: &str) {
+    damage_in(w, Cal::Data, id);
+}
+
+fn damage_in(w: &World, cal: Cal, id: &str) {
     let mut g = w.google();
-    let mut rec = g.events(Cal::Data).into_iter().find(|e| e.id == id).expect("the record");
+    let mut rec = g.events(cal).into_iter().find(|e| e.id == id).expect("the record");
     let etag = rec.etag.clone();
     rec.description.truncate(rec.description.len() - 8);
     rec.private.retain(|k, _| k == "kb");
-    g.update(Cal::Data, &rec, &etag).unwrap();
+    g.update(cal, &rec, &etag).unwrap();
 }
 
 fn record_id(d: &Device, uid: &str) -> String {
@@ -4522,6 +4531,36 @@ fn delete(d: &mut Device, uid: &str) -> kaboome_core::undo::Undo {
     })
 }
 
+/// Signing out, choosing another calendar and removing the account: what the account's calendar
+/// showed is gone here, so undo must not bring any of it back. If the calendar could not be left
+/// (offline), undo is still there.
+#[test]
+fn nothing_can_be_undone_once_its_calendar_was_left() {
+    for (keep_plain, offline) in [(true, false), (false, false), (false, true)] {
+        let case = format!("keep plain: {keep_plain}, offline: {offline}");
+        let w = World::new("undo-left");
+        let mut a = w.device("a");
+        w.own_native(Account::WORK, "lunch", "Lunch", "2026-11-02T12:00:00", "2026-11-02T13:00:00");
+        let Item::Event(own) = event("own") else { unreachable!() };
+        a.add(Item::Event(Event { account: Account::WORK, ..own }));
+        a.sync(&w, NOW);
+        let uids: Vec<String> = a.vault.snapshot().unwrap().into_keys().collect();
+        let lunch = uids.iter().find(|u| u.ends_with("lunch")).unwrap().clone();
+        let undos = [delete(&mut a, &lunch), delete(&mut a, "own")];
+
+        let writes = if offline { 0 } else { usize::MAX };
+        let mut api = withdrawn::Cut(Bound { google: w.google(), to: office() }, writes);
+        let left = Syncer { vault: &mut a.vault, api: &mut api, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs }
+            .leave_calendar(Account::WORK, true, keep_plain);
+        assert_eq!(left.is_err(), offline, "{case}");
+        for undo in &undos {
+            assert_eq!(a.vault.undo(undo, ts(WITHIN)).is_ok(), offline, "{case}");
+        }
+        let there = a.vault.snapshot().unwrap();
+        assert_eq!([&lunch, "own"].map(|u| there.contains_key(u)), [offline; 2], "{case}");
+    }
+}
+
 /// The provider's side of removing an event: an invitation is declined (its
 /// organizer hears of it), an own one deleted. Neither happens while it can be undone.
 #[test]
@@ -5915,11 +5954,11 @@ fn an_entry_of_another_person_does_not_set_devices_against_each_other() {
     at_rest(&mut new, &mut old);
     assert!(titled(&new, "Dinner at Kim's").is_some() && titled(&old, "Dinner at Kim's").is_none());
 
-    // The user gives it a title of their own, then its author deletes it: the edit keeps it here.
+    // The user gives it a title of their own, then its author deletes it: it goes here as well.
     new.edit("calendars/work/work-0123456789abcdef.ics", |t| t.replace("Dinner at Kim's", "My dinner"));
     w.google().delete(Cal::Primary(Account::WORK), &ev.id, &ev.etag).unwrap();
     at_rest(&mut new, &mut old);
-    assert!(titled(&new, "My dinner").is_some());
+    assert!(titled(&new, "My dinner").is_none() && titled(&new, "Dinner at Kim's").is_none());
 }
 
 /// Two people, each with their own Kaboome and keys: what one writes into the other's
@@ -6401,6 +6440,115 @@ fn details_hidden_here_go_at_once_while_a_change_waits_for_the_review() {
             assert!(!text.contains(DETAILS[2]), "{case}: the note is gone");
         }
     }
+}
+
+/// An event of the provider's own is deleted there while B has an edit of it, or a change
+/// that is approved later: it goes on B as well, which says so once. No sync could bring
+/// it back, nor clear it away.
+#[test]
+fn an_edited_event_of_the_provider_goes_when_it_was_deleted_there() {
+    for (waits, between) in [(false, false), (false, true), (true, false)] {
+        let case = format!("waits in the review: {waits}, between pull and push: {between}");
+        let w = World::new("native-gone");
+        let mut b = w.device("b");
+        w.own_native(Account::WORK, "standup1", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+        b.sync(&w, NOW);
+        let uid = "work-standup1";
+        let e = Item::Event(Event { location: "Cellar".into(), ..stored(&b, uid) });
+        if waits {
+            b.vault.propose_update(&e).unwrap();
+        } else {
+            b.vault.save_user_item(&e, true).unwrap();
+        }
+        let mut report = Report::default();
+        if between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        let mut g = w.google();
+        let cal = Cal::Primary(Account::WORK);
+        let etag = g.get(cal, "standup1").unwrap().etag;
+        g.delete(cal, "standup1", &etag).unwrap();
+        drop(g);
+        if waits {
+            sync_waiting(&mut b, &mut w.google(), uid);
+            assert!(b.vault.comes_back(uid).unwrap(), "{case}");
+            b.vault.approve(&[uid.into()], true).unwrap();
+        }
+        if !between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        half_sync(&mut b, &mut w.google(), &mut report, true);
+        let said = "“Standup” was deleted in its calendar meanwhile, so your change to it is gone too";
+        assert_eq!(report.skipped, [said], "{case}");
+        assert!(!b.vault.snapshot().unwrap().contains_key(uid), "{case}: gone here too");
+        assert!(live(&w, cal).iter().all(|e| e.id != "standup1"), "{case}: and stays so there");
+        let r = b.sync(&w, NOW);
+        assert!(r.skipped.is_empty() && r.pushed == 0, "{case}: at rest: {r:?}");
+    }
+}
+
+/// The same with an invitation the user declines elsewhere: nobody deleted it, and the sync
+/// does not say so.
+#[test]
+fn an_edit_of_an_invitation_declined_elsewhere_goes_with_it() {
+    for between in [false, true] {
+        let case = format!("between pull and push: {between}");
+        let w = World::new("native-declined");
+        let mut b = w.device("b");
+        // Its guests may change it.
+        let mut ev = RemoteEvent::new("meeting1".into(), ts("2026-11-03T08:00:00"), ts("2026-11-03T09:00:00"));
+        (ev.summary, ev.organizer) = ("Review".into(), Some("mailto:boss@company.example".into()));
+        (ev.organizer_self, ev.editable) = (false, true);
+        w.google().insert(Cal::Primary(Account::WORK), &ev).unwrap();
+        b.sync(&w, NOW);
+        let uid = "work-meeting1";
+        let e = Item::Event(Event { location: "Cellar".into(), ..stored(&b, uid) });
+        b.vault.save_user_item(&e, true).unwrap();
+        let mut report = Report::default();
+        if between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        let cal = Cal::Primary(Account::WORK);
+        let etag = w.google().get(cal, "meeting1").unwrap().etag;
+        w.google().decline(cal, "meeting1", &etag).unwrap();
+        if !between {
+            half_sync(&mut b, &mut w.google(), &mut report, false);
+        }
+        half_sync(&mut b, &mut w.google(), &mut report, true);
+        let said = "The invitation “Review” was declined meanwhile, so your change to it is gone too";
+        assert_eq!(report.skipped, [said], "{case}");
+        assert!(!b.vault.snapshot().unwrap().contains_key(uid), "{case}");
+        let r = b.sync(&w, NOW);
+        assert!(r.skipped.is_empty() && r.pushed == 0, "{case}: at rest: {r:?}");
+    }
+}
+
+/// A phone sees the events of "work" through copies. The computer that writes them signs out
+/// of "work": the event is still there, only the phone no longer hears of it. Its edit could
+/// never be sent, and the sync does not call the event deleted.
+#[test]
+fn an_edit_of_an_event_that_is_no_longer_passed_on_goes_with_it() {
+    let w = World::new("native-copy-gone");
+    let (mut mac, mut phone) = (w.device("mac"), w.device("phone"));
+    w.own_native(Account::WORK, "standup1", "Standup", "2026-11-03T08:00:00", "2026-11-03T09:00:00");
+    mac.sync(&w, NOW);
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    let uid = "work-standup1";
+    let e = Item::Event(Event { location: "Cellar".into(), ..stored(&phone, uid) });
+    phone.vault.save_user_item(&e, true).unwrap();
+    phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(stored(&phone, uid).location, "Cellar", "kept as long as the event reaches the phone");
+    let mut api = w.google();
+    Syncer { vault: &mut mac.vault, api: &mut api, provider: &AwsLc, keys: &mac.keys, ivs: &mac.ivs }
+        .leave_calendar(Account::WORK, true, false)
+        .unwrap();
+    drop(api);
+    let r = phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert_eq!(r.skipped, ["“Standup” no longer reaches this device, so your change to it is gone too"]);
+    assert!(!phone.vault.snapshot().unwrap().contains_key(uid));
+    assert!(live(&w, Cal::Primary(Account::WORK)).iter().any(|e| e.id == "standup1"), "still takes place");
+    let r = phone.sync_reaching(&w, NOW, PRIVATE_ONLY);
+    assert!(r.skipped.is_empty() && r.pushed == 0, "at rest: {r:?}");
 }
 
 /// B hides an event, or takes its note out, and a further change waits in B's review. A
@@ -7074,5 +7222,321 @@ fn an_edit_beats_a_deletion_heard_of_late() {
     assert_eq!((stored(&a, "x").summary, stored(&b, "x").summary), ("Planning".into(), "Planning".into()));
 }
 
+/// What the record of `uid` in `cal` says about its move and its clock, opened with the
+/// key of the group or, in an own calendar, with that of the devices.
+fn moved_in(w: &World, d: &Device, group: Option<&MasterKeys>, cal: Cal) -> (Option<(String, Option<String>)>, String) {
+    let group = group.map(|k| k.derive(&AwsLc).unwrap());
+    let sealer =
+        kaboome_core::crypto::Sealer { provider: &AwsLc, keys: group.as_ref().unwrap_or(&d.keys), ivs: &d.ivs };
+    let records: Vec<_> = live(w, cal).into_iter().filter(|e| e.marker() == Some("record")).collect();
+    assert_eq!(records.len(), 1, "one record in {cal:?}");
+    let bytes = sealer.open("record", &records[0].id, &records[0].description).unwrap();
+    let mut p: std::collections::BTreeMap<String, ciborium::Value> = ciborium::from_reader(bytes.as_slice()).unwrap();
+    let text = |v: ciborium::Value| v.into_text().unwrap();
+    let moved = p.remove("moved").map(|m| {
+        let mut at = (String::new(), None);
+        for (k, v) in m.into_map().unwrap() {
+            match text(k).as_str() {
+                "at" => at.0 = text(v),
+                "seen" => at.1 = Some(text(v)),
+                other => panic!("unknown: {other}"),
+            }
+        }
+        at
+    });
+    (moved, text(p.remove("hlc").unwrap()))
+}
+
+/// Writes the record in `cal` again as a version does that does not know `moved`.
+fn without_move(w: &World, d: &Device, group: &MasterKeys, cal: Cal) {
+    let keys = group.derive(&AwsLc).unwrap();
+    let sealer = kaboome_core::crypto::Sealer { provider: &AwsLc, keys: &keys, ivs: &d.ivs };
+    let mut ev = live(w, cal).into_iter().find(|e| e.marker() == Some("record")).unwrap();
+    let bytes = sealer.open("record", &ev.id, &ev.description).unwrap();
+    let mut p: std::collections::BTreeMap<String, ciborium::Value> = ciborium::from_reader(bytes.as_slice()).unwrap();
+    assert!(p.remove("moved").is_some());
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&p, &mut bytes).unwrap();
+    ev.description = sealer.seal_compressed("record", &ev.id, &bytes).unwrap();
+    let etag = ev.etag.clone();
+    w.google().update(cal, &ev, &etag).unwrap();
+}
+
+/// A record says when it was moved to its calendar, and which version the mover knew at
+/// the old place. An edit on another device carries that on; only a further move changes
+/// it. A record that was never moved says nothing.
+#[test]
+fn a_moved_record_says_when_and_what_the_mover_knew() {
+    let (private, work) = (Account::PRIVATE, Account::WORK);
+    for from_group in [false, true] {
+        let case = format!("from a group: {from_group}");
+        let w = World::new("moved-says");
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let groups = if from_group { vec![private, work] } else { vec![work] };
+        let dev = |name: &str| {
+            let d = w.device(name);
+            for g in &groups {
+                let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, *g, &key).unwrap();
+                d.vault.set_group_key(*g, Some(sealed)).unwrap();
+            }
+            d
+        };
+        let (mut a, mut b) = (dev("a"), dev("b"));
+        let (old, old_key) = if from_group { (Cal::Primary(private), Some(&key)) } else { (Cal::Data, None) };
+        let new = Cal::Primary(work);
+        let mv = |d: &mut Device, from: &str, to: &str| {
+            fs::create_dir_all(d.file(&format!("calendars/{to}"))).unwrap();
+            fs::rename(d.file(&format!("calendars/{from}/party.ics")), d.file(&format!("calendars/{to}/party.ics")))
+                .unwrap();
+            d.vault.approve(&["party".into()], true).unwrap();
+        };
+        let edit = |d: &mut Device, place: &str| {
+            let e = Event { location: place.into(), ..stored(d, "party") };
+            d.vault.save_user_item(&Item::Event(e), true).unwrap();
+        };
+        a.add(Item::Event(Event { encrypt: true, ..party() }));
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let (never, known) = moved_in(&w, &a, old_key, old);
+        assert_eq!(never, None, "{case}");
+
+        mv(&mut a, "private", "work");
+        a.sync(&w, NOW);
+        let (first, _) = moved_in(&w, &a, Some(&key), new);
+        let first = first.expect("moved");
+        assert_eq!(first.1.as_ref(), Some(&known), "{case}: what A knew at the old place");
+        assert!(first.0 > known, "{case}");
+
+        // Another device carries it on, and so does one that is new.
+        let mut c = dev("c");
+        for (d, place) in [(&mut b, "Cellar"), (&mut c, "Garden"), (&mut a, "Attic")] {
+            d.sync(&w, NOW);
+            edit(d, place);
+            d.sync(&w, NOW);
+            assert_eq!(moved_in(&w, d, Some(&key), new).0.as_ref(), Some(&first), "{case}: {place}");
+        }
+        // An older version edits it and drops both: it moved nothing, but may have seen more.
+        without_move(&w, &a, &key, new);
+        a.sync(&w, NOW);
+        assert_eq!(moved_in(&w, &a, Some(&key), new).0, None, "{case}: nothing is sent for that alone");
+        edit(&mut a, "Loft");
+        a.sync(&w, NOW);
+        let after = moved_in(&w, &a, Some(&key), new).0;
+        assert_eq!(after, Some((first.0.clone(), None)), "{case}: when, but not what");
+        b.sync(&w, NOW);
+        let (_, known) = moved_in(&w, &b, Some(&key), new);
+        mv(&mut b, "work", "private");
+        b.sync(&w, NOW);
+        let (back, _) = moved_in(&w, &b, old_key, old);
+        let back = back.expect("moved back");
+        assert!(back.0 > first.0, "{case}: a later move");
+        assert_eq!(back.1, Some(known), "{case}");
+        for d in [&mut a, &mut b, &mut c] {
+            d.sync(&w, NOW);
+        }
+        for d in [&mut a, &mut b, &mut c] {
+            let r = d.sync(&w, NOW);
+            assert_eq!((r.pushed, r.received, r.merged), (0, 0, 0), "{case}: at rest");
+        }
+    }
+}
+
+/// The sync breaks off after the old record was deleted and before the new one is there:
+/// the next one writes it, and it still says what is known about the move.
+#[test]
+fn a_move_that_breaks_off_is_finished_and_still_says_so() {
+    let w = World::new("moved-break");
+    let work = Account::WORK;
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    let mut a = w.device("a");
+    let sealed = kaboome_core::group::seal_key(&AwsLc, &a.keys, &a.ivs, work, &key).unwrap();
+    a.vault.set_group_key(work, Some(sealed)).unwrap();
+    a.add(Item::Event(Event { encrypt: true, ..party() }));
+    a.sync(&w, NOW);
+    let (_, known) = moved_in(&w, &a, None, Cal::Data);
+    fs::create_dir_all(a.file("calendars/work")).unwrap();
+    fs::rename(a.file("calendars/private/party.ics"), a.file("calendars/work/party.ics")).unwrap();
+    a.vault.approve(&["party".into()], true).unwrap();
+    let answer = kaboome_core::google::ApiError::Refused("403 read-only".into());
+    let mut api = Refusing { google: w.google(), account: work, reading: false, answer };
+    sync_with(&mut a, &mut api);
+    drop(api);
+    let records = |c| live(&w, c).iter().filter(|e| e.marker() == Some("record")).count();
+    assert_eq!((records(Cal::Data), records(Cal::Primary(work))), (0, 0), "broken off in between");
+    assert_eq!(stored(&a, "party").account, work);
+    a.sync(&w, NOW);
+    let (moved, _) = moved_in(&w, &a, Some(&key), Cal::Primary(work));
+    assert_eq!(moved.expect("moved").1, Some(known));
+}
+
+/// Moves the file of the party to the calendar `to` and approves it.
+fn move_party(d: &mut Device, from: &str, to: &str) {
+    fs::create_dir_all(d.file(&format!("calendars/{to}"))).unwrap();
+    let [old, new] = [from, to].map(|c| d.file(&format!("calendars/{c}/party.ics")));
+    fs::rename(old, new).unwrap();
+    d.vault.approve(&["party".into()], true).unwrap();
+}
+
+/// What a move adds to the record may be what no longer fits into one entry. The event
+/// moves all the same, and one that does not fit at all stays where it is.
+#[test]
+fn a_move_does_not_make_a_long_event_too_long() {
+    let w = World::new("moved-long");
+    let work = Account::WORK;
+    let key = MasterKeys::generate(&AwsLc).unwrap();
+    let mut a = w.device("a");
+    let sealed = kaboome_core::group::seal_key(&AwsLc, &a.keys, &a.ivs, work, &key).unwrap();
+    a.vault.set_group_key(work, Some(sealed)).unwrap();
+    // Text that cannot be compressed, the same in every run.
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let text: String = std::iter::repeat_with(|| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[(seed >> 58) as usize])
+    })
+    .take(40_000)
+    .collect();
+    let long = |len: usize| Event { encrypt: true, description: text[..len].into(), ..party() };
+    let save = |a: &mut Device, len| a.vault.save_user_item(&Item::Event(long(len)), true).unwrap();
+    let push = |a: &mut Device| {
+        let mut google = w.google();
+        let mut s = Syncer { vault: &mut a.vault, api: &mut google, provider: &AwsLc, keys: &a.keys, ivs: &a.ivs };
+        s.push(ts(NOW), &mut Report::default()).is_ok()
+    };
+    a.add(Item::Event(long(100)));
+    a.sync(&w, NOW);
+    let (mut fits, mut not) = (100, text.len());
+    while not - fits > 1 {
+        let mid = usize::midpoint(fits, not);
+        save(&mut a, mid);
+        if push(&mut a) { fits = mid } else { not = mid }
+    }
+    let records = |c| live(&w, c).iter().filter(|e| e.marker() == Some("record")).count();
+    for len in [fits, fits - 20, fits - 60] {
+        save(&mut a, len);
+        assert!(push(&mut a), "{len} of {fits}");
+        for (from, to) in [("private", "work"), ("work", "private")] {
+            move_party(&mut a, from, to);
+            let moved = push(&mut a);
+            let (there, here) = (records(Cal::Primary(work)), records(Cal::Data));
+            assert_eq!(there + here, 1, "{len} of {fits}, to {to}");
+            // Its path and account may be longer in the other calendar: then it stays.
+            assert!(moved || len > fits - 60, "{len} of {fits}, to {to}");
+        }
+    }
+}
+
+/// A move the provider refuses, taken back by the user: the record still says when it was
+/// moved to where it is.
+#[test]
+fn a_move_taken_back_leaves_the_earlier_one() {
+    for sync_between in [false, true] {
+        let w = World::new("moved-taken-back");
+        let work = Account::WORK;
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let mut a = w.device("a");
+        let sealed = kaboome_core::group::seal_key(&AwsLc, &a.keys, &a.ivs, work, &key).unwrap();
+        a.vault.set_group_key(work, Some(sealed)).unwrap();
+        a.add(Item::Event(Event { encrypt: true, ..party() }));
+        a.sync(&w, NOW);
+        move_party(&mut a, "private", "work");
+        a.sync(&w, NOW);
+        let (moved, _) = moved_in(&w, &a, Some(&key), Cal::Primary(work));
+        assert!(moved.is_some());
+        move_party(&mut a, "work", "private");
+        if sync_between {
+            let answer = kaboome_core::google::ApiError::Refused("403 read-only".into());
+            sync_with(&mut a, &mut Refusing { google: w.google(), account: work, reading: false, answer });
+        }
+        move_party(&mut a, "private", "work");
+        let e = Event { location: "Garden".into(), ..stored(&a, "party") };
+        a.vault.save_user_item(&Item::Event(e), true).unwrap();
+        a.sync(&w, NOW);
+        assert_eq!(moved_in(&w, &a, Some(&key), Cal::Primary(work)).0, moved, "sync between: {sync_between}");
+        // The next move that goes through is noted as usual.
+        move_party(&mut a, "work", "private");
+        a.sync(&w, NOW);
+        assert!(moved_in(&w, &a, None, Cal::Data).0.unwrap().0 > moved.unwrap().0);
+    }
+}
+
+/// What goes out while the review holds up the sync carries on when the event was moved.
+#[test]
+fn a_moved_event_hidden_while_the_sync_is_held_up_still_says_so() {
+    for act in ["hidden", "note"] {
+        let w = World::new("moved-held-up");
+        let work = Account::WORK;
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let mut a = w.device("a");
+        let sealed = kaboome_core::group::seal_key(&AwsLc, &a.keys, &a.ivs, work, &key).unwrap();
+        a.vault.set_group_key(work, Some(sealed)).unwrap();
+        a.add(Item::Event(Event { encrypt: true, ..party() }));
+        a.sync(&w, NOW);
+        move_party(&mut a, "private", "work");
+        a.vault.save_user_item(&Item::Event(Event { encrypt: false, ..stored(&a, "party") }), true).unwrap();
+        a.sync(&w, NOW);
+        let (moved, before) = moved_in(&w, &a, Some(&key), Cal::Primary(work));
+        assert!(moved.is_some());
+        let mut e = stored(&a, "party");
+        if act == "note" {
+            e.description = String::new()
+        } else {
+            e.encrypt = true
+        }
+        a.vault.save_user_item(&Item::Event(e), true).unwrap();
+        held_up(&mut a, &mut w.google(), usize::MAX).unwrap();
+        let (still, after) = moved_in(&w, &a, Some(&key), Cal::Primary(work));
+        assert_ne!(before, after, "{act}: sent");
+        assert_eq!(still, moved, "{act}");
+    }
+}
+
+/// B takes something out of the version A wrote, while a change waits in B's review: that
+/// version still says when the event was moved, and what the mover knew.
+#[test]
+fn a_moved_event_still_says_so_when_something_is_taken_out_of_a_newer_version() {
+    for act in ["hidden", "note"] {
+        let w = World::new("moved-withdrawn");
+        let work = Account::WORK;
+        let key = MasterKeys::generate(&AwsLc).unwrap();
+        let [mut a, mut b] = ["a", "b"].map(|name| {
+            let d = w.device(name);
+            let sealed = kaboome_core::group::seal_key(&AwsLc, &d.keys, &d.ivs, work, &key).unwrap();
+            d.vault.set_group_key(work, Some(sealed)).unwrap();
+            d
+        });
+        a.add(Item::Event(Event { encrypt: true, ..party() }));
+        a.sync(&w, NOW);
+        move_party(&mut a, "private", "work");
+        a.vault.save_user_item(&Item::Event(Event { encrypt: false, ..stored(&a, "party") }), true).unwrap();
+        a.sync(&w, NOW);
+        b.sync(&w, NOW);
+        let mut e = stored(&b, "party");
+        if act == "note" {
+            e.description = String::new()
+        } else {
+            e.encrypt = true
+        }
+        b.vault.save_user_item(&Item::Event(e.clone()), true).unwrap();
+        b.vault.propose_update(&Item::Event(Event { fixed: true, ..e })).unwrap();
+        a.vault.save_user_item(&Item::Event(Event { location: "Garden".into(), ..stored(&a, "party") }), true).unwrap();
+        a.sync(&w, NOW);
+        let cal = Cal::Primary(work);
+        let etag = || live(&w, cal).into_iter().find(|e| e.marker() == Some("record")).unwrap().etag;
+        let (before, theirs) = (moved_in(&w, &a, Some(&key), cal), etag());
+        assert!(before.0.as_ref().is_some_and(|m| m.1.is_some()), "{act}");
+        sync_waiting(&mut b, &mut w.google(), "party");
+        assert_ne!(etag(), theirs, "{act}: written again");
+        assert_eq!(moved_in(&w, &b, Some(&key), cal), before, "{act}");
+    }
+}
+
 #[path = "sync/invites.rs"]
 mod invites;
+
+#[path = "sync/standings.rs"]
+mod standings;
+
+#[path = "sync/brought_back.rs"]
+mod brought_back;

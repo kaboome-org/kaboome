@@ -307,8 +307,9 @@
     asking = { title, text, ok: t("common.close"), danger: false, careful: false, notice: true, resolve: () => {} };
   }
   /** `autofocus` does nothing while something else has the focus, e.g. the link that was opened. */
-  function focusIf(button: HTMLButtonElement, yes: boolean | undefined) {
-    if (yes) button.focus();
+  function focusIfCareful(button: HTMLButtonElement) {
+    // Once, when the question appears.
+    if (untrack(() => asking?.careful)) button.focus();
   }
   function answer(yes: boolean) {
     asking?.resolve(yes);
@@ -355,6 +356,10 @@
     } finally {
       await refresh();
     }
+  }
+  /** Nothing can be undone any longer: the buttons go. */
+  function endUndo() {
+    toasts = toasts.filter((x) => x.undo === null);
   }
   function dismiss(id: number) {
     toasts = toasts.filter((t) => t.id !== id);
@@ -456,7 +461,7 @@
       if (!auto) {
         // "Send now": what was offered to be undone goes along.
         await api.undoEnd();
-        toasts = toasts.filter((x) => x.undo === null);
+        endUndo();
       }
       const r = await api.sync();
       if (r.offline) {
@@ -1008,7 +1013,9 @@
   async function finishGroup(account: AccountName, choice: CalendarChoice) {
     picking = null;
     try {
-      tellLeft(await api.setCalendar(account, choice));
+      const left = await api.setCalendar(account, choice);
+      endUndo();
+      tellLeft(left);
       await api.makeGroup(account);
       toast(t("group.made", { account: accountName(account) }), "ok");
       await refresh();
@@ -1309,6 +1316,7 @@
   async function logout(account: AccountName) {
     try {
       const warning = await api.logout(account);
+      endUndo();
       toast(t("toast.signedOut", { account: accountName(account) }), "ok");
       if (warning) toast(t("toast.cleanupFailed", { error: warning }), "error");
       await refresh();
@@ -1341,6 +1349,7 @@
     picking = null;
     try {
       const left = await api.setCalendar(account, choice);
+      endUndo();
       toast(t("toast.calendarChosen", { account: accountName(account), calendar: choice.name }), "ok");
       tellLeft(left);
       await refresh();
@@ -1420,6 +1429,7 @@
     if (!(await ask(t("side.removeTitle"), t("side.removeConfirm", { account: accountName(account) }), t("side.removeOk"), true))) return;
     try {
       const { warning, notice } = await api.removeAccount(account);
+      endUndo();
       toast(t("toast.accountRemoved", { account: accountName(account) }), "ok");
       if (warning) toast(t("toast.cleanupFailed", { error: warning }), "error");
       // Sent invitations that Kaboome lets go of: shown as long as an error, to be read.
@@ -1629,8 +1639,8 @@
       <span>Kaboome</span>
       {#if hasMail && !narrow}
         <div class="segmented areas" role="group" aria-label={t("nav.label")}>
-          <button class:on={!mail} aria-pressed={!mail} onclick={showCalendar} aria-label={t("main.calendar")} title={t("main.calendar")}><Icon name="calendar" /></button>
-          <button class:on={mail} aria-pressed={mail} onclick={openMail} aria-label={mailLabel} title={mailLabel}><Icon name="mail" />{#if fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</button>
+          <button class={{ on: !mail }} aria-pressed={!mail} onclick={showCalendar} aria-label={t("main.calendar")} title={t("main.calendar")}><Icon name="calendar" /></button>
+          <button class={{ on: mail }} aria-pressed={mail} onclick={openMail} aria-label={mailLabel} title={mailLabel}><Icon name="mail" />{#if fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</button>
         </div>
       {/if}
     </div>
@@ -1658,12 +1668,11 @@
     {#if narrow && solo === "calendar"}
       <button class="icon-btn todaybtn" onclick={goToday} aria-label={t("header.todayLabel")} title={t("header.todayLabel")}><Icon name="calendar" size={24} /><span aria-hidden="true">{new Date(clock).getDate()}</span></button>
     {/if}
-    <button class="icon-btn" class:on={!!searching} onclick={() => (searching ? (searching = null) : void openSearch())} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
+    <button class={["icon-btn", { on: !!searching }]} onclick={() => (searching ? (searching = null) : void openSearch())} aria-label={t("search.open")} title={t("search.openKey")}><Icon name="search" size={21} /></button>
     {#if reviewButton(hasEditor, pending, fromMail)}
       <!-- Changes in the data folder (agents, VS Code) on the desktop, what the assistant proposed on a phone. -->
       <button
-        class="btn review"
-        class:attention={pending > 0}
+        class={["btn review", { attention: pending > 0 }]}
         onclick={openReview}
         aria-label={pending > 0 ? tn("header.review", pending) : t("header.review")}
       >
@@ -1673,7 +1682,7 @@
     {/if}
     {#if !narrow && !mail}
       {@render viewSwitch()}
-      <button class="icon-btn" class:on={panel.open} onclick={() => (panel = { ...panel, open: !panel.open })} aria-pressed={panel.open} aria-label={t("panels.toggle")} title={t("panels.toggle")}><Icon name="panel" size={21} /></button>
+      <button class={["icon-btn", { on: panel.open }]} onclick={() => (panel = { ...panel, open: !panel.open })} aria-pressed={panel.open} aria-label={t("panels.toggle")} title={t("panels.toggle")}><Icon name="panel" size={21} /></button>
     {/if}
     <button class="icon-btn account" onclick={() => (accountMenu = !accountMenu)} aria-haspopup="menu" aria-expanded={accountMenu} aria-label={t("account.menu")} title={t("account.menu")}><span>{#if initial}{initial}{:else}<Icon name="settings" />{/if}</span></button>
   </header>
@@ -1681,7 +1690,7 @@
   {#snippet viewSwitch()}
     <div class="segmented" role="radiogroup" aria-label={t("view.label")}>
       {#each VIEWS as v (v.id)}
-        <button role="radio" aria-checked={view.id === v.id} class:on={view.id === v.id} onclick={() => setView(v)}>{t(v.label)}</button>
+        <button role="radio" aria-checked={view.id === v.id} class={{ on: view.id === v.id }} onclick={() => setView(v)}>{t(v.label)}</button>
       {/each}
     </div>
   {/snippet}
@@ -1695,8 +1704,8 @@
         </div>
       {/if}
       {#if alarms.free_window}
-        {@const end = freeEnd(alarms.free_window[1], new Date(clock))}
-        {@const today = tasksOn(alarms.free_day ? parseDay(alarms.free_day) : new Date(clock))}
+        {const end = $derived(freeEnd(alarms.free_window[1], new Date(clock)))}
+        {const today = $derived(tasksOn(alarms.free_day ? parseDay(alarms.free_day) : new Date(clock)))}
         <div class="alarm free">
           <strong><Icon name="clock" />{end === null ? t("alarm.free") : end === "later" ? t("alarm.freeDay") : t("alarm.freeTitle", { time: fmtTime(end) })}</strong>
           <span>{t("alarm.freeBody")}</span>
@@ -1712,7 +1721,7 @@
         </div>
       {/if}
       {#if alarms.overrun}
-        {@const o = alarms.overrun}
+        {const o = $derived(alarms.overrun)}
         <div class="alarm">
           <strong><Icon name="clock" />{o.task}</strong>
           <span>{t("alarm.overrunBody", { mins: o.estimate_min })}</span>
@@ -1748,7 +1757,7 @@
     {#if showSide}
       <div class="side-backdrop" role="presentation" onclick={() => (showSide = false)}></div>
     {/if}
-    <aside class="side" hidden={show.mail} class:open={showSide} id="sidebar" aria-label={t("side.label")}>
+    <aside class={["side", { open: showSide }]} hidden={show.mail} id="sidebar" aria-label={t("side.label")}>
       {#if !narrow}
         <button class="btn tonal create" onclick={() => (creating = true)} aria-haspopup="menu" aria-expanded={creating} title={t("side.newEventKey")} disabled={!status?.open}><Icon name="plus" size={24} />{t("create.open")}</button>
       {/if}
@@ -1780,7 +1789,7 @@
       <div class="sideend">
         {#if status}
         <button class="sync" onclick={() => sync(false)} disabled={syncing || !status.open} aria-busy={syncing || bgSyncing} aria-label={syncing ? t("header.syncing") : t("header.syncLabel")} title={status.backend === "-" ? t("side.notConnected") : status.backend}>
-          <span class:spin={syncing || bgSyncing}><Icon name="sync" size={17} /></span>
+          <span class={{ spin: syncing || bgSyncing }}><Icon name="sync" size={17} /></span>
           {syncing ? t("header.syncing") : lastSync ? t("side.lastSyncAt", { time: fmtTime(lastSync) }) : t("side.neverSynced")}
           {#if changes.changed + changes.waiting > 0}
             <span class="badge" title={tn("header.unsynced", changes.changed + changes.waiting)} aria-hidden="true">{changes.changed + changes.waiting}</span>
@@ -1848,18 +1857,18 @@
     </main>
     {/if}
     {#if status?.open}
-      <section class="panel" class:wide={!show.calendar} hidden={!show.tasks && !show.chat} aria-label={t(show.chat ? "header.assistant" : "panels.tasks")}>
+      <section class={["panel", { wide: !show.calendar }]} hidden={!show.tasks && !show.chat} aria-label={t(show.chat ? "header.assistant" : "panels.tasks")}>
         {#if !narrow}
           <div class="panel-head">
             {#if hasEditor}
               <div class="segmented" role="group" aria-label={t("panels.toggle")}>
-                <button class:on={show.tasks} aria-pressed={show.tasks} onclick={() => openPanel("tasks")}>{t("panels.tasks")}</button>
-                <button class:on={show.chat} aria-pressed={show.chat} onclick={() => openPanel("chat")} title={t("header.assistantKey")}>{t("header.assistant")}</button>
+                <button class={{ on: show.tasks }} aria-pressed={show.tasks} onclick={() => openPanel("tasks")}>{t("panels.tasks")}</button>
+                <button class={{ on: show.chat }} aria-pressed={show.chat} onclick={() => openPanel("chat")} title={t("header.assistantKey")}>{t("header.assistant")}</button>
               </div>
             {:else}
               <h2>{t("panels.tasks")}</h2>
             {/if}
-            <button class="icon-btn" class:on={panel.wide} aria-pressed={panel.wide} onclick={() => (panel = { ...panel, wide: !panel.wide })} aria-label={t(panel.wide ? "panels.shrink" : "panels.expand")} title={t(panel.wide ? "panels.shrink" : "panels.expand")}><Icon name="expand" size={18} /></button>
+            <button class={["icon-btn", { on: panel.wide }]} aria-pressed={panel.wide} onclick={() => (panel = { ...panel, wide: !panel.wide })} aria-label={t(panel.wide ? "panels.shrink" : "panels.expand")} title={t(panel.wide ? "panels.shrink" : "panels.expand")}><Icon name="expand" size={18} /></button>
           </div>
         {/if}
         {#if show.tasks}
@@ -1920,7 +1929,7 @@
   {#if narrow && status?.open}
     <nav class="tabs" aria-label={t("nav.label")}>
       {#each [["calendar", "calendar", "main.calendar"], ["tasks", "task", "panels.tasks"], ...(hasAssistant ? [["chat", "chat", "header.assistant"]] : []), ...(hasMail ? [["mail", "mail", "mail.nav"]] : [])] as [id, icon, label] (id)}
-        <button class:on={solo === id} aria-current={solo === id ? "page" : undefined} aria-label={id === "mail" ? mailLabel : undefined} onclick={() => (solo = id as typeof solo)}>
+        <button class={{ on: solo === id }} aria-current={solo === id ? "page" : undefined} aria-label={id === "mail" ? mailLabel : undefined} onclick={() => (solo = id as typeof solo)}>
           <span><Icon name={icon as "task"} size={22} />{#if id === "mail" && fromMail}<b class="badge" aria-hidden="true">{fromMail}</b>{/if}</span>{t(label as "panels.tasks")}
         </button>
       {/each}
@@ -1933,9 +1942,9 @@
   {/if}
 
   {#if selected && selected.item.kind === "block" && !selected.item.task_uid}
-    {@const item = selected.item}
-    {@const day = blockDay(item)}
-    {@const onDay = tasksOn(day)}
+    {const item = $derived(selected.item)}
+    {const day = $derived(blockDay(item))}
+    {const onDay = $derived(tasksOn(day))}
     <div class="pop-backdrop" role="presentation" onclick={() => (selected = null)}></div>
     <div class="popover" role="dialog" aria-label={t("focus.title", { range: fmtRange(new Date(item.start), new Date(item.end)) })} style="left: {selected.x}px; top: {selected.y}px">
       <div class="pop-title">{t("focus.title", { range: fmtRange(new Date(item.start), new Date(item.end)) })}</div>
@@ -1954,8 +1963,8 @@
       {:else}
         <div class="muted">{t("focus.pick")}</div>
         {#each (focusAll ? [...onDay, ...openTasks.filter((x) => !onDay.includes(x) && (!x.repeat || !openTasks.some((y) => y.uid === x.uid && onDay.includes(y))))] : onDay) as task (task.work_uid)}
-          {@const inBlock = task.block === item.uid && task.day === dayKey(day)}
-          <div class="focusrow" class:picked={inBlock}>
+          {const inBlock = $derived(task.block === item.uid && task.day === dayKey(day))}
+          <div class={["focusrow", { picked: inBlock }]}>
             {#if task.repeat}
               <span class="pickbox" aria-hidden="true">↻</span>
             {:else}
@@ -2066,7 +2075,7 @@
   {/if}
 
   {#if viewing}
-    {@const ev = viewing.event}
+    {const ev = $derived(viewing.event)}
     <EventCard
       event={ev}
       at={viewing.at}
@@ -2124,7 +2133,7 @@
   {/if}
 
   {#if clientSetup}
-    {@const p = clientSetup.provider}
+    {const p = $derived(clientSetup.provider)}
     <div class="hint-backdrop" role="presentation" onclick={() => (clientSetup = null)}></div>
     <div class="hint" role="dialog" aria-modal="true" aria-labelledby="client-title">
       <h2 id="client-title">{t(p === "google" ? "clientSetup.titleGoogle" : "clientSetup.titleOutlook")}</h2>
@@ -2166,7 +2175,7 @@
   {/if}
 
   {#if logging}
-    {@const log = logging}
+    {const log = $derived(logging)}
     <Dialog label={t("log.title", { title: log.task.title })} title={t("log.title", { title: log.task.title })} width={480} onClose={() => (logging = null)} onSubmit={saveLog}>
       <section class="stack"><h3>{t("log.from")}</h3><MomentField value={log.from} label={t("log.from")} onChange={(v) => (log.from = v)} /></section>
       <section class="stack"><h3>{t("log.to")}</h3><MomentField value={log.to} label={t("log.to")} onChange={(v) => (log.to = v)} /></section>
@@ -2179,8 +2188,8 @@
   {/if}
 
   {#if splitting}
-    {@const split = splitting}
-    {@const enough = split.steps.filter((x) => x.title.trim()).length >= 2}
+    {const split = $derived(splitting)}
+    {const enough = $derived(split.steps.filter((x) => x.title.trim()).length >= 2)}
     <Dialog label={t("split.title", { title: split.task.title })} title={t("split.title", { title: split.task.title })} width={520} onClose={() => (splitting = null)} onSubmit={() => enough && saveSplit()}>
       <p class="lead">{t("split.hint")}</p>
       {#each split.steps as step, i (i)}
@@ -2269,10 +2278,10 @@
       <p class="lead asked">{asking.text}</p>
       {#snippet footer()}
         {#if !asking?.notice}
-          <button class="btn text" use:focusIf={asking?.careful} onclick={() => answer(false)}>{t("common.cancel")}</button>
+          <button class="btn text" {@attach focusIfCareful} onclick={() => answer(false)}>{t("common.cancel")}</button>
         {/if}
         <!-- svelte-ignore a11y_autofocus -->
-        <button class="btn primary" class:danger={asking?.danger} autofocus onclick={() => answer(true)}>{asking?.ok}</button>
+        <button class={["btn primary", { danger: asking?.danger }]} autofocus onclick={() => answer(true)}>{asking?.ok}</button>
       {/snippet}
     </Dialog>
   {/if}
@@ -2356,12 +2365,12 @@
   {#if tab === "general"}
     <SettingRow title={t("side.language")} hint={t("settings.languageHint")} stacked>
       <div class="segmented" role="radiogroup" aria-label={t("side.language")}>
-        {#each LOCALES as l (l.id)}<button role="radio" aria-checked={i18n.locale === l.id} class:on={i18n.locale === l.id} onclick={() => i18n.set(l.id)} lang={l.id}>{l.label}</button>{/each}
+        {#each LOCALES as l (l.id)}<button role="radio" aria-checked={i18n.locale === l.id} class={{ on: i18n.locale === l.id }} onclick={() => i18n.set(l.id)} lang={l.id}>{l.label}</button>{/each}
       </div>
     </SettingRow>
     <SettingRow title={t("theme.title")} hint={t("settings.themeHint")} stacked>
       <div class="segmented" role="radiogroup" aria-label={t("theme.title")}>
-        {#each THEMES as x (x)}<button role="radio" aria-checked={theme.choice === x} class:on={theme.choice === x} onclick={() => theme.set(x)}>{t(`theme.${x}`)}</button>{/each}
+        {#each THEMES as x (x)}<button role="radio" aria-checked={theme.choice === x} class={{ on: theme.choice === x }} onclick={() => theme.set(x)}>{t(`theme.${x}`)}</button>{/each}
       </div>
     </SettingRow>
     {#if status?.open}
@@ -2399,8 +2408,7 @@
           </label>
           {#if a.email}
             <button
-              class="calpick"
-              class:needs={a.needs_calendar}
+              class={["calpick", { needs: a.needs_calendar }]}
               onclick={() => pickCalendar(a.account)}
               aria-expanded={picking?.account === a.account}
               aria-controls="calendars-{a.account}"
@@ -2546,7 +2554,7 @@
           {:else}
             <ul class="ctxlist">
               {#each newContext.choices as c (c.id)}
-                {@const taken = contextCals.some((x) => x.account === newContext?.account && x.calendar === c.id)}
+                {const taken = $derived(contextCals.some((x) => x.account === newContext?.account && x.calendar === c.id))}
                 <li>
                   <span class="ctxname">{c.name}</span>
                   {#if taken}<span class="muted">✓</span>{:else}

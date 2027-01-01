@@ -53,7 +53,7 @@
     /></label>
   <div class="times" bind:this={box}>
     {#each choices as c (c.time)}
-      <button type="button" class:on={c.time === value} aria-pressed={c.time === value} data-time={c.time} onclick={() => onPick(c.time)}>
+      <button type="button" class={{ on: c.time === value }} aria-pressed={c.time === value} data-time={c.time} onclick={() => onPick(c.time)}>
         {c.time}{#if c.length !== null}<small>{fmtMinutes(c.length)}</small>{/if}
       </button>
     {/each}

@@ -92,18 +92,18 @@
 </script>
 
 <div class="segmented" role="group" aria-label={t("side.listMode")}>
-  <button class:on={mode === "days"} aria-pressed={mode === "days"} onclick={() => setMode("days")}>{t("side.byDay")}</button>
-  <button class:on={mode === "categories"} aria-pressed={mode === "categories"} onclick={() => setMode("categories")}>{t("side.byCategory")}</button>
+  <button class={{ on: mode === "days" }} aria-pressed={mode === "days"} onclick={() => setMode("days")}>{t("side.byDay")}</button>
+  <button class={{ on: mode === "categories" }} aria-pressed={mode === "categories"} onclick={() => setMode("categories")}>{t("side.byCategory")}</button>
 </div>
 
 {#if tasks.length === 0}<p class="empty">{t("tasks.empty")}</p>{/if}
 
-<div class="groups" class:days={mode === "days"}>
+<div class={["groups", { days: mode === "days" }]}>
   {#each groups as g (g.key)}
     <!-- With nothing in the list the headings only add noise. -->
     {#if tasks.length}
       <section
-        class:drop={dropTarget === g.key}
+        class={{ drop: dropTarget === g.key }}
         aria-label={g.label}
         ondragover={(e) => {
           if (mode !== "days" || !e.dataTransfer?.types.includes(DRAG)) return;
@@ -120,16 +120,14 @@
           <ul>
             {#each g.tasks as task (task.work_uid)}
               <li
-                class:late={task.notice === "overdue" || task.notice === "dayAfterDue"}
-                class:running={!!task.running_since}
-                class:other={task.taken_by_other}
+                class={{ late: task.notice === "overdue" || task.notice === "dayAfterDue", running: !!task.running_since, other: task.taken_by_other }}
                 draggable="true"
                 ondragstart={(e) => {
                   e.dataTransfer?.setData(DRAG, task.work_uid);
                   if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
                 }}
               >
-                <button class="ring" class:on={task.done} role="checkbox" aria-checked={task.done} onclick={(e) => onDone(task, rect(e))} aria-label={t("side.taskDone", { title: task.title })}>
+                <button class={["ring", { on: task.done }]} role="checkbox" aria-checked={task.done} onclick={(e) => onDone(task, rect(e))} aria-label={t("side.taskDone", { title: task.title })}>
                   <span><Icon name="check" size={12} stroke={3.4} /></span>
                 </button>
                 <button class="task" onclick={() => onEdit(task)} aria-label={t("side.editTask", { title: task.title })}>
@@ -151,8 +149,7 @@
                   </span>
                 </button>
                 <button
-                  class="day"
-                  class:set={committed(task)}
+                  class={["day", { set: committed(task) }]}
                   onclick={() => (menu = menu === task.work_uid ? null : task.work_uid)}
                   aria-expanded={menu === task.work_uid}
                   aria-label={t("side.commit", { title: task.title })}
@@ -169,7 +166,7 @@
                 {#if menu === task.work_uid}
                   <div class="menu" role="group" aria-label={t("side.commit", { title: task.title })}>
                     {#each nextDays as d (d.getTime())}
-                      <button class="option" class:on={task.day === dayKey(d)} onclick={() => commit(task, d)}>{fmtDay(d)}</button>
+                      <button class={["option", { on: task.day === dayKey(d) }]} onclick={() => commit(task, d)}>{fmtDay(d)}</button>
                     {/each}
                     {#if committed(task)}<button class="btn text" onclick={() => commit(task, null)}>{t(task.repeat ? "side.unmove" : "side.uncommit")}</button>{/if}
                   </div>

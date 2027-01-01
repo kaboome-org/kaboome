@@ -440,6 +440,11 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "diesen Gruppentermin ändert nur, wer ihn ausrichtet; bitte antworten oder Titel, Zeit, Ort oder Notizen vorschlagen",
     ),
     (
+        "standing.freeBusyRefused",
+        "“{account}” does not let Kaboome see when guests are free, so this is off now; meetings are set up without it. The permission may be missing: see the setup guide",
+        "„{account}“ lässt Kaboome nicht sehen, wann Gäste frei sind; das ist jetzt aus, Termine werden ohne diese Angabe gesetzt. Vielleicht fehlt die Berechtigung: siehe Einrichtungsanleitung",
+    ),
+    (
         "sync.inviteCancelled",
         "the invitation for {when} was cancelled in the calendar; the event stays here with “Nobody notified”",
         "die Einladung für {when} wurde im Kalender abgesagt; der Termin bleibt hier mit „Niemand benachrichtigt“",
@@ -459,6 +464,21 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "sync.tooManyEdits",
         "{uid}: too many concurrent changes, the next sync tries again",
         "{uid}: zu viele gleichzeitige Änderungen, der nächste Sync versucht es erneut",
+    ),
+    (
+        "sync.nativeDeclined",
+        "The invitation “{title}” was declined meanwhile, so your change to it is gone too",
+        "Die Einladung „{title}“ wurde inzwischen abgelehnt, damit entfällt auch deine Änderung daran",
+    ),
+    (
+        "sync.nativeGone",
+        "“{title}” no longer reaches this device, so your change to it is gone too",
+        "„{title}“ kommt auf diesem Gerät nicht mehr an, damit entfällt auch deine Änderung daran",
+    ),
+    (
+        "sync.nativeDeleted",
+        "“{title}” was deleted in its calendar meanwhile, so your change to it is gone too",
+        "„{title}“ wurde inzwischen im zugehörigen Kalender gelöscht, damit entfällt auch deine Änderung daran",
     ),
     (
         "sync.googleCreateOnly",
