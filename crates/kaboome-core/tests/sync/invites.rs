@@ -174,6 +174,8 @@ fn sent(name: &str) -> (World, [Device; 3]) {
     (w, ds)
 }
 
+type Change = fn(&mut Event);
+
 fn change(d: &mut Device, f: impl FnOnce(&mut Event)) {
     let mut e = stored(d, "shop");
     f(&mut e);
@@ -190,7 +192,6 @@ fn shown(w: &World) -> (String, String, String, Timestamp, usize) {
 /// None of them, nor a new device, sends the guests the old version again.
 #[test]
 fn guests_do_not_get_an_old_version_after_the_record_was_damaged() {
-    type Change = fn(&mut Event);
     let changes: [(&str, Change); 5] = [
         ("note", |e| e.description.clear()),
         ("only the title", |e| e.invite = Invite::Open),
@@ -363,15 +364,12 @@ fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
         for long in [false, true] {
             let seeds = known.iter().copied().filter(|_| !long).chain(1..=runs);
             let failed: Vec<_> = seeds.filter_map(|s| run(s, damages, long).err()).collect();
-            println!("{damages} damages, long {long}: {} of {runs}", failed.len());
-            if std::env::var("KB_COUNT").is_err() {
-                assert!(
-                    failed.is_empty(),
-                    "{damages} damages, long {long}, {} of {runs}:\n{}",
-                    failed.len(),
-                    failed.join("\n")
-                );
-            }
+            assert!(
+                failed.is_empty(),
+                "{damages} damages, long {long}, {} of {runs}:\n{}",
+                failed.len(),
+                failed.join("\n")
+            );
         }
     }
 }
@@ -440,7 +438,7 @@ fn an_invitation_says_only_sealed_from_which_version_it_is() {
 }
 
 /// Somebody edits the event while the sync lists the first calendar.
-struct Meanwhile(MockGoogle, Option<(Vault, fn(&mut Event))>);
+struct Meanwhile(MockGoogle, Option<(Vault, Change)>);
 
 impl CalendarApi for Meanwhile {
     fn binding(&self, a: Account) -> Option<String> {
@@ -473,7 +471,7 @@ impl CalendarApi for Meanwhile {
 /// happens while B's sync runs.
 #[test]
 fn what_is_taken_back_goes_also_while_another_change_is_missing() {
-    let taken: [(&str, fn(&mut Event)); 3] = [
+    let taken: [(&str, Change); 3] = [
         ("only the title", |e| e.invite = Invite::Open),
         ("neutral", |e| e.invite = Invite::Neutral),
         ("place", |e| e.location.clear()),
