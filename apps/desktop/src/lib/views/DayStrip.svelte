@@ -126,7 +126,8 @@
   function onScroll() {
     if (programmatic) {
       programmatic = false;
-      return;
+      // Anywhere else, it is a late step of a glide that was just ended: settle again.
+      if (Math.abs(scroller.scrollLeft - STRIP_BUFFER * colW) <= 1) return;
     }
     clearTimeout(settleTimer);
     if (glideTo !== null && Math.abs(scroller.scrollLeft - glideTo) <= 1) return settle();
