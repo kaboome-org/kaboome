@@ -7182,6 +7182,68 @@ impl CalendarApi for Forgetful {
     }
 }
 
+/// Like our Outlook adapter: a full listing of the data calendar names what this device had seen
+/// there and is gone.
+struct Telling(Forgetful);
+
+impl CalendarApi for Telling {
+    fn remembers_deletions(&self, cal: Cal) -> bool {
+        self.0.remembers_deletions(cal)
+    }
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        let mut page = self.0.list(cal, token)?;
+        if token.is_none() && cal == Cal::Data {
+            page.events.extend(self.0.0.events(cal).into_iter().filter(|e| e.cancelled));
+        }
+        Ok(page)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+}
+
+/// Deleted on A while B had to list the private calendar at Outlook anew: gone on B, too,
+/// unless it was edited there. A new device gets neither.
+#[test]
+fn a_deletion_at_outlook_is_heard_of_in_a_full_listing() {
+    let w = World::new("outlook-unheard");
+    let (mut a, mut b) = (w.device("a"), w.device("b"));
+    for uid in ["stays", "goes", "edited"] {
+        a.add(event(uid));
+    }
+    a.sync(&w, NOW);
+    b.sync(&w, NOW);
+    for uid in ["goes", "edited"] {
+        a.vault.delete_user_item(uid).unwrap();
+    }
+    a.sync(&w, NOW);
+    let e = Event { location: "Cellar".into(), ..stored(&b, "edited") };
+    b.vault.save_user_item(&Item::Event(e), true).unwrap();
+    b.vault.reset_sync_tokens().unwrap();
+    for _ in 0..2 {
+        sync_with(&mut b, &mut Telling(Forgetful(w.google())));
+        let has = |uid: &str| b.vault.snapshot().unwrap().contains_key(uid);
+        assert_eq!(["stays", "goes", "edited"].map(has), [true, false, true]);
+    }
+    a.sync(&w, NOW);
+    assert_eq!(stored(&a, "edited").location, "Cellar");
+    let mut new = w.device("new");
+    sync_with(&mut new, &mut Telling(Forgetful(w.google())));
+    assert!(!new.vault.snapshot().unwrap().contains_key("goes"));
+}
+
 /// The user deletes the Kaboome calendar at the provider, and an empty one takes its place.
 #[test]
 fn a_new_empty_calendar_does_not_empty_the_devices() {

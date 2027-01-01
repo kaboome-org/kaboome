@@ -1031,7 +1031,8 @@ impl Syncer<'_> {
     /// A full listing names no deletions: records this device knows and did not get are asked
     /// for one by one. Only what the provider calls deleted goes. Merely not found, it stays:
     /// the calendar may have been deleted and made anew, and this may be the last copy. Outlook
-    /// cannot tell the two apart, so there a deletion missed like this is not noticed.
+    /// cannot tell the two apart; there the adapter names in the listing itself what it has seen
+    /// in the data calendar before and no longer finds.
     fn hear_deletions(&mut self, cal: Cal, seen: &BTreeSet<String>, report: &mut Report) -> Result<()> {
         if !self.api.remembers_deletions(cal) {
             return Ok(());
