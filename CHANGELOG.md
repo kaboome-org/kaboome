@@ -30,8 +30,8 @@ between them, and details you have hidden stay hidden. PENDING: one more sentenc
 These errors are in 0.4.0 as well. Where something helps until all your devices have the new version, it says so.
 PENDING: which earlier versions have each of them, measured or read in the code.
 
-- **Security: on a computer, details you had hidden stayed readable while another change waited in the review.** Now
-  they leave the calendars all the same, also if you delete the event, encrypt it again in a group or change its
+- **Security: on a computer, an iPhone or an iPad, details you had hidden stayed readable while another change waited in
+  the review.** Now they leave the calendars all the same, also if you delete the event, encrypt it again in a group or change its
   text. If you deleted it while another device was editing it, moved it to another calendar or only deleted or moved
   one of its occurrences, or if it is an invitation you have sent, this still waits until you have decided. (#283)
 - **Security: details you had hidden showed up again if another of your devices had just edited the event and a
@@ -68,8 +68,8 @@ PENDING: which earlier versions have each of them, measured or read in the code.
   stays. (#242, #274)
 - PENDING (#294): if you hide details, or take a note out, on one device while another change to the event waits there, and
   then show them again on another device before you have decided, the first device takes them out again. Nobody is told.
-- On a computer, most changes waiting in the review still hold up the whole sync. What you hide leaves the calendars all the
-  same; everything else waits until you have decided. (#283)
+- On a computer, an iPhone or an iPad, most changes waiting in the review still hold up the whole sync. What you hide leaves
+  the calendars all the same; everything else waits until you have decided. (#283)
 - If an event from Google or Outlook was left behind on a device by an older version, with an error at every sync, delete it
   in Kaboome by hand. (#266)
 - **With the private calendar at Outlook,** an event or task you delete on one device can stay on another one that has to
@@ -159,10 +159,10 @@ These errors are in 0.3.0 as well. Where something helps until all your devices 
 - **Security: details you had hidden stayed readable while another change to the event waited in the review.** If that change
   came in before the next sync, the calendars showed the details until you had decided; with 0.2.0, your other devices put
   them back at each sync. Now an Android phone hides them at its next sync, unless another device has edited the event in
-  the meantime: then this lasts until you have decided, as before (#273). On a computer, most changes waiting in the review
-  hold up the whole sync, so there the details still stay readable until you have decided. (#269)
-  - *With 0.3.0, and on a computer with 0.4.0 as well:* sync right after you hide the details. If a change to the event
-    comes into the review before that, decide on it soon.
+  the meantime: then this lasts until you have decided, as before (#273). On a computer, an iPhone or an iPad, most changes
+  waiting in the review hold up the whole sync, so there the details still stay readable until you have decided. (#269)
+  - *With 0.3.0, and on a computer, an iPhone or an iPad with 0.4.0 as well:* sync right after you hide the details. If a
+    change to the event comes into the review before that, decide on it soon.
 - **Security: details you had taken back could show up again if an entry in your Kaboome calendar was damaged,** for
   example cut off or changed by hand. With 0.3.0 that lasted until the device on which you had taken them back synced, with
   0.1.0 and 0.2.0 possibly for good. Now Kaboome hides the details of such an event and asks you again. (#224)
@@ -216,8 +216,8 @@ These errors are in 0.3.0 as well. Where something helps until all your devices 
     calendar again and sync once more. Enter the lost change again.
 - **Sync right after you hide the details of an event.** If another change comes into the review before that, the details can
   stay readable in the calendars, or show up there again, until you have decided; so decide on it soon. That is so on a
-  computer, where most waiting changes hold up the whole sync, also those to other events; and on a phone if another of your
-  devices has just edited the same event. (#269, #273)
+  computer, an iPhone or an iPad, where most waiting changes hold up the whole sync, also those to other events; and on an
+  Android phone if another of your devices has just edited the same event. (#269, #273)
 - If you change a Google or Outlook event that was deleted there meanwhile, or approve a change to it, it stays on this
   device, and every sync says "Google events can only be created in Google" (also for Outlook). Delete the event in Kaboome
   as well, then the message is gone. (#266)
