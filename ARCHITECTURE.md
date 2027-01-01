@@ -198,7 +198,11 @@ in a single data calendar, at fake dates.
     made anew with the invitation's tag. The record goes when the event is deleted, private or in another
     account.
     If another device has changed the invitation meanwhile: the same content is not sent again, a device whose own
-    event is behind waits for the next sync, and answers to the same time are kept. Answers alone do not bring back
+    event is behind waits for the next sync, and answers to the same time are kept. An invitation also
+    says, sealed, from which version of the event's record it was made (`extendedProperties.private.kbv*`). If the record was damaged
+    (see the sync), the guests may have got a change already that is missing in it. As long as the invitation names a version
+    this device has not heard of, it only sends the parts (title, text, place, time, guests) that the user changed on this device
+    (`invite_edits`; showing more or less, as "only the title", counts as a change of the first three) and leaves the others as they stand. Once the record contains that version, all is sent as usual (`sync/invited.rs`). Answers alone do not bring back
     an event that was deleted elsewhere; an edit does.
   - **"Also in calendar …"** (`X-KABOOME-ALSO`): an own event can be put into further calendars of the user,
     each either `BUSY` (the merged "Blocked" entry every other calendar gets anyway; listing it only makes the
