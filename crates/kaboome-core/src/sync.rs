@@ -33,9 +33,11 @@ use crate::suggest::{Edit, Suggestion};
 use crate::vault::{Vault, VaultError, parse_hlc};
 
 mod damages;
+mod invited;
 mod standings;
 
 use damages::{Contained, WrittenOver};
+use invited::{Differs, guests};
 
 #[derive(Debug)]
 pub struct SyncError {
@@ -220,6 +222,8 @@ pub struct Report {
     /// version (`None`: deleted). What is derived from the records follows it: this
     /// device's version is older and may show what was taken back since.
     put_off: BTreeMap<String, (Cal, Option<Item>)>,
+    /// The user's own invitations as the pull left them, to see what is edited during the sync.
+    pulled_invites: BTreeMap<String, Event>,
     /// Those of them that hold nothing any more that the user took back here.
     agreed: BTreeSet<String>,
     /// Records deleted in one calendar and kept because of an edit here. If the record
@@ -798,6 +802,7 @@ impl Syncer<'_> {
         if self.vault.meta("member")?.as_deref() != Some(tag.as_bytes()) {
             self.vault.set_meta("member", tag.as_bytes())?;
         }
+        let invites = self.note_invite_edits(None)?;
         // The data calendar first: it may bring accounts added on other devices.
         self.pull_calendar(Cal::Data, report)?;
         for account in self.accounts()? {
@@ -807,6 +812,8 @@ impl Syncer<'_> {
         self.say_what_came_back(report)?;
         let gone = report.put_off.iter().filter(|(_, (_, theirs))| theirs.is_none()).map(|(uid, _)| uid.as_str());
         self.vault.set_deleted_elsewhere(gone)?;
+        self.note_invite_edits(Some(&invites))?;
+        report.pulled_invites = self.invites_here()?;
         self.offer_suggestions(report)
     }
 
@@ -2796,13 +2803,7 @@ impl Syncer<'_> {
     /// Fingerprint of an invitation: what Kaboome decides, not the guests' answers
     /// (an answer must not make Kaboome write, and so notify everyone, again).
     fn invite_fingerprint(&self, ev: &RemoteEvent) -> String {
-        let mut guests: Vec<String> = ev
-            .attendees
-            .iter()
-            .map(|a| format!("{}/{}", a.address.trim_start_matches("mailto:").to_lowercase(), a.optional))
-            .collect();
-        guests.sort();
-        let text = format!("{}\0{}", self.fingerprint(ev), guests.join(","));
+        let text = format!("{}\0{}", self.fingerprint(ev), guests(ev));
         data_encoding::HEXLOWER.encode(&self.provider.sha384(text.as_bytes())[..16])
     }
 
@@ -2812,6 +2813,7 @@ impl Syncer<'_> {
     /// is over (deleting it would tell the guests it was cancelled).
     fn reconcile_invites(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         self.reseal_claims(report)?;
+        self.note_late_invite_edits(&report.pulled_invites)?;
         let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let known = self.accounts()?;
         let groups = self.groups()?;
@@ -2866,7 +2868,7 @@ impl Syncer<'_> {
                 continue;
             }
             let mut ev = self.invite_event(e, id);
-            let fp = self.invite_fingerprint(&ev);
+            let mut fp = self.invite_fingerprint(&ev);
             if let Some((etag, f)) = owned.get(id)
                 && f == CANCELLED
             {
@@ -2891,9 +2893,21 @@ impl Syncer<'_> {
             if !tag.is_empty() {
                 ev.private.insert(SENT_UNDER.into(), tag.clone());
             }
+            self.mark_made(&mut ev, &e.uid, vec![])?;
+            if let Some((etag, _)) = owned.get(id).filter(|(_, f)| *f != fp && f != ELSEWHERE) {
+                match self.after_damage(cal, &e.uid, &mut ev, etag)? {
+                    Differs::Send => {}
+                    // The mark of its claim may be out of date all the same.
+                    Differs::Leave if under.is_none_or(|u| *u == tag) => continue,
+                    Differs::Leave => {}
+                    Differs::Later => continue,
+                }
+                fp = self.invite_fingerprint(&ev);
+            }
             let saved = match owned.get(id) {
                 // Up to date, and not marked with a claim that is gone.
                 Some((_, f)) if *f == fp && under.is_none_or(|u| *u == tag) => {
+                    self.forget_invite_edits(&e.uid)?;
                     if under.is_none() && !tag.is_empty() {
                         self.set_owned_key(&under_key, id, "", &tag)?;
                     }
@@ -2913,6 +2927,7 @@ impl Syncer<'_> {
                 Sent::Later => continue,
             };
             self.set_owned_key(&key, id, &saved.etag, &fp)?;
+            self.forget_invite_edits(&e.uid)?;
             if !tag.is_empty() {
                 self.set_owned_key(&under_key, id, "", &tag)?;
             }
