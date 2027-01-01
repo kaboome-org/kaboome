@@ -120,7 +120,10 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Error: {e}");
+            match e.downcast_ref::<lexopt::Error>() {
+                Some(e) => eprintln!("Error: {}", usage_error(e)),
+                None => eprintln!("Error: {e}"),
+            }
             // The core's message names no command; here the command is the way.
             let msg = e.to_string();
             if msg == kaboome_core::t!("device.privatNotSignedIn") || msg == kaboome_core::t!("device.noDataCalendar") {
@@ -128,6 +131,20 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+/// lexopt repeats the argument it did not expect. That may be a recovery or invitation
+/// code in the wrong place, and codes never appear in an error: only options are named.
+/// For the same reason no message about an unknown command or account repeats the word.
+fn usage_error(e: &lexopt::Error) -> String {
+    match e {
+        lexopt::Error::UnexpectedArgument(_) => "unexpected argument (kb --help)".into(),
+        lexopt::Error::UnexpectedValue { option, .. } => format!("{option} takes no value (kb --help)"),
+        lexopt::Error::NonUnicodeValue(_) | lexopt::Error::ParsingFailed { .. } => {
+            "invalid argument (kb --help)".into()
+        }
+        e => e.to_string(),
     }
 }
 
@@ -308,7 +325,7 @@ fn run() -> Res<()> {
                 println!("✅ {}{day} done, {} worked", task.summary, diff::dur(worked));
                 Ok(())
             }
-            other => Err(format!("unknown command: task {other}").into()),
+            _ => Err("unknown command after kb task (kb --help)".into()),
         },
         "group" => group(&mut parser, &mut Vault::open(&dir)?),
         "key" => {
@@ -328,7 +345,13 @@ fn run() -> Res<()> {
                     kaboome_google::device::rekey(&mut v, &code)?;
                     println!("Key taken over.");
                 }
-                other => return Err(format!("unknown command: key {other}").into()),
+                // Perhaps the recovery code: not repeated.
+                _ => {
+                    return Err(
+                        "unknown command: use kb key rotate, or kb key rekey, which reads the recovery code from stdin"
+                            .into(),
+                    );
+                }
             }
             Ok(())
         }
@@ -342,7 +365,7 @@ fn run() -> Res<()> {
             let now = now_arg(&mut parser, &v)?;
             blockers(&v, now)
         }
-        other => Err(format!("unknown command {other:?} (kb --help)").into()),
+        _ => Err("unknown command (kb --help)".into()),
     }
 }
 
@@ -352,6 +375,8 @@ fn init(p: &mut lexopt::Parser, dir: &std::path::Path) -> Res<()> {
         match arg {
             Long("mock-google") => google = Some(PathBuf::from(p.value()?)),
             Long("join") => join = true,
+            // Perhaps the recovery code: not repeated.
+            Value(_) => return Err("unexpected argument; with --join the recovery code is read from stdin".into()),
             other => return Err(other.unexpected().into()),
         }
     }
@@ -551,13 +576,13 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             }
             Ok(())
         }
-        other => Err(format!("unknown command: account {other}").into()),
+        _ => Err("unknown command after kb account (kb --help)".into()),
     }
 }
 
 fn account_arg(p: &mut lexopt::Parser) -> Res<Account> {
     let a = p.value()?.string()?;
-    Ok(Account::parse(&a).ok_or_else(|| format!("unknown account {a:?} (see kb account list)"))?)
+    Ok(Account::parse(&a).ok_or("unknown account (see kb account list)")?)
 }
 
 fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
@@ -659,7 +684,7 @@ fn mock(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
             println!("Cancelled.");
             Ok(())
         }
-        other => Err(format!("unknown command: mock {other}").into()),
+        _ => Err("unknown command after kb mock (kb --help)".into()),
     }
 }
 
@@ -776,7 +801,7 @@ fn mcp(p: &mut lexopt::Parser, dir: PathBuf) -> Res<()> {
             println!("MCP clients can no longer read this folder.");
             Ok(())
         }
-        Some(other) => Err(format!("unknown command: mcp {other}").into()),
+        Some(_) => Err("unknown command after kb mcp (kb --help)".into()),
     }
 }
 
@@ -839,7 +864,7 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
                 let a = p.value()?.string()?;
                 t.account = Account::parse(&a)
                     .filter(|id| v.accounts().is_ok_and(|list| list.iter().any(|i| i.id == *id)))
-                    .ok_or_else(|| format!("unknown account {a:?} (see kb account list)"))?
+                    .ok_or("unknown account (see kb account list)")?
             }
             Long("category") => t.category = p.value()?.string()?.trim().to_owned(),
             Long("day") => t.day = Some(parse_day(&p.value()?.string()?)?),
@@ -877,7 +902,10 @@ fn parse_day(s: &str) -> Res<jiff::civil::Date> {
 
 fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
     let cmd = p.value()?.string()?;
-    let account = account_arg(p)?;
+    // Perhaps the invitation code, here and below: not repeated.
+    let account = p.value().ok().and_then(|a| Account::parse(&a.string().ok()?)).ok_or(
+        "unknown or missing account (see kb account list): kb group create|invite|rotate <account>, kb group join <account> <code>",
+    )?;
     match cmd.as_str() {
         "create" => {
             kaboome_google::device::make_group(v, account)?;
@@ -898,7 +926,7 @@ fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             kaboome_google::device::rotate_group_key(v, account)?;
             println!("New group key. The other members need a new invitation.");
         }
-        other => return Err(format!("unknown command: group {other}").into()),
+        _ => return Err("unknown command: use kb group create, invite, join or rotate".into()),
     }
     Ok(())
 }
