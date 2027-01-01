@@ -222,6 +222,8 @@ pub struct Report {
     /// version (`None`: deleted). What is derived from the records follows it: this
     /// device's version is older and may show what was taken back since.
     put_off: BTreeMap<String, (Cal, Option<Item>)>,
+    /// The user's own invitations as the pull left them, to see what is edited during the sync.
+    pulled_invites: BTreeMap<String, Event>,
     /// Those of them that hold nothing any more that the user took back here.
     agreed: BTreeSet<String>,
     /// Records deleted in one calendar and kept because of an edit here. If the record
@@ -719,7 +721,7 @@ impl Syncer<'_> {
         if self.vault.meta("member")?.as_deref() != Some(tag.as_bytes()) {
             self.vault.set_meta("member", tag.as_bytes())?;
         }
-        self.note_invite_edits()?;
+        let invites = self.note_invite_edits(None)?;
         // The data calendar first: it may bring accounts added on other devices.
         self.pull_calendar(Cal::Data, report)?;
         for account in self.accounts()? {
@@ -729,6 +731,8 @@ impl Syncer<'_> {
         self.say_what_came_back(report)?;
         let gone = report.put_off.iter().filter(|(_, (_, theirs))| theirs.is_none()).map(|(uid, _)| uid.as_str());
         self.vault.set_deleted_elsewhere(gone)?;
+        self.note_invite_edits(Some(&invites))?;
+        report.pulled_invites = self.invites_here()?;
         self.offer_suggestions(report)
     }
 
@@ -2717,6 +2721,7 @@ impl Syncer<'_> {
     /// is over (deleting it would tell the guests it was cancelled).
     fn reconcile_invites(&mut self, now: Timestamp, report: &mut Report) -> Result<()> {
         self.reseal_claims(report)?;
+        self.note_late_invite_edits(&report.pulled_invites)?;
         let Some(snapshot) = self.settled(now, report)? else { return Ok(()) };
         let known = self.accounts()?;
         let groups = self.groups()?;

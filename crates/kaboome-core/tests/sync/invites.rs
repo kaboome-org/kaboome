@@ -294,7 +294,7 @@ fn a_change_the_guests_have_not_got_is_still_sent() {
 #[test]
 fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
     let runs = std::env::var("KB_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(4);
-    let run = |seed: u64, damages: usize| -> Result<(), String> {
+    let run = |seed: u64, damages: usize, long: bool| -> Result<(), String> {
         let mut rnd = damaged::random(seed);
         let (w, mut ds) = sent("invited-random");
         let mut last = [0u64; 3];
@@ -302,8 +302,8 @@ fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
         let mut log = vec![];
         let mut at: Vec<u64> = (0..damages).map(|_| 2 + rnd(10)).collect();
         at.sort_unstable();
-        // Title, note and place end with a number that rises.
-        let number = |s: &str| s.rsplit(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        // Title, note and place hold a number that rises.
+        let number = |s: &str| s.split(' ').find_map(|n| n.parse().ok()).unwrap_or(0);
         let mut look = |w: &World, log: &Vec<String>| {
             let s = shown(w);
             for (n, now) in [&s.0, &s.1, &s.2].map(|t| number(t)).into_iter().enumerate() {
@@ -314,8 +314,13 @@ fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
             }
             Ok(seen)
         };
+        // A note so long that the record hardly has room for what is said about the damages.
+        let size = if long { 29_000 } else { 1 };
+        let note: String = (0..size).map(|_| char::from(b'a' + rnd(26) as u8)).collect();
         for d in &mut ds {
-            change(d, |e| (e.summary, e.description, e.location) = ("t 0".into(), "n 0".into(), "p 0".into()));
+            change(d, |e| {
+                (e.summary, e.description, e.location) = ("t 0".into(), format!("0 {note}"), "p 0".into());
+            });
             d.sync(&w, NOW);
         }
         for n in 1..=16 {
@@ -327,7 +332,7 @@ fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
             if rnd(2) == 0 {
                 change(&mut ds[i], |e| match i {
                     0 => e.summary = format!("t {n}"),
-                    1 => e.description = format!("n {n}"),
+                    1 => e.description = format!("{n} {note}"),
                     _ => e.location = format!("p {n}"),
                 });
                 last[i] = n;
@@ -355,8 +360,14 @@ fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
     for damages in 1..=3 {
         // The first ones went wrong while only one version from before the damage was looked at.
         let known: &[u64] = [&[898, 972][..], &[], &[156, 261]][damages - 1];
-        let failed: Vec<_> = known.iter().copied().chain(1..=runs).filter_map(|s| run(s, damages).err()).collect();
-        assert!(failed.is_empty(), "{damages} damages, {} of {runs}:\n{}", failed.len(), failed.join("\n"));
+        for long in [false, true] {
+            let seeds = known.iter().copied().filter(|_| !long).chain(1..=runs);
+            let failed: Vec<_> = seeds.filter_map(|s| run(s, damages, long).err()).collect();
+            println!("{damages} damages, long {long}: {} of {runs}", failed.len());
+            if std::env::var("KB_COUNT").is_err() {
+                assert!(failed.is_empty(), "{damages} damages, long {long}, {} of {runs}:\n{}", failed.len(), failed.join("\n"));
+            }
+        }
     }
 }
 
@@ -421,4 +432,103 @@ fn an_invitation_says_only_sealed_from_which_version_it_is() {
     assert!(parts[0].1.starts_with("kaboome:"), "{parts:?}");
     let device = clock.rsplit('.').next().unwrap();
     assert!(!format!("{e:?}").contains(device) && !format!("{e:?}").contains(&clock));
+}
+
+/// Somebody edits the event while the sync lists the first calendar.
+struct Meanwhile(MockGoogle, Option<(Vault, fn(&mut Event))>);
+
+impl CalendarApi for Meanwhile {
+    fn binding(&self, a: Account) -> Option<String> {
+        self.0.binding(a)
+    }
+    fn list(&mut self, cal: Cal, token: Option<&str>) -> Answer<Page> {
+        if let Some((mut app, edit)) = self.1.take() {
+            let Some(Item::Event(mut e)) = app.snapshot().unwrap().remove("shop") else { panic!() };
+            edit(&mut e);
+            app.save_user_item(&Item::Event(e), true).unwrap();
+        }
+        self.0.list(cal, token)
+    }
+    fn get(&mut self, cal: Cal, id: &str) -> Answer<RemoteEvent> {
+        self.0.get(cal, id)
+    }
+    fn insert(&mut self, cal: Cal, ev: &RemoteEvent) -> Answer<RemoteEvent> {
+        self.0.insert(cal, ev)
+    }
+    fn update(&mut self, cal: Cal, ev: &RemoteEvent, etag: &str) -> Answer<RemoteEvent> {
+        self.0.update(cal, ev, etag)
+    }
+    fn delete(&mut self, cal: Cal, id: &str, etag: &str) -> Answer<()> {
+        self.0.delete(cal, id, etag)
+    }
+}
+
+/// A's new note is not known to B, as the record was damaged. What the user takes back on B
+/// goes all the same, and at once: a part of it, or all by showing "only the title". Also if that
+/// happens while B's sync runs.
+#[test]
+fn what_is_taken_back_goes_also_while_another_change_is_missing() {
+    let taken: [(&str, fn(&mut Event)); 3] = [
+        ("only the title", |e| e.invite = Invite::Open),
+        ("neutral", |e| e.invite = Invite::Neutral),
+        ("place", |e| e.location.clear()),
+    ];
+    for (what, take_back) in taken {
+        for when in ["with the damage", "later", "while it fetches", "while it syncs"] {
+            let case = format!("{what}, {when}");
+            let (w, [mut a, mut b, mut c]) = sent("invited-back");
+            // No note at first: for B the text does not change with "only the title".
+            change(&mut a, |e| e.description.clear());
+            for d in [&mut a, &mut b, &mut c] {
+                d.sync(&w, NOW);
+            }
+            change(&mut a, |e| e.description = "A new note".into());
+            a.sync(&w, NOW);
+            damage(&w, &record_id(&a, "shop"));
+            if when == "later" {
+                b.sync(&w, NOW);
+            }
+            if when == "while it fetches" {
+                // Another connection to the folder, as the app's, edits during the first listing.
+                let app = Vault::open(&b.dir).unwrap();
+                let mut api = Meanwhile(w.google(), Some((app, take_back)));
+                let mut r = Report::default();
+                let mut s =
+                    Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                s.pull(&mut r).unwrap();
+                s.push(ts(NOW), &mut r).unwrap();
+                assert!(api.1.is_none());
+            } else if when == "while it syncs" {
+                let (mut api, mut r) = (w.google(), Report::default());
+                let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                s.pull(&mut r).unwrap();
+                let Some(Item::Event(mut e)) = s.vault.snapshot().unwrap().remove("shop") else { panic!() };
+                take_back(&mut e);
+                s.vault.save_user_item(&Item::Event(e), true).unwrap();
+                s.push(ts(NOW), &mut r).unwrap();
+            } else {
+                change(&mut b, take_back);
+                b.sync(&w, NOW);
+            }
+            // A's note stays if only the place was taken out.
+            let note = what == "place";
+            let hidden = |w: &World| {
+                let s = shown(w);
+                assert_eq!((s.1.contains("new note"), s.2.as_str()), (note, ""), "{case}: {s:?}");
+            };
+            hidden(&w);
+            // Without A, which may never come back, and then with it.
+            for d in 0..8 {
+                [&mut c, &mut b][d % 2].sync(&w, NOW);
+                hidden(&w);
+            }
+            for _ in 0..3 {
+                for d in [&mut a, &mut b, &mut c] {
+                    d.sync(&w, NOW);
+                    hidden(&w);
+                }
+            }
+            assert_eq!(stored(&a, "shop"), stored(&b, "shop"), "{case}");
+        }
+    }
 }

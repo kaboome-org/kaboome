@@ -90,25 +90,63 @@ impl Syncer<'_> {
         bytes.ok().and_then(|b| ciborium::from_reader(b.as_slice()).ok()).unwrap_or_default()
     }
 
-    /// Before the pull, when the difference to the last known version is still what the user did
-    /// here: notes which parts of sent invitations that concerns.
-    pub(super) fn note_invite_edits(&self) -> Result<()> {
-        for (uid, item) in self.vault.snapshot_shared()?.iter() {
-            let Item::Event(e) = item else { continue };
-            if e.origin != Origin::Local || !e.invite.is_native() {
-                continue;
+    /// The invitations of the user's own events, as they are here now.
+    pub(super) fn invites_here(&self) -> Result<BTreeMap<String, Event>> {
+        let all = self.vault.snapshot_shared()?;
+        let own = all.values().filter_map(|i| match i {
+            Item::Event(e) if e.origin == Origin::Local && e.invite.is_native() => Some((e.uid.clone(), e.clone())),
+            _ => None,
+        });
+        Ok(own.collect())
+    }
+
+    /// Notes what the user changed here in them: the difference to the last known version, before
+    /// the pull and right after it. Then only if none came in (`before`: what this returned
+    /// the first time), as merging may have put in older values of other devices.
+    pub(super) fn note_invite_edits(
+        &self,
+        before: Option<&BTreeMap<String, String>>,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut clocks = BTreeMap::new();
+        for (uid, e) in self.invites_here()? {
+            let Some(row) = self.row(&uid)? else { continue };
+            if let Some(Item::Event(known)) = row.last_known()
+                && before.is_none_or(|b| b.get(&uid) == Some(&row.hlc))
+            {
+                self.note_invite_edit(&e, known)?;
             }
-            let Some(row) = self.row(uid)? else { continue };
-            let Some(Item::Event(known)) = row.last_known() else { continue };
-            let same = same_parts(&self.invite_event(e, ""), &self.invite_event(known, ""));
-            let changed = (0..5).filter(|n| !same[*n]).fold(0, |bits, n| bits | 1 << n);
-            if changed != 0 {
-                self.vault.db().execute(
-                    "INSERT INTO invite_edits (uid, parts) VALUES (?1, ?2)
-                     ON CONFLICT(uid) DO UPDATE SET parts = parts | excluded.parts",
-                    params![uid, changed],
-                )?;
+            clocks.insert(uid, row.hlc);
+        }
+        Ok(clocks)
+    }
+
+    /// The same for the time since the pull, which left them as `pulled`.
+    pub(super) fn note_late_invite_edits(&self, pulled: &BTreeMap<String, Event>) -> Result<()> {
+        for (uid, e) in self.invites_here()? {
+            if let Some(before) = pulled.get(&uid) {
+                self.note_invite_edit(&e, before)?;
             }
+        }
+        Ok(())
+    }
+
+    fn note_invite_edit(&self, e: &Event, before: &Event) -> Result<()> {
+        if !before.invite.is_native() {
+            return Ok(());
+        }
+        let same = same_parts(&self.invite_event(e, ""), &self.invite_event(before, ""));
+        let mut changed = (0..5).filter(|n| !same[*n]).fold(0, |bits, n| bits | 1 << n);
+        // Showing more or less is a change of title, text and place, also if they were empty
+        // here: the guests may see something this device does not know.
+        if e.invite != before.invite {
+            changed |= 0b111;
+        }
+        if changed != 0 {
+            self.vault.db().execute(
+                "INSERT INTO invite_edits (uid, parts) SELECT uid, ?2 FROM remote WHERE uid = ?1
+                 ON CONFLICT(uid) DO UPDATE SET parts = parts | excluded.parts",
+                params![e.uid, changed],
+            )?;
         }
         Ok(())
     }
