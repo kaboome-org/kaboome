@@ -5,6 +5,90 @@ the versions follow [SemVer](https://semver.org). What the next release changes 
 
 ## [Unreleased]
 
+## [0.5.0] - PENDING (date)
+
+This version is about keeping your devices in step: edits, deletions and invitations now survive more of what can go wrong
+between them, and details you have hidden stay hidden. PENDING: one more sentence once it is clear what gets in.
+**Please update all your devices.**
+
+**Before you update:**
+- Keep a backup of your Kaboome folder, and update **all** your devices. The errors under "Fixed (also in 0.4.0)" can
+  still happen as long as one of them stays on 0.4.0, and what is lost or shown there concerns all of them.
+- The first sync reads your calendars once from the start. It can take longer than usual.
+- **On Android, Kaboome offers you this version by itself**, or look under Settings → General → Updates. If Play Protect
+  or Samsung's Auto Blocker stops it, 0.3.0 and 0.4.0 say so and show the way; 0.2.0 does not. You can also install the APK by
+  hand over the existing app. From 0.1.0 you do that in any case. Desktop apps are always updated by hand.
+- On Android there is no way back to an earlier version except uninstalling, and that deletes the app's data on the phone.
+  So sync first, and have your recovery code at hand: with it, Kaboome gets everything that was synced from your calendar
+  again.
+- **Android says "App not installed"?** Then you probably have a test build from before 27 December 2026, signed with
+  another key. Sync, uninstall the app once, install 0.5.0 and add the phone again with "Add device" on another device, or
+  with your recovery code.
+
+### Fixed (also in 0.4.0)
+
+These errors are in 0.4.0 as well. Where something helps until all your devices have the new version, it says so.
+PENDING: which earlier versions have each of them, measured or read in the code.
+
+- **Security: on a computer, details you had hidden stayed readable while another change waited in the review.** Now
+  they leave the calendars all the same, also if you delete the event, encrypt it again in a group or change its
+  text. If you deleted it while another device was editing it, moved it to another calendar or only deleted or moved
+  one of its occurrences, or if it is an invitation you have sent, this still waits until you have decided. (#283)
+- **Security: details you had hidden showed up again if another of your devices had just edited the event and a
+  change to it waited in the review.** The two devices took turns removing and showing them until you had decided.
+  Now they stay hidden. If the other device has rewritten the same text, its newer version counts, as always. (#273)
+  - *With 0.4.0, for both:* sync right after you hide the details, and decide soon on what waits in the review.
+- PENDING (#304): an event moved to another calendar or group while another device changed it. (#242, #274)
+- With Google, an event or task you deleted on one device no longer stays on another one that had to read its calendar
+  anew, for example after a change of the key or a long time offline. (#280)
+- An event from Google or Outlook that you changed in Kaboome after it had been deleted in its calendar stayed on that
+  device, with an error at every sync. Now it goes, and the sync says once that your change is gone too. Events an
+  older version has already left behind like this stay until you delete them in Kaboome. (#266)
+- With several devices, guests no longer get the same change of an invitation twice, nor an outdated version after a
+  newer one, and a guest's answer no longer brings back an event you deleted on another device. (#279)
+- Guests no longer get an old version of an invitation, such as a note you had removed, after its encrypted record was
+  damaged at Google or Outlook. (#260)
+- Edits now survive when the encrypted record of the same item is damaged at Google or Outlook more than once before
+  all devices have heard of it. All devices need this version for that. (#226)
+- PENDING (#309): edits of events with very long notes. (#305)
+- "Undo" is no longer offered after you sign out, choose another calendar or remove an account. It could bring an
+  event back into Kaboome whose calendar was gone. (#228)
+  - *With 0.4.0:* delete such an event by hand in Kaboome.
+- PENDING (#293): `kb` repeated a recovery or invitation code in an error message. (#292)
+- PENDING (no pull request yet): `kb key rotate` ignored an extra word and changed the key. (#295)
+
+### Known limitations
+
+- **Hardly tried on real devices or accounts yet.** What is new was tested automatically, with simulated calendars and in a
+  browser. PENDING: which updates were tried. The widgets were tried in an Android emulator only, without a connected
+  calendar, and the alarm after a restart and for a missed reminder (#248, #254) on one Android phone. Not tried for real:
+  updating from within the app, inviting a guest whose calendar is connected, the assistant on a phone, a complete sign-in
+  to Claude, and real Gmail, Outlook, IMAP and SMTP accounts. Your reports help.
+- PENDING (#304): what is left of moving an event while another device changes it. If #304 is not in, the advice of 0.4.0
+  stays. (#242, #274)
+- PENDING (#294): if you hide details, or take a note out, on one device while another change to the event waits there, and
+  then show them again on another device before you have decided, the first device takes them out again. Nobody is told.
+- On a computer, most changes waiting in the review still hold up the whole sync. What you hide leaves the calendars all the
+  same; everything else waits until you have decided. (#283)
+- If an event from Google or Outlook was left behind on a device by an older version, with an error at every sync, delete it
+  in Kaboome by hand. (#266)
+- **With the private calendar at Outlook,** an event or task you delete on one device can stay on another one that has to
+  read that calendar from the start, for example after a change of the key. Delete it there as well. (#288)
+- PENDING (#309): if the encrypted entry of an event with very long notes (about 30,000 characters) is damaged, a change
+  made on another device can get lost. (#305)
+- **Outside Central European Time:** working hours, focus time and what repeats are planned by the time in Berlin, not that
+  of your device. The calendar and the widgets show the right times. (#235)
+- **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
+  shows a warning.
+- **iOS:** the file is unsigned and has to be signed again with your own Apple ID. It has no mail client and no assistant,
+  and it may be added to a release later than the others.
+- **Sign-in:** if a build comes without its own Google and Outlook clients, the app asks for your client file on the first
+  sign-in (see the README).
+- Keys are kept in a file on the device, not yet in the keychain of the operating system, and the folder has no encrypted
+  volume of its own. Protect your device with disk encryption.
+- Recurring events cannot be sent as Google or Outlook invitations yet.
+- Kaboome is an experimental project and is not certified.
+
 ## [0.4.0] - 2026-12-31
 
 You can set goals per week for repeating tasks, choose how focus time is planned, and have working hours that go past
@@ -720,7 +804,8 @@ by default the provider only sees `Blocked`. This is an early version, so keep a
 - Reading invitations from a mailbox (IMAP, Gmail, Outlook) has not been tested with real accounts yet.
 - Kaboome is an experimental project and is not certified.
 
-[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/kaboome-org/kaboome/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/kaboome-org/kaboome/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/kaboome-org/kaboome/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/kaboome-org/kaboome/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kaboome-org/kaboome/compare/v0.1.0...v0.2.0
