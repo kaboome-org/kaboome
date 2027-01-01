@@ -9,6 +9,7 @@
   import { accountLabel, accountStyle } from "../accounts.svelte";
   import { addDays, fmtDayMonth, fmtRange, fmtTime, fmtWeekday, sameDay, startOfDay } from "../dates";
   import { STRIP_BUFFER } from "./strip";
+  import { axisOf, daysSwiped, speedOf, track, type Sample } from "./swipe";
   import type { ViewProps } from "./types";
   import Icon from "../Icon.svelte";
   import { CHECK_LABEL, actions, isFocus, readable } from "./entries";
@@ -96,10 +97,12 @@
       if (drag) e.preventDefault();
     };
     scroller.addEventListener("touchmove", noScroll, { passive: false });
+    scroller.addEventListener("pointerdown", swipeStart);
     return () => {
       clearInterval(t);
       ro.disconnect();
       scroller.removeEventListener("touchmove", noScroll);
+      scroller.removeEventListener("pointerdown", swipeStart);
     };
   });
 
@@ -117,29 +120,87 @@
 
   let programmatic = false;
   let settleTimer = 0;
-  // Touch screens snap with CSS (smooth on phones). Trackpads and wheels keep
-  // sending momentum events, so there the strip waits until scrolling has
-  // really ended, then glides to the nearest day and only then re-centers.
-  const coarse = window.matchMedia("(pointer: coarse)").matches;
+  // Trackpads and wheels keep sending momentum events, so the strip waits until
+  // scrolling has really ended, then glides to the nearest day and only then
+  // re-centers.
   function onScroll() {
     if (programmatic) {
       programmatic = false;
       return;
     }
     clearTimeout(settleTimer);
-    settleTimer = window.setTimeout(settle, coarse ? 120 : 220);
+    if (glideTo !== null && Math.abs(scroller.scrollLeft - glideTo) <= 1) return settle();
+    settleTimer = window.setTimeout(settle, 220);
   }
 
   function settle() {
     // The timer can outlive the view: scrolled, then switched to the tasks.
-    if (drag || !scroller) return;
+    if (drag || swipe?.on || !scroller) return;
+    glideTo = null;
     const idx = Math.round(scroller.scrollLeft / colW);
     const target = idx * colW;
-    if (!coarse && Math.abs(scroller.scrollLeft - target) > 1) {
+    if (Math.abs(scroller.scrollLeft - target) > 1) {
       scroller.scrollTo({ left: target, behavior: "smooth" });
       return; // the smooth scroll ends in another settle()
     }
     if (idx !== STRIP_BUFFER && days[idx]) onStart(days[idx]);
+  }
+
+  // Touch: the browser scrolls up and down only (`touch-action: pan-y`). One scroll
+  // area for both directions has no axis of its own, so a slanted fling through the
+  // day used to end on the next one. Sideways, the strip follows the finger here.
+  interface Swipe {
+    id: number;
+    x0: number;
+    y0: number;
+    /** Going sideways: the strip follows from `left`, where the finger was at `from`. */
+    on: boolean;
+    from: number;
+    left: number;
+    samples: Sample[];
+  }
+  let swipe: Swipe | null = null;
+  /** Where the strip glides to after a swipe. */
+  let glideTo: number | null = null;
+
+  function swipeStart(e: PointerEvent) {
+    if (e.pointerType === "mouse" || !e.isPrimary) return;
+    // Touched while still gliding: there at once, or scrolling would stop it halfway.
+    if (glideTo !== null) {
+      scroller.scrollLeft = glideTo;
+      clearTimeout(settleTimer);
+      settle();
+    }
+    if (drag) return;
+    swipe = { id: e.pointerId, x0: e.clientX, y0: e.clientY, on: false, from: 0, left: 0, samples: [{ x: e.clientX, t: e.timeStamp }] };
+  }
+
+  function swipeMove(e: PointerEvent) {
+    if (!swipe || e.pointerId !== swipe.id) return;
+    // A long press took over, or the browser scrolls.
+    if (drag) return void (swipe = null);
+    swipe.samples = track(swipe.samples, { x: e.clientX, t: e.timeStamp });
+    if (!swipe.on) {
+      const axis = axisOf(e.clientX - swipe.x0, e.clientY - swipe.y0);
+      if (!axis) return;
+      if (axis === "y") return void (swipe = null);
+      swipe.on = true;
+      swipe.from = e.clientX;
+      swipe.left = scroller.scrollLeft;
+    }
+    scroller.scrollLeft = swipe.left - (e.clientX - swipe.from);
+  }
+
+  /** `e`: null if the gesture was taken away; the strip then goes back. */
+  function swipeEnd(e: PointerEvent | null) {
+    const s = swipe;
+    swipe = null;
+    if (!s?.on) return;
+    const n = e ? daysSwiped(e.clientX - s.x0, e.clientY - s.y0, speedOf(s.samples, e.timeStamp), colW, visibleCount) : 0;
+    const target = (STRIP_BUFFER + n) * colW;
+    if (Math.abs(scroller.scrollLeft - target) <= 1) return settle();
+    glideTo = target;
+    scroller.scrollTo({ left: target, behavior: "smooth" });
   }
 
   // ---- Layout --------------------------------------------------------------
@@ -336,6 +397,7 @@
   }
 
   function pointerMove(e: PointerEvent) {
+    swipeMove(e);
     if (mark) return markMove(e);
     if (pressing) {
       if (Math.hypot(e.clientX - pressing.x0, e.clientY - pressing.y0) > 8) {
@@ -353,7 +415,8 @@
     drag.dDay = drag.mode === "move" ? Math.round(dx / colW) : 0;
   }
 
-  async function pointerUp() {
+  async function pointerUp(e: PointerEvent) {
+    if (e.pointerId === swipe?.id) swipeEnd(e);
     if (mark) return markEnd();
     clearTimeout(pressTimer);
     pressing = null;
@@ -364,8 +427,8 @@
     // Only the click belonging to this gesture is swallowed.
     setTimeout(() => (swallowClick = false), 0);
     if (!d.moved) return;
-    const [s, e] = preview(d);
-    if (s.getTime() !== d.s0.getTime() || e.getTime() !== d.e0.getTime()) await onReschedule(d.item, s, e);
+    const [s, end] = preview(d);
+    if (s.getTime() !== d.s0.getTime() || end.getTime() !== d.e0.getTime()) await onReschedule(d.item, s, end);
   }
 
   // Touch: once an entry is held (long press), the finger moves it instead of
@@ -379,7 +442,8 @@
     return () => window.removeEventListener("touchmove", hold);
   });
 
-  function pointerCancel() {
+  function pointerCancel(e: PointerEvent) {
+    if (e.pointerId === swipe?.id) swipeEnd(null);
     mark = null;
     clearTimeout(pressTimer);
     pressing = null;
@@ -503,7 +567,7 @@
     : t("strip.range", { from: fmtDayMonth(start) })}
   style="--cols: {days.length}; --col: {colW}px; --hour: {HOUR}px"
 >
-  <div class={["scroll", { snap: coarse }]} bind:this={scroller} onscroll={onScroll}>
+  <div class="scroll" bind:this={scroller} onscroll={onScroll}>
     <div class="canvas">
       <div class="top">
         <div class="head">
@@ -686,10 +750,9 @@
     height: 100%;
     overflow: auto;
     overscroll-behavior-x: contain;
+    /* A finger scrolls up and down; sideways see `swipeMove`. */
+    touch-action: pan-y pinch-zoom;
     scroll-padding-left: var(--gutter);
-  }
-  .scroll.snap {
-    scroll-snap-type: x mandatory;
   }
   .canvas {
     width: calc(var(--gutter) + var(--cols) * var(--col));
@@ -811,7 +874,6 @@
     cursor: cell;
     border-left: 1px solid var(--line);
     min-width: 0;
-    scroll-snap-align: start;
     background-image: repeating-linear-gradient(to bottom, var(--line-soft) 0 1px, transparent 1px var(--hour));
   }
   .col.weekend {
