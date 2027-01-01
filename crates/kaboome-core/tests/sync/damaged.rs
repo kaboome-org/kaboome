@@ -272,7 +272,7 @@ fn drop_forks(w: &World, d: &Device, cal: Cal, id: &str, keys: &kaboome_core::cr
         ciborium::from_reader(bytes.as_slice()).unwrap();
     let Some(ciborium::Value::Map(over)) = record.get_mut("over") else { return };
     let before = over.len();
-    over.retain(|(k, _)| k.as_text() != Some("forks"));
+    over.retain(|(k, _)| !matches!(k.as_text(), Some("forks" | "short")));
     if over.len() < before {
         let mut out = Vec::new();
         ciborium::into_writer(&record, &mut out).unwrap();

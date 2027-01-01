@@ -367,45 +367,74 @@ struct Over {
     short: Vec<Short>,
 }
 
-/// An older version, by what differs from the record it is in. Long notes are mostly the same
-/// in both, but too far apart for the compression to notice.
+/// An older version whose notes are told by what differs from those of the record it is in. Long
+/// ones are mostly the same in both, but too far apart for the compression to notice.
 #[derive(Serialize, Deserialize)]
 struct Short {
     stretch: String,
     /// For one of `Over::forks`: the stretch it is from.
     from: Option<String>,
     path: String,
+    /// Without the notes.
+    ics: String,
     hlc: String,
-    /// The ICS: so many bytes from the start of the record's, this, and so many from its end.
+    /// The notes: so many bytes from the start of the record's, this, and so many from their end.
     start: usize,
     middle: String,
     end: usize,
-    /// Of the whole ICS. An app that does not know this field may have changed the record's.
+    /// Of the notes. An app that does not know this field may have changed the record's.
     sum: String,
 }
 
+fn notes_of(item: &mut Item) -> Option<&mut String> {
+    match item {
+        Item::Event(e) => Some(&mut e.description),
+        Item::Task(t) => Some(&mut t.description),
+        _ => None,
+    }
+}
+
 impl Short {
+    /// `None`: `known` has no notes.
     fn new(
         p: &dyn CryptoProvider,
-        stretch: &str,
-        from: Option<&str>,
-        (path, ics, hlc): (String, String, String),
-        record: &str,
-    ) -> Short {
+        tz: &jiff::tz::TimeZone,
+        (stretch, from): (&str, Option<&str>),
+        (known, hlc): &(Item, String),
+        record: &Item,
+    ) -> Option<Short> {
+        let (mut rest, mut record) = (known.clone(), record.clone());
+        let notes = std::mem::take(notes_of(&mut rest)?);
+        let theirs = notes_of(&mut record).map(std::mem::take).unwrap_or_default();
         let same = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
             a.take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum()
         };
-        let start = same(&mut ics.chars().zip(record.chars()));
-        let end = same(&mut ics[start..].chars().rev().zip(record[start..].chars().rev()));
-        let middle = ics[start..ics.len() - end].to_owned();
-        let sum = short_sum(p, &ics);
-        Short { stretch: stretch.to_owned(), from: from.map(str::to_owned), path, hlc, start, middle, end, sum }
+        let start = same(&mut notes.chars().zip(theirs.chars()));
+        let end = same(&mut notes[start..].chars().rev().zip(theirs[start..].chars().rev()));
+        Some(Short {
+            stretch: stretch.to_owned(),
+            from: from.map(str::to_owned),
+            path: rest.rel_path(),
+            ics: rest.to_ics(tz),
+            hlc: hlc.clone(),
+            start,
+            middle: notes[start..notes.len() - end].to_owned(),
+            end,
+            sum: short_sum(p, &notes),
+        })
     }
 
-    fn whole(&self, p: &dyn CryptoProvider, record: &str) -> Option<(String, String, String)> {
-        let (start, end) = (record.get(..self.start)?, record.get(record.len().checked_sub(self.end)?..)?);
-        let ics = format!("{start}{}{end}", self.middle);
-        (short_sum(p, &ics) == self.sum).then(|| (self.path.clone(), ics, self.hlc.clone()))
+    fn whole(&self, p: &dyn CryptoProvider, tz: &jiff::tz::TimeZone, record: &Item) -> Option<(Item, String)> {
+        let mut record = record.clone();
+        let theirs = notes_of(&mut record).map(std::mem::take).unwrap_or_default();
+        let (start, end) = (theirs.get(..self.start)?, theirs.get(theirs.len().checked_sub(self.end)?..)?);
+        let notes = format!("{start}{}{end}", self.middle);
+        let mut item = Item::from_ics(&self.ics, &self.path, tz).ok()?;
+        if short_sum(p, &notes) != self.sum {
+            return None;
+        }
+        *notes_of(&mut item)? = notes;
+        Some((item, self.hlc.clone()))
     }
 }
 
@@ -2014,9 +2043,8 @@ impl Syncer<'_> {
         let ev = match &written_over {
             Some(o) => {
                 // Where stretches begin goes first, then the versions known, the oldest first.
-                let record = sealed_item.to_ics(self.vault.tz());
                 let mut forms = (0..Self::forms_of(o)).flat_map(|form| {
-                    let over = || self.over_to_seal(o, form, group.is_some(), &record);
+                    let over = || self.over_to_seal(o, form, group.is_some(), &sealed_item);
                     [(Some(over()), place.clone()), (Some(over()), Place::default())]
                 });
                 let seal = |(over, place)| self.seal_record(keys, &id, &sealed_item, &hlc, over, place);
@@ -2669,18 +2697,19 @@ impl Syncer<'_> {
             v.and_then(|(path, ics, h)| Some((parse(&path, &ics).ok()?.modernize(), h)))
         };
         let over = p.over.map(|o| {
-            let short = |stretch: &str| o.short.iter().find(|s| s.from.is_none() && s.stretch == stretch);
-            let part = |stretch: String, known: Option<_>| {
-                let newest = version(known.or_else(|| short(&stretch)?.whole(self.provider, &p.ics)));
+            let whole = |s: &Short| s.whole(self.provider, self.vault.tz(), &item).map(|(i, h)| (i.modernize(), h));
+            let part = |stretch: String, known| {
+                let short = o.short.iter().find(|s| s.from.is_none() && s.stretch == stretch);
+                let newest = version(known).or_else(|| whole(short?));
                 Contained { stretch, newest }
             };
             let only_last = o.earlier.is_none();
             let (stretch, earlier) = o.earlier.unwrap_or_default();
             let earlier = earlier.into_iter().map(|(stretch, known)| part(stretch, known));
             let contains = earlier.chain([part(stretch, o.known)]).collect();
-            let forks = o.forks.into_iter().map(|(s, from, v)| (s, from, Some(v)));
-            let short = o.short.iter().filter_map(|s| Some((s.stretch.clone(), s.from.clone()?, s.whole(self.provider, &p.ics))));
-            let forks = forks.chain(short).filter_map(|(s, from, v)| Some((s, (from, version(v)?)))).collect();
+            let forks = o.forks.into_iter().filter_map(|(s, from, v)| Some((s, (from, version(Some(v))?))));
+            let short = o.short.iter().filter_map(|s| Some((s.stretch.clone(), (s.from.clone()?, whole(s)?))));
+            let forks = forks.chain(short).collect();
             WrittenOver { damage: o.damage, contains, forks, unsent: false, only_last }
         });
         // Copies written by older versions carry German account names in native UIDs.
@@ -4072,40 +4101,38 @@ impl Syncer<'_> {
         2 * over.contains.len() + 3
     }
 
-    /// `over` as it goes into a record with the ICS `record`. `form`: 0 = everything as it is.
-    /// Then, for the length, first `forks` and then `contains` as `Short`, the oldest first, so
-    /// that an older version of the app can still read the last one. At the end, in the same
-    /// order, they are left out.
-    fn over_to_seal(&self, over: &WrittenOver, form: usize, in_group: bool, record: &str) -> Over {
-        let sealed = |(k, h): &(Item, String)| {
-            let k = match in_group {
-                true => k.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
-                false => k.clone(),
-            };
-            (k.rel_path(), k.to_ics(self.vault.tz()), h.clone())
+    /// `over` as it goes into `record`. `form`: 0 = everything as it is. Then, for the length,
+    /// first `forks` and then `contains` as `Short`, the oldest first, so that an older version of
+    /// the app can still read the last one. At the end, in the same order, they are left out.
+    fn over_to_seal(&self, over: &WrittenOver, form: usize, in_group: bool, record: &Item) -> Over {
+        let tz = self.vault.tz();
+        let own = |(k, h): &(Item, String)| match in_group {
+            true => (k.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")), h.clone()),
+            false => (k.clone(), h.clone()),
         };
+        let plain = |(k, h): &(Item, String)| (k.rel_path(), k.to_ics(tz), h.clone());
         let all = over.contains.len();
         // So many of `contains` are short, and so many left out.
         let (short, out) = (form.saturating_sub(1).min(all), form.saturating_sub(all + 2));
         let mut shorts = Vec::new();
         let mut parts: Vec<Earlier> = Vec::new();
         for (n, c) in over.contains.iter().enumerate() {
-            let known = c.newest.as_ref().filter(|_| n >= out).map(sealed);
-            parts.push(match known {
-                Some(v) if n < short => {
-                    shorts.push(Short::new(self.provider, &c.stretch, None, v, record));
-                    (c.stretch.clone(), None)
-                }
-                known => (c.stretch.clone(), known),
-            });
+            let known = c.newest.as_ref().filter(|_| n >= out).map(own);
+            let told = known.as_ref().filter(|_| n < short);
+            let told = told.and_then(|v| Short::new(self.provider, tz, (&c.stretch, None), v, record));
+            parts.push((c.stretch.clone(), known.filter(|_| told.is_none()).as_ref().map(plain)));
+            shorts.extend(told);
         }
         let mut forks = Vec::new();
-        for (stretch, (from, v)) in &over.forks {
-            match form {
-                0 => forks.push((stretch.clone(), from.clone(), sealed(v))),
-                f if f < all + 2 => shorts.push(Short::new(self.provider, stretch, Some(from), sealed(v), record)),
-                _ => {}
+        for (stretch, (from, v)) in over.forks.iter().filter(|_| form < all + 2) {
+            let told = match form {
+                0 => None,
+                _ => Short::new(self.provider, tz, (stretch, Some(from)), &own(v), record),
+            };
+            if told.is_none() {
+                forks.push((stretch.clone(), from.clone(), plain(&own(v))));
             }
+            shorts.extend(told);
         }
         let (stretch, known) = parts.pop().expect("never empty");
         Over { damage: over.damage.clone(), known, earlier: Some((stretch, parts)), forks, short: shorts }
