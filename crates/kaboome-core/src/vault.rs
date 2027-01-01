@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, SystemTime};
@@ -341,6 +342,7 @@ impl Vault {
             gate: Arc::default(),
         };
         if update {
+            vault.remove_old_temp_files();
             // What the last one did not get done. If it cannot be done now, `review` says why.
             let _ = vault.finish_files().and_then(|()| vault.finish_files_of_older_versions());
         }
@@ -1821,22 +1823,40 @@ fn restrict_permissions(path: &Path) -> Result<()> {
 }
 
 /// Atomic write (temp file + rename) with 0600 permissions. The rename replaces a
-/// symlink at the target instead of writing through it.
+/// symlink at the target instead of writing through it. Another process may write the
+/// same file meanwhile, so every write has a temp file of its own.
 pub(crate) fn write_private(path: &Path, content: &[u8]) -> Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().expect("path has a directory");
     create_private_dir(dir)?;
-    let tmp = dir.join(format!(".{}.tmp", path.file_name().unwrap().to_string_lossy()));
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let _ = fs::remove_file(&tmp);
-    let mut f = io(&tmp, opts.open(&tmp))?;
-    io(&tmp, f.write_all(content))?;
-    io(&tmp, f.sync_all())?;
+    let (tmp, mut f) = loop {
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!("{TEMP_PREFIX}{}-{n}.tmp", std::process::id()));
+        match opts.open(&tmp) {
+            // Left by an earlier process with the same number.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            f => break (tmp.clone(), io(&tmp, f)?),
+        }
+    };
+    let written = f.write_all(content).and_then(|()| f.sync_all());
+    drop(f);
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    io(&tmp, written)?;
     files::step()?;
-    io(path, fs::rename(&tmp, path))
+    let moved = fs::rename(&tmp, path);
+    if moved.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    io(path, moved)
 }
+
+const TEMP_PREFIX: &str = ".kaboome-";
 
 #[cfg(test)]
 mod tests {

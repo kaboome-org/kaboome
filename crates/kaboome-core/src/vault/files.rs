@@ -123,6 +123,27 @@ impl Vault {
         Ok(tx.commit()?)
     }
 
+    /// Temp files of writes that broke off. Young ones may belong to another process.
+    pub(super) fn remove_old_temp_files(&self) {
+        const OLD: Duration = Duration::from_secs(3600);
+        let calendars = self.calendar_dirs().unwrap_or_default().into_iter().map(|a| format!("calendars/{a}"));
+        for dir in ITEM_DIRS.iter().map(|d| (*d).to_owned()).chain(calendars) {
+            for entry in fs::read_dir(self.data.join(dir)).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                // The second form is that of versions up to 0.4.0.
+                let ours = name.ends_with(".tmp") && name.starts_with(TEMP_PREFIX)
+                    || name.ends_with(".ics.tmp") && name.starts_with('.');
+                let old = || {
+                    let meta = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+                    meta.modified().ok()?.elapsed().ok().filter(|age| *age > OLD)
+                };
+                if ours && old().is_some() {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
     /// Once for a folder of a version up to 0.4.0, which noted nothing: files a sync was
     /// about to write when the app ended. Only what cannot well be an edit, the rest goes to the
     /// review as it did. A file that is replaced or removed is kept in `.kaboome/`.
@@ -438,5 +459,69 @@ mod tests {
         left_by_an_older_version(&mut v, "x", Some(&old), Some(&new), &at(60_000));
         v.set_meta(CHECKED, b"1").unwrap();
         waits(&d, "looked through before");
+    }
+
+    /// `kb` or the MCP server looks at the review while the app saves. They do not share a gate.
+    #[test]
+    fn two_processes_do_not_get_in_each_others_way() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (d, mut v) = folder();
+        let stop = AtomicBool::new(false);
+        let (failed, looks) = std::thread::scope(|s| {
+            let look = || {
+                let v = Vault::open_as_is(&d.0).unwrap();
+                let mut errors = (Vec::new(), 0);
+                while !stop.load(Ordering::Relaxed) {
+                    errors.0.extend(v.review().err().map(|e| e.to_string()));
+                    errors.1 += 1;
+                }
+                errors
+            };
+            let others: Vec<_> = (0..3).map(|_| s.spawn(look)).collect();
+            let start = std::time::Instant::now();
+            let (mut failed, mut looks) = (Vec::new(), 0);
+            for n in 0.. {
+                if start.elapsed() > Duration::from_secs(2) {
+                    break;
+                }
+                let new = item("x", &format!("v{n}"), Account::PRIVATE);
+                failed.extend(v.put_synced(&new, &clock(&v)).err().map(|e| e.to_string()));
+            }
+            stop.store(true, Ordering::Relaxed);
+            for other in others {
+                let (errors, n) = other.join().unwrap();
+                failed.extend(errors);
+                looks += n;
+            }
+            (failed, looks)
+        });
+        assert!(failed.is_empty(), "{} failed, such as {}", failed.len(), failed[0]);
+        assert!(looks > 0);
+        agreed(&Vault::open(&d.0).unwrap(), "two processes");
+    }
+
+    #[test]
+    fn old_temp_files_are_removed_and_nothing_else() {
+        let (d, v) = folder();
+        drop(v);
+        let dir = d.0.join("data/calendars/private");
+        let long_ago = SystemTime::now() - Duration::from_secs(7200);
+        for (name, old, stays) in [
+            (".kaboome-7-1.tmp", true, false),
+            (".x.ics.tmp", true, false),
+            (".kaboome-7-2.tmp", false, true),
+            (".notes.tmp", true, true),
+            ("mine.ics.tmp", true, true),
+        ] {
+            let path = dir.join(name);
+            let f = fs::File::create(&path).unwrap();
+            if old {
+                f.set_modified(long_ago).unwrap();
+            }
+            drop(f);
+            drop(Vault::open(&d.0).unwrap());
+            assert_eq!(path.exists(), stays, "{name}");
+        }
+        agreed(&Vault::open(&d.0).unwrap(), "temp files");
     }
 }
