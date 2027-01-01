@@ -3,7 +3,7 @@
 use super::*;
 
 /// Repeatable random numbers.
-fn random(seed: u64) -> impl FnMut(u64) -> u64 {
+pub(super) fn random(seed: u64) -> impl FnMut(u64) -> u64 {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     move |n| {
         s ^= s << 13;
