@@ -15,6 +15,10 @@
 //!   returns a tombstone with etag [`TOMBSTONE_ETAG`]; `update` with that etag
 //!   creates the event again ("update revives"); `insert` of an existing ID is a
 //!   `Conflict`.
+//! * **Deletions in a full listing.** Graph names none. A record of the data calendar that
+//!   this device has seen in it before, and that neither the listing nor a search finds now,
+//!   was deleted, as long as other known records are still there: a calendar made anew has
+//!   another ID, and asking for the old one fails. Such a record comes as a tombstone, too.
 //! * **Sync tokens** wrap the `@odata.deltaLink` of a `calendarView/delta` round
 //!   over a window (primary: now −30 … +400 days; data calendar: around the dummy
 //!   day 2000-01-01) plus the window start; a window that drifted by more than
@@ -219,6 +223,11 @@ struct State {
     /// takes its occurrences along (Graph does not always report them one by one).
     #[serde(default)]
     series: BTreeMap<String, String>,
+    /// Kaboome's entries in the data calendar that were there before and were missing in the
+    /// last full listing, by Kaboome ID, with their `private` map. Kept until the sync goes on
+    /// from that listing: if it broke off, the next one reports them again.
+    #[serde(default)]
+    gone: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// Bumped when listings must be repeated once in full: `#series` came with
@@ -289,6 +298,33 @@ impl State {
                 natives.insert(gid.to_owned());
             }
         }
+    }
+
+    /// Notes what was `known` (by Graph ID) and is not in a full listing, which has the
+    /// Kaboome IDs `listed`. `unread`: whether an entry is in it all the same.
+    fn left_out(&mut self, known: BTreeMap<String, Own>, listed: &BTreeSet<String>, unread: impl Fn(&str) -> bool) {
+        // Not one of them is left: rather something is wrong with the calendar or the answer
+        // than that the user has deleted everything. These stay on this device.
+        let plausible = known.values().any(|o| listed.contains(&o.kbid));
+        for (gid, own) in known {
+            if unread(&gid) {
+                // Deleted while it was being listed: the next delta reports it, by this ID.
+                self.own.entry(gid).or_insert(own);
+            } else if plausible {
+                self.gone.insert(own.kbid, own.private);
+            }
+        }
+        self.gone.retain(|kbid, _| !listed.contains(kbid));
+    }
+
+    /// The noted deletions, without those that are `there` after all.
+    fn tombstones(&mut self, there: &BTreeSet<String>) -> Vec<RemoteEvent> {
+        self.gone.retain(|kbid, _| !there.contains(kbid));
+        let gone = self.gone.iter().map(|(kbid, private)| {
+            let ev = RemoteEvent::new(kbid.clone(), Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH);
+            RemoteEvent { cancelled: true, etag: TOMBSTONE_ETAG.to_owned(), private: private.clone(), ..ev }
+        });
+        gone.collect()
     }
 
     fn forget(&mut self, cal: Cal, gid: &str) -> Option<Own> {
@@ -811,7 +847,12 @@ impl OutlookCalendar {
             }
         }
         let was_native = self.state.native.get(cal_key(cal)).cloned().unwrap_or_default();
+        let mut known = BTreeMap::new();
         if !incremental {
+            if cal == Cal::Data {
+                known.clone_from(&self.state.own);
+                known.retain(|_, o| o.cal == cal_key(cal));
+            }
             // A full listing replaces what was known about this calendar.
             self.state.own.retain(|_, o| o.cal != cal_key(cal));
             self.state.native.remove(cal_key(cal));
@@ -902,7 +943,32 @@ impl OutlookCalendar {
                 events.push(RemoteEvent { cancelled: true, etag: TOMBSTONE_ETAG.to_owned(), ..gone });
             }
         }
+        if !incremental && cal == Cal::Data {
+            self.state.left_out(known, &seen_kbids, |gid| latest.get(gid).is_some_and(|v| v.get("@removed").is_none()));
+        }
         Ok(events)
+    }
+
+    /// What was missing in a full listing (`State::gone`) and a second question does not find
+    /// either, as tombstones.
+    fn deletions(&mut self, cal: Cal, win: (Timestamp, Timestamp)) -> Result<Vec<RemoteEvent>, ApiError> {
+        let ids: Vec<String> = self.state.gone.keys().cloned().collect();
+        let mut there = BTreeSet::new();
+        if ids.len() > SINGLE_LOOKUPS {
+            let mut next = Some(props_listing_url(&self.cal_base(cal)?, win));
+            while let Some(url) = next {
+                let v = self.call(Method::Get, &url, None, None)?;
+                there.extend(v["value"].as_array().into_iter().flatten().filter_map(|i| props_of(i).kbid));
+                next = v["@odata.nextLink"].as_str().map(str::to_owned);
+            }
+        } else {
+            for id in ids {
+                if self.search_own(cal, &id)?.is_some() {
+                    there.insert(id);
+                }
+            }
+        }
+        Ok(self.state.tombstones(&there))
     }
 
     // ---- Own events ----
@@ -919,21 +985,27 @@ impl OutlookCalendar {
                 Err(e) => return Err(e),
             }
         }
+        let result = self.search_own(cal, kbid)?;
+        self.save_state()?;
+        Ok(result)
+    }
+
+    /// Asks the calendar `cal` itself for `kbid`, whatever this device knows of it.
+    fn search_own(&mut self, cal: Cal, kbid: &str) -> Result<Option<(String, Value)>, ApiError> {
+        let expand = url_encode(&expand_event_props());
         let filter =
             format!("singleValueExtendedProperties/Any(ep: ep/id eq '{}' and ep/value eq '{kbid}')", prop(P_KBID));
         let url = format!("{}/events?$filter={}&$expand={expand}&$top=5", self.cal_base(cal)?, url_encode(&filter));
         let v = self.call(Method::Get, &url, None, None)?;
         let found = v["value"].as_array().and_then(|a| a.first()).cloned();
-        let result = match found {
+        Ok(match found {
             Some(item) => {
                 let gid = item["id"].as_str().ok_or_else(|| other(t!("google.eventWithoutId")))?.to_owned();
                 self.state.learn(cal, &gid, &props_of(&item));
                 Some((gid, item))
             }
             None => None,
-        };
-        self.save_state()?;
-        Ok(result)
+        })
     }
 
     fn create(&mut self, cal: Cal, ev: &RemoteEvent) -> Result<RemoteEvent, ApiError> {
@@ -1142,9 +1214,17 @@ impl CalendarApi for OutlookCalendar {
         let items = self.resolve_series(items)?;
         let wanted = self.needs_props(cal, &items, incremental);
         let props = self.fetch_props(cal, &wanted, win)?;
-        let events = self.absorb(cal, items, &props, incremental)?;
+        let mut events = self.absorb(cal, items, &props, incremental)?;
         if !incremental {
             self.state.relisted.insert(relist_key(cal));
+        }
+        if cal == Cal::Data {
+            if incremental {
+                // The sync went on from the full listing, so it has taken these in.
+                self.state.gone.clear();
+            } else {
+                events.extend(self.deletions(cal, win)?);
+            }
         }
         self.save_state()?;
         let token = DeltaToken { start, link };
@@ -1629,6 +1709,96 @@ mod tests {
             assert_eq!(std::fs::metadata(&g.state_path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         let _ = std::fs::remove_file(&g.state_path);
+    }
+
+    /// A record `n` as Graph lists it, and what is stored with it.
+    fn record(g: &OutlookCalendar, n: u8) -> (String, Value, Props) {
+        let mut ev = RemoteEvent { id: format!("record{n}"), ..own_event() };
+        ev.private.insert("kb".into(), "record".into());
+        let gid = format!("GID{n}");
+        let mut v = g.to_json(&ev, true, true);
+        (v["id"], v["@odata.etag"]) = (json!(gid), json!("W/\"1\""));
+        let props = props_of(&v);
+        v.as_object_mut().unwrap().remove("singleValueExtendedProperties");
+        (gid, v, props)
+    }
+
+    /// A full listing of the data calendar with these records.
+    fn full(g: &mut OutlookCalendar, records: &[u8]) -> Vec<String> {
+        let all: Vec<_> = records.iter().map(|n| record(g, *n)).collect();
+        let props = all.iter().map(|(gid, _, p)| (gid.clone(), p.clone())).collect();
+        let items = all.into_iter().map(|(_, v, _)| v).collect();
+        g.absorb(Cal::Data, items, &props, false).unwrap().into_iter().map(|e| e.id).collect()
+    }
+
+    fn noted(g: &OutlookCalendar) -> Vec<&str> {
+        g.state.gone.keys().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn a_full_listing_shows_what_was_deleted_since_the_last_one() {
+        let mut g = api("gone");
+        // The first one of a device: nothing was known, so nothing is missing.
+        assert_eq!(full(&mut g, &[1, 2, 3]).len(), 3);
+        assert!(noted(&g).is_empty());
+
+        full(&mut g, &[1]);
+        assert_eq!(noted(&g), ["record2", "record3"]);
+        // The sync broke off before it took them in: the next listing still has them, also
+        // after a restart. One that is back by then is not among them.
+        g.save_state().unwrap();
+        g.state = serde_json::from_slice(&std::fs::read(&g.state_path).unwrap()).unwrap();
+        full(&mut g, &[1, 3]);
+        assert_eq!(noted(&g), ["record2"]);
+
+        // The calendar itself is asked again, and what it still has is no deletion.
+        g.state.gone.insert("record9".into(), BTreeMap::new());
+        let evs = g.state.tombstones(&["record9".to_owned()].into());
+        assert_eq!(evs.len(), 1);
+        assert_eq!((evs[0].id.as_str(), evs[0].cancelled, evs[0].marker()), ("record2", true, Some("record")));
+        assert_eq!(evs[0].etag, TOMBSTONE_ETAG, "an edit here can bring it back");
+        let _ = std::fs::remove_file(&g.state_path);
+    }
+
+    /// Nothing is left of what was known: the calendar was emptied, or the answer is wrong. This
+    /// may be the last copy.
+    #[test]
+    fn an_empty_calendar_deletes_nothing() {
+        for left in [&[][..], &[7]] {
+            let mut g = api("emptied");
+            full(&mut g, &[1, 2]);
+            full(&mut g, left);
+            assert!(noted(&g).is_empty(), "{left:?}");
+            // Not later either, when there are others again.
+            full(&mut g, &[7, 8]);
+            full(&mut g, &[7, 8]);
+            assert!(noted(&g).is_empty(), "{left:?}");
+        }
+    }
+
+    /// In the other calendars entries leave the window as time goes by.
+    #[test]
+    fn only_records_count_as_deleted_when_they_are_missing() {
+        let mut g = api("window");
+        let cal = Cal::Primary(Account::PRIVATE);
+        let (gid, v, p) = record(&g, 1);
+        let (gid2, v2, p2) = record(&g, 2);
+        g.absorb(cal, vec![v.clone(), v2], &[(gid.clone(), p.clone()), (gid2, p2)].into(), false).unwrap();
+        g.absorb(cal, vec![v], &[(gid, p)].into(), false).unwrap();
+        assert!(noted(&g).is_empty());
+    }
+
+    /// Deleted after it was listed and before its properties were read: the next delta says so.
+    #[test]
+    fn a_record_deleted_during_the_listing_is_still_recognised() {
+        let mut g = api("during");
+        full(&mut g, &[1, 2]);
+        let ((gid1, v1, p1), (gid2, v2, _)) = (record(&g, 1), record(&g, 2));
+        g.absorb(Cal::Data, vec![v1, v2], &[(gid1, p1)].into(), false).unwrap();
+        assert!(noted(&g).is_empty());
+        let removed = json!({ "id": gid2, "@removed": { "reason": "deleted" } });
+        let evs = g.absorb(Cal::Data, vec![removed], &BTreeMap::new(), true).unwrap();
+        assert_eq!((evs[0].id.as_str(), evs[0].cancelled, evs[0].marker()), ("record2", true, Some("record")));
     }
 
     #[test]
