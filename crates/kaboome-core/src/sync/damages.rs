@@ -46,6 +46,9 @@ pub(super) struct Heard {
     pub over: WrittenOver,
     /// The version both sides share, if known.
     pub base: Option<Version>,
+    /// If it is only one of several that both sides contain, as the record does not say where
+    /// they parted: all of them.
+    pub shared: Vec<Item>,
     /// This device hears of the last damage for the first time.
     pub news: bool,
 }
@@ -105,8 +108,10 @@ impl WrittenOver {
     }
 
     /// What two sides have in common that both contain these versions, one of each stretch: what
-    /// one stretch changed since it took over another is put into that one.
-    fn joined(mut shared: Vec<(&str, Version, Option<&Fork>)>, tz: &TimeZone) -> Option<Version> {
+    /// one stretch changed since it took over another is put into that one. `None`: a fork is
+    /// not known (left out for the length, or dropped by an older version of the app).
+    fn joined(shared: &[(&str, Version, Option<&Fork>)], tz: &TimeZone) -> Option<Version> {
+        let mut shared = shared.to_vec();
         let mut out: Option<Version> = None;
         while !shared.is_empty() {
             // Those that others went on from come first.
@@ -116,8 +121,7 @@ impl WrittenOver {
             out = Some(match (out, fork) {
                 (None, _) => v,
                 (Some(o), Some((_, fork))) => (merge(Some(&fork.0), (&o.0, &o.1), (&v.0, &v.1), tz), o.1.max(v.1)),
-                // Not known where they parted: one of them has to do.
-                (Some(o), None) => o,
+                (Some(_), None) => return None,
             });
         }
         out
@@ -135,6 +139,7 @@ impl WrittenOver {
         let mut over = WrittenOver { unsent: false, ..self };
         let last = noted.and_then(|n| n.fork_of_last());
         let fork = |s: &str| if s == stretch { last.as_ref() } else { noted.and_then(|n| n.forks.get(s)) };
+        let mut guess = Vec::new();
         let base = if over.only_last && stretch != over.damage {
             over.contains[0].newest.as_ref().zip(mine.as_ref()).map(|(a, b)| older(a, b))
         } else if stretch == over.damage && !noted.is_some_and(|n| n.unsent) {
@@ -153,7 +158,14 @@ impl WrittenOver {
                     false => (stretch, own.clone(), fork(stretch)),
                 })
             });
-            WrittenOver::joined(shared.collect(), tz)
+            let shared: Vec<_> = shared.collect();
+            WrittenOver::joined(&shared, tz).or_else(|| {
+                // The one of this device's own stretch, or else of the newest known.
+                let newest = |s: &str| over.contains.iter().position(|c| c.stretch == s);
+                let one = shared.iter().max_by_key(|(s, ..)| (*s == stretch, newest(s)))?.1.clone();
+                guess = shared.into_iter().map(|(_, v, _)| v.0).collect();
+                Some(one)
+            })
         };
         // Damages follow one another: what was decided after the last one was after all of them.
         let news = !noted.is_some_and(|n| n.names(&over.damage));
@@ -170,10 +182,14 @@ impl WrittenOver {
             more |= said_more && (!over.only_last || stretch.is_empty());
         }
         // Dropped by an older version of the app, or for the length.
-        for (stretch, fork) in noted.iter().flat_map(|n| &n.forks) {
-            over.forks.entry(stretch.clone()).or_insert_with(|| fork.clone());
+        for (s, fork) in noted.iter().flat_map(|n| &n.forks) {
+            // It belongs to the version known here, not to a newer one.
+            let clock = |c: &[Contained]| of(c, s).and_then(|c| c.newest.as_ref().map(|v| v.1.clone()));
+            if *s == over.damage || clock(&over.contains) == clock(known) {
+                over.forks.entry(s.clone()).or_insert_with(|| fork.clone());
+            }
         }
         (over.unsent, over.only_last) = (more, false);
-        Heard { over, base, news }
+        Heard { over, base, shared: guess, news }
     }
 }

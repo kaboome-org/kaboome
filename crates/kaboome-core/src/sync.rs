@@ -24,7 +24,7 @@ use crate::checklist::{Op, Tick, normalize};
 use crate::crypto::{CryptoError, CryptoProvider, IvSequence, Sealer, WorkingKeys};
 use crate::google::{ApiError, Cal, CalendarApi, RemoteEvent};
 use crate::group;
-use crate::merge::merge;
+use crate::merge::{merge, merge_sharing};
 use crate::model::{Account, BlockStatus, Event, Invite, Item, Origin, Transp};
 use crate::reminders::has_happened;
 use crate::schedule::{Interval, subtract};
@@ -1530,20 +1530,21 @@ impl Syncer<'_> {
         // Written over a damaged record by a device that did not know what was in it: then the
         // base may be an older one. What comes of it contains what both sides knew. (A device
         // that never had the item just takes it.)
-        let (mut over, mut first_heard) = (over, false);
+        let (mut over, mut first_heard, mut shared) = (over, false, vec![]);
         if let Some(theirs) = over.take_if(|_| had) {
             let heard = theirs.heard(noted.as_ref(), mine, self.vault.tz());
             unknown_base = heard.base.is_none();
             base = heard.base.map(|(b, _)| b);
-            (over, first_heard) = (Some(heard.over), heard.news);
+            (over, first_heard, shared) = (Some(heard.over), heard.news, heard.shared);
         }
         let mut base = base.map(|b| without_acks(cal, b));
+        let mut shared: Vec<_> = shared.into_iter().map(|b| without_acks(cal, b)).collect();
         // What the other version shows was confirmed after the damage, and counts.
         if first_heard {
             if let Some((shown, _)) = self.hide_details(uid)? {
                 self.say_hidden(&shown, "sync.hiddenInGroup", report)?;
             }
-            if let Some(b) = &mut base {
+            for b in base.iter_mut().chain(&mut shared) {
                 let group = self.group_of(b)?.is_some();
                 hide(b, group);
             }
@@ -1615,7 +1616,7 @@ impl Syncer<'_> {
                 report.merged += 1;
             }
             Some((l, lh)) => {
-                let merged = merge(base.as_ref(), (&l, &lh), (&r, &rh), self.vault.tz());
+                let merged = merge_sharing(base.as_ref(), &shared, (&l, &lh), (&r, &rh), self.vault.tz());
                 // Without a base the newer version stays as it is, and as old as it is: with
                 // a new clock it would win over one that is newer still.
                 let hlc = if base.is_none() { lh.max(rh.clone()) } else { self.vault.tick()? };
