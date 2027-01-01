@@ -26,7 +26,8 @@ use crate::model::Account;
 pub const PAIR: &str = "pair";
 /// How long an invitation can be accepted.
 pub const INVITE_VALID: SignedDuration = SignedDuration::from_mins(5);
-const CODE_PREFIX: &str = "KBG1";
+/// What every invitation code begins with.
+pub const CODE_PREFIX: &str = "KBG1";
 const SEALED_KIND: &str = "groupkey";
 
 /// The group key sealed with the user's own key, for the account list.

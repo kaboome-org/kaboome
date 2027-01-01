@@ -1138,3 +1138,47 @@ fn an_error_never_repeats_a_code() {
     assert!(w.kb(&["init", &format!("--join={code}")]).err.contains("--join takes no value"));
     assert!(w.kb(&["init", "--bogus"]).err.contains("--bogus"));
 }
+/// Whatever a code is typed for, a task or a time say, no error shows it. Other words are still
+/// repeated, so that a slip of the pen is found.
+#[test]
+fn a_code_in_place_of_any_word_is_not_repeated() {
+    let w = World::new("codes-anywhere");
+    let out = w.ok(&["key", "rotate"]);
+    let recovery = out.lines().map(str::trim).max_by_key(|l| if l.contains(' ') { 0 } else { l.len() }).unwrap();
+    assert!(recovery.len() > 100 && recovery.contains('-'), "{out}");
+    let lower = recovery.to_lowercase();
+    let invitation = "KBG1:Zm9vYmFyYmF6cXV4:cal@group.calendar.google.com";
+    let time = "2026-11-05T10:00";
+    // "?" is where the code stands.
+    let places: &[&[&str]] = &[
+        &["reject", "?"],
+        &["task", "start", "?"],
+        &["task", "commit", "?", "none"],
+        &["task", "done", "?"],
+        &["task", "log", "?", time, time],
+        &["task", "add", "Title", "--duration", "?"],
+        &["task", "add", "Title", "--duration", "1h", "--due", "?"],
+        &["task", "add", "Title", "--duration", "1h", "--day", "?"],
+        &["sync", "--now", "?"],
+        &["agenda", "?"],
+        &["lines", "?"],
+        &["account", "use", "work", "?"],
+        &["google", "setup", "?"],
+        &["mock", "invite", "--account", "work", "--title", "t", "--start", "?", "--end", time],
+    ];
+    for code in [recovery, &lower, &recovery[..60], invitation] {
+        for args in places {
+            let args: Vec<&str> = args.iter().map(|a| if *a == "?" { code } else { a }).collect();
+            let r = w.kb(&args);
+            let shown = r.out + &r.err;
+            assert!(!r.ok && !shown.contains(&code[5..19]), "{args:?}: {shown}");
+            assert!(shown.contains("<code>"), "{args:?}: {shown}");
+        }
+    }
+    let uid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+    for (args, word) in
+        [(&["task", "done", "Reprt"][..], "Reprt"), (&["lines", uid], uid), (&["sync", "--now", "noon"], "noon")]
+    {
+        assert!(w.fails(args).contains(word), "{args:?}");
+    }
+}

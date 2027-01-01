@@ -120,10 +120,8 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            match e.downcast_ref::<lexopt::Error>() {
-                Some(e) => eprintln!("Error: {}", usage_error(e)),
-                None => eprintln!("Error: {e}"),
-            }
+            let text = e.downcast_ref::<lexopt::Error>().map_or_else(|| e.to_string(), usage_error);
+            eprintln!("Error: {}", without_codes(&text));
             // The core's message names no command; here the command is the way.
             let msg = e.to_string();
             if msg == kaboome_core::t!("device.privatNotSignedIn") || msg == kaboome_core::t!("device.noDataCalendar") {
@@ -146,6 +144,35 @@ fn usage_error(e: &lexopt::Error) -> String {
         }
         e => e.to_string(),
     }
+}
+
+/// `text` without recovery and invitation codes. Many messages repeat what was typed, which
+/// helps with a slip of the pen, but a code can be typed in any place. Both kinds are easy to
+/// tell: an invitation begins with its mark, and a recovery code is a long run of letters and the
+/// digits 2 to 7, in groups. Nothing else here looks like that: IDs are shorter or have other digits.
+fn without_codes(text: &str) -> String {
+    const LONG: usize = 40;
+    let mut out = String::new();
+    // In words, as a code is typed: split at what it cannot contain.
+    for word in text.split_inclusive(|c: char| c.is_whitespace() || "\"'/;,()“”".contains(c)) {
+        let code = word.trim_end_matches(|c: char| c.is_whitespace() || "\"'/;,()“”".contains(c));
+        let (mut run, mut longest) = (0, 0);
+        for c in code.chars() {
+            run = match c {
+                '-' => run,
+                'a'..='z' | 'A'..='Z' | '2'..='7' => run + 1,
+                _ => 0,
+            };
+            longest = longest.max(run);
+        }
+        if longest >= LONG || code.to_ascii_uppercase().contains(kaboome_core::group::CODE_PREFIX) {
+            out.push_str("<code>");
+            out.push_str(&word[code.len()..]);
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
 }
 
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
