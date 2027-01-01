@@ -120,7 +120,8 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Error: {e}");
+            let text = e.downcast_ref::<lexopt::Error>().map_or_else(|| e.to_string(), usage_error);
+            eprintln!("Error: {}", without_codes(&text));
             // The core's message names no command; here the command is the way.
             let msg = e.to_string();
             if msg == kaboome_core::t!("device.privatNotSignedIn") || msg == kaboome_core::t!("device.noDataCalendar") {
@@ -129,6 +130,80 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// lexopt repeats the argument it did not expect. That may be a recovery or invitation
+/// code in the wrong place, and codes never appear in an error: only options are named.
+/// For the same reason no message about an unknown command or account repeats the word.
+fn usage_error(e: &lexopt::Error) -> String {
+    match e {
+        lexopt::Error::UnexpectedArgument(_) => "unexpected argument (kb --help)".into(),
+        lexopt::Error::UnexpectedValue { option, .. } => format!("{option} takes no value (kb --help)"),
+        lexopt::Error::NonUnicodeValue(_) | lexopt::Error::ParsingFailed { .. } => {
+            "invalid argument (kb --help)".into()
+        }
+        e => e.to_string(),
+    }
+}
+
+/// `text` without recovery and invitation codes. Many messages repeat what was typed, which
+/// helps with a slip of the pen, but a code can be typed in any place. Both kinds are easy to
+/// tell, also with a few characters misread: an invitation begins with its mark, and a recovery
+/// code is long and comes in groups of four, with whatever somebody puts between them.
+fn without_codes(text: &str) -> String {
+    /// A third of a recovery code. A UID has 32 letters and digits.
+    const LONG: usize = 36;
+    const AROUND: &str = "\"'“”„«»;";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        // An invitation: up to the quote it stands in, as it may have been typed with spaces.
+        if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(kaboome_core::group::CODE_PREFIX)) {
+            out.push_str("<code>");
+            rest = &rest[rest.find(|c| AROUND.contains(c)).unwrap_or(rest.len())..];
+            continue;
+        }
+        if !first.is_ascii_alphanumeric() {
+            out.push(first);
+            rest = &rest[first.len_utf8()..];
+            continue;
+        }
+        let word = |s: &str| s.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(s.len());
+        // What may stand between two groups. Some messages show a line break as "\\n".
+        let gap = |s: &str| {
+            let mut n = 0;
+            while let Some(c) = s[n..].chars().next() {
+                if [r"\n", r"\r", r"\t"].iter().any(|e| s[n..].starts_with(e)) {
+                    n += 2;
+                } else if " -._–—,|\t\r\n".contains(c) {
+                    n += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            n
+        };
+        let (mut end, mut count) = (word(rest), word(rest));
+        let single = end;
+        // The group after this one, as long as all so far are whole; the last may be cut off.
+        while count.is_multiple_of(4) {
+            let between = gap(&rest[end..]);
+            let next = word(&rest[end + between..]);
+            if between == 0 || next == 0 {
+                break;
+            }
+            (end, count) = (end + between + next, count + next);
+        }
+        // A calendar has a long ID as well, but there it goes on with "@".
+        if count >= LONG && !rest[end..].starts_with('@') {
+            out.push_str("<code>");
+        } else {
+            end = single;
+            out.push_str(&rest[..end]);
+        }
+        rest = &rest[end..];
+    }
+    out
 }
 
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -308,7 +383,7 @@ fn run() -> Res<()> {
                 println!("✅ {}{day} done, {} worked", task.summary, diff::dur(worked));
                 Ok(())
             }
-            other => Err(format!("unknown command: task {other}").into()),
+            _ => Err("unknown command after kb task (kb --help)".into()),
         },
         "group" => group(&mut parser, &mut Vault::open(&dir)?),
         "key" => {
@@ -328,7 +403,13 @@ fn run() -> Res<()> {
                     kaboome_google::device::rekey(&mut v, &code)?;
                     println!("Key taken over.");
                 }
-                other => return Err(format!("unknown command: key {other}").into()),
+                // Perhaps the recovery code: not repeated.
+                _ => {
+                    return Err(
+                        "unknown command: use kb key rotate, or kb key rekey, which reads the recovery code from stdin"
+                            .into(),
+                    );
+                }
             }
             Ok(())
         }
@@ -342,7 +423,7 @@ fn run() -> Res<()> {
             let now = now_arg(&mut parser, &v)?;
             blockers(&v, now)
         }
-        other => Err(format!("unknown command {other:?} (kb --help)").into()),
+        _ => Err("unknown command (kb --help)".into()),
     }
 }
 
@@ -352,6 +433,8 @@ fn init(p: &mut lexopt::Parser, dir: &std::path::Path) -> Res<()> {
         match arg {
             Long("mock-google") => google = Some(PathBuf::from(p.value()?)),
             Long("join") => join = true,
+            // Perhaps the recovery code: not repeated.
+            Value(_) => return Err("unexpected argument; with --join the recovery code is read from stdin".into()),
             other => return Err(other.unexpected().into()),
         }
     }
@@ -551,13 +634,13 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             }
             Ok(())
         }
-        other => Err(format!("unknown command: account {other}").into()),
+        _ => Err("unknown command after kb account (kb --help)".into()),
     }
 }
 
 fn account_arg(p: &mut lexopt::Parser) -> Res<Account> {
     let a = p.value()?.string()?;
-    Ok(Account::parse(&a).ok_or_else(|| format!("unknown account {a:?} (see kb account list)"))?)
+    Ok(Account::parse(&a).ok_or("unknown account (see kb account list)")?)
 }
 
 fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
@@ -659,7 +742,7 @@ fn mock(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
             println!("Cancelled.");
             Ok(())
         }
-        other => Err(format!("unknown command: mock {other}").into()),
+        _ => Err("unknown command after kb mock (kb --help)".into()),
     }
 }
 
@@ -776,7 +859,7 @@ fn mcp(p: &mut lexopt::Parser, dir: PathBuf) -> Res<()> {
             println!("MCP clients can no longer read this folder.");
             Ok(())
         }
-        Some(other) => Err(format!("unknown command: mcp {other}").into()),
+        Some(_) => Err("unknown command after kb mcp (kb --help)".into()),
     }
 }
 
@@ -839,7 +922,7 @@ fn task_add(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
                 let a = p.value()?.string()?;
                 t.account = Account::parse(&a)
                     .filter(|id| v.accounts().is_ok_and(|list| list.iter().any(|i| i.id == *id)))
-                    .ok_or_else(|| format!("unknown account {a:?} (see kb account list)"))?
+                    .ok_or("unknown account (see kb account list)")?
             }
             Long("category") => t.category = p.value()?.string()?.trim().to_owned(),
             Long("day") => t.day = Some(parse_day(&p.value()?.string()?)?),
@@ -877,7 +960,10 @@ fn parse_day(s: &str) -> Res<jiff::civil::Date> {
 
 fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
     let cmd = p.value()?.string()?;
-    let account = account_arg(p)?;
+    // Perhaps the invitation code, here and below: not repeated.
+    let account = p.value().ok().and_then(|a| Account::parse(&a.string().ok()?)).ok_or(
+        "unknown or missing account (see kb account list): kb group create|invite|rotate <account>, kb group join <account> <code>",
+    )?;
     match cmd.as_str() {
         "create" => {
             kaboome_google::device::make_group(v, account)?;
@@ -898,7 +984,7 @@ fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             kaboome_google::device::rotate_group_key(v, account)?;
             println!("New group key. The other members need a new invitation.");
         }
-        other => return Err(format!("unknown command: group {other}").into()),
+        _ => return Err("unknown command: use kb group create, invite, join or rotate".into()),
     }
     Ok(())
 }
@@ -1117,6 +1203,30 @@ mod tests {
         let keys = resolve_keys(&v, vec![], true).unwrap();
         v.approve(&keys, false).unwrap();
         (dir, v)
+    }
+
+    #[test]
+    fn only_codes_are_left_out_of_a_message() {
+        let code = "ABCD-EFGH-2345-IJKL-MNOP-QRST-UVWX-YZ23-4567-ABCD-E";
+        for (text, shown) in [
+            (format!("no open task \"{code}\""), "no open task \"<code>\""),
+            (format!("no open task \"{}\"", code.replace('-', " ")), "no open task \"<code>\""),
+            (format!("date like 2026-11-05, not {code}"), "date like 2026-11-05, not <code>"),
+            (format!("nothing with uid={code}; find it"), "nothing with uid=<code>; find it"),
+            ("unknown kbg1:abc:cal@x.org; see".into(), "unknown <code>; see"),
+        ] {
+            assert_eq!(without_codes(&text), shown);
+        }
+        for text in [
+            "nothing with uid=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0; find it with `kb find <words>`",
+            "Calendar \"c_0123456789abcdef0123456789abcdef0123456789abcdef@group.calendar.google.com\" not found",
+            "no open task \"Überweisung für Größe M\"",
+            "invalid time \"2026-11-05T17:00:00\" (e.g. 2026-11-05T17:00)",
+            "Client file /home/kim/Kaboome/client_secret_1234.json: No such file or directory (os error 2)",
+            "",
+        ] {
+            assert_eq!(without_codes(text), text);
+        }
     }
 
     fn parser(args: &[&str]) -> lexopt::Parser {

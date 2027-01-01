@@ -174,11 +174,11 @@ fn without_a_command_the_help_is_printed() {
 fn an_unknown_command_fails_with_a_hint() {
     let w = World::new("unknown");
     let err = w.fails(&["bogus"]);
-    assert!(err.contains("unknown command \"bogus\"") && err.contains("kb --help"), "{err}");
-    assert!(w.fails(&["task", "bogus"]).contains("unknown command: task bogus"));
-    assert!(w.fails(&["account", "bogus"]).contains("unknown command: account bogus"));
-    assert!(w.fails(&["mock", "bogus"]).contains("unknown command: mock bogus"));
-    assert!(w.fails(&["key", "bogus"]).contains("unknown command: key bogus"));
+    assert!(err.contains("unknown command") && err.contains("kb --help"), "{err}");
+    assert!(w.fails(&["task", "bogus"]).contains("unknown command after kb task"));
+    assert!(w.fails(&["account", "bogus"]).contains("unknown command after kb account"));
+    assert!(w.fails(&["mock", "bogus"]).contains("unknown command after kb mock"));
+    assert!(w.fails(&["key", "bogus"]).contains("unknown command: use kb key rotate"));
     assert!(w.fails(&["--bogus"]).contains("--bogus"));
 }
 
@@ -880,7 +880,7 @@ fn a_group_can_be_created_from_another_account() {
     let out = w.ok(&["group", "create", "family"]);
     assert!(out.contains("Family is a group now"), "{out}");
     assert!(w.vault().is_group(Account::parse("family").unwrap()).unwrap());
-    assert!(w.fails(&["group", "dance", "family"]).contains("unknown command: group dance"));
+    assert!(w.fails(&["group", "dance", "family"]).contains("unknown command: use kb group create"));
 }
 
 // ---------------------------------------------------------------- mcp
@@ -1102,4 +1102,92 @@ fn mcp_survives_nonsense() {
     assert_eq!(c.ask("tools/call", Value::Null)["error"]["code"], -32602);
     assert_eq!(c.call("list_calendar", json!("?"))["result"]["isError"], true);
     assert_eq!(c.ask("ping", json!({}))["error"], Value::Null, "still there");
+}
+
+/// Codes belong on stdin, or behind the calendar. Given in the wrong place they are not
+/// repeated in the error, which ends up in issues, in chats and with a harness (#292).
+#[test]
+fn an_error_never_repeats_a_code() {
+    let w = World::new("codes");
+    let (code, invitation) = ("ABCD-EFGH-SECRETCODE", "KBG1:SECRETCODE:cal@example.org");
+    for args in [
+        &["init", "--join", code][..],
+        &["init", &format!("--join={code}")],
+        &["init", code],
+        &[code],
+        &["sync", code],
+        &["schedule", code],
+        &["account", invitation],
+        &["account", "login", invitation],
+        &["task", code],
+        &["mcp", code],
+        &["key", code],
+        &["group", code],
+        &["group", "join", invitation],
+        &["group", invitation, "private"],
+        &["group", "join", "private", invitation],
+    ] {
+        let r = w.kb(args);
+        assert!(!r.ok, "{args:?}");
+        assert!(!r.out.contains("SECRETCODE") && !r.err.contains("SECRETCODE"), "{args:?}: {}{}", r.out, r.err);
+    }
+    // It says where the code goes, and other mistakes are still named.
+    assert!(w.kb(&["init", "--join", code]).err.contains("read from stdin"));
+    assert!(w.kb(&["key", code]).err.contains("rekey"));
+    assert!(w.kb(&["group", "join", invitation]).err.contains("kb group join <account> <code>"));
+    assert!(w.kb(&["init", &format!("--join={code}")]).err.contains("--join takes no value"));
+    assert!(w.kb(&["init", "--bogus"]).err.contains("--bogus"));
+}
+/// Whatever a code is typed for, a task or a time say, no error shows it. Other words are still
+/// repeated, so that a slip of the pen is found.
+#[test]
+fn a_code_in_place_of_any_word_is_not_repeated() {
+    let w = World::new("codes-anywhere");
+    let out = w.ok(&["key", "rotate"]);
+    let recovery = out.lines().map(str::trim).max_by_key(|l| if l.contains(' ') { 0 } else { l.len() }).unwrap();
+    assert!(recovery.len() > 100 && recovery.contains('-'), "{out}");
+    let lower = recovery.to_lowercase();
+    let invitation = "KBG1:Zm9vYmFyYmF6cXV4:cal@group.calendar.google.com";
+    let time = "2026-11-05T10:00";
+    // "?" is where the code stands.
+    let places: &[&[&str]] = &[
+        &["reject", "?"],
+        &["task", "start", "?"],
+        &["task", "commit", "?", "none"],
+        &["task", "done", "?"],
+        &["task", "log", "?", time, time],
+        &["task", "add", "Title", "--duration", "?"],
+        &["task", "add", "Title", "--duration", "1h", "--due", "?"],
+        &["task", "add", "Title", "--duration", "1h", "--day", "?"],
+        &["sync", "--now", "?"],
+        &["agenda", "?"],
+        &["lines", "?"],
+        &["account", "use", "work", "?"],
+        &["google", "setup", "?"],
+        &["mock", "invite", "--account", "work", "--title", "t", "--start", "?", "--end", time],
+    ];
+    let between = |with: &str| recovery.replace('-', with);
+    // Misread: every tenth letter or so is one that no code has.
+    let misread: String = recovery.char_indices().map(|(n, c)| if n % 11 == 7 && c != '-' { '0' } else { c }).collect();
+    let typed =
+        [between(""), between(" "), between("\n"), between("."), between("_"), between(" – "), between("—"), misread];
+    let invited = "KBG1: Zm9vYmFyYmF6cXV4 : cal@group.calendar.google.com";
+    for code in
+        [recovery, &lower, &recovery[..60], invitation, invited].into_iter().chain(typed.iter().map(String::as_str))
+    {
+        for args in places {
+            let args: Vec<&str> = args.iter().map(|a| if *a == "?" { code } else { a }).collect();
+            let r = w.kb(&args);
+            let shown = r.out + &r.err;
+            let part: String = code.chars().skip(5).take(14).collect();
+            assert!(!r.ok && !shown.contains(&part), "{args:?}: {shown}");
+            assert!(shown.contains("<code>"), "{args:?}: {shown}");
+        }
+    }
+    let uid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+    for (args, word) in
+        [(&["task", "done", "Reprt"][..], "Reprt"), (&["lines", uid], uid), (&["sync", "--now", "noon"], "noon")]
+    {
+        assert!(w.fails(args).contains(word), "{args:?}");
+    }
 }
