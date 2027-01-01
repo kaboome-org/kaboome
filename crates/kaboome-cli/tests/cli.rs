@@ -1166,12 +1166,21 @@ fn a_code_in_place_of_any_word_is_not_repeated() {
         &["google", "setup", "?"],
         &["mock", "invite", "--account", "work", "--title", "t", "--start", "?", "--end", time],
     ];
-    for code in [recovery, &lower, &recovery[..60], invitation] {
+    let between = |with: &str| recovery.replace('-', with);
+    // Misread: every tenth letter or so is one that no code has.
+    let misread: String = recovery.char_indices().map(|(n, c)| if n % 11 == 7 && c != '-' { '0' } else { c }).collect();
+    let typed =
+        [between(""), between(" "), between("\n"), between("."), between("_"), between(" – "), between("—"), misread];
+    let invited = "KBG1: Zm9vYmFyYmF6cXV4 : cal@group.calendar.google.com";
+    for code in
+        [recovery, &lower, &recovery[..60], invitation, invited].into_iter().chain(typed.iter().map(String::as_str))
+    {
         for args in places {
             let args: Vec<&str> = args.iter().map(|a| if *a == "?" { code } else { a }).collect();
             let r = w.kb(&args);
             let shown = r.out + &r.err;
-            assert!(!r.ok && !shown.contains(&code[5..19]), "{args:?}: {shown}");
+            let part: String = code.chars().skip(5).take(14).collect();
+            assert!(!r.ok && !shown.contains(&part), "{args:?}: {shown}");
             assert!(shown.contains("<code>"), "{args:?}: {shown}");
         }
     }
