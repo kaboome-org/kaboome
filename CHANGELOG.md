@@ -50,12 +50,20 @@ PENDING: which earlier versions have each of them, measured or read in the code.
   damaged at Google or Outlook. (#260)
 - Edits now survive when the encrypted record of the same item is damaged at Google or Outlook more than once before
   all devices have heard of it. All devices need this version for that. (#226)
-- PENDING (#309): edits of events with very long notes. (#305)
+- An edit no longer gets lost when the encrypted record of an event with very long notes is damaged at Google or
+  Outlook. Only if the event almost fills a whole record can that still happen. (#305)
 - "Undo" is no longer offered after you sign out, choose another calendar or remove an account. It could bring an
   event back into Kaboome whose calendar was gone. (#228)
   - *With 0.4.0:* delete such an event by hand in Kaboome.
-- PENDING (#293): `kb` repeated a recovery or invitation code in an error message. (#292)
-- PENDING (no pull request yet): `kb key rotate` ignored an extra word and changed the key. (#295)
+- `kb` no longer repeats a recovery or invitation code in an error message, wherever it was typed by mistake. Such
+  messages end up in issues and chats. (#292)
+- `kb` no longer runs a command with a word too many. So far it ignored the word: `kb key rotate <code>`, typed instead
+  of `kb key rekey`, made a new key that all other devices then needed. (#295)
+- If the app ended while it was taking over changes of another device, a change nobody had made could wait in the
+  review. It held up the sync on a computer, an iPhone or an iPad, and approving it undid the other device's change
+  everywhere. Now Kaboome finishes at the next start what it was saving, also in a folder 0.4.0 left like that. (#313)
+  - *With 0.4.0:* after a crash, look at what waits in the review. Reject what you did not change yourself, and approve your
+    own edit.
 
 ### Known limitations
 
@@ -74,8 +82,10 @@ PENDING: which earlier versions have each of them, measured or read in the code.
   in Kaboome by hand. (#266)
 - **With the private calendar at Outlook,** an event or task you delete on one device can stay on another one that has to
   read that calendar from the start, for example after a change of the key. Delete it there as well. (#288)
-- PENDING (#309): if the encrypted entry of an event with very long notes (about 30,000 characters) is damaged, a change
-  made on another device can get lost. (#305)
+- If the encrypted entry of an event whose notes almost fill a whole entry (about 30,000 characters) is damaged, a change
+  made on another device can still get lost. (#305)
+- If Kaboome 0.4.0 or older ended while you undid something, removed an account or it planned focus time, a change you did
+  not make can still wait in the review after the update. Reject it. (#313)
 - **Outside Central European Time:** working hours, focus time and what repeats are planned by the time in Berlin, not that
   of your device. The calendar and the widgets show the right times. (#235)
 - **Desktop builds are not signed.** macOS: right-click the app and choose Open on the first start. Windows: SmartScreen
