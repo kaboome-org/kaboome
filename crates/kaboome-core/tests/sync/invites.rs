@@ -359,3 +359,66 @@ fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
         assert!(failed.is_empty(), "{damages} damages, {} of {runs}:\n{}", failed.len(), failed.join("\n"));
     }
 }
+
+/// The values return to earlier ones, details are taken out and the invitation is switched to
+/// "only the title" and back: once all have synced, the guests see what the event says.
+#[test]
+fn an_invitation_is_as_the_event_in_the_end_after_any_damage() {
+    let runs = std::env::var("KB_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(5);
+    for (damages, seed) in (1..=3).flat_map(|d| (1..=runs).map(move |s| (d, s))) {
+        let mut rnd = damaged::random(seed);
+        let (w, mut ds) = sent("invited-returns");
+        let mut log = vec![];
+        let at: Vec<u64> = (0..damages).map(|_| 2 + rnd(12)).collect();
+        for n in 1..=18 {
+            if at.contains(&n) {
+                damage(&w, &record_id(&ds[0], "shop"));
+                log.push("DAMAGE".to_owned());
+            }
+            let i = rnd(3) as usize;
+            if rnd(2) == 1 {
+                ds[i].sync(&w, NOW);
+                log.push(format!("sync {i}"));
+                continue;
+            }
+            let text = ["", "one", "two"][rnd(3) as usize];
+            let mode = rnd(4) == 0;
+            change(&mut ds[i], |e| match i {
+                0 if mode && e.invite == Invite::Open => e.invite = Invite::OpenDetails,
+                0 if mode => e.invite = Invite::Open,
+                0 => e.description = text.into(),
+                1 => e.summary = format!("Title {text}"),
+                _ => e.location = text.into(),
+            });
+            log.push(format!("edit {i} {text:?} {mode}"));
+        }
+        for _ in 0..4 {
+            for d in &mut ds {
+                d.sync(&w, NOW);
+            }
+        }
+        let mails = w.google().notices().len();
+        for d in &mut ds {
+            d.sync(&w, NOW);
+        }
+        let case = format!("{damages} damages, seed {seed}: {}", log.join(", "));
+        assert_eq!(w.google().notices().len(), mails, "{case}");
+        let (e, s) = (stored(&ds[0], "shop"), shown(&w));
+        let details = e.invite == Invite::OpenDetails;
+        let text = |t: &str| if details { t.to_owned() } else { String::new() };
+        assert_eq!((s.0, s.1, s.2), (e.summary.clone(), text(&e.description), text(&e.location)), "{case}");
+    }
+}
+
+/// From which version it was made is nobody's business but the user's.
+#[test]
+fn an_invitation_says_only_sealed_from_which_version_it_is() {
+    let (w, [a, ..]) = sent("invited-sealed");
+    let (_, clock) = a.vault.item_with_clock("shop").unwrap().unwrap();
+    let e = invitation(&w, Account::PRIVATE).unwrap();
+    let parts: Vec<_> = e.private.iter().filter(|(k, _)| k.starts_with("kbv")).collect();
+    assert!(parts.len() > 1 && parts.iter().all(|(_, v)| v.len() <= 1000), "{parts:?}");
+    assert!(parts[0].1.starts_with("kaboome:"), "{parts:?}");
+    let device = clock.rsplit('.').next().unwrap();
+    assert!(!format!("{e:?}").contains(device) && !format!("{e:?}").contains(&clock));
+}

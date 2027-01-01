@@ -719,6 +719,7 @@ impl Syncer<'_> {
         if self.vault.meta("member")?.as_deref() != Some(tag.as_bytes()) {
             self.vault.set_meta("member", tag.as_bytes())?;
         }
+        self.note_invite_edits()?;
         // The data calendar first: it may bring accounts added on other devices.
         self.pull_calendar(Cal::Data, report)?;
         for account in self.accounts()? {
@@ -2795,10 +2796,10 @@ impl Syncer<'_> {
             if !tag.is_empty() {
                 ev.private.insert(SENT_UNDER.into(), tag.clone());
             }
-            let mut known = None;
-            if let Some((etag, f)) = owned.get(id).filter(|(_, f)| f != ELSEWHERE) {
-                match self.after_damage(cal, e, &mut ev, etag, *f == fp)? {
-                    Differs::Send(parts) => known = parts,
+            self.mark_made(&mut ev, &e.uid, vec![])?;
+            if let Some((etag, _)) = owned.get(id).filter(|(_, f)| *f != fp && f != ELSEWHERE) {
+                match self.after_damage(cal, &e.uid, &mut ev, etag)? {
+                    Differs::Send => {}
                     // The mark of its claim may be out of date all the same.
                     Differs::Leave if under.is_none_or(|u| *u == tag) => continue,
                     Differs::Leave => {}
@@ -2809,6 +2810,7 @@ impl Syncer<'_> {
             let saved = match owned.get(id) {
                 // Up to date, and not marked with a claim that is gone.
                 Some((_, f)) if *f == fp && under.is_none_or(|u| *u == tag) => {
+                    self.forget_invite_edits(&e.uid)?;
                     if under.is_none() && !tag.is_empty() {
                         self.set_owned_key(&under_key, id, "", &tag)?;
                     }
@@ -2828,9 +2830,7 @@ impl Syncer<'_> {
                 Sent::Later => continue,
             };
             self.set_owned_key(&key, id, &saved.etag, &fp)?;
-            if let Some(parts) = known {
-                self.note_shown(&e.uid, &parts)?;
-            }
+            self.forget_invite_edits(&e.uid)?;
             if !tag.is_empty() {
                 self.set_owned_key(&under_key, id, "", &tag)?;
             }
