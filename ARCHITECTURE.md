@@ -671,7 +671,8 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
      Every later
      version of the record carries the note on (locally: `written_over`, `contained` and `forks`), because some device may still
      not have heard; whoever knew more puts that in and sends the record again, even if nothing else changed. If the
-     record gets too long, `forks` is left out first, then the versions of the oldest stretches. Versions up to 0.4.0 note and read
+     record gets too long, these versions are first told by what differs from its own notes (`sync/short.rs`); if that is not enough,
+     `forks` is left out, then the versions of the oldest stretches. Versions up to 0.4.0 note and read
      only the last damage.
      A deletion does not go over a damaged record: the item comes back,
      is sent over it at once and can be deleted again. Only focus time the planner dropped by itself goes, with its record.
