@@ -617,19 +617,36 @@ The same tools for a client the user connects: Claude Desktop, Claude Code, Curs
    - A record moved to another calendar (into a group, say) is deleted in one and new in the other, listed in any
      order. If it was edited here meanwhile, the deletion leaves the base for the rest of the pull, so that the move
      and the edit are merged. If the push finds the record gone, the move came after the pull: the other calendars
-     are listed again before the edit revives the record. A device that does not reach the new calendar just then
-     takes the move for a deletion, and its edit brings the event back in the old one. When it reaches the calendar
-     again, the move wins, and that edit is lost (#242).
+     are listed again before the edit revives the record. The base is also kept on the device (`kept_base`), so a sync
+     may break off between the two listings. A device that does not reach the new calendar just then takes the move for
+     a deletion, and its edit brings the event back in the old one: then there are two records, see below.
    - A moved record says in its ciphertext when it was moved and which version the mover knew at the old place
-     (`moved`). Only a further move changes that; edits carry it on. Nothing is decided by it yet: it is there to tell
-     which of two records of one event stays (#274). Versions up to 0.4.0 drop it with their next change. A device that
+     (`moved`). Only a further move changes that; edits carry it on. It tells which of two records of one event stays.
+     Versions up to 0.4.0 drop it with their next change. A device that
      knew it then keeps the time, for that calendar only, but not what the mover knew: the older version may have seen
      more. It is left out where the event would otherwise not fit into one entry. The new record is sealed before the
      old one is deleted, so an event too long for the other calendar stays where it is.
    - A record that was deleted and that an edit brought back says so in its ciphertext (`back`), until it is moved. An
      older version may have moved the event on without saying so (no `moved`); the record brought back at the place
-     before must then not count as the later one. Nothing is decided by it yet, and versions up to 0.4.0 drop it.
-     Carried on and left out like `moved`.
+     before must then not count as the later one. With it goes the clock of the version the edit was made on (`from`).
+     Versions up to 0.4.0 drop both. Carried on and left out like `moved`.
+   - **Two records of one event** (`sync/two_records.rs`): if a record turns up while the one known in another calendar
+     is still there, the event is noted (`second_records`), and the push chooses one before it sends anything else.
+     - Which one stays follows only from what the two records say, so every device picks the same: one that was moved
+       and not brought back since (the later move), then one that says nothing (the later clock), then one that was brought
+       back. A tie goes by the entry ID. Each record has a rank of its own: rules for pairs went in a circle with three
+       calendars. If the device knows a move that an older version dropped from the record, it writes that in first.
+     - The loser is merged into the winner only against the very version both were made from: the one `seen` and `from`
+       name, if this device still has it, and neither was ever damaged. Otherwise the winner stays whole, details show
+       only if both records show them, and the sync names the event. An edit not sent yet goes in either way.
+     - The winner is written first, **also if nothing in it changes**: its new etag stops a device that found the other
+       one better a moment ago. It no longer says `seen`, but which entry it was chosen over (`merged`: ID and etag). So
+       nothing is merged twice, and a text taken out since does not come back. Then the loser is deleted with
+       `If-Match`. If that breaks off, the next sync does it again.
+     - Guests of a group event only show the winner; the host's devices decide. Nothing is decided while a change waits
+       in the review or can still be undone, or while one of the calendars is out of reach.
+     - Limits: a device that has not kept the common version and syncs first loses the edit, but names it. The same
+       after a damage, and if an older version brought the event back.
    - An event deleted elsewhere and edited here comes back, as an edit beats a deletion, but **without its details**: its
      releases are taken back (in a group: it is encrypted, and the sync says so), and the user is asked again. An
      invitation comes back as a private event. A moved event keeps its details. If the edit still waits in the review,

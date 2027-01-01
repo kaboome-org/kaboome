@@ -7540,3 +7540,6 @@ mod standings;
 
 #[path = "sync/brought_back.rs"]
 mod brought_back;
+
+#[path = "sync/two_records.rs"]
+mod two_records;

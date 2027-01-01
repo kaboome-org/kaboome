@@ -471,6 +471,16 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Die Einladung „{title}“ wurde inzwischen abgelehnt, damit entfällt auch deine Änderung daran",
     ),
     (
+        "sync.twoRecords",
+        "“{title}” was in two calendars; the version in {account} stays, and changes made only to the other one are gone",
+        "„{title}“ stand in zwei Kalendern; die Fassung in {account} bleibt, Änderungen nur an der anderen entfallen",
+    ),
+    (
+        "sync.twoRecordsHidden",
+        "“{title}” was in two calendars and shows only the busy time there now, because one of the two did not show its details; you can show them again in the event",
+        "„{title}“ stand in zwei Kalendern und zeigt dort nur noch die belegte Zeit, weil einer der beiden Einträge keine Details zeigte; im Termin lässt sich das wieder ändern",
+    ),
+    (
         "sync.nativeGone",
         "“{title}” no longer reaches this device, so your change to it is gone too",
         "„{title}“ kommt auf diesem Gerät nicht mehr an, damit entfällt auch deine Änderung daran",

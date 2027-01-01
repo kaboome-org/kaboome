@@ -488,6 +488,7 @@ impl Vault {
     pub fn reset_sync_state(&self) -> Result<()> {
         self.db.execute_batch(
             "DELETE FROM remote; DELETE FROM moved; DELETE FROM brought_back; DELETE FROM owned;
+             DELETE FROM place_notes; DELETE FROM kept_base; DELETE FROM second_records;
              DELETE FROM sync_tokens;",
         )?;
         Ok(())
@@ -1728,6 +1729,17 @@ fn open_db(path: &Path) -> Result<Connection> {
          -- Where an edit brought a deleted record back (see `Place` in sync.rs).
          CREATE TABLE IF NOT EXISTS brought_back (
              uid TEXT NOT NULL, calendar TEXT NOT NULL, PRIMARY KEY (uid, calendar));
+         -- What else its record says about that (see `Place`).
+         CREATE TABLE IF NOT EXISTS place_notes (
+             uid TEXT NOT NULL, calendar TEXT NOT NULL, made_from TEXT, merged_id TEXT, merged_etag TEXT,
+             PRIMARY KEY (uid, calendar));
+         -- The last version known at a place the item left or was brought back to, and other
+         -- records of an item that has one in `remote` (see sync/two_records.rs).
+         CREATE TABLE IF NOT EXISTS kept_base (
+             uid TEXT PRIMARY KEY, path TEXT NOT NULL, ics TEXT NOT NULL, hlc TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS second_records (
+             uid TEXT NOT NULL, calendar TEXT NOT NULL, event_id TEXT NOT NULL, says TEXT,
+             PRIMARY KEY (uid, calendar));
          -- Events Kaboome owns in primary calendars (blockers, plaintext copies).
          CREATE TABLE IF NOT EXISTS owned (
              calendar TEXT NOT NULL, event_id TEXT NOT NULL, etag TEXT NOT NULL, fingerprint TEXT NOT NULL,

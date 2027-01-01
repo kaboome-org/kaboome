@@ -34,6 +34,7 @@ use crate::vault::{Vault, VaultError, parse_hlc};
 
 mod damages;
 mod standings;
+mod two_records;
 
 use damages::{Contained, WrittenOver};
 
@@ -321,6 +322,10 @@ struct Payload {
     /// See `Place`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     back: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merged: Option<(String, String)>,
 }
 
 /// What a record says about how it came to the calendar it is in.
@@ -331,6 +336,11 @@ struct Place {
     /// a version that does not say so, and be in another calendar as well. Carried on like
     /// `moved`, until the record is moved. Versions up to 0.4.0 drop it.
     back: bool,
+    /// The clock of the version that edit was made on, if known. Goes with `back`.
+    from: Option<String>,
+    /// Another record of the event this one was chosen over (see sync/two_records.rs): ID and
+    /// etag of the entry. What it held is in this one, or was named as lost.
+    merged: Option<(String, String)>,
 }
 
 /// The record was moved here from another calendar. Set by whoever moves it and carried
@@ -685,6 +695,11 @@ impl Row {
     fn holds_a_record(&self) -> bool {
         self.base.is_some() || self.over.is_some()
     }
+
+    /// The rest: also a record to be sealed anew has no base (see `reseal`), but a clock.
+    fn is_tombstone(&self) -> bool {
+        !self.holds_a_record() && self.hlc.is_empty()
+    }
 }
 
 /// Focus time as the planner put it, not moved by hand.
@@ -812,6 +827,7 @@ impl Syncer<'_> {
         self.push_shared::<AccountList>(report)?;
         self.push_shared::<Shared>(report)?;
         self.reconcile_standings(clock(), report)?;
+        self.settle_second_records(&clock, report)?;
         let mut uids: BTreeSet<String> = self.vault.snapshot()?.into_keys().collect();
         let mut stmt = self.vault.db().prepare("SELECT uid FROM remote")?;
         for uid in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -837,7 +853,7 @@ impl Syncer<'_> {
                 done => done?,
             }
         }
-        for table in ["moved", "brought_back"] {
+        for table in ["moved", "brought_back", "place_notes", "kept_base"] {
             let sql = format!("DELETE FROM {table} WHERE uid NOT IN (SELECT uid FROM snapshot)");
             self.vault.db().execute(&sql, [])?;
         }
@@ -848,7 +864,8 @@ impl Syncer<'_> {
         self.finish_standings(report)?;
         self.reconcile_group_records(clock(), report)?;
         self.reconcile_dismissed(clock(), report)?;
-        self.reconcile_marks(clock(), report)
+        self.reconcile_marks(clock(), report)?;
+        self.say_what_was_chosen(report)
     }
 
     /// The items to derive entries at the provider from; `None` while the last change
@@ -898,6 +915,7 @@ impl Syncer<'_> {
             "DELETE FROM owned WHERE calendar IN (?1, ?2, ?3)",
             params![cal.key(), mirror_key(account), sent_under_key(account)],
         )?;
+        db.execute("DELETE FROM second_records WHERE calendar = ?1", params![cal.key()])?;
         // The data calendar is listed again in full, so mirrors from other devices come in.
         db.execute("DELETE FROM sync_tokens WHERE calendar IN (?1, ?2)", params![cal.key(), Cal::Data.key()])?;
         db.execute("DELETE FROM sync_tokens WHERE calendar = ?1", params![format!("{}/primary", account)])?;
@@ -1431,7 +1449,16 @@ impl Syncer<'_> {
     }
 
     fn apply_record(&mut self, r: Record, cal: Cal, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
+        if self.finds_second(&r, cal, ev, report)? {
+            return Ok(());
+        }
+        self.apply_only_record(r, cal, ev, report)
+    }
+
+    /// The same if no other record of the event counts.
+    fn apply_only_record(&mut self, r: Record, cal: Cal, ev: &RemoteEvent, report: &mut Report) -> Result<()> {
         let uid = r.item.uid().to_owned();
+        self.recall_base(&uid, &r, report)?;
         self.apply_over(&uid, Some((r.item, r.hlc)), r.over, cal, ev, report)?;
         // Nothing is decided by it yet. Not if the record was put off.
         if !self.row(&uid)?.is_some_and(|row| row.cal == cal && row.etag == ev.etag) {
@@ -1447,11 +1474,13 @@ impl Syncer<'_> {
             (theirs, _) => theirs.is_none(),
         };
         let back = r.place.back || (known.back && same_move);
+        // Missing: an older version wrote the record, and what it was made from is not known.
+        let (from, merged) = (r.place.from, r.place.merged);
         let moved = r.place.moved.or(known.moved.map(|m| Moved { seen: None, ..m }));
         if let Some(m) = &moved {
             self.vault.observe(&m.at)?;
         }
-        self.set_place(&uid, cal, &Place { moved, back })?;
+        self.set_place(&uid, cal, &Place { moved, back, from, merged })?;
         self.forget_moves(&uid, cal)
     }
 
@@ -1575,9 +1604,10 @@ impl Syncer<'_> {
                 self.drop_gone_native(uid, l, cal, ev, report)?;
             } else {
                 if was_here && self.vault.item_with_clock(uid)?.is_some() {
-                    self.set_brought_back(uid, cal)?;
+                    self.set_brought_back(uid, cal, mine_left.as_ref().map(|(_, h)| h.as_str()))?;
                 }
                 if let Some(base) = mine_left {
+                    self.keep_base(uid, &base.0, &base.1)?;
                     let hidden = self.hide_details(uid)?;
                     report.left.insert(uid.to_owned(), Left { base, hidden });
                 }
@@ -1721,6 +1751,7 @@ impl Syncer<'_> {
                         // base: the pull has seen the deletion, and nothing elsewhere.)
                         let row = self.row(uid)?.filter(|r| (r.cal, &r.event_id) == (cal, &id));
                         let was_here = !native && row.as_ref().is_some_and(Row::holds_a_record);
+                        let base = row.as_ref().and_then(|r| r.base.clone().map(|b| (b, r.hlc.clone())));
                         if !native && row.is_some_and(|r| r.base.is_some()) {
                             // Asked first: that its invitation is gone makes the event private.
                             let answered = self.only_answered(uid)?;
@@ -1745,7 +1776,10 @@ impl Syncer<'_> {
                         }
                         // Not for a move to where the event had been before.
                         if was_here {
-                            self.set_brought_back(uid, cal)?;
+                            self.set_brought_back(uid, cal, base.as_ref().map(|(_, h)| h.as_str()))?;
+                            if let Some((b, hlc)) = &base {
+                                self.keep_base(uid, b, hlc)?;
+                            }
                         }
                         // Deleted elsewhere: keep the tombstone's etag so the update revives it.
                         self.set_row(uid, cal, &id, &current.etag, None, "")?;
@@ -1950,31 +1984,18 @@ impl Syncer<'_> {
         let place = match &old {
             Some(r) => {
                 let seen = Some(r.hlc.clone()).filter(|h| r.over.is_none() && !h.is_empty());
-                Place { moved: Some(Moved { at: self.vault.tick()?, seen }), back: false }
+                Place { moved: Some(Moved { at: self.vault.tick()?, seen }), ..Place::default() }
             }
             None => self.place(uid, cal)?,
         };
         // Sealed before the old record goes: too long for one entry, it stays where it is.
-        // Without what else is noted if it only fits like that.
-        let ev = match &written_over {
-            Some(o) => {
-                // The versions known before the damages go first, the oldest first.
-                let mut forms = (0..=o.contains.len()).flat_map(|left_out| {
-                    let over = || self.over_to_seal(o, left_out, group.is_some());
-                    [(Some(over()), place.clone()), (Some(over()), Place::default())]
-                });
-                let seal = |(over, place)| self.seal_record(keys, &id, &sealed_item, &hlc, over, place);
-                let first = seal(forms.next().expect("at least one form"));
-                forms.fold(first, |ev, form| ev.or_else(|_| seal(form)))?
-            }
-            None => {
-                let seal = |place| self.seal_record(keys, &id, &sealed_item, &hlc, None, place);
-                seal(place.clone()).or_else(|_| seal(Place::default()))?
-            }
-        };
+        let ev = self.seal_version(keys, &id, &sealed_item, &hlc, written_over.as_ref(), &place, group.is_some())?;
         if let Some(r) = old {
             // Noted first: if the sync breaks off after the deletion, it is still known.
             self.set_place(uid, cal, &place)?;
+            if let Some(base) = &r.base {
+                self.keep_base(uid, base, &r.hlc)?;
+            }
             match self.api.delete(r.cal, &r.event_id, &r.etag) {
                 Ok(()) | Err(ApiError::NotFound) => {}
                 Err(ApiError::PreconditionFailed) => return Ok(Outcome::Retry(r.cal, r.event_id)),
@@ -2550,8 +2571,34 @@ impl Syncer<'_> {
     /// An encrypted entry for the data calendar: a record or a mirror (`marker`).
     fn seal_event(&self, marker: &str, id: &str, item: &Item, hlc: &str) -> Result<RemoteEvent> {
         let (path, ics) = (item.rel_path(), item.to_ics(self.vault.tz()));
-        let payload = Payload { path, ics, hlc: hlc.to_owned(), over: None, moved: None, back: false };
+        let payload = Payload { path, ics, hlc: hlc.to_owned(), over: None, moved: None, back: false, from: None, merged: None };
         self.seal_payload(self.keys, marker, id, &payload)
+    }
+
+    /// An item's record with all that is noted about it, or with less if it only fits like that.
+    #[allow(clippy::too_many_arguments)]
+    fn seal_version(
+        &self,
+        keys: &WorkingKeys,
+        id: &str,
+        item: &Item,
+        hlc: &str,
+        written_over: Option<&WrittenOver>,
+        place: &Place,
+        in_group: bool,
+    ) -> Result<RemoteEvent> {
+        let Some(o) = written_over else {
+            let seal = |place| self.seal_record(keys, id, item, hlc, None, place);
+            return seal(place.clone()).or_else(|_| seal(Place::default()));
+        };
+        // The versions known before the damages go first, the oldest first.
+        let mut forms = (0..=o.contains.len()).flat_map(|left_out| {
+            let over = || self.over_to_seal(o, left_out, in_group);
+            [(Some(over()), place.clone()), (Some(over()), Place::default())]
+        });
+        let seal = |(over, place)| self.seal_record(keys, id, item, hlc, over, place);
+        let first = seal(forms.next().expect("at least one form"));
+        forms.fold(first, |ev, form| ev.or_else(|_| seal(form)))
     }
 
     fn seal_record(
@@ -2561,10 +2608,10 @@ impl Syncer<'_> {
         item: &Item,
         hlc: &str,
         over: Option<Over>,
-        Place { moved, back }: Place,
+        Place { moved, back, from, merged }: Place,
     ) -> Result<RemoteEvent> {
         let (path, ics) = (item.rel_path(), item.to_ics(self.vault.tz()));
-        self.seal_payload(keys, RECORD, id, &Payload { path, ics, hlc: hlc.to_owned(), over, moved, back })
+        self.seal_payload(keys, RECORD, id, &Payload { path, ics, hlc: hlc.to_owned(), over, moved, back, from, merged })
     }
 
     fn seal_payload(&self, keys: &WorkingKeys, marker: &str, id: &str, payload: &Payload) -> Result<RemoteEvent> {
@@ -2621,7 +2668,8 @@ impl Syncer<'_> {
             WrittenOver { damage: o.damage, contains, unsent: false, only_last }
         });
         // Copies written by older versions carry German account names in native UIDs.
-        Ok(Ok(Record { item: item.modernize(), hlc: p.hlc, over, place: Place { moved: p.moved, back: p.back } }))
+        let place = Place { moved: p.moved, back: p.back, from: p.from, merged: p.merged };
+        Ok(Ok(Record { item: item.modernize(), hlc: p.hlc, over, place }))
     }
 
     /// Keeps the encrypted copies of every reachable calendar's events (except the
@@ -4085,7 +4133,11 @@ impl Syncer<'_> {
         let get = |r: &rusqlite::Row| Ok(Moved { at: r.get(0)?, seen: r.get(1)? });
         let moved = db.query_row(sql, params![uid, cal.key()], get).optional()?;
         let sql = "SELECT EXISTS (SELECT 1 FROM brought_back WHERE uid = ?1 AND calendar = ?2)";
-        Ok(Place { moved, back: db.query_row(sql, params![uid, cal.key()], |r| r.get(0))? })
+        let back = db.query_row(sql, params![uid, cal.key()], |r| r.get(0))?;
+        let sql = "SELECT made_from, merged_id, merged_etag FROM place_notes WHERE uid = ?1 AND calendar = ?2";
+        let get = |r: &rusqlite::Row| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.zip(r.get(2)?)));
+        let (from, merged) = db.query_row(sql, params![uid, cal.key()], get).optional()?.unwrap_or_default();
+        Ok(Place { moved, back, from, merged })
     }
 
     fn set_place(&self, uid: &str, cal: Cal, place: &Place) -> Result<()> {
@@ -4095,16 +4147,28 @@ impl Syncer<'_> {
                 params![uid, cal.key(), m.at, m.seen],
             )?;
         }
+        let (id, etag) = place.merged.clone().unzip();
+        self.vault.db().execute(
+            "INSERT OR REPLACE INTO place_notes (uid, calendar, made_from, merged_id, merged_etag)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![uid, cal.key(), place.from, id, etag],
+        )?;
         if place.back {
-            return self.set_brought_back(uid, cal);
+            return self.set_brought_back(uid, cal, place.from.as_deref());
         }
         let sql = "DELETE FROM brought_back WHERE uid = ?1 AND calendar = ?2";
         self.vault.db().execute(sql, params![uid, cal.key()])?;
         Ok(())
     }
 
-    /// The record of `uid` was deleted in `cal`, and an edit made here brings it back.
-    fn set_brought_back(&self, uid: &str, cal: Cal) -> Result<()> {
+    /// The record of `uid` was deleted in `cal`, and an edit made here to the version with the
+    /// clock `from` brings it back.
+    fn set_brought_back(&self, uid: &str, cal: Cal, from: Option<&str>) -> Result<()> {
+        self.vault.db().execute(
+            "INSERT INTO place_notes (uid, calendar, made_from) VALUES (?1, ?2, ?3)
+             ON CONFLICT (uid, calendar) DO UPDATE SET made_from = excluded.made_from",
+            params![uid, cal.key(), from],
+        )?;
         let sql = "INSERT OR IGNORE INTO brought_back (uid, calendar) VALUES (?1, ?2)";
         self.vault.db().execute(sql, params![uid, cal.key()])?;
         Ok(())
@@ -4112,7 +4176,7 @@ impl Syncer<'_> {
 
     /// The record of `uid` is in `cal`: what was noted for other calendars is over.
     fn forget_moves(&self, uid: &str, cal: Cal) -> Result<()> {
-        for table in ["moved", "brought_back"] {
+        for table in ["moved", "brought_back", "place_notes"] {
             let sql = format!("DELETE FROM {table} WHERE uid = ?1 AND calendar <> ?2");
             self.vault.db().execute(&sql, params![uid, cal.key()])?;
         }
