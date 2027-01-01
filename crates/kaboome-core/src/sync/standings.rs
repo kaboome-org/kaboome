@@ -1,9 +1,10 @@
 //! Standing meetings between the user's devices and towards the guests (#277).
 //!
 //! `standing::decide` says what to do; this does it, always in the same order:
-//! 1. the record of the week, only if nobody has changed it since it was read,
-//! 2. the event, an ordinary own one, whose invitation the rest of the sync sends,
-//! 3. the record again, once the event is at the provider: it has followed.
+//! 1. the claim of the invitation: which calendar sends it,
+//! 2. the record of the week, only if nobody has changed it since it was read,
+//! 3. the event, an ordinary own one, whose invitation the rest of the sync sends,
+//! 4. the record again, once the event is at the provider: it has followed.
 //!
 //! So only one device places or moves, and one that stops in between leaves behind what
 //! another can finish. Both kinds of records are unknown to older versions, which ignore them.
@@ -19,6 +20,8 @@ pub(super) const WEEK: &str = "standing-week";
 const ACCEPTED: &str = "accepted-invitations";
 /// How long the record of a week is kept after it.
 const KEEP_WEEKS: i64 = 28;
+/// How many weeks before that are looked through for claims left over.
+const TIDY_WEEKS: i64 = 52;
 
 /// What came of writing a record.
 enum Written {
@@ -275,6 +278,7 @@ impl Syncer<'_> {
         let groups = self.groups()?;
         for k in kept.into_iter().filter(|k| !k.locked) {
             let Some(terms) = k.mine.terms() else { continue };
+            self.note_deleted(&k.mine, report)?;
             // Only who can send may decide. A group's guests are never invited by the provider.
             if !self.reaches(terms.account, report) || groups.contains(&terms.account) {
                 continue;
@@ -343,7 +347,7 @@ impl Syncer<'_> {
         // Only those to the time it has now.
         let current = heard.filter(|h| meeting.is_some_and(|e| e.start == h.start));
         let answers = if current.is_some() { all.clone() } else { vec![] };
-        let gone = event.is_none() && self.was_deleted(kept.as_ref().map(|k| &k.mine.week), &uid)?
+        let gone = event.is_none() && self.was_deleted(kept.as_ref().map(|k| &k.mine))?
             || event.is_some() && meeting.is_none();
         let step = {
             let around = self.vault.around_meeting(
@@ -389,12 +393,29 @@ impl Syncer<'_> {
         let first = kept.is_none();
         let mut kept = match (kept, &next) {
             (Some(k), _) => k,
-            (None, Some(w)) => {
-                Kept::new(WeekOf { standing: standing.uid.clone(), monday, event: uid.clone(), week: w.clone() })
-            }
+            (None, Some(w)) => Kept::new(WeekOf {
+                standing: standing.uid.clone(),
+                monday,
+                event: uid.clone(),
+                account: terms.account,
+                week: w.clone(),
+            }),
             (None, None) => return Ok(()),
         };
-        // 1. The record.
+        // 1. The claim, before there is a record or an event. To a device that cannot read the
+        // record (an older version) the event is one like any other, and it would invite from its
+        // own calendar. And a record without claim and event says that the event was deleted.
+        let places = matches!(step, Step::Place(_) | Step::Finish(..));
+        if places && event.is_none() {
+            if !self.claim_first(terms.account, &uid, report)? {
+                return Ok(());
+            }
+            // Under an account the meeting had before.
+            for before in self.claimed_under(&kept.mine)?.into_iter().filter(|a| *a != terms.account) {
+                self.drop_claim(before, &uid, report)?;
+            }
+        }
+        // 2. The record.
         if let Some(week) = next {
             if let Written::No = self.write_week(&id, &mut kept, week, report)? {
                 return Ok(());
@@ -404,12 +425,6 @@ impl Syncer<'_> {
             if first && !self.api.unique_ids(Cal::Data) {
                 return Ok(());
             }
-        }
-        // 2. The claim, before there is an event: to a device that cannot read the record (an
-        // older version) that is one like any other, and it would invite from its own calendar.
-        let places = matches!(step, Step::Place(_) | Step::Finish(..));
-        if places && event.is_none() && !self.claim_first(terms.account, &uid, report)? {
-            return Ok(());
         }
         // 3. The event.
         match step {
@@ -487,15 +502,51 @@ impl Syncer<'_> {
         Ok(self.vault.note_meeting(uid)?)
     }
 
-    /// Whether the event of a week that is not `done` was deleted, rather than never written.
-    /// Outlook cannot say so: there only a device that has had the event knows.
-    fn was_deleted(&mut self, week: Option<&Week>, uid: &str) -> Result<bool> {
-        if !week.is_some_and(|w| !w.done && w.from.is_empty() && matches!(w.fate, Fate::Placed(_))) {
-            return Ok(false);
+    /// The event of a week that is not `done` is deleted here: said in the record before the
+    /// deletion goes out, also by a device that decides nothing else about the meeting.
+    fn note_deleted(&mut self, standing: &Standing, report: &mut Report) -> Result<()> {
+        for (id, mut kept) in self.vault.kept_weeks()? {
+            let uid = kept.mine.event.clone();
+            let week = &kept.mine.week;
+            if kept.mine.standing != standing.uid
+                || kept.locked
+                || !is_first(week)
+                || self.row(&uid)?.is_none_or(|r| r.base.is_none())
+                || self.vault.item_with_clock(&uid)?.is_some()
+                || report.protected.contains(&uid)
+                || report.put_off.contains_key(&uid)
+                || self.vault.is_pending(&uid)?
+            {
+                continue;
+            }
+            if let Some(week) = Week::after(Some(week), &Step::Skip(Why::Removed), None, &[]) {
+                self.write_week(&id, &mut kept, week, report)?;
+            }
         }
+        Ok(())
+    }
+
+    /// The accounts under which the invitation of this week's meeting is claimed: one, or two
+    /// while the user has just chosen another one.
+    fn claimed_under(&self, week: &WeekOf) -> Result<Vec<Account>> {
+        let claims = self.owned_by(CLAIM)?;
+        let accounts: BTreeSet<Account> = self.accounts()?.into_iter().chain([week.account]).collect();
+        Ok(accounts.into_iter().filter(|a| claims.contains_key(&self.claim_id(*a, &week.event))).collect())
+    }
+
+    /// Whether the event of a week that is not `done` was deleted, rather than never written.
+    fn was_deleted(&mut self, week: Option<&WeekOf>) -> Result<bool> {
+        let Some(week) = week.filter(|w| is_first(&w.week)) else { return Ok(false) };
+        let uid = &week.event;
         if self.row(uid)?.is_some() || self.vault.had_meeting(uid)? {
             return Ok(true);
         }
+        // Written before the record, and it goes with the event, also by older versions. Under
+        // whatever account: the user may have changed it since.
+        if self.claimed_under(week)?.is_empty() {
+            return Ok(true);
+        }
+        // Outlook cannot say more.
         if !self.api.remembers_deletions(Cal::Data) {
             return Ok(false);
         }
@@ -547,11 +598,29 @@ impl Syncer<'_> {
                 self.delete_remote(Cal::Data, &id, etag)?;
                 report.owned_deleted += 1;
             }
-            // Left over if there never was an event.
-            if let Some(terms) = self.vault.kept_standing(&kept.mine.standing)?.and_then(|k| k.mine.terms()) {
-                self.drop_claim(terms.account, &kept.mine.event, report)?;
+            for account in self.claimed_under(&kept.mine)? {
+                self.drop_claim(account, &kept.mine.event, report)?;
             }
             self.vault.drop_week(&id)?;
+        }
+        // Claims of weeks without a record: the device stopped in between.
+        let claims = self.owned_by(CLAIM)?;
+        if claims.is_empty() {
+            return Ok(());
+        }
+        let accounts = self.accounts()?;
+        for k in self.vault.kept_standings()? {
+            for back in 1..=TIDY_WEEKS {
+                let Ok(week) = standing::monday(old).checked_sub(jiff::Span::new().days(KEEP_WEEKS + 7 * back)) else {
+                    break;
+                };
+                let uid = k.mine.meeting_uid(self.keys, self.provider, week);
+                for account in &accounts {
+                    if claims.contains_key(&self.claim_id(*account, &uid)) {
+                        self.drop_claim(*account, &uid, report)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -588,6 +657,11 @@ fn guests_busy(
     // This meeting is in their calendars, too.
     busy.retain(|b| Some(*b) != meeting);
     Ok(busy)
+}
+
+/// Whether the event of the week is the first one, and nobody has noted that it is there.
+fn is_first(week: &Week) -> bool {
+    !week.done && week.from.is_empty() && matches!(week.fate, Fate::Placed(_))
 }
 
 enum Found<T> {
