@@ -284,7 +284,7 @@ fn drop_forks(w: &World, d: &Device, cal: Cal, id: &str, keys: &kaboome_core::cr
 
 /// Edits that go back to the first value, which a version from before a damage has as well
 /// (#301), very long events, and a device with an older version of the app. `KB_RUNS`
-/// does more; about 1 of 130 very long ones still loses an edit, as no older version at all fits in.
+/// does more.
 #[test]
 fn no_edit_is_lost_whatever_the_record_says_about_the_damages() {
     // Lost while any shared version was taken for what both sides had last, and while one of
@@ -298,6 +298,13 @@ fn no_edit_is_lost_whatever_the_record_says_about_the_damages() {
         ("long", 2, 17, true),
         ("long returns", 2, 32, false),
         ("long returns", 3, 25, true),
+        // No older version at all fitted in (#305).
+        ("long", 2, 28, true),
+        ("long", 2, 62, true),
+        ("long", 3, 78, true),
+        ("long returns", 1, 62, false),
+        ("long returns", 2, 78, true),
+        ("long returns", 3, 62, false),
     ];
     let runs = std::env::var("KB_RUNS").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(1);
     let more = ["returns", "long", "drops", "long returns"].into_iter().flat_map(|kind| {

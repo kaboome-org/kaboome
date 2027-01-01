@@ -362,6 +362,55 @@ struct Over {
     /// Where stretches begin: which one, after which one, from which version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     forks: Vec<(String, String, (String, String, String))>,
+    /// Versions of the above that only fit in like this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    short: Vec<Short>,
+}
+
+/// An older version, by what differs from the record it is in. Long notes are mostly the same
+/// in both, but too far apart for the compression to notice.
+#[derive(Serialize, Deserialize)]
+struct Short {
+    stretch: String,
+    /// For one of `Over::forks`: the stretch it is from.
+    from: Option<String>,
+    path: String,
+    hlc: String,
+    /// The ICS: so many bytes from the start of the record's, this, and so many from its end.
+    start: usize,
+    middle: String,
+    end: usize,
+    /// Of the whole ICS. An app that does not know this field may have changed the record's.
+    sum: String,
+}
+
+impl Short {
+    fn new(
+        p: &dyn CryptoProvider,
+        stretch: &str,
+        from: Option<&str>,
+        (path, ics, hlc): (String, String, String),
+        record: &str,
+    ) -> Short {
+        let same = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
+            a.take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum()
+        };
+        let start = same(&mut ics.chars().zip(record.chars()));
+        let end = same(&mut ics[start..].chars().rev().zip(record[start..].chars().rev()));
+        let middle = ics[start..ics.len() - end].to_owned();
+        let sum = short_sum(p, &ics);
+        Short { stretch: stretch.to_owned(), from: from.map(str::to_owned), path, hlc, start, middle, end, sum }
+    }
+
+    fn whole(&self, p: &dyn CryptoProvider, record: &str) -> Option<(String, String, String)> {
+        let (start, end) = (record.get(..self.start)?, record.get(record.len().checked_sub(self.end)?..)?);
+        let ics = format!("{start}{}{end}", self.middle);
+        (short_sum(p, &ics) == self.sum).then(|| (self.path.clone(), ics, self.hlc.clone()))
+    }
+}
+
+fn short_sum(p: &dyn CryptoProvider, text: &str) -> String {
+    data_encoding::HEXLOWER.encode(&p.sha384(text.as_bytes())[..16])
 }
 
 /// See `damages::Contained`.
@@ -1965,8 +2014,9 @@ impl Syncer<'_> {
         let ev = match &written_over {
             Some(o) => {
                 // Where stretches begin goes first, then the versions known, the oldest first.
-                let mut forms = (0..=o.contains.len() + 1).flat_map(|left_out| {
-                    let over = || self.over_to_seal(o, left_out, group.is_some());
+                let record = sealed_item.to_ics(self.vault.tz());
+                let mut forms = (0..Self::forms_of(o)).flat_map(|form| {
+                    let over = || self.over_to_seal(o, form, group.is_some(), &record);
                     [(Some(over()), place.clone()), (Some(over()), Place::default())]
                 });
                 let seal = |(over, place)| self.seal_record(keys, &id, &sealed_item, &hlc, over, place);
@@ -2619,12 +2669,18 @@ impl Syncer<'_> {
             v.and_then(|(path, ics, h)| Some((parse(&path, &ics).ok()?.modernize(), h)))
         };
         let over = p.over.map(|o| {
-            let part = |stretch, known| Contained { stretch, newest: version(known) };
+            let short = |stretch: &str| o.short.iter().find(|s| s.from.is_none() && s.stretch == stretch);
+            let part = |stretch: String, known: Option<_>| {
+                let newest = version(known.or_else(|| short(&stretch)?.whole(self.provider, &p.ics)));
+                Contained { stretch, newest }
+            };
             let only_last = o.earlier.is_none();
             let (stretch, earlier) = o.earlier.unwrap_or_default();
             let earlier = earlier.into_iter().map(|(stretch, known)| part(stretch, known));
             let contains = earlier.chain([part(stretch, o.known)]).collect();
-            let forks = o.forks.into_iter().filter_map(|(s, from, v)| Some((s, (from, version(Some(v))?)))).collect();
+            let forks = o.forks.into_iter().map(|(s, from, v)| (s, from, Some(v)));
+            let short = o.short.iter().filter_map(|s| Some((s.stretch.clone(), s.from.clone()?, s.whole(self.provider, &p.ics))));
+            let forks = forks.chain(short).filter_map(|(s, from, v)| Some((s, (from, version(v)?)))).collect();
             WrittenOver { damage: o.damage, contains, forks, unsent: false, only_last }
         });
         // Copies written by older versions carry German account names in native UIDs.
@@ -4011,9 +4067,16 @@ impl Syncer<'_> {
         }))
     }
 
-    /// `over` as it goes into the record. `left_out`: 1 = without `forks`, from 2 on also without
-    /// the first versions of `contains`.
-    fn over_to_seal(&self, over: &WrittenOver, left_out: usize, in_group: bool) -> Over {
+    /// In how many ways `over_to_seal` can put it, the most complete first.
+    fn forms_of(over: &WrittenOver) -> usize {
+        2 * over.contains.len() + 3
+    }
+
+    /// `over` as it goes into a record with the ICS `record`. `form`: 0 = everything as it is.
+    /// Then, for the length, first `forks` and then `contains` as `Short`, the oldest first, so
+    /// that an older version of the app can still read the last one. At the end, in the same
+    /// order, they are left out.
+    fn over_to_seal(&self, over: &WrittenOver, form: usize, in_group: bool, record: &str) -> Over {
         let sealed = |(k, h): &(Item, String)| {
             let k = match in_group {
                 true => k.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
@@ -4021,13 +4084,31 @@ impl Syncer<'_> {
             };
             (k.rel_path(), k.to_ics(self.vault.tz()), h.clone())
         };
-        let mut parts: Vec<Earlier> = (over.contains.iter().enumerate())
-            .map(|(n, c)| (c.stretch.clone(), c.newest.as_ref().filter(|_| n + 1 >= left_out).map(sealed)))
-            .collect();
+        let all = over.contains.len();
+        // So many of `contains` are short, and so many left out.
+        let (short, out) = (form.saturating_sub(1).min(all), form.saturating_sub(all + 2));
+        let mut shorts = Vec::new();
+        let mut parts: Vec<Earlier> = Vec::new();
+        for (n, c) in over.contains.iter().enumerate() {
+            let known = c.newest.as_ref().filter(|_| n >= out).map(sealed);
+            parts.push(match known {
+                Some(v) if n < short => {
+                    shorts.push(Short::new(self.provider, &c.stretch, None, v, record));
+                    (c.stretch.clone(), None)
+                }
+                known => (c.stretch.clone(), known),
+            });
+        }
+        let mut forks = Vec::new();
+        for (stretch, (from, v)) in &over.forks {
+            match form {
+                0 => forks.push((stretch.clone(), from.clone(), sealed(v))),
+                f if f < all + 2 => shorts.push(Short::new(self.provider, stretch, Some(from), sealed(v), record)),
+                _ => {}
+            }
+        }
         let (stretch, known) = parts.pop().expect("never empty");
-        let forks = over.forks.iter().filter(|_| left_out == 0);
-        let forks = forks.map(|(s, (from, v))| (s.clone(), from.clone(), sealed(v))).collect();
-        Over { damage: over.damage.clone(), known, earlier: Some((stretch, parts)), forks }
+        Over { damage: over.damage.clone(), known, earlier: Some((stretch, parts)), forks, short: shorts }
     }
 
     /// Versions up to 0.4.0 read and write only the table `written_over`.
