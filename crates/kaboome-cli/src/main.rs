@@ -148,29 +148,60 @@ fn usage_error(e: &lexopt::Error) -> String {
 
 /// `text` without recovery and invitation codes. Many messages repeat what was typed, which
 /// helps with a slip of the pen, but a code can be typed in any place. Both kinds are easy to
-/// tell: an invitation begins with its mark, and a recovery code is a long run of letters and the
-/// digits 2 to 7, in groups. Nothing else here looks like that: IDs are shorter or have other digits.
+/// tell, also with a few characters misread: an invitation begins with its mark, and a recovery
+/// code is long and comes in groups of four, with whatever somebody puts between them.
 fn without_codes(text: &str) -> String {
-    const LONG: usize = 40;
+    /// A third of a recovery code. A UID has 32 letters and digits.
+    const LONG: usize = 36;
+    const AROUND: &str = "\"'“”„«»;";
     let mut out = String::new();
-    // In words, as a code is typed: split at what it cannot contain.
-    for word in text.split_inclusive(|c: char| c.is_whitespace() || "\"'/;,()“”".contains(c)) {
-        let code = word.trim_end_matches(|c: char| c.is_whitespace() || "\"'/;,()“”".contains(c));
-        let (mut run, mut longest) = (0, 0);
-        for c in code.chars() {
-            run = match c {
-                '-' => run,
-                'a'..='z' | 'A'..='Z' | '2'..='7' => run + 1,
-                _ => 0,
-            };
-            longest = longest.max(run);
-        }
-        if longest >= LONG || code.to_ascii_uppercase().contains(kaboome_core::group::CODE_PREFIX) {
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        // An invitation: up to the quote it stands in, as it may have been typed with spaces.
+        if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(kaboome_core::group::CODE_PREFIX)) {
             out.push_str("<code>");
-            out.push_str(&word[code.len()..]);
-        } else {
-            out.push_str(word);
+            rest = &rest[rest.find(|c| AROUND.contains(c)).unwrap_or(rest.len())..];
+            continue;
         }
+        if !first.is_ascii_alphanumeric() {
+            out.push(first);
+            rest = &rest[first.len_utf8()..];
+            continue;
+        }
+        let word = |s: &str| s.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(s.len());
+        // What may stand between two groups. Some messages show a line break as "\\n".
+        let gap = |s: &str| {
+            let mut n = 0;
+            while let Some(c) = s[n..].chars().next() {
+                if [r"\n", r"\r", r"\t"].iter().any(|e| s[n..].starts_with(e)) {
+                    n += 2;
+                } else if " -._–—,|\t\r\n".contains(c) {
+                    n += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            n
+        };
+        let (mut end, mut count) = (word(rest), word(rest));
+        let single = end;
+        // The group after this one, as long as all so far are whole; the last may be cut off.
+        while count.is_multiple_of(4) {
+            let between = gap(&rest[end..]);
+            let next = word(&rest[end + between..]);
+            if between == 0 || next == 0 {
+                break;
+            }
+            (end, count) = (end + between + next, count + next);
+        }
+        // A calendar has a long ID as well, but there it goes on with "@".
+        if count >= LONG && !rest[end..].starts_with('@') {
+            out.push_str("<code>");
+        } else {
+            end = single;
+            out.push_str(&rest[..end]);
+        }
+        rest = &rest[end..];
     }
     out
 }
@@ -1210,6 +1241,30 @@ mod tests {
         let keys = resolve_keys(&v, vec![], true).unwrap();
         v.approve(&keys, false).unwrap();
         (dir, v)
+    }
+
+    #[test]
+    fn only_codes_are_left_out_of_a_message() {
+        let code = "ABCD-EFGH-2345-IJKL-MNOP-QRST-UVWX-YZ23-4567-ABCD-E";
+        for (text, shown) in [
+            (format!("no open task \"{code}\""), "no open task \"<code>\""),
+            (format!("no open task \"{}\"", code.replace('-', " ")), "no open task \"<code>\""),
+            (format!("date like 2026-11-05, not {code}"), "date like 2026-11-05, not <code>"),
+            (format!("nothing with uid={code}; find it"), "nothing with uid=<code>; find it"),
+            ("unknown kbg1:abc:cal@x.org; see".into(), "unknown <code>; see"),
+        ] {
+            assert_eq!(without_codes(&text), shown);
+        }
+        for text in [
+            "nothing with uid=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0; find it with `kb find <words>`",
+            "Calendar \"c_0123456789abcdef0123456789abcdef0123456789abcdef@group.calendar.google.com\" not found",
+            "no open task \"Überweisung für Größe M\"",
+            "invalid time \"2026-11-05T17:00:00\" (e.g. 2026-11-05T17:00)",
+            "Client file /home/kim/Kaboome/client_secret_1234.json: No such file or directory (os error 2)",
+            "",
+        ] {
+            assert_eq!(without_codes(text), text);
+        }
     }
 
     fn parser(args: &[&str]) -> lexopt::Parser {
