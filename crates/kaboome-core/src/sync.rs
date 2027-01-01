@@ -34,10 +34,12 @@ use crate::vault::{Vault, VaultError, parse_hlc};
 
 mod damages;
 mod invited;
+mod short;
 mod standings;
 
 use damages::{Contained, WrittenOver};
 use invited::{Differs, guests};
+use short::Short;
 
 #[derive(Debug)]
 pub struct SyncError {
@@ -366,6 +368,9 @@ struct Over {
     /// Where stretches begin: which one, after which one, from which version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     forks: Vec<(String, String, (String, String, String))>,
+    /// Versions of the above that only fit in like this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    short: Vec<Short>,
 }
 
 /// See `damages::Contained`.
@@ -1972,8 +1977,8 @@ impl Syncer<'_> {
         let ev = match &written_over {
             Some(o) => {
                 // Where stretches begin goes first, then the versions known, the oldest first.
-                let mut forms = (0..=o.contains.len() + 1).flat_map(|left_out| {
-                    let over = || self.over_to_seal(o, left_out, group.is_some());
+                let mut forms = (0..Self::forms_of(o)).flat_map(|form| {
+                    let over = || self.over_to_seal(o, form, group.is_some(), &sealed_item);
                     [(Some(over()), place.clone()), (Some(over()), Place::default())]
                 });
                 let seal = |(over, place)| self.seal_record(keys, &id, &sealed_item, &hlc, over, place);
@@ -2626,12 +2631,19 @@ impl Syncer<'_> {
             v.and_then(|(path, ics, h)| Some((parse(&path, &ics).ok()?.modernize(), h)))
         };
         let over = p.over.map(|o| {
-            let part = |stretch, known| Contained { stretch, newest: version(known) };
+            let whole = |s: &Short| s.whole(self.provider, self.vault.tz(), &item).map(|(i, h)| (i.modernize(), h));
+            let part = |stretch: String, known| {
+                let short = o.short.iter().find(|s| s.from.is_none() && s.stretch == stretch);
+                let newest = version(known).or_else(|| whole(short?));
+                Contained { stretch, newest }
+            };
             let only_last = o.earlier.is_none();
             let (stretch, earlier) = o.earlier.unwrap_or_default();
             let earlier = earlier.into_iter().map(|(stretch, known)| part(stretch, known));
             let contains = earlier.chain([part(stretch, o.known)]).collect();
-            let forks = o.forks.into_iter().filter_map(|(s, from, v)| Some((s, (from, version(Some(v))?)))).collect();
+            let forks = o.forks.into_iter().filter_map(|(s, from, v)| Some((s, (from, version(Some(v))?))));
+            let short = o.short.iter().filter_map(|s| Some((s.stretch.clone(), (s.from.clone()?, whole(s)?))));
+            let forks = forks.chain(short).collect();
             WrittenOver { damage: o.damage, contains, forks, unsent: false, only_last }
         });
         // Copies written by older versions carry German account names in native UIDs.
@@ -4026,23 +4038,46 @@ impl Syncer<'_> {
         }))
     }
 
-    /// `over` as it goes into the record. `left_out`: 1 = without `forks`, from 2 on also without
-    /// the first versions of `contains`.
-    fn over_to_seal(&self, over: &WrittenOver, left_out: usize, in_group: bool) -> Over {
-        let sealed = |(k, h): &(Item, String)| {
-            let k = match in_group {
-                true => k.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")),
-                false => k.clone(),
-            };
-            (k.rel_path(), k.to_ics(self.vault.tz()), h.clone())
+    /// In how many ways `over_to_seal` can put it, the most complete first.
+    fn forms_of(over: &WrittenOver) -> usize {
+        2 * over.contains.len() + 3
+    }
+
+    /// `over` as it goes into `record`. `form`: 0 = everything as it is. Then, for the length,
+    /// first `forks` and then `contains` as `Short`, the oldest first, so that an older version of
+    /// the app can still read the last one. At the end, in the same order, they are left out.
+    fn over_to_seal(&self, over: &WrittenOver, form: usize, in_group: bool, record: &Item) -> Over {
+        let tz = self.vault.tz();
+        let own = |(k, h): &(Item, String)| match in_group {
+            true => (k.clone().with_account(Account::new(group::PLACEHOLDER).expect("valid id")), h.clone()),
+            false => (k.clone(), h.clone()),
         };
-        let mut parts: Vec<Earlier> = (over.contains.iter().enumerate())
-            .map(|(n, c)| (c.stretch.clone(), c.newest.as_ref().filter(|_| n + 1 >= left_out).map(sealed)))
-            .collect();
+        let plain = |(k, h): &(Item, String)| (k.rel_path(), k.to_ics(tz), h.clone());
+        let all = over.contains.len();
+        // So many of `contains` are short, and so many left out.
+        let (short, out) = (form.saturating_sub(1).min(all), form.saturating_sub(all + 2));
+        let mut shorts = Vec::new();
+        let mut parts: Vec<Earlier> = Vec::new();
+        for (n, c) in over.contains.iter().enumerate() {
+            let known = c.newest.as_ref().filter(|_| n >= out).map(own);
+            let told = known.as_ref().filter(|_| n < short);
+            let told = told.and_then(|v| Short::new(self.provider, tz, (&c.stretch, None), v, record));
+            parts.push((c.stretch.clone(), known.filter(|_| told.is_none()).as_ref().map(plain)));
+            shorts.extend(told);
+        }
+        let mut forks = Vec::new();
+        for (stretch, (from, v)) in over.forks.iter().filter(|_| form < all + 2) {
+            let told = match form {
+                0 => None,
+                _ => Short::new(self.provider, tz, (stretch, Some(from)), &own(v), record),
+            };
+            if told.is_none() {
+                forks.push((stretch.clone(), from.clone(), plain(&own(v))));
+            }
+            shorts.extend(told);
+        }
         let (stretch, known) = parts.pop().expect("never empty");
-        let forks = over.forks.iter().filter(|_| left_out == 0);
-        let forks = forks.map(|(s, (from, v))| (s.clone(), from.clone(), sealed(v))).collect();
-        Over { damage: over.damage.clone(), known, earlier: Some((stretch, parts)), forks }
+        Over { damage: over.damage.clone(), known, earlier: Some((stretch, parts)), forks, short: shorts }
     }
 
     /// Versions up to 0.4.0 read and write only the table `written_over`.
