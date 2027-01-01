@@ -365,7 +365,12 @@ fn an_invitation_never_goes_back_however_often_the_record_is_damaged() {
             let failed: Vec<_> = seeds.filter_map(|s| run(s, damages, long).err()).collect();
             println!("{damages} damages, long {long}: {} of {runs}", failed.len());
             if std::env::var("KB_COUNT").is_err() {
-                assert!(failed.is_empty(), "{damages} damages, long {long}, {} of {runs}:\n{}", failed.len(), failed.join("\n"));
+                assert!(
+                    failed.is_empty(),
+                    "{damages} damages, long {long}, {} of {runs}:\n{}",
+                    failed.len(),
+                    failed.join("\n")
+                );
             }
         }
     }
@@ -493,8 +498,7 @@ fn what_is_taken_back_goes_also_while_another_change_is_missing() {
                 let app = Vault::open(&b.dir).unwrap();
                 let mut api = Meanwhile(w.google(), Some((app, take_back)));
                 let mut r = Report::default();
-                let mut s =
-                    Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
+                let mut s = Syncer { vault: &mut b.vault, api: &mut api, provider: &AwsLc, keys: &b.keys, ivs: &b.ivs };
                 s.pull(&mut r).unwrap();
                 s.push(ts(NOW), &mut r).unwrap();
                 assert!(api.1.is_none());
