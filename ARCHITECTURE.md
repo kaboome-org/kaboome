@@ -805,8 +805,11 @@ does it. **The app does not offer it yet.** Tested on the simulated calendar onl
   deleted the meeting: until then the record knows where the event may still be (`from`). Anywhere else the user has put
   it, and the record follows. Finishing sends only what is still confirmed, with a day's notice and to a slot still free;
   otherwise it is decided anew. A first invitation is not finished once the terms are paused.
-  Nor if its event was deleted before `done` was noted: a device that has had the event knows, any other asks the
-  provider. Outlook does not tell "deleted" from "never written", so there such an invitation can be sent once more.
+  Nor if its event was deleted before `done` was noted. Every device that deletes it says so in the record before the
+  deletion goes out (`note_deleted`), also one that decides nothing else. An older version does not, but it removes the
+  claim with the event, and that was written before the record: a record without a claim, under whatever account, had an event (`was_deleted`).
+  So this does not depend on the provider, which at Outlook does not tell "deleted" from "never written". What is left there:
+  an older version that deletes the event and is stopped before it removes the claim.
 - **Stored** in the folder's database, not in `data/`: no agent or script can set up something that invites people. An
   event it has placed is an ordinary file, and a change of that waits in the review as always; until then nothing is decided.
 - **Synced** as two kinds of sealed records in the data calendar, `standing` (terms) and `standing-week` (one per week, ID
@@ -819,7 +822,7 @@ does it. **The app does not offer it yet.** Tested on the simulated calendar onl
   not only the account: another device may use another calendar for it. Only a device that uses the confirmed one decides, and
   only such a one sends the first invitation, also if the event is there already (`meetings_sent_elsewhere`). Without one
   the meeting waits (`sends_standing` tells the app). A version up to 0.4.0 knows none of this, and to it the event is one like
-  any other: so the claim of the invitation, which it does respect, is written **before** the event. Ending it works everywhere, as that shows nobody anything.
+  any other: so the claim of the invitation, which it does respect, is written **before** the record and the event. Ending it works everywhere, as that shows nobody anything.
 - **Answers** come from the invitation at the provider, together with the time they are about (`Heard`), not from the
   event: merging two devices' versions of that can bring back an old "no".
 - **A meeting gives way** to events of the user and to invitations they accepted (`responseStatus`), not to unanswered ones. Of two

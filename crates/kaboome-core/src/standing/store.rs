@@ -43,6 +43,9 @@ pub struct WeekOf {
     pub monday: Date,
     /// UID of the event.
     pub event: String,
+    /// The account whose invitation was claimed for it when the record was made. The user may
+    /// have chosen another one since.
+    pub account: Account,
     pub week: Week,
 }
 

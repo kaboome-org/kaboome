@@ -767,10 +767,10 @@ fn two_meetings_that_met_by_chance_do_not_both_move() {
     let far = "2026-10-01T08:00:00";
     a.sync(&w, far);
     b.sync(&w, far);
-    // A writes down the first one and stops. B, which has not seen its event, places the second
+    // A claims and writes down the first one and stops. B, which has not seen its event, places the second
     // one there as well, and A goes on without having looked.
     half_sync(&mut b, &mut w.google(), &mut Report::default(), false);
-    try_sync(&mut a, &w, ts(NOW), 1, true, true);
+    try_sync(&mut a, &w, ts(NOW), 2, true, true);
     half_sync(&mut b, &mut w.google(), &mut Report::default(), true);
     half_sync(&mut a, &mut w.google(), &mut Report::default(), true);
     let sent: Vec<_> =
@@ -1111,4 +1111,122 @@ fn without_the_permission_it_is_said_once_and_the_meeting_is_set_up_all_the_same
     assert_eq!((api.1, said.len()), (1, 1), "{said:?}");
     assert!(!a.vault.asks_when_guests_are_free(Account::WORK).unwrap());
     assert_eq!(meeting(&a).unwrap().start, ts(BEST));
+}
+
+/// Outlook says the same of a deleted event and of one that was never there (#307). The
+/// sender stopped before it noted `done`, and a device that never had the event looks first.
+#[test]
+fn at_outlook_a_deleted_meeting_is_not_sent_again_by_a_device_that_never_had_it() {
+    let sync = |d: &mut Device, w: &World, writes: usize, push: bool| {
+        let mut api = Failing(Forgetful(w.google()), writes);
+        let mut report = Report::default();
+        let mut s = Syncer { vault: &mut d.vault, api: &mut api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+        let _ = s.pull(&mut report).and_then(|()| if push { s.push(ts(NOW), &mut report) } else { Ok(()) });
+    };
+    let mut seen = BTreeSet::new();
+    for by in ["the sender", "another device", "one that cannot decide", "an older version"] {
+        for writes in 0..12 {
+            let w = World::new("standing-gone-outlook");
+            let (mut a, mut c) = (w.device("a"), w.device("c"));
+            let mut b = if by == "one that cannot decide" { device_at(&w, "b", office()) } else { w.device("b") };
+            a.vault.save_standing(None, &terms(Account::WORK)).unwrap();
+            sync(&mut a, &w, writes, true);
+            let undone = |d: &Device| d.vault.standing_weeks().unwrap().first().is_some_and(|k| !k.week.done);
+            sync(&mut b, &w, 0, false);
+            if !undone(&b) || meeting(&b).is_none() {
+                continue;
+            }
+            seen.insert(by);
+            let sent = mails(&w).iter().filter(|m| *m == "invite").count();
+            let delete = |cal, id: &str| {
+                if let Ok(ev) = w.google().get(cal, id) {
+                    w.google().delete(cal, id, &ev.etag).unwrap();
+                }
+            };
+            match by {
+                "the sender" => {
+                    delete_meeting(&mut a);
+                    sync(&mut a, &w, usize::MAX, true);
+                }
+                "another device" => {
+                    delete_meeting(&mut b);
+                    sync(&mut b, &w, usize::MAX, true);
+                }
+                "one that cannot decide" => {
+                    delete_meeting(&mut b);
+                    let mut api = Bound { google: w.google(), to: office() };
+                    sync_with(&mut b, &mut api);
+                }
+                // Knows neither records of the meetings nor what they mean: the event and its
+                // claim go, nothing else.
+                _ => {
+                    let gone = |e: &RemoteEvent| is_record(e) || e.marker() == Some("claim");
+                    for e in w.google().events(Cal::Data).iter().filter(|e| gone(e)) {
+                        delete(Cal::Data, &e.id);
+                    }
+                }
+            }
+            for _ in 0..3 {
+                for d in [&mut c, &mut a, &mut b] {
+                    if by == "one that cannot decide" && d.dir == w.root.join("b") {
+                        sync_with(d, &mut Bound { google: w.google(), to: office() });
+                    } else {
+                        sync(d, &w, usize::MAX, true);
+                    }
+                }
+            }
+            assert_eq!(mails(&w).iter().filter(|m| *m == "invite").count(), sent, "{by}, {writes}: {:?}", mails(&w));
+            for d in [&a, &b, &c] {
+                assert_eq!(meeting(d), None, "{by}, {writes}");
+                assert_eq!(fate(d), Fate::Skipped(Why::Removed), "{by}, {writes}");
+            }
+        }
+    }
+    assert_eq!(seen.len(), 4, "every way was tried: {seen:?}");
+}
+
+/// The meeting goes to another account while its first week is half done: a claim under the
+/// account it had is not a deleted event. At Outlook that is so between any two syncs.
+#[test]
+fn a_meeting_moved_to_another_account_half_way_is_still_sent() {
+    let club = Account::new("club").unwrap();
+    for outlook in [false, true] {
+        let mut half = 0;
+        for (removed, writes) in [false, true].into_iter().flat_map(|r| (0..9).chain([usize::MAX]).map(move |n| (r, n)))
+        {
+            let w = World::new("standing-other-account");
+            let mut a = w.device("a");
+            a.vault.update_account(club, Some("Club"), None).unwrap();
+            let uid = a.vault.save_standing(None, &terms(club)).unwrap();
+            let sync = |d: &mut Device, writes: usize| {
+                let (mut loose, mut google) = (Failing(Loose(w.google()), writes), Failing(w.google(), writes));
+                let api: &mut dyn CalendarApi = if outlook { &mut loose } else { &mut google };
+                let mut report = Report::default();
+                let mut s = Syncer { vault: &mut d.vault, api, provider: &AwsLc, keys: &d.keys, ivs: &d.ivs };
+                let _ = s.pull(&mut report).and_then(|()| s.push(ts(NOW), &mut report));
+            };
+            sync(&mut a, writes);
+            if !mails(&w).is_empty() || meeting(&a).is_some() {
+                continue;
+            }
+            let claimed = w.google().events(Cal::Data).iter().any(|e| e.marker() == Some("claim"));
+            half += usize::from(claimed);
+            let recorded = !a.vault.standing_weeks().unwrap().is_empty();
+            a.vault.save_standing(Some(&uid), &terms(Account::WORK)).unwrap();
+            if removed {
+                a.vault.remove_account(club).unwrap();
+            }
+            for _ in 0..4 {
+                sync(&mut a, usize::MAX);
+            }
+            let case = format!("outlook {outlook}, removed {removed}, {writes}");
+            assert_eq!(fate(&a), Fate::Placed(ts(BEST)), "{case}");
+            assert_eq!(mails(&w), ["invite"], "{case}");
+            assert_eq!(invitation(&w, Account::WORK).unwrap().start, ts(BEST), "{case}");
+            let claims = live(&w, Cal::Data).iter().filter(|e| e.marker() == Some("claim")).count();
+            // Without a record nobody knows that a removed account had one: it stays, sealed.
+            assert!(claims == 1 || removed && !recorded, "the other one is gone: {case}, {claims}");
+        }
+        assert!(half > 0, "a claim under the first account was seen");
+    }
 }
