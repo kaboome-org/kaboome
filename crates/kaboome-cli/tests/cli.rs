@@ -1191,3 +1191,87 @@ fn a_code_in_place_of_any_word_is_not_repeated() {
         assert!(w.fails(args).contains(word), "{args:?}");
     }
 }
+
+/// Someone may have meant another command, `kb key rekey` say, and a new key cannot be taken
+/// back. So nothing is done if there is a word too many, and the word is not repeated.
+#[test]
+fn a_word_too_many_stops_every_command_before_it_does_anything() {
+    let w = World::new("extra-words");
+    w.add_task(&["Report", "--duration", "1h"]);
+    w.approve_all();
+    let (word, setup) = ("SECRETWORD", w.root.join("client.json"));
+    fs::write(&setup, r#"{"installed": {"client_id": "x", "client_secret": "y"}}"#).unwrap();
+    let day = "2026-11-05";
+    // With all they need, and then one more.
+    let commands: &[&[&str]] = &[
+        &["init"],
+        &["sync"],
+        &["status"],
+        &["task", "add", "Title", "--duration", "1h"],
+        &["task", "commit", "Report", day],
+        &["task", "start", "Report"],
+        &["task", "stop"],
+        &["task", "log", "Report", "2026-11-05T10:00", "2026-11-05T11:00"],
+        &["task", "done", "Report"],
+        &["schedule"],
+        &["group", "create", "work"],
+        &["group", "invite", "work"],
+        &["group", "join", "work", "code"],
+        &["group", "rotate", "work"],
+        &["key", "rotate"],
+        &["key", "rekey"],
+        &["agenda", day],
+        &["plan"],
+        &["blockers"],
+        &["mcp", "allow"],
+        &["mcp", "deny"],
+        &["account", "list"],
+        &["account", "add", "Club"],
+        &["account", "rename", "work", "Job"],
+        &["account", "provider", "work", "outlook"],
+        &["account", "remove", "work"],
+        &["account", "login", "work"],
+        &["account", "logout", "work"],
+        &["account", "calendars", "work"],
+        &["account", "use", "work", "primary"],
+        &["account", "show"],
+        &["google", "setup", setup.to_str().unwrap()],
+        &["links", "https://example.org"],
+        &["mock", "show"],
+        &["mock", "invite"],
+        &["mock", "cancel", "--account", "work", "id"],
+    ];
+    // They take as many words as you like.
+    let open = ["approve", "reject", "find", "lines", "check"];
+    let help = w.ok(&["--help"]);
+    for line in help.lines().filter(|l| l.starts_with("  ") && !l.starts_with("   ")) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let known =
+            commands.iter().any(|c| words.starts_with(&c[..c.len().min(2)]) || (c.len() == 1 && words[0] == c[0]));
+        let told =
+            known || commands.iter().any(|c| c[0] == words[0] && !words[1].chars().all(|c| c.is_ascii_lowercase()));
+        // An older spelling of `account`, and a variable.
+        let other = line.contains("same as") || line.contains("google login") || words[0].starts_with('$');
+        assert!(told || other || open.contains(&words[0]), "not in this test: {line}");
+    }
+
+    let state = || {
+        let keys = fs::read(w.dir().join(".kaboome/dev-keys")).unwrap();
+        let google = fs::read(w.google()).unwrap_or_default();
+        let v = w.vault();
+        (
+            keys,
+            google,
+            v.snapshot().unwrap(),
+            format!("{:?}", v.accounts().unwrap()),
+            v.meta("google").unwrap(),
+            v.settings().link_base.clone(),
+        )
+    };
+    let before = state();
+    for c in commands {
+        let said = w.fails(&[*c, &[word]].concat());
+        assert!(said.contains("unexpected argument") && !said.contains(word), "{c:?}: {said}");
+        assert!(state() == before, "{c:?} did something");
+    }
+}

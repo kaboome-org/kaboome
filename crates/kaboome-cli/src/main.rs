@@ -208,6 +208,15 @@ fn without_codes(text: &str) -> String {
 
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Nothing may follow. Called before a command does anything: whoever typed one word more may
+/// have meant another command.
+fn end(p: &mut lexopt::Parser) -> Res<()> {
+    match p.next()? {
+        None => Ok(()),
+        Some(arg) => Err(arg.unexpected().into()),
+    }
+}
+
 /// The Kaboome folder around the current directory: it or the nearest parent
 /// with `.kaboome/state.db`, so `kb` works from inside `data/` too.
 fn find_folder() -> PathBuf {
@@ -246,6 +255,7 @@ fn run() -> Res<()> {
             let mut v = Vault::open(&dir)?;
             if let Some(arg) = parser.next()? {
                 let Value(url) = arg else { return Err(arg.unexpected().into()) };
+                end(&mut parser)?;
                 let url = url.string()?.trim().trim_end_matches('/').to_owned();
                 // http only for a local test server, everything else must be https.
                 let local = url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:");
@@ -260,7 +270,10 @@ fn run() -> Res<()> {
             }
             Ok(())
         }
-        "status" => status(&Vault::open(&dir)?),
+        "status" => {
+            end(&mut parser)?;
+            status(&Vault::open(&dir)?)
+        }
         "check" => {
             let mut files = Vec::new();
             while let Some(arg) = parser.next()? {
@@ -272,11 +285,12 @@ fn run() -> Res<()> {
         "agenda" => {
             let v = Vault::open(&dir)?;
             let mut from = Timestamp::now().to_zoned_datetime(v.tz().clone()).date();
-            let mut days = 1;
+            let (mut days, mut given) = (1, false);
             while let Some(arg) = parser.next()? {
                 match arg {
                     Long("days") => days = parser.value()?.string()?.parse()?,
-                    Value(d) => {
+                    Value(d) if !given => {
+                        given = true;
                         let d = d.string()?;
                         from =
                             d.get(..10).unwrap_or(&d).parse().map_err(|_| format!("date like 2026-11-05, not {d}"))?;
@@ -325,6 +339,7 @@ fn run() -> Res<()> {
             "start" => {
                 let mut v = Vault::open(&dir)?;
                 let task = find_task(&v, &parser.value()?.string()?)?;
+                end(&mut parser)?;
                 let b = v.start_work(&task.uid, Timestamp::now())?;
                 println!(
                     "▶ {}{} running since {}",
@@ -336,6 +351,7 @@ fn run() -> Res<()> {
             }
             "stop" => {
                 let mut v = Vault::open(&dir)?;
+                end(&mut parser)?;
                 match v.stop_work(Timestamp::now())? {
                     Some(b) => println!("⏸ {}: {} worked", b.summary, diff::dur(b.end.duration_since(b.start))),
                     None => println!("Nothing was running (or for less than a minute)."),
@@ -349,6 +365,7 @@ fn run() -> Res<()> {
                     "none" | "-" => None,
                     d => Some(parse_day(d)?),
                 };
+                end(&mut parser)?;
                 v.commit_task(&task.uid, day, None, Timestamp::now())?;
                 match day {
                     Some(d) => println!("📌 {} committed to {d}", task.summary),
@@ -376,6 +393,7 @@ fn run() -> Res<()> {
             "done" => {
                 let mut v = Vault::open(&dir)?;
                 let task = find_task(&v, &parser.value()?.string()?)?;
+                end(&mut parser)?;
                 let now = Timestamp::now();
                 let (uid, _) = v.finishing(&task.uid, now)?;
                 let day = which_day(&v, Some(&uid));
@@ -390,6 +408,7 @@ fn run() -> Res<()> {
             let mut v = Vault::open(&dir)?;
             match parser.value()?.string()?.as_str() {
                 "rotate" => {
+                    end(&mut parser)?;
                     let code = kaboome_google::device::rotate_own_key(&mut v)?;
                     println!(
                         "New key. RECOVERY CODE – shown only once; enter it on your other devices (kb key rekey):"
@@ -397,6 +416,7 @@ fn run() -> Res<()> {
                     println!("\n  {}\n", *code);
                 }
                 "rekey" => {
+                    end(&mut parser)?;
                     eprint!("New recovery code: ");
                     let mut code = zeroize::Zeroizing::new(String::new());
                     std::io::stdin().lock().read_line(&mut code)?;
@@ -417,7 +437,10 @@ fn run() -> Res<()> {
             let now = now_arg(&mut parser, &Vault::open(&dir)?)?;
             run_schedule(&mut Vault::open(&dir)?, now)
         }
-        "plan" => plan(&Vault::open(&dir)?),
+        "plan" => {
+            end(&mut parser)?;
+            plan(&Vault::open(&dir)?)
+        }
         "blockers" => {
             let v = Vault::open(&dir)?;
             let now = now_arg(&mut parser, &v)?;
@@ -480,6 +503,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
     match p.value()?.string()?.as_str() {
         "setup" => {
             let path = std::path::absolute(PathBuf::from(p.value()?))?;
+            end(p)?;
             // Validates the file without printing anything from it.
             kaboome_google::Client::load(&path)?;
             let was_mock = v.meta("google")?.is_some_and(|c| c.starts_with(b"mock:"));
@@ -492,6 +516,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             Ok(())
         }
         "list" | "status" => {
+            end(p)?;
             let cfg = v.meta("google")?.map(|c| String::from_utf8_lossy(&c).into_owned()).unwrap_or_default();
             if cfg.starts_with("mock:") {
                 println!("Backend: Mock");
@@ -529,6 +554,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
         "rename" => {
             let account = account_arg(p)?;
             let name = p.value()?.string()?;
+            end(p)?;
             v.update_account(account, Some(&name), None)?;
             println!("{account} is now called “{name}”.");
             Ok(())
@@ -536,12 +562,14 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
         "provider" => {
             let account = account_arg(p)?;
             let provider = Provider::parse(&p.value()?.string()?).ok_or("Provider: google or outlook")?;
+            end(p)?;
             kaboome_google::device::set_provider(v, account, provider)?;
             println!("{account} now uses {}.", provider.as_str());
             Ok(())
         }
         "remove" => {
             let account = account_arg(p)?;
+            end(p)?;
             let done = kaboome_google::device::remove_account(v, account)?;
             if let Some(w) = done.warning {
                 println!("Kaboome's entries in the calendar could not be removed: {w}");
@@ -554,6 +582,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
         }
         "login" => {
             let account = account_arg(p)?;
+            end(p)?;
             let client = kaboome_google::device::login_client(v, account)?;
             println!(
                 "The browser opens. Please sign in with the account for “{}” and allow all permissions.",
@@ -568,6 +597,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
         }
         "logout" => {
             let account = account_arg(p)?;
+            end(p)?;
             if let Some(w) = kaboome_google::device::logout(v, account)? {
                 println!("Kaboome's entries in the calendar could not be removed: {w}");
             }
@@ -576,6 +606,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
         }
         "calendars" => {
             let account = account_arg(p)?;
+            end(p)?;
             let current = kaboome_google::device::calendar(v, account)?;
             for c in kaboome_google::device::calendars(v, account)? {
                 let used = match &current {
@@ -595,6 +626,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
         "use" => {
             let account = account_arg(p)?;
             let id = p.value()?.string()?;
+            end(p)?;
             let choice = kaboome_google::device::calendars(v, account)?
                 .into_iter()
                 .find(|c| c.id == id || (id == "primary" && c.primary))
@@ -605,6 +637,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             Ok(())
         }
         "show" => {
+            end(p)?;
             // Only Kaboome's own events; native events are not printed.
             let mut api = backend(v)?;
             let cals = std::iter::once(Cal::Data).chain(v.accounts()?.into_iter().map(|i| Cal::Primary(i.id)));
@@ -674,6 +707,7 @@ fn mock(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
     let mut google = kaboome_google::device::mock(v)?;
     match p.value()?.string()?.as_str() {
         "show" => {
+            end(p)?;
             let cals: Vec<Cal> =
                 std::iter::once(Cal::Data).chain(v.accounts()?.into_iter().map(|i| Cal::Primary(i.id))).collect();
             for cal in cals {
@@ -731,7 +765,7 @@ fn mock(p: &mut lexopt::Parser, v: &Vault) -> Res<()> {
             while let Some(arg) = p.next()? {
                 match arg {
                     Long("account") => account = Account::parse(&p.value()?.string()?),
-                    Value(v) => id = Some(v.string()?),
+                    Value(v) if id.is_none() => id = Some(v.string()?),
                     other => return Err(other.unexpected().into()),
                 }
             }
@@ -966,21 +1000,25 @@ fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
     )?;
     match cmd.as_str() {
         "create" => {
+            end(p)?;
             kaboome_google::device::make_group(v, account)?;
             println!("{} is a group now. Invite the others: kb group invite {account}", v.account_label(account));
         }
         "invite" => {
+            end(p)?;
             let (code, check) = kaboome_google::device::group_invite(v, account, Timestamp::now())?;
             println!("Invitation code (valid 5 minutes, give it in person):\n\n  {}\n", *code);
             println!("Check code – the other side must see the same: {check}");
         }
         "join" => {
             let code = p.value()?.string()?;
+            end(p)?;
             let joined = kaboome_google::device::group_join(v, account, &code, Timestamp::now())?;
             print_left(joined.left);
             println!("Joined. Check code – compare with the inviter's: {}", joined.check);
         }
         "rotate" => {
+            end(p)?;
             kaboome_google::device::rotate_group_key(v, account)?;
             println!("New group key. The other members need a new invitation.");
         }
