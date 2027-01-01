@@ -25,6 +25,8 @@ use crate::model::{Account, Block, Event, Invite, Item, Kind, Origin, State, Tas
 use crate::schedule::{self, BusySources, Input, Plan, Settings};
 use crate::settings::{Planner, Shared};
 
+mod files;
+
 const MAX_FILE_BYTES: u64 = 1 << 20;
 const AGENTS_MD: &str = include_str!("../assets/AGENTS.md");
 /// Item folders besides `calendars/<account>/` (one per account, found on disk).
@@ -327,7 +329,7 @@ impl Vault {
             }
         }
         let device = String::from_utf8_lossy(&get_meta(&db, "device")?.unwrap_or_default()).into_owned();
-        Ok(Vault {
+        let vault = Vault {
             root: root.to_owned(),
             data: root.join("data"),
             db,
@@ -337,7 +339,12 @@ impl Vault {
             snap_cache: RefCell::default(),
             file_cache: RefCell::default(),
             gate: Arc::default(),
-        })
+        };
+        if update {
+            // What the last one did not get done. If it cannot be done now, `review` says why.
+            let _ = vault.finish_files();
+        }
+        Ok(vault)
     }
 
     /// A second connection to the same folder, for work that takes long (a sync
@@ -539,13 +546,9 @@ impl Vault {
                 return Err(VaultError::Invalid(t!("vault.pendingData", what = rel)));
             }
         }
-        let tx = self.db.transaction()?;
-        upsert(&tx, item, &self.tz, hlc)?;
-        tx.commit()?;
-        if let Some(old) = old.filter(|o| o.rel_path() != item.rel_path()) {
-            self.remove_file(&old.rel_path())?;
-        }
-        self.write_item(item)
+        let moved: Vec<String> = old.iter().map(Item::rel_path).filter(|p| *p != item.rel_path()).collect();
+        let tz = self.tz.clone();
+        self.store(std::slice::from_ref(item), &moved, |tx| upsert(tx, item, &tz, hlc))
     }
 
     /// Removes an item because it was deleted elsewhere.
@@ -556,13 +559,16 @@ impl Vault {
     fn remove_synced_now(&mut self, uid: &str) -> Result<()> {
         let Some((old, _)) = self.item_with_clock(uid)? else { return Ok(()) };
         self.ensure_untouched(uid, Some(&old))?;
-        self.db.execute("DELETE FROM snapshot WHERE uid = ?1", params![uid])?;
-        self.remove_file(&old.rel_path())
+        self.store(&[], &[old.rel_path()], |tx| {
+            tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![uid])?;
+            Ok(())
+        })
     }
 
     /// The file of a snapshot item must still say exactly what the snapshot says.
     /// Checks this one file only, so syncing many items stays linear.
     fn ensure_untouched(&self, uid: &str, old: Option<&Item>) -> Result<()> {
+        self.finish_files()?;
         let Some(old) = old else { return Ok(()) };
         let rel = old.rel_path();
         let same =
@@ -753,17 +759,11 @@ impl Vault {
             .collect();
         if !moved.is_empty() {
             let hlc = self.tick()?;
-            let tx = self.db.transaction()?;
-            for (_, new) in &moved {
-                upsert(&tx, new, &self.tz, &hlc)?;
-            }
-            tx.commit()?;
-            for (old, new) in &moved {
-                if old.rel_path() != new.rel_path() {
-                    self.remove_file(&old.rel_path())?;
-                }
-                self.write_item(new)?;
-            }
+            let (old, new): (Vec<Item>, Vec<Item>) = moved.into_iter().unzip();
+            let stay: Vec<String> = new.iter().map(Item::rel_path).collect();
+            let gone: Vec<String> = old.iter().map(Item::rel_path).filter(|p| !stay.contains(p)).collect();
+            let tz = self.tz.clone();
+            self.store(&new, &gone, |tx| new.iter().try_for_each(|i| upsert(tx, i, &tz, &hlc)))?;
         }
         self.db.execute("DELETE FROM owned WHERE calendar = ?1", params![format!("invite/{id}")])?;
         self.tombstone_account(id)?;
@@ -921,6 +921,7 @@ impl Vault {
 
     /// Differences between `data/` and the snapshot, sorted by key.
     pub fn review(&self) -> Result<Vec<Change>> {
+        self.finish_files()?;
         let snapshot = self.snapshot_shared()?;
         let by_path: HashMap<String, &Item> = snapshot.values().map(|i| (i.rel_path(), i)).collect();
 
@@ -1002,22 +1003,9 @@ impl Vault {
             _ => vec![],
         };
         let back = changes.iter().flat_map(back).collect();
-        let approved = self.take_over(changes, allow_plaintext, None)?;
+        let approved = self.take_over(changes, allow_plaintext, None, &[])?;
         self.forget_days(back)?;
         Ok(approved)
-    }
-
-    /// `released`: which calendars the app's own change is released for, already
-    /// decided (see `release`). Without it, allowing plaintext releases the calendars
-    /// that are new, as this device uses them.
-    fn approve_as(
-        &mut self,
-        keys: &[String],
-        allow_plaintext: bool,
-        released: Option<&[(Account, String)]>,
-    ) -> Result<Vec<String>> {
-        let changes = self.select(keys)?;
-        self.take_over(changes, allow_plaintext, released)
     }
 
     /// Like `approve`, for changes as the user saw them. If one has been edited or
@@ -1027,11 +1015,16 @@ impl Vault {
         self.approve_reviewed(changes, allow_plaintext)
     }
 
+    /// Takes changes into the approved state. `released`: which calendars the app's own change is
+    /// released for, already decided (see `release`). Without it, allowing plaintext releases
+    /// the calendars that are new, as this device uses them.
+    /// `remove`: files that go with it. What was deleted in the folder has none any more.
     fn take_over(
         &mut self,
         mut changes: Vec<Change>,
         allow_plaintext: bool,
         released: Option<&[(Account, String)]>,
+        remove: &[String],
     ) -> Result<Vec<String>> {
         let keys = changes.iter().map(|c| c.key().to_owned()).collect();
         if let Some(c) = changes.iter().find(|c| matches!(c, Change::Invalid { .. })) {
@@ -1062,31 +1055,26 @@ impl Vault {
             }
         }
         let hlc = self.tick()?;
-        let tx = self.db.transaction()?;
-        let mut rewrites = Vec::new();
+        let (mut rewrites, mut gone) = (Vec::new(), Vec::new());
         for c in changes {
             match c {
-                Change::Added(item) => {
-                    upsert(&tx, &item, &self.tz, &hlc)?;
-                    rewrites.push(item);
-                }
+                Change::Added(item) => rewrites.push(item),
                 Change::Modified { before, after } => {
-                    let after = pin_if_moved(&before, after);
-                    tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![before.uid()])?;
-                    upsert(&tx, &after, &self.tz, &hlc)?;
-                    rewrites.push(after);
+                    gone.push(before.uid().to_owned());
+                    rewrites.push(pin_if_moved(&before, after));
                 }
-                Change::Deleted(item) => {
-                    tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![item.uid()])?;
-                }
+                Change::Deleted(item) => gone.push(item.uid().to_owned()),
                 Change::Invalid { .. } => unreachable!("excluded above"),
             }
         }
-        tx.commit()?;
         // Canonical rewrite, so the approved file equals the snapshot byte for byte.
-        for item in rewrites {
-            self.write_item(&item)?;
-        }
+        let tz = self.tz.clone();
+        self.store(&rewrites, remove, |tx| {
+            for uid in gone {
+                tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![uid])?;
+            }
+            rewrites.iter().try_for_each(|i| upsert(tx, i, &tz, &hlc))
+        })?;
         Ok(keys)
     }
 
@@ -1209,20 +1197,13 @@ impl Vault {
             }
         }
         let hlc = self.tick()?;
-        let tx = self.db.transaction()?;
-        for item in &writes {
-            upsert(&tx, item, &self.tz, &hlc)?;
-        }
-        for item in &deletes {
-            tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![item.uid()])?;
-        }
-        tx.commit()?;
-        for item in &writes {
-            self.write_item(item)?;
-        }
-        for item in &deletes {
-            self.remove_file(&item.rel_path())?;
-        }
+        let (tz, gone) = (self.tz.clone(), deletes.iter().map(Item::rel_path).collect::<Vec<_>>());
+        self.store(&writes, &gone, |tx| {
+            for item in &deletes {
+                tx.execute("DELETE FROM snapshot WHERE uid = ?1", params![item.uid()])?;
+            }
+            writes.iter().try_for_each(|i| upsert(tx, i, &tz, &hlc))
+        })?;
         Ok(skipped)
     }
 
@@ -1388,25 +1369,26 @@ impl Vault {
         if self.review()?.iter().any(|c| c.is_of(item.uid())) {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = item.summary())));
         }
-        if self.item_with_clock(item.uid())?.is_some_and(|(old, _)| old.rel_path() != item.rel_path()) {
+        let old = self.item_with_clock(item.uid())?.map(|(i, _)| i);
+        if old.as_ref().is_some_and(|old| old.rel_path() != item.rel_path()) {
             return Err(VaultError::Invalid(t!("vault.moveBetweenFolders")));
         }
-        self.write_item(item)?;
         let released = if let Item::Event(e) = item { e.released.as_slice() } else { &[] };
-        if self.review()?.iter().any(|c| c.key() == item.uid()) {
-            self.approve_as(&[item.uid().to_owned()], allow_plaintext, Some(released))?;
-        } else if let Some((Item::Event(mut e), _)) = self.item_with_clock(item.uid())?
-            && e.released != released
-            && !self.is_group(e.account)?
-        {
-            // Nothing else changed: the review does not look at `released`.
-            a_released(&mut e, released);
-            let (e, hlc) = (Item::Event(e), self.tick()?);
-            let tx = self.db.transaction()?;
-            upsert(&tx, &e, &self.tz, &hlc)?;
-            tx.commit()?;
-            self.write_item(&e)?;
-        }
+        // As it reads once it is a file.
+        let new = Item::from_ics(&item.to_ics(&self.tz), &item.rel_path(), &self.tz).map_err(VaultError::Invalid)?;
+        let new = from_folder(&new, old.as_ref());
+        let change = match old {
+            None => Change::Added(new),
+            Some(before) if before != new => Change::Modified { before, after: new },
+            Some(Item::Event(mut e)) if e.released != released && !self.is_group(e.account)? => {
+                // Nothing else changed: the review does not look at `released`.
+                a_released(&mut e, released);
+                let (e, hlc, tz) = (Item::Event(e), self.tick()?, self.tz.clone());
+                return self.store(std::slice::from_ref(&e), &[], |tx| upsert(tx, &e, &tz, &hlc));
+            }
+            Some(_) => return Ok(()),
+        };
+        self.take_over(vec![change], allow_plaintext, Some(released), &[])?;
         Ok(())
     }
 
@@ -1429,8 +1411,8 @@ impl Vault {
             return Err(VaultError::Invalid(t!("vault.pendingFolder", what = uid)));
         }
         let Some((old, _)) = self.item_with_clock(uid)? else { return Ok(()) };
-        self.remove_file(&old.rel_path())?;
-        self.approve_as(&[uid.to_owned()], false, None)?;
+        let path = old.rel_path();
+        self.take_over(vec![Change::Deleted(old)], false, None, &[path])?;
         Ok(())
     }
 
@@ -1603,18 +1585,8 @@ impl Vault {
         Ok(&cache[rel].2)
     }
 
-    /// Reads a file without following symlinks and with a size cap.
     fn read_file(&self, rel: &str) -> std::result::Result<String, String> {
-        let path = self.data.join(rel);
-        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if !meta.file_type().is_file() {
-            return Err(t!("vault.notRegularFile"));
-        }
-        if meta.len() > MAX_FILE_BYTES {
-            return Err(t!("vault.tooLarge", kib = MAX_FILE_BYTES / 1024));
-        }
-        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-        String::from_utf8(bytes).map_err(|_| t!("vault.notUtf8"))
+        read_file(&self.data, rel)
     }
 
     fn write_item(&self, item: &Item) -> Result<()> {
@@ -1628,6 +1600,20 @@ impl Vault {
             _ => Ok(()),
         }
     }
+}
+
+/// Reads a file without following symlinks and with a size cap.
+fn read_file(data: &Path, rel: &str) -> std::result::Result<String, String> {
+    let path = data.join(rel);
+    let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err(t!("vault.notRegularFile"));
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(t!("vault.tooLarge", kib = MAX_FILE_BYTES / 1024));
+    }
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|_| t!("vault.notUtf8"))
 }
 
 /// An item as the folder has it. Which calendars an event is released for is no
@@ -1706,6 +1692,9 @@ fn open_db(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value BLOB NOT NULL);
          CREATE TABLE IF NOT EXISTS snapshot (
              uid TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, ics TEXT NOT NULL, hlc TEXT NOT NULL);
+         -- Files in data/ still to be written or removed, and what they said until then
+         -- (`NULL`: there was none). See vault/files.rs.
+         CREATE TABLE IF NOT EXISTS unwritten (path TEXT PRIMARY KEY, was TEXT);
          -- Last state known to be at Google, per item: the base for three-way merges.
          -- A difference between snapshot and base is what still has to be pushed.
          CREATE TABLE IF NOT EXISTS remote (
@@ -1845,6 +1834,7 @@ pub(crate) fn write_private(path: &Path, content: &[u8]) -> Result<()> {
     let mut f = io(&tmp, opts.open(&tmp))?;
     io(&tmp, f.write_all(content))?;
     io(&tmp, f.sync_all())?;
+    files::step()?;
     io(path, fs::rename(&tmp, path))
 }
 
