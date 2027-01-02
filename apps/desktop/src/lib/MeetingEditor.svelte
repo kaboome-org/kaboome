@@ -399,6 +399,10 @@
     flex: 1;
   }
   @media (max-width: 760px) {
+    .day {
+      flex-basis: 100%;
+      margin-bottom: -6px;
+    }
     .option,
     .check,
     input[type="time"],
