@@ -10,7 +10,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{Answer, Confirmed, Fate, Standing, Step, Terms, Week, Why, away, leaves_room, moment, plain};
+use super::{Answer, Confirmed, Fate, Reason, Standing, Step, Terms, Week, Why, away, leaves_room, moment, plain};
 use crate::model::{Attendee, Event, Invite, Item, Origin, Transp};
 use crate::schedule::{BusySources, Interval};
 use crate::vault::{Planning, Vault, VaultError};
@@ -96,6 +96,8 @@ const WEEKS: &str = "standing-week/";
 const HEARD: &str = "standing-answers/";
 /// The events of meetings this device has had, to notice that one was deleted.
 const HAD: &str = "standing-had/";
+/// What the user has to decide, by the UID of the event. On this device only.
+const QUESTION: &str = "standing-question/";
 /// By account.
 const ASK: &str = "standing-ask/";
 
@@ -157,6 +159,7 @@ impl Vault {
     /// The user's answer about a week; `event` as in `WeekOf`. Goes to the other devices.
     pub fn answer_standing(&mut self, event: &str, reply: Reply, now: Timestamp) -> Result<()> {
         let _gate = self.exclusive();
+        self.set_standing_question(event, None)?;
         let begins = match self.item_with_clock(event)? {
             Some((Item::Event(e), _)) => Some(e.start),
             _ => None,
@@ -261,6 +264,19 @@ impl Vault {
         self.write(&format!("{ASK}{account}"), &on)
     }
 
+    /// Why the meeting cannot stay, if it is too close for Kaboome to act by itself.
+    pub fn standing_question(&self, event: &str) -> Result<Option<Reason>> {
+        self.read(&format!("{QUESTION}{event}"))
+    }
+
+    pub(crate) fn set_standing_question(&self, event: &str, why: Option<Reason>) -> Result<()> {
+        match why {
+            _ if why == self.standing_question(event)? => Ok(()),
+            Some(why) => self.write(&format!("{QUESTION}{event}"), &why),
+            None => self.set_meta(&format!("{QUESTION}{event}"), b""),
+        }
+    }
+
     /// Whether this device has had the event of a meeting.
     pub(crate) fn had_meeting(&self, event: &str) -> Result<bool> {
         Ok(self.read::<bool>(&format!("{HAD}{event}"))?.is_some())
@@ -282,6 +298,7 @@ impl Vault {
         if let Some(k) = self.kept_week(id)? {
             self.set_meta(&format!("{HEARD}{}", k.mine.event), b"")?;
             self.set_meta(&format!("{HAD}{}", k.mine.event), b"")?;
+            self.set_standing_question(&k.mine.event, None)?;
         }
         self.set_meta(&format!("{WEEKS}{id}"), b"")
     }

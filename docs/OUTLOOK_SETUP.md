@@ -29,6 +29,10 @@ Many tenants require admin consent (error message "Admin approval required").
    Names and addresses stay on the device and never go into a calendar. Turning the option off in Kaboome
    forgets them; the consent itself is withdrawn at <https://myapps.microsoft.com> (or by an admin).
 
+   **No further permission** is needed for "Look at when guests are free" (meetings that schedule themselves). Microsoft
+   answers that for work and school accounts only, and learns whom you want to meet before an invitation is sent. So it is
+   off until you turn it on. Kaboome reads the times and nothing else, and stores none of them.
+
 ## 2. Client ID in Kaboome
 
 Put a file `outlook_client.json` (the name must start with `outlook_client`) in the repository root; it is

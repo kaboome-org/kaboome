@@ -866,6 +866,33 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "A repeating state needs an end for its first time",
         "Ein wiederholter Zustand braucht ein Ende für das erste Mal",
     ),
+    (
+        "meeting.badGuests",
+        "Name at least one guest who is needed, each with an e-mail address and only once",
+        "Nenne mindestens einen Gast, der dabei sein muss, jeden mit E-Mail-Adresse und nur einmal",
+    ),
+    (
+        "meeting.badLength",
+        "The meeting takes 5 minutes to 12 hours, every 1, 2 or 4 weeks",
+        "Das Treffen dauert 5 Minuten bis 12 Stunden, alle 1, 2 oder 4 Wochen",
+    ),
+    (
+        "meeting.badHours",
+        "On at least one day the allowed time has to be long enough for the meeting",
+        "An mindestens einem Tag muss die erlaubte Zeit für das Treffen reichen",
+    ),
+    ("meeting.badZone", "Unknown time zone: {zone}", "Unbekannte Zeitzone: {zone}"),
+    (
+        "meeting.noGroup",
+        "Invitations are not sent from a group's calendar: choose another one",
+        "Aus dem Kalender einer Gruppe werden keine Einladungen verschickt: wähle einen anderen",
+    ),
+    (
+        "meeting.notReached",
+        "This device is not signed in to that calendar. Confirm the meeting on a device that is",
+        "Dieses Gerät ist für diesen Kalender nicht angemeldet. Bestätige das Treffen auf einem, das es ist",
+    ),
+    ("meeting.gone", "This meeting was ended on another device", "Dieses Treffen wurde auf einem anderen Gerät beendet"),
     ("app.freeWindowTitle", "Free time has begun", "Freie Zeit hat begonnen"),
     (
         "app.overrunBody",

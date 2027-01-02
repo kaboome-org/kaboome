@@ -402,6 +402,13 @@ fn set_login_extras(v: &Vault, account: Account, extra: &[String]) -> Res<()> {
     Ok(())
 }
 
+/// Turns looking up when guests are free on. `false`: the permission for it is missing.
+pub fn enable_free_busy(v: &Vault, account: Account) -> Res<bool> {
+    let granted = extras_with_free_busy(v, account)? == login_extras(v, account)?;
+    v.ask_when_guests_are_free(account, granted)?;
+    Ok(granted)
+}
+
 /// Whether guests' free times are looked up: the user wants it, and the permission is there.
 pub fn free_busy_enabled(v: &Vault, account: Account) -> Res<bool> {
     Ok(v.asks_when_guests_are_free(account)?

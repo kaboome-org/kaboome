@@ -7,6 +7,9 @@
   import ChatPanel from "./lib/ChatPanel.svelte";
   import ClaudeConsent from "./lib/ClaudeConsent.svelte";
   import McpConsent from "./lib/McpConsent.svelte";
+  import MeetingBanner from "./lib/MeetingBanner.svelte";
+  import MeetingEditor from "./lib/MeetingEditor.svelte";
+  import { asEvent, fromEvent, meetingOf, toCancel } from "./lib/meetings";
   import McpSettings from "./lib/McpSettings.svelte";
   import EventEditor from "./lib/EventEditor.svelte";
   import ReviewDrawer from "./lib/ReviewDrawer.svelte";
@@ -47,7 +50,7 @@
   import { accountLabel, accountStyle, accounts, STATES } from "./lib/accounts.svelte";
   import type { AppVersion, Planner } from "./lib/api";
   import { gigabytes } from "./lib/size";
-  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
+  import { api, dayKey, emptyEvent, emptyTask, parseDay, taskOf, type Alarms, type AccountName, type AgentBackend, type CalendarChoice, type Provider, type CalItem, type EventDto, type ReviewItem, type Shared, type ContextCalendar, type DeviceModelStatus, type FocusHours as Hours, type Meeting, type MeetingWeek, type StateDto, type Status, type SyncResult, type TaskDto, type Unconfirmed } from "./lib/api";
   import { addDays, fmtDayMonth, fmtMinutes, fmtMonthRange, isoWeek, fmtRange, fmtTime, fromLocalInput, sameDay, startOfDay, startOfWeek, toLocalInput } from "./lib/dates";
   import EndlessBreak from "./lib/EndlessBreak.svelte";
   import { breakUntil, freeEnd } from "./lib/free";
@@ -380,6 +383,75 @@
   }
 
   let unconfirmed = $state<Unconfirmed[]>([]);
+  let meetings = $state<Meeting[]>([]);
+  /** The rule being edited. */
+  let meetingEdit = $state<Meeting | null>(null);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+  /** From the event editor: the rule the event belongs to, or a new one from what was typed. */
+  function openMeeting(draft: EventDto) {
+    closeEditor();
+    meetingEdit = meetingOf(meetings, draft.uid) ?? fromEvent(draft, zone);
+  }
+  function newMeeting() {
+    settings = null;
+    const start = addDays(startOfDay(new Date()), 1);
+    start.setHours(10);
+    const account = status?.accounts.find((a) => a.private)?.account ?? "private";
+    meetingEdit = fromEvent(
+      { uid: "", title: "", location: "", notes: "", account, start: start.toISOString(), end: new Date(start.getTime() + 30 * 60_000).toISOString(), repeat: "", busy: true, encrypt: true, fixed: false, all_day: false },
+      zone,
+    );
+  }
+  async function endMeeting(m: Meeting) {
+    const n = toCancel(m, new Date());
+    const text = n ? tn("meeting.endText", n, { title: m.title }) : t("meeting.endNone", { title: m.title });
+    if (!(await ask(t("meeting.endTitle"), text, t("meeting.end"), true))) return;
+    try {
+      await api.endMeeting(m.uid);
+      meetingEdit = null;
+      toast(t("meeting.ended"), "ok");
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    await refresh();
+  }
+  async function answerMeeting(event: string, reply: "told" | "stay" | "skip") {
+    try {
+      await api.answerMeeting(event, reply);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    await refresh();
+  }
+  async function moveMeeting(event: string) {
+    try {
+      editEvent(await api.getEvent(event, null));
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+  /** The week counts as answered once the user has saved a time of their own. */
+  let choosing: string | null = null;
+  function chooseMeetingTime(m: Meeting, week: MeetingWeek) {
+    editEvent(asEvent(m, week, new Date()));
+    choosing = week.event;
+  }
+  async function setFreeBusy(account: AccountName, on: boolean) {
+    try {
+      if (on) {
+        loggingIn = account;
+        if (!(await api.enableFreeBusy(account))) toast(t("meeting.freeBusyDenied"), "error");
+      } else {
+        await api.disableFreeBusy(account);
+      }
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      loggingIn = null;
+    }
+    await refresh();
+  }
 
   async function refresh() {
     try {
@@ -392,12 +464,13 @@
       if (!status.open || onboarding) return;
       const seq = ++loadSeq;
       const [from, to] = range;
-      const [nextItems, nextTasks, nextStates, nextAlarms, nextUnconfirmed] = await Promise.all([api.calendar(from, to), api.tasks(), api.states(), api.alarms(), api.unconfirmedDetails()]);
+      const [nextItems, nextTasks, nextStates, nextAlarms, nextUnconfirmed, nextMeetings] = await Promise.all([api.calendar(from, to), api.tasks(), api.states(), api.alarms(), api.unconfirmedDetails(), api.meetings()]);
       if (seq === loadSeq) setItems(nextItems);
       setTasks(nextTasks);
       if (JSON.stringify(nextStates) !== JSON.stringify(states)) states = nextStates;
       setAlarms(nextAlarms);
       if (JSON.stringify(nextUnconfirmed) !== JSON.stringify(unconfirmed)) unconfirmed = nextUnconfirmed;
+      if (JSON.stringify(nextMeetings) !== JSON.stringify(meetings)) meetings = nextMeetings;
       // The open settings follow what a sync brings.
       if (settings && planner) planner = await api.planner();
       if (showReview || status.pending > 0) reviewItems = await api.review();
@@ -691,6 +764,7 @@
   async function saveEvent(e: EventDto, allowPlaintext: boolean, onlyThis = false) {
     const { undo } = await api.saveEvent(e, allowPlaintext, onlyThis);
     toast(t(e.host_other ? "toast.suggested" : e.uid ? "toast.eventSaved" : "toast.eventCreated"), "ok", undo);
+    if (choosing && !e.uid) await api.answerMeeting(choosing, "told");
     await refresh();
   }
 
@@ -710,6 +784,7 @@
   function closeEditor() {
     editingEvent = null;
     deletingEvent = false;
+    choosing = null;
   }
 
   /** Delete from the card. For a series the editor asks which events. */
@@ -1485,11 +1560,11 @@
 
   // Android's back button: each open layer (menu, popover, dialog) is one history
   // entry, so "back" closes the topmost one; with nothing open it leaves the app.
-  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking || updates.reading));
+  const dialogOpen = $derived(!!(editing || editingEvent || viewing || quick || stateEdit || meetingEdit || planning || weekReview || logging || splitting || settings || adding || joining || updates.asking || updates.reading));
   const layers = $derived(
     [
       !!archiveToken, !!asking, updates.asking, updates.reading, askingClaude !== null, askingMcp, !!searching, showSide, !!selected, showReview, editorHint, !!clientSetup, !!deviceCode, !!viewing, !!editing, !!editingEvent,
-      !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, planning, weekReview, !!logging, !!splitting,
+      !!quick, creating, accountMenu, !!settings, adding, joining, touring, !!stateEdit, !!meetingEdit, planning, weekReview, !!logging, !!splitting,
     ].filter(Boolean).length + mailLayers.depth,
   );
   // A busy dialog can refuse Back, in which case restore its history entry.
@@ -1518,6 +1593,7 @@
     else if (editingEvent) closeEditor();
     else if (editing) editing = null;
     else if (stateEdit) stateEdit = null;
+    else if (meetingEdit) meetingEdit = null;
     else if (logging) logging = null;
     else if (splitting) splitting = null;
     else if (quick) quick = null;
@@ -1751,6 +1827,7 @@
 
   <UpdateBanner {openPage} />
   <ReleaseBanner events={unconfirmed} onDone={refresh} />
+  <MeetingBanner {meetings} onAnswer={answerMeeting} onOpen={moveMeeting} onChoose={chooseMeetingTime} />
   <EndlessBreak {items} onEnd={endBreak} />
 
   <div class="main">
@@ -2210,6 +2287,19 @@
     <StateEditor item={stateEdit} routines={recurringTasks} onSave={saveState} onDelete={deleteState} onClose={() => (stateEdit = null)} />
   {/if}
 
+  {#if meetingEdit}
+    <MeetingEditor
+      item={meetingEdit}
+      onSaved={async () => {
+        toast(t("meeting.saved"), "ok");
+        await refresh();
+      }}
+      onEnd={endMeeting}
+      onFreeBusy={setFreeBusy}
+      onClose={() => (meetingEdit = null)}
+    />
+  {/if}
+
   {#if groupDialog}
     <div class="hint-backdrop" role="presentation" onclick={() => (groupDialog = null)}></div>
     <div class="hint" role="dialog" aria-modal="true" aria-labelledby="group-title">
@@ -2326,7 +2416,7 @@
   {/if}
 
   {#if editingEvent}
-    <EventEditor event={editingEvent} deleting={deletingEvent} onSave={saveEvent} onDelete={deleteEvent} onClose={closeEditor} />
+    <EventEditor event={editingEvent} deleting={deletingEvent} meeting={!!meetingOf(meetings, editingEvent.uid)} onMeeting={openMeeting} onSave={saveEvent} onDelete={deleteEvent} onClose={closeEditor} />
   {/if}
 
   {#if editing}
@@ -2529,6 +2619,18 @@
     </ul>
     <button class="btn tonal addcal" onclick={() => { settings = null; adding = true; }} disabled={!status?.open}><Icon name="plus" size={18} />{t("side.addCalendar")}</button>
     {#if status?.open}
+      <h4>{t("meeting.list")}</h4>
+      <p class="muted ctx-hint">{t("meeting.listHint")}</p>
+      <ul class="ctxlist">
+        {#each meetings as m (m.uid)}
+          {const next = $derived(m.weeks?.find((w) => w.start && Date.parse(w.start) > clock)?.start)}
+          <li>
+            <button class="link meet" onclick={() => { settings = null; meetingEdit = m; }}>{m.title}</button>
+            <span class="muted">{m.paused ? t("meeting.paused") : !m.sends ? t("meeting.waiting") : next ? t("meeting.nextAt", { when: `${fmtDayMonth(new Date(next))}, ${fmtTime(new Date(next))}` }) : ""}</span>
+          </li>
+        {/each}
+      </ul>
+      <button class="btn tonal addcal" onclick={newMeeting}><Icon name="plus" size={18} />{t("meeting.add")}</button>
       <h4>{t("ctx.title")}</h4>
       <p class="muted ctx-hint">{t("ctx.hint")}</p>
       <ul class="ctxlist">
@@ -3490,6 +3592,12 @@
     align-items: center;
     gap: 6px;
     font-size: 13px;
+  }
+  .ctxlist .meet {
+    flex: 1;
+    min-height: 44px;
+    text-align: left;
+    overflow-wrap: anywhere;
   }
   .ctxpick {
     display: flex;

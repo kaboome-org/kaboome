@@ -383,6 +383,7 @@ impl Syncer<'_> {
                 step => step,
             }
         };
+        self.vault.set_standing_question(&uid, if let Step::Ask(why) = step { Some(why) } else { None })?;
         // `finish_standings` does, once it is at the provider.
         if step == Step::Note {
             return Ok(());
@@ -447,7 +448,7 @@ impl Syncer<'_> {
         Ok(())
     }
 
-    /// 4. The event has followed. Only once it is at the provider: "done" without an event
+    /// Step 4: the event has followed. Only once it is at the provider: "done" without an event
     /// means to every other device that the user has deleted it.
     pub(super) fn finish_standings(&mut self, report: &mut Report) -> Result<()> {
         if !self.api.connected(Cal::Data.account()) {

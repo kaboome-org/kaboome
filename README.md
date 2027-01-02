@@ -70,6 +70,7 @@ Website: <https://kaboome-org.github.io/kaboome/>
 | The other account | only `Blocked` | anything else |
 | An event you send as an open invitation | title, time, guests (and location and notes if you choose so); the guests get the same by e-mail (people you share the calendar with see only busy); with either kind also an encrypted note of the version it was made from | – |
 | An event you send as a neutral invitation | time and guests; the title is only "Kaboome" | title, location, notes |
+| A [meeting that schedules itself](ARCHITECTURE.md#standing-meetings-277) | for each meeting the same as for an open invitation, after one confirmation for the rule; every new time and cancellation too. If you turn on "Look at when guests are free", also whom you want to meet, before the invitation | the rule: how often, the best and the allowed times, its priority |
 | An event you also put into another calendar with details | in that calendar: title, time, location, notes (after a confirmation naming it; it counts for that one calendar, also if another device uses a different one) | anything in your other calendars |
 
 Anthropic sees nothing, unless you choose Claude for the assistant or [connect an MCP client](#connecting-an-mcp-client)

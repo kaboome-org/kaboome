@@ -62,8 +62,8 @@ Kaboome reads your work calendar and creates "Busy" blocks there. Clarify two th
    the client. Leave the scopes out of the consent screen if you do not want the feature: sign-in never
    needs them.
 
-   **Optional** (only for meetings that schedule themselves and avoid times when guests are busy; **the app
-   does not offer this yet**):
+   **Optional** (only for meetings that schedule themselves and avoid times when guests are busy, option
+   "Look at when guests are free"):
    - `https://www.googleapis.com/auth/calendar.events.freebusy`: when people who share it with you are busy
 
    Kaboome reads times only and stores none of them. Asking tells Google whom you want to meet before an

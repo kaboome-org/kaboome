@@ -33,6 +33,8 @@
     onDelete,
     onClose,
     deleting = false,
+    meeting = false,
+    onMeeting,
   }: {
     event: EventDto;
     /** Opened to delete: asks at once which events of the series. */
@@ -41,6 +43,10 @@
     onSave: (e: EventDto, allowPlaintext: boolean, onlyThis: boolean) => Promise<void>;
     onDelete: (event: EventDto, onlyThis: boolean) => Promise<void>;
     onClose: () => void;
+    /** It belongs to a meeting that schedules itself. */
+    meeting?: boolean;
+    /** Opens that rule, or a new one made from what was typed here. */
+    onMeeting?: (draft: EventDto) => void;
   } = $props();
 
   const initial = untrack(() => event);
@@ -175,8 +181,8 @@
   }
 
   const reminder = $derived(readReminder(e.notes));
-  async function save() {
-    error = "";
+  /** What is typed so far, with the times as they are saved. */
+  function draft(): EventDto {
     let out: EventDto;
     if (allDay) {
       const s = fromDateInput(dateOf(span.start));
@@ -186,6 +192,12 @@
     } else {
       out = { ...e, all_day: false, start: fromLocalInput(span.start) ?? "", end: fromLocalInput(span.end) ?? "" };
     }
+    return out;
+  }
+
+  async function save() {
+    error = "";
+    const out = draft();
     out.repeat = currentRule();
     // A group event reaches every member, so it has no further calendars of one of them.
     out.also = google || inGroup ? [] : normalizeAlso(e.also, out.account);
@@ -290,6 +302,9 @@
   <!-- Stays in place behind the page for the rule, with everything typed. -->
   <div class="rows" hidden={!!ruleDraft}>
     {#if google}<p class="hint">{t("event.fromGoogle")}</p>{/if}
+    {#if meeting && onMeeting}
+      <div class="belongs"><span>{t("meeting.belongs")}</span><button type="button" class="btn small" onclick={() => onMeeting(draft())}>{t("meeting.open")}</button></div>
+    {/if}
     {#if guestOnly}
       <div class="answer" role="group" aria-label={t("event.answer")}>
         <span>{t("event.guestOnly")}</span>
@@ -377,6 +392,9 @@
                 >{t(`event.invite.${m}`)}</button>
               {/each}
             </div>
+            {#if onMeeting && isNew}
+              <button type="button" class="auto" onclick={() => onMeeting(draft())}><Icon name="clock" size={18} /><span><strong>{t("meeting.start")}</strong><small>{t("meeting.startHint")}</small></span><Icon name="right" size={18} /></button>
+            {/if}
             <span class="hint" id="ev-invite-hint">{repeatId !== "none" ? t("event.inviteRecurring") : t(`event.invite.${e.invite}Hint`)}</span>
           {/if}
         </div>
@@ -499,6 +517,45 @@
     width: 100%;
     resize: vertical;
     padding: 12px 14px;
+  }
+  .auto {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 14px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: none;
+    text-align: left;
+  }
+  .auto:hover {
+    background: var(--bg-hover);
+  }
+  .auto span {
+    flex: 1;
+    min-width: 0;
+  }
+  .auto strong,
+  .auto small {
+    display: block;
+  }
+  .auto small {
+    color: var(--text-soft);
+    font-size: 13px;
+  }
+  .belongs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: var(--accent-soft);
+    color: var(--on-accent-soft);
+  }
+  .belongs span {
+    flex: 1 1 200px;
   }
   .lbl {
     font-size: 13px;

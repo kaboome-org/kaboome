@@ -20,6 +20,10 @@ until the architecture document is rewritten.
   Choosing it yourself is what creates commitment.
 - Kaboome never assigns a task to a day on its own. It may warn ("Thursday needs 5 h of focus, only 3 h
   are free") and suggest, but the decision stays with the user.
+- **Meetings that schedule themselves** (added 2027-01, #277): for a meeting with others the user can commit to a rule
+  instead of a time: who, how often, the best time and the allowed ones. Kaboome then only picks the time within it, and
+  sends the invitations the user has confirmed for that rule. It moves no task, and a meeting moves only if a guest
+  declines or the user takes the time for something else. What the user does by hand always counts.
 
 ## 3. The assistant helps plan, with context
 

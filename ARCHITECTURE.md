@@ -17,7 +17,7 @@ CalDAV/vdir-compatible folder.
 | Backend | None. Each app (desktop, Android) syncs with the providers itself |
 | Confidentiality | Towards Google. Events/tasks created locally are **fully** encrypted by default (title, location, description). Plaintext only when explicitly requested per item |
 | What Google sees | Only merged "Busy" blockers in all connected calendars, plus native events. The records are stored encrypted at a dummy date in the calendar "Kaboome" |
-| Attendees | Own events can carry a guest list (`ATTENDEE` with `CN`, `ROLE`, `PARTSTAT`), stored encrypted with the event. Suggestions come from the people in the user's calendars, their groups and, opt-in per account, the provider's address book (Google People API `contacts.readonly` + `contacts.other.readonly`, Microsoft Graph `People.Read`, asked for by incremental consent only when turned on). Address books are cached in `state.db` only, never synced or written to a calendar. **Invitations**, chosen per event (`X-KABOOME-INVITE`): `PRIVATE` (default, nobody notified), `OPEN` (a native event with the guests in the home calendar; the provider sends the invitations; provider and guests see title, time and guest list), `OPEN-DETAILS` (plus location and notes) or `NEUTRAL` (titled "Kaboome" with only the link back into the app; guests get the time blocked). Choosing a mode that shows more than before, or adding a guest to an invitation the provider sends, needs a confirmation naming what provider and guests see (in the editor and in the review). Answers (`responseStatus`) are read back into `PARTSTAT`; Kaboome never writes because of an answer. Changes go out as updates, deleting or switching back to private cancels with notifications; once over, the invitation is left alone. Recurring events cannot be sent as invitations yet. Invitations from others remain a provider matter |
+| Attendees | Own events can carry a guest list (`ATTENDEE` with `CN`, `ROLE`, `PARTSTAT`), stored encrypted with the event. Suggestions come from the people in the user's calendars, their groups and, opt-in per account, the provider's address book (Google People API `contacts.readonly` + `contacts.other.readonly`, Microsoft Graph `People.Read`, asked for by incremental consent only when turned on). Address books are cached in `state.db` only, never synced or written to a calendar. **Invitations**, chosen per event (`X-KABOOME-INVITE`): `PRIVATE` (default, nobody notified), `OPEN` (a native event with the guests in the home calendar; the provider sends the invitations; provider and guests see title, time and guest list), `OPEN-DETAILS` (plus location and notes) or `NEUTRAL` (titled "Kaboome" with only the link back into the app; guests get the time blocked). Choosing a mode that shows more than before, or adding a guest to an invitation the provider sends, needs a confirmation naming what provider and guests see (in the editor and in the review). Answers (`responseStatus`) are read back into `PARTSTAT`; Kaboome never writes because of an answer (except for [standing meetings](#standing-meetings-277)). Changes go out as updates, deleting or switching back to private cancels with notifications; once over, the invitation is left alone. Recurring events cannot be sent as invitations yet. Invitations from others remain a provider matter |
 | Free/busy | Configurable per item (`TRANSP`). Task blocks start as *free* and become *busy* once deadline pressure gets too high. Only busy is visible at Google |
 | Accounts | Exactly one mandatory account `private` (sync medium holding the data calendar), plus any number of others with a stable ID (`work`, `acme` …). Each calendar receives the busy times of all the others only as blockers, never in plaintext. The account list (ID, name, provider, tombstones) is synced between devices as one encrypted record `accounts` in the data calendar and merged entry by entry (higher HLC wins); removed IDs are never reused. Removing an account signs it out, cleans up blockers/mirrors and moves its own items to `private` |
 | Calendars | Kaboome calendars (`private`, `work` …) are logical. Each device stores which provider calendar backs them (default: the Google primary calendar, selectable). Two Kaboome calendars may use the same login, just not the same calendar |
@@ -777,10 +777,18 @@ reserves **focus time** on each day that adds up to what is committed to it.
 - **Triggers** for replanning: a change to a task (day, effort), new or changed busy events, a state, the
   passage of time.
 
-## Standing meetings (being built, #277)
+## Standing meetings (#277)
 
 One-on-ones and the like that find their own time. `standing.rs` decides, `standing/store.rs` keeps, `sync/standings.rs`
-does it. **The app does not offer it yet.** Tested on the simulated calendar only.
+does it; the app calls them "self-scheduling meetings" (`src-tauri/src/meetings.rs`, `MeetingEditor.svelte`,
+`MeetingBanner.svelte`). Tested on the simulated calendar only.
+
+- **In the app**: made from a new event with guests or in the settings under "Calendars", on computer and phone alike. Only
+  the app has commands for it, no tool, `kb` or MCP client. `save_meeting` saves nothing that would show anybody something
+  new, or send from another calendar, until the user has confirmed what the dialog says; the backend decides that, not the page.
+  A skipped week, and a meeting that cannot stay but is too close to move (`standing_question`), stay at the top of
+  the window until they are answered. That question only appears on a device that decides; a skipped week on all, and one answer is enough.
+
 
 - **Terms** (`Standing`): who, how long, every 1, 2 or 4 weeks, the best time, the allowed ones, priority and time zone. Merged
   field by field, the later change wins; fields of a newer version are kept. Ending beats only the changes it knew of.
