@@ -5,10 +5,10 @@ the versions follow [SemVer](https://semver.org). What the next release changes 
 
 ## [Unreleased]
 
-## [0.5.0] - PENDING (date)
+## [0.5.0] - 2027-01-02
 
 This version is about keeping your devices in step: edits, deletions and invitations now survive more of what can go wrong
-between them, and details you have hidden stay hidden. PENDING: one more sentence once it is clear what gets in.
+between them, and details you have hidden stay hidden. On the phone, scrolling through the day no longer changes the day.
 **Please update all your devices.**
 
 **Before you update:**
@@ -28,7 +28,8 @@ between them, and details you have hidden stay hidden. PENDING: one more sentenc
 ### Fixed (also in 0.4.0)
 
 These errors are in 0.4.0 as well. Where something helps until all your devices have the new version, it says so.
-PENDING: which earlier versions have each of them, measured or read in the code.
+The two marked "Security" and the one about the app ending while it saves (#313) are in all earlier versions, too. For
+the others this was not checked for each version, so assume that older ones have them as well.
 
 - **Security: on a computer, an iPhone or an iPad, details you had hidden stayed readable while another change waited in
   the review.** Now they leave the calendars all the same, also if you delete the event, encrypt it again in a group or change its
@@ -38,7 +39,6 @@ PENDING: which earlier versions have each of them, measured or read in the code.
   change to it waited in the review.** The two devices took turns removing and showing them until you had decided.
   Now they stay hidden. If the other device has rewritten the same text, its newer version counts, as always. (#273)
   - *With 0.4.0, for both:* sync right after you hide the details, and decide soon on what waits in the review.
-- PENDING (#304): an event moved to another calendar or group while another device changed it. (#242, #274)
 - With Google, an event or task you deleted on one device no longer stays on another one that had to read its calendar
   anew, for example after a change of the key or a long time offline. (#280)
 - An event from Google or Outlook that you changed in Kaboome after it had been deleted in its calendar stayed on that
@@ -57,6 +57,7 @@ PENDING: which earlier versions have each of them, measured or read in the code.
   - *With 0.4.0:* delete such an event by hand in Kaboome.
 - Scrolling up or down through the day on the phone no longer lands on the previous or next day. Only a clear swipe
   sideways changes the day. The same goes for the 3-day and week view on touch screens. (#315)
+- "Today" on a touch screen stays on today, even if you tap it right after a swipe and then touch the calendar. (#317)
 - `kb` no longer repeats a recovery or invitation code in an error message, wherever it was typed by mistake. Such
   messages end up in issues and chats. (#292)
 - `kb` no longer runs a command with a word too many. So far it ignored the word: `kb key rotate <code>`, typed instead
@@ -74,10 +75,14 @@ PENDING: which earlier versions have each of them, measured or read in the code.
   calendar, and the alarm after a restart and for a missed reminder (#248, #254) on one Android phone. Not tried for real:
   updating from within the app, inviting a guest whose calendar is connected, the assistant on a phone, a complete sign-in
   to Claude, and real Gmail, Outlook, IMAP and SMTP accounts. Your reports help.
-- PENDING (#304): what is left of moving an event while another device changes it. If #304 is not in, the advice of 0.4.0
-  stays. (#242, #274)
-- PENDING (#294): if you hide details, or take a note out, on one device while another change to the event waits there, and
-  then show them again on another device before you have decided, the first device takes them out again. Nobody is told.
+- **Let all your devices sync before you move an event to another calendar or group,** and again before you edit it on
+  another device. If another device has changed the event and cannot reach the new calendar at that moment, its change can
+  be lost without a message, or the move is undone. In both cases an old copy can stay behind, in the calendar you moved the
+  event from or in the one you moved it to. If that is the calendar of a group, its members may still be able to see it,
+  even after you delete the event; and a device you add later can show the event again. 0.4.0 has this, too. (#242, #274)
+- If you hide details, or take a note out, on one device while another change to the event waits there, and then show them
+  again on another device before you have decided, the first device takes them out again, without a message. Decide on
+  what waits first. (#294)
 - On a computer, an iPhone or an iPad, most changes waiting in the review still hold up the whole sync. What you hide leaves
   the calendars all the same; everything else waits until you have decided. (#283)
 - If an event from Google or Outlook was left behind on a device by an older version, with an error at every sync, delete it
