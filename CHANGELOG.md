@@ -74,10 +74,11 @@ the others this was not checked for each version, so assume that older ones have
 ### Known limitations
 
 - **Hardly tried on real devices or accounts yet.** What is new was tested automatically, with simulated calendars and in a
-  browser. PENDING: which updates were tried. The widgets were tried in an Android emulator only, without a connected
+  browser. The updates from 0.3.0 and 0.4.0 and the widgets were tried in an Android emulator only, without a connected
   calendar, and the alarm after a restart and for a missed reminder (#248, #254) on one Android phone. Not tried for real:
   updating from within the app, inviting a guest whose calendar is connected, the assistant on a phone, a complete sign-in
-  to Claude, and real Gmail, Outlook, IMAP and SMTP accounts. Your reports help.
+  to Claude, scrolling and swiping through the days (#315, only with simulated touch), and real Gmail, Outlook, IMAP and
+  SMTP accounts. Your reports help.
 - **Let all your devices sync before you move an event to another calendar or group,** and again before you edit it on
   another device. If another device has changed the event and cannot reach the new calendar at that moment, its change can
   be lost without a message, or the move is undone. In both cases an old copy can stay behind, in the calendar you moved the
