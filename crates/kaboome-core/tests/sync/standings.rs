@@ -2,7 +2,7 @@
 
 use super::invites::{Failing, says, settle};
 use super::*;
-use kaboome_core::standing::{Best, Fate, Guest, Hours, Reply, Terms, WeekOf, Why};
+use kaboome_core::standing::{Best, Fate, Guest, Hours, Reason, Reply, Terms, WeekOf, Why};
 
 const TITLE: &str = "One-on-one Zanzibar";
 
@@ -1228,5 +1228,33 @@ fn a_meeting_moved_to_another_account_half_way_is_still_sent() {
             assert!(claims == 1 || removed && !recorded, "the other one is gone: {case}, {claims}");
         }
         assert!(half > 0, "a claim under the first account was seen");
+    }
+}
+
+/// Too close to the meeting to act: the user is asked, until they answer or it is settled.
+#[test]
+fn a_late_refusal_is_a_question_to_the_user() {
+    for reply in [Some(Reply::Stay), Some(Reply::Skip), None] {
+        let w = World::new("standing-question");
+        let mut a = w.device("a");
+        a.vault.save_standing(None, &Terms { every: 4, ..terms(Account::WORK) }).unwrap();
+        settle(&w, &mut [&mut a]);
+        let event = meeting(&a).unwrap().uid;
+        says(&w, Account::WORK, "kim@x.org", "DECLINED");
+        let late = ts("2026-11-17T12:45:00");
+        try_sync(&mut a, &w, late, usize::MAX, true, true);
+        assert_eq!(a.vault.standing_question(&event).unwrap(), Some(Reason::Declined));
+        assert_eq!(mails(&w), ["invite"], "nothing happens by itself");
+        match reply {
+            Some(r) => a.vault.answer_standing(&event, r, late).unwrap(),
+            None => says(&w, Account::WORK, "kim@x.org", "ACCEPTED"),
+        }
+        for _ in 0..2 {
+            try_sync(&mut a, &w, late, usize::MAX, true, true);
+            assert_eq!(a.vault.standing_question(&event).unwrap(), None, "{reply:?}");
+        }
+        let gone = reply == Some(Reply::Skip);
+        assert_eq!(meeting(&a).is_none(), gone, "{reply:?}");
+        assert_eq!(mails(&w).contains(&"cancel".to_owned()), gone);
     }
 }

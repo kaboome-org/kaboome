@@ -383,6 +383,7 @@ impl Syncer<'_> {
                 step => step,
             }
         };
+        self.vault.set_standing_question(&uid, if let Step::Ask(why) = step { Some(why) } else { None })?;
         // `finish_standings` does, once it is at the provider.
         if step == Step::Note {
             return Ok(());

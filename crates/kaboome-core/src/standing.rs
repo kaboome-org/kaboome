@@ -516,7 +516,7 @@ pub struct Look<'a> {
     pub leaves_room: &'a dyn Fn(Interval) -> bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reason {
     Declined,
     /// Something the user accepted or entered lies there now.

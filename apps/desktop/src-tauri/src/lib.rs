@@ -27,6 +27,7 @@ mod autosync;
 mod habits;
 mod mailbox;
 mod mcp;
+mod meetings;
 pub use mcp::from_args as mcp_from_args;
 #[cfg(test)]
 mod tests;
@@ -238,6 +239,8 @@ struct AccountStatus {
     group: bool,
     /// People from this account's address book are suggested when inviting (opt-in).
     contacts: bool,
+    /// When guests are free is looked up for meetings that schedule themselves (opt-in).
+    free_busy: bool,
 }
 
 #[tauri::command(async)]
@@ -289,6 +292,7 @@ fn status(app: tauri::AppHandle, state: State<AppState>) -> Res<Status> {
                 expired: email.is_some() && kaboome_google::device::login_expired(v, a),
                 group: info.group_key.is_some(),
                 contacts: kaboome_google::device::contacts_enabled(v, a).unwrap_or(false),
+                free_busy: kaboome_google::device::free_busy_enabled(v, a).unwrap_or(false),
                 calendar: chosen
                     .filter(|c| !c.is_empty())
                     .and_then(|_| kaboome_google::device::calendar_name(v, a).ok().flatten()),
@@ -483,7 +487,7 @@ fn account_of(v: &Vault, s: &str) -> Res<Account> {
 /// and is only locked for the last step.
 #[tauri::command]
 async fn login(app: tauri::AppHandle, state: State<'_, AppState>, account: String) -> Res<String> {
-    sign_in(app, &state, account, false).await
+    sign_in(app, &state, account, kaboome_google::device::login_extras).await
 }
 
 /// Turns suggestions from the account's address book on: signs in again asking
@@ -491,7 +495,7 @@ async fn login(app: tauri::AppHandle, state: State<'_, AppState>, account: Strin
 /// Returns whether the provider granted them.
 #[tauri::command]
 async fn enable_contacts(app: tauri::AppHandle, state: State<'_, AppState>, account: String) -> Res<bool> {
-    sign_in(app, &state, account.clone(), true).await?;
+    sign_in(app, &state, account.clone(), kaboome_google::device::extras_with_contacts).await?;
     on_vault(&state, move |v| {
         let a = account_of(v, &account)?;
         if !kaboome_google::device::contacts_enabled(v, a).map_err(err)? {
@@ -516,17 +520,17 @@ async fn disable_contacts(state: State<'_, AppState>, account: String) -> Res<()
     .await
 }
 
-/// The browser sign-in; `contacts`: also ask for the address book scopes. The
-/// optional scopes the login has are asked for again, so they survive it.
-async fn sign_in(app: tauri::AppHandle, state: &State<'_, AppState>, account: String, contacts: bool) -> Res<String> {
+/// The browser sign-in; `extras`: the optional scopes to ask for (`login_extras`: those
+/// the login has, so they survive it).
+async fn sign_in(
+    app: tauri::AppHandle,
+    state: &State<'_, AppState>,
+    account: String,
+    extras: fn(&Vault, Account) -> kaboome_google::device::Res<Vec<String>>,
+) -> Res<String> {
     let (account, client, extra) = on_vault(state, move |v| {
         let a = account_of(v, &account)?;
-        let extra = if contacts {
-            kaboome_google::device::extras_with_contacts(v, a)
-        } else {
-            kaboome_google::device::login_extras(v, a)
-        }
-        .map_err(err)?;
+        let extra = extras(v, a).map_err(err)?;
         Ok((a, kaboome_google::device::login_client(v, a).map_err(err)?, extra))
     })
     .await?;
@@ -3224,6 +3228,12 @@ pub fn run() {
             log_work,
             states,
             save_state,
+            meetings::meetings,
+            meetings::save_meeting,
+            meetings::end_meeting,
+            meetings::answer_meeting,
+            meetings::enable_free_busy,
+            meetings::disable_free_busy,
             delete_state,
             focus_hours,
             set_focus_hours,
