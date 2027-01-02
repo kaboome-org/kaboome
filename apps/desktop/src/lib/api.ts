@@ -23,6 +23,8 @@ export interface AccountInfo {
   group: boolean;
   /** People from this account's address book are suggested when inviting (opt-in). */
   contacts: boolean;
+  /** When guests are free is looked up for meetings that schedule themselves. */
+  free_busy?: boolean;
 }
 
 export interface Status {
@@ -314,6 +316,45 @@ export interface SyncResult {
 }
 
 /** A state (sick, away …) with its rules (`pause=<uid>`, `nofocus`, `focusmax=PT2H`, `effort=<uid>/PT30M`). */
+/** A meeting that schedules itself: the rule, and the weeks from this one on. */
+export interface Meeting {
+  /** Empty for a new one. */
+  uid: string;
+  title: string;
+  guests: { address: string; name: string; optional: boolean }[];
+  account: AccountName;
+  minutes: number;
+  /** Every 1, 2 or 4 weeks. */
+  every: number;
+  /** YYYY-MM-DD, a day of the first week. */
+  first: string;
+  /** 0 is Monday. */
+  best_day: number;
+  best_at: string;
+  /** HH:MM; `to` up to 24:00. */
+  allowed: { day: number; from: string; to: string }[];
+  priority: number;
+  timezone: string;
+  paused: boolean;
+  /** Read-only: the user agreed to what provider and guests see. */
+  confirmed?: boolean;
+  /** Read-only: this device uses the calendar that was confirmed, so it sends. */
+  sends?: boolean;
+  weeks?: MeetingWeek[];
+}
+
+export interface MeetingWeek {
+  /** UID of the event. */
+  event: string;
+  monday: string;
+  start: string | null;
+  skipped: "no_slot" | "too_often" | "removed" | "asked" | null;
+  /** Skipped, and the user has not said "got it" yet. */
+  news: boolean;
+  /** Too late to move it: the user decides. */
+  question: "declined" | "conflict" | null;
+}
+
 export interface StateDto {
   uid: string;
   title: string;
@@ -631,6 +672,13 @@ export const api = {
   splitTask: (uid: string, steps: [string, number][]) => change(() => invoke<Done<string[]>>("split_task", { uid, steps })),
   logWork: (uid: string, start: Date, end: Date, done: boolean) =>
     change(() => invoke<Done<void>>("log_work", { uid, start: start.toISOString(), end: end.toISOString(), done })),
+  meetings: () => invoke<Meeting[]>("meetings"),
+  /** "confirm": nothing is saved yet, the user has to agree first (then with `confirm`). */
+  saveMeeting: (item: Meeting, confirm: boolean) => change(() => invoke<"confirm" | { saved: string }>("save_meeting", { item, confirm })),
+  endMeeting: (uid: string) => change(() => invoke<void>("end_meeting", { uid })),
+  answerMeeting: (event: string, reply: "told" | "stay" | "skip") => change(() => invoke<void>("answer_meeting", { event, reply })),
+  enableFreeBusy: (account: AccountName) => invoke<boolean>("enable_free_busy", { account }),
+  disableFreeBusy: (account: AccountName) => invoke<void>("disable_free_busy", { account }),
   states: () => invoke<StateDto[]>("states"),
   saveState: (item: StateDto) => change(() => invoke<Done<string>>("save_state", { item })),
   deleteState: (uid: string) => change(() => invoke<Done<void>>("delete_state", { uid })),
