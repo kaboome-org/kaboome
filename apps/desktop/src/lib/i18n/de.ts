@@ -308,7 +308,7 @@ export const de: Partial<Record<Key, string>> = {
   "meeting.sendHere": "Von hier verschicken",
   "meeting.confirmLabel": "Einladungen bestätigen",
   "meeting.confirmTitle": "Soll Kaboome diese Einladungen selbst verschicken?",
-  "meeting.confirmSee": "Aus {calendar}, im Klartext: Der Anbieter und alle Gäste sehen „{title}“, die Zeit und wer eingeladen ist ({guests}).",
+  "meeting.confirmSee": "Aus {calendar}, im Klartext: Der Anbieter und alle Gäste sehen „{title}“, Zeit und Dauer und wer eingeladen ist, mit diesen Namen: {guests}.",
   "meeting.confirmMail": "Alle bekommen eine E-Mail für jedes Treffen, jede neue Zeit und jede Absage, ohne weitere Rückfrage. Was verschickt ist, lässt sich nicht zurückholen.",
   "meeting.confirmYes": "Ja, selbst verschicken",
   "meeting.end": "Beenden",

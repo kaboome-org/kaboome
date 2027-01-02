@@ -673,8 +673,10 @@ export const api = {
   logWork: (uid: string, start: Date, end: Date, done: boolean) =>
     change(() => invoke<Done<void>>("log_work", { uid, start: start.toISOString(), end: end.toISOString(), done })),
   meetings: () => invoke<Meeting[]>("meetings"),
-  /** "confirm": nothing is saved yet, the user has to agree first (then with `confirm`). */
-  saveMeeting: (item: Meeting, confirm: boolean) => change(() => invoke<"confirm" | { saved: string }>("save_meeting", { item, confirm })),
+  /** `shown`: the rule as it was opened; only what differs is changed. `confirm` as answer: nothing is saved
+   *  yet, the user has to agree to that `item` first (then again with it, its `shown` and `confirm`). */
+  saveMeeting: (item: Meeting, shown: Meeting | null, confirm: boolean) =>
+    change(() => invoke<{ confirm: { item: Meeting; shown: Meeting | null } } | { saved: string }>("save_meeting", { item, shown, confirm })),
   endMeeting: (uid: string) => change(() => invoke<void>("end_meeting", { uid })),
   answerMeeting: (event: string, reply: "told" | "stay" | "skip") => change(() => invoke<void>("answer_meeting", { event, reply })),
   enableFreeBusy: (account: AccountName) => invoke<boolean>("enable_free_busy", { account }),

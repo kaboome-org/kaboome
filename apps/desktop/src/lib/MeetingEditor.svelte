@@ -36,6 +36,8 @@
   /** Hours for each day of its own. */
   let perDay = $state(initial.allowed.length > 1 && !sameHours(initial.allowed));
   let confirming = $state(false);
+  /** What the changes here are measured against: another device may have changed the rule since. */
+  let shown: Meeting | null = initial.uid ? (untrack(() => $state.snapshot(item)) as Meeting) : null;
   let busy = $state(false);
   let error = $state("");
   let titleInput: HTMLInputElement;
@@ -74,8 +76,11 @@
     error = "";
     try {
       // Whether somebody would see something new is for the backend to say.
-      const done = await api.saveMeeting($state.snapshot(m) as Meeting, confirm);
-      if (done === "confirm") {
+      const done = await api.saveMeeting($state.snapshot(m) as Meeting, shown, confirm);
+      if ("confirm" in done) {
+        // With what other devices changed meanwhile: that is what the question is about.
+        m = done.confirm.item;
+        shown = done.confirm.shown;
         confirming = true;
         return;
       }
@@ -103,7 +108,7 @@
   {#if confirming}
     <div class="confirm" role="alertdialog" aria-label={t("meeting.confirmLabel")}>
       <strong>{t("meeting.confirmTitle")}</strong>
-      <span>{t("meeting.confirmSee", { calendar: accountWithProvider(m.account), title: m.title.trim(), guests: m.guests.map((g) => g.name || g.address).join(", ") })}</span>
+      <span>{t("meeting.confirmSee", { calendar: accountWithProvider(m.account), title: m.title.trim(), guests: m.guests.map((g) => (g.name ? `${g.name} <${g.address}>` : g.address)).join(", ") })}</span>
       <span>{t("meeting.confirmMail")}</span>
       <div class="actions">
         <button class="btn" onclick={() => (confirming = false)}>{t("common.cancel")}</button>

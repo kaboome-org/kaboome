@@ -318,7 +318,7 @@ export const en = {
   "meeting.sendHere": "Send from here",
   "meeting.confirmLabel": "Confirm the invitations",
   "meeting.confirmTitle": "Let Kaboome send these invitations by itself?",
-  "meeting.confirmSee": "From {calendar}, in plain text: the provider and all guests see “{title}”, the time and who is invited ({guests}).",
+  "meeting.confirmSee": "From {calendar}, in plain text: the provider and all guests see “{title}”, time and length, and who is invited, with these names: {guests}.",
   "meeting.confirmMail": "Everybody gets an e-mail for each meeting, each new time and each cancellation, without another question. What was sent cannot be taken back.",
   "meeting.confirmYes": "Yes, send by itself",
   "meeting.end": "End",
