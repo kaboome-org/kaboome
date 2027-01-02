@@ -251,16 +251,17 @@ pub(crate) fn save(v: &mut Vault, item: &MeetingDto, shown: Option<&MeetingDto>,
         (None, _) => wanted.clone(),
     };
     check(v, &terms)?;
-    // The names go to everybody as well.
-    let renamed = before.as_ref().is_some_and(|b| {
+    // The names go to everybody as well. And somebody taken out meanwhile does not come back
+    // without a word, although they were confirmed once.
+    let newly = before.as_ref().is_some_and(|b| {
         let (_, _, names) = seen(b);
-        seen(&terms).2.iter().any(|(a, name)| names.get(a).is_some_and(|n| n != name))
+        seen(&terms).2.iter().any(|(a, name)| names.get(a) != Some(name))
     });
     // Agreed to exactly what would be sent, not to what the page showed before another change.
     if confirm && seen(&terms) == seen(&wanted) {
         // Which calendar that is, only a device that reaches it can say.
         terms.confirmed = Some(v.confirm_standing(&terms).map_err(err)?.ok_or_else(|| t!("meeting.notReached"))?);
-    } else if confirm || renamed || !terms.is_confirmed() {
+    } else if confirm || newly || !terms.is_confirmed() {
         let uid = uid.unwrap_or_default();
         let shown = before.map(|b| Box::new(dto(uid, b)));
         return Ok(Saved::Confirm { item: Box::new(dto(uid, terms)), shown });
@@ -442,6 +443,16 @@ mod tests {
         let kept = list(&v, now()).unwrap().remove(0);
         assert_eq!(guests(&kept), ["kim@x.org", "lou@y.de"]);
         assert_eq!((kept.paused, kept.minutes, kept.best_at.as_str()), (true, 45, "10:15"));
+
+        // Lou is taken out there, which asks nobody, and made optional in a page still open.
+        let with_lou = kept;
+        let mut without = with_lou.clone();
+        without.guests.pop();
+        saved(save(&mut v, &without, Some(&with_lou), false));
+        let mut optional = with_lou.clone();
+        optional.guests[1].optional = true;
+        assert_eq!(guests(&asks(save(&mut v, &optional, Some(&with_lou), false))), ["kim@x.org", "lou@y.de"]);
+        saved(save(&mut v, &with_lou, Some(&without), true));
 
         // A guest more here: the question is about everybody who would be invited, and the yes to
         // the list without Lou does not count for it.

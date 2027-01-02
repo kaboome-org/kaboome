@@ -590,7 +590,7 @@ fn split_marks(s: &str) -> BTreeSet<String> {
 
 /// What came of sending an invitation.
 enum Sent {
-    Yes(RemoteEvent),
+    Yes(Box<RemoteEvent>),
     /// The user cancelled it at the provider.
     Cancelled,
     /// This device is behind: the next sync sends it, if it is still needed.
@@ -2846,7 +2846,7 @@ impl Syncer<'_> {
                 None => self.send_invite(cal, &ev, &e.uid, hlc)?,
             };
             let saved = match saved {
-                Sent::Yes(saved) => saved,
+                Sent::Yes(saved) => *saved,
                 Sent::Cancelled => {
                     self.invite_cancelled(account, id, "", report)?;
                     continue;
@@ -3120,7 +3120,7 @@ impl Syncer<'_> {
                 Err(e) => Err(e.into()),
             },
             Err(ApiError::NotFound) => Ok(Sent::Cancelled),
-            other => Ok(Sent::Yes(other?)),
+            other => Ok(Sent::Yes(other?.into())),
         }
     }
 
@@ -3130,7 +3130,7 @@ impl Syncer<'_> {
     fn send_invite(&mut self, cal: Cal, ev: &RemoteEvent, uid: &str, hlc: &str) -> Result<Sent> {
         match self.api.insert(cal, ev) {
             Err(ApiError::Conflict) => {}
-            other => return Ok(Sent::Yes(other?)),
+            other => return Ok(Sent::Yes(other?.into())),
         }
         let cur = self.api.get(cal, &ev.id)?;
         if !cur.cancelled {
@@ -3139,7 +3139,7 @@ impl Syncer<'_> {
         if parse_hlc(&google_clock(&cur)).0 > parse_hlc(hlc).0 {
             return Ok(Sent::Cancelled);
         }
-        Ok(Sent::Yes(self.api.update(cal, ev, &cur.etag)?))
+        Ok(Sent::Yes(self.api.update(cal, ev, &cur.etag)?.into()))
     }
 
     /// Sends `ev` over `cur`, which another device of the user has sent meanwhile.
@@ -3149,7 +3149,7 @@ impl Syncer<'_> {
         let under = cur.private.get(SENT_UNDER);
         if cur.private.get(SENT) == ev.private.get(SENT) && under.is_none_or(|u| Some(u) == ev.private.get(SENT_UNDER))
         {
-            return Ok(Sent::Yes(cur));
+            return Ok(Sent::Yes(cur.into()));
         }
         // The event changed as well since the pull: the guests would hear of an old version.
         if let Some(row) = self.row(uid)? {
@@ -3168,7 +3168,7 @@ impl Syncer<'_> {
                 }
             }
         }
-        Ok(Sent::Yes(self.api.update(cal, &ev, &cur.etag)?))
+        Ok(Sent::Yes(self.api.update(cal, &ev, &cur.etag)?.into()))
     }
 
     /// An invitation was cancelled at the provider: the user's decision. Its event
