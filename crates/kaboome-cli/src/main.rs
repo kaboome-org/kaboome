@@ -552,7 +552,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             Ok(())
         }
         "rename" => {
-            let account = account_arg(p)?;
+            let account = account_arg(p, v)?;
             let name = p.value()?.string()?;
             end(p)?;
             v.update_account(account, Some(&name), None)?;
@@ -560,7 +560,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             Ok(())
         }
         "provider" => {
-            let account = account_arg(p)?;
+            let account = account_arg(p, v)?;
             let provider = Provider::parse(&p.value()?.string()?).ok_or("Provider: google or outlook")?;
             end(p)?;
             kaboome_google::device::set_provider(v, account, provider)?;
@@ -568,7 +568,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             Ok(())
         }
         "remove" => {
-            let account = account_arg(p)?;
+            let account = account_arg(p, v)?;
             end(p)?;
             let done = kaboome_google::device::remove_account(v, account)?;
             if let Some(w) = done.warning {
@@ -581,7 +581,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             Ok(())
         }
         "login" => {
-            let account = account_arg(p)?;
+            let account = account_arg(p, v)?;
             end(p)?;
             let client = kaboome_google::device::login_client(v, account)?;
             println!(
@@ -596,7 +596,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             Ok(())
         }
         "logout" => {
-            let account = account_arg(p)?;
+            let account = account_arg(p, v)?;
             end(p)?;
             if let Some(w) = kaboome_google::device::logout(v, account)? {
                 println!("Kaboome's entries in the calendar could not be removed: {w}");
@@ -605,7 +605,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             Ok(())
         }
         "calendars" => {
-            let account = account_arg(p)?;
+            let account = account_arg(p, v)?;
             end(p)?;
             let current = kaboome_google::device::calendar(v, account)?;
             for c in kaboome_google::device::calendars(v, account)? {
@@ -624,7 +624,7 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
             Ok(())
         }
         "use" => {
-            let account = account_arg(p)?;
+            let account = account_arg(p, v)?;
             let id = p.value()?.string()?;
             end(p)?;
             let choice = kaboome_google::device::calendars(v, account)?
@@ -671,9 +671,17 @@ fn google(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
     }
 }
 
-fn account_arg(p: &mut lexopt::Parser) -> Res<Account> {
+/// The calendar a command is about. It has to exist: removing or renaming an unknown one
+/// would put it into the list of all devices. Checked here and not in `device`, because the
+/// sync cleans up calendars that another device has already taken out of the list.
+fn account_arg(p: &mut lexopt::Parser, v: &Vault) -> Res<Account> {
     let a = p.value()?.string()?;
-    Ok(Account::parse(&a).ok_or("unknown account (see kb account list)")?)
+    Ok(known_account(v, &a)?.ok_or("unknown account (see kb account list)")?)
+}
+
+fn known_account(v: &Vault, id: &str) -> Res<Option<Account>> {
+    let list = v.account_list()?;
+    Ok(Account::parse(id).filter(|a| list.get(*a).is_some()))
 }
 
 fn sync(v: &mut Vault, now: Timestamp) -> Res<()> {
@@ -995,7 +1003,8 @@ fn parse_day(s: &str) -> Res<jiff::civil::Date> {
 fn group(p: &mut lexopt::Parser, v: &mut Vault) -> Res<()> {
     let cmd = p.value()?.string()?;
     // Perhaps the invitation code, here and below: not repeated.
-    let account = p.value().ok().and_then(|a| Account::parse(&a.string().ok()?)).ok_or(
+    let id = p.value().ok().and_then(|a| a.string().ok()).unwrap_or_default();
+    let account = known_account(v, &id)?.ok_or(
         "unknown or missing account (see kb account list): kb group create|invite|rotate <account>, kb group join <account> <code>",
     )?;
     match cmd.as_str() {

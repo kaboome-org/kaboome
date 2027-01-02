@@ -1143,6 +1143,7 @@ fn an_error_never_repeats_a_code() {
 #[test]
 fn a_code_in_place_of_any_word_is_not_repeated() {
     let w = World::new("codes-anywhere");
+    w.ok(&["account", "add", "Work"]);
     let out = w.ok(&["key", "rotate"]);
     let recovery = out.lines().map(str::trim).max_by_key(|l| if l.contains(' ') { 0 } else { l.len() }).unwrap();
     assert!(recovery.len() > 100 && recovery.contains('-'), "{out}");
@@ -1197,6 +1198,7 @@ fn a_code_in_place_of_any_word_is_not_repeated() {
 #[test]
 fn a_word_too_many_stops_every_command_before_it_does_anything() {
     let w = World::new("extra-words");
+    w.ok(&["account", "add", "Work"]);
     w.add_task(&["Report", "--duration", "1h"]);
     w.approve_all();
     let (word, setup) = ("SECRETWORD", w.root.join("client.json"));
@@ -1274,4 +1276,38 @@ fn a_word_too_many_stops_every_command_before_it_does_anything() {
         assert!(said.contains("unexpected argument") && !said.contains(word), "{c:?}: {said}");
         assert!(state() == before, "{c:?} did something");
     }
+}
+
+/// A calendar that does not exist is an error, and nothing changes: `remove` left a
+/// tombstone, `provider` and `rename` created the calendar on every device (#321).
+#[test]
+fn an_unknown_calendar_is_refused() {
+    let w = World::new("unknown-calendar");
+    let before = w.ok(&["account", "list"]);
+    // Also a valid ID: the first groups of a recovery code. It is not repeated either.
+    for id in ["nosuch", "ABCD-EFGH-IJKL-MNOP-QRST"] {
+        for args in [
+            &["account", "remove", id][..],
+            &["account", "logout", id],
+            &["account", "login", id],
+            &["account", "provider", id, "outlook"],
+            &["account", "rename", id, "Hello"],
+            &["account", "calendars", id],
+            &["account", "use", id, "primary"],
+            &["group", "create", id],
+            &["group", "invite", id],
+            &["group", "join", id, "KBG1:x"],
+            &["group", "rotate", id],
+        ] {
+            let err = w.fails(args);
+            assert!(err.contains("kb account list"), "{args:?}: {err}");
+            assert!(!err.to_lowercase().contains(&id.to_lowercase()), "{args:?}: {err}");
+        }
+    }
+    assert_eq!(w.ok(&["account", "list"]), before);
+    // No tombstone: the name is still free.
+    assert!(w.ok(&["account", "add", "Nosuch"]).contains("Account nosuch (google)"));
+    // Once removed, it is unknown as well.
+    w.ok(&["account", "remove", "nosuch"]);
+    assert!(w.fails(&["account", "remove", "nosuch"]).contains("unknown account"));
 }
