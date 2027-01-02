@@ -14,6 +14,8 @@ between them, and details you have hidden stay hidden. On the phone, scrolling t
 **Before you update:**
 - Keep a backup of your Kaboome folder, and update **all** your devices. The errors under "Fixed (also in 0.4.0)" can
   still happen as long as one of them stays on 0.4.0, and what is lost or shown there concerns all of them.
+- Decide on what waits in the review first. When it starts for the first time, this version finishes what 0.4.0 may have
+  left half saved. In rare cases it could mistake an edit waiting there for such a leftover.
 - The first sync reads your calendars once from the start. It can take longer than usual.
 - **On Android, Kaboome offers you this version by itself**, or look under Settings → General → Updates. If Play Protect
   or Samsung's Auto Blocker stops it, 0.3.0 and 0.4.0 say so and show the way; 0.2.0 does not. You can also install the APK by
@@ -38,7 +40,8 @@ the others this was not checked for each version, so assume that older ones have
 - **Security: details you had hidden showed up again if another of your devices had just edited the event and a
   change to it waited in the review.** The two devices took turns removing and showing them until you had decided.
   Now they stay hidden. If the other device has rewritten the same text, its newer version counts, as always. (#273)
-  - *With 0.4.0, for both:* sync right after you hide the details, and decide soon on what waits in the review.
+  - *With 0.4.0, for both:* decide on what waits in the review first, then hide the details and sync. If you have hidden
+    them already, decide now and sync.
 - With Google, an event or task you deleted on one device no longer stays on another one that had to read its calendar
   anew, for example after a change of the key or a long time offline. (#280)
 - An event from Google or Outlook that you changed in Kaboome after it had been deleted in its calendar stayed on that
