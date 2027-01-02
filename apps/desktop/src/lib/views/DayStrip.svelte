@@ -112,6 +112,7 @@
   $effect(() => {
     const left = STRIP_BUFFER * colW;
     void start;
+    glideTo = null; // put in place: a glide that was under way has no target any more
     if (scroller && Math.abs(scroller.scrollLeft - left) > 1) {
       programmatic = true;
       scroller.scrollLeft = left;
